@@ -1,0 +1,18 @@
+/* CL-474 slice 8b: settings lists and their sheets on a phone. Tokens only. */
+@import "./row-stack-phone.css";
+.settings-sheet { flex: 1 1 auto; min-height: 0; padding: var(--space-2) var(--space-4) var(--space-3); overflow-y: auto; display: grid; gap: var(--space-3); }
+.settings-sheet-facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-4); }
+.settings-sheet-facts dt { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-muted); }
+.settings-sheet-facts dd { margin: 0; overflow-wrap: anywhere; }
+.settings-sheet-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* CL-474 slice 8c: project settings */
+.settings-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-inline: var(--space-4); }
+.settings-order { list-style: none; margin: 0; }
+.settings-order-row { display: flex; align-items: center; gap: var(--space-2); }
+.settings-order-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.settings-pages { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface); border-bottom: 1px solid var(--border); padding-block: var(--space-2); }
+.settings-intro { margin: 0; padding-inline: var(--space-4); }
+/* a row without a lead (types, templates): title and meta in the first column, the chevron in the second */
+.row-stack.row-stack-plain { grid-template-columns: minmax(0, 1fr) auto; }
+.row-stack-plain > .row-stack-title, .row-stack-plain > .row-stack-meta { grid-column: 1; }
+.row-stack-plain > .trail { grid-column: 2; }

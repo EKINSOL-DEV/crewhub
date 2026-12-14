@@ -1,0 +1,21 @@
+# The tutorial's sample tickets (CL-43 O8a). Each run makes its own project and these tickets in it; nothing here ever reaches an
+# agent: tickets of a tutorial project get no delivery and no notification. The FIRST ticket is "the sample ticket" of the checklist:
+# open it, move it to Planned, then to Review and Done. Edit freely: seedId is unique per entry, status is one of backlog, planned,
+# in_progress, review, done.
+tickets:
+  - seedId: tutorial-sample
+    title: Your first ticket
+    body: Open this ticket. Then move it to Planned, later to Review and Done, and write a comment on any ticket here.
+    status: backlog
+    kind: task
+  - seedId: tutorial-own
+    title: Create a ticket of your own
+    body: Use New ticket in this project. The sample project is yours to play in, and it can be removed again.
+    status: backlog
+    kind: feature
+  - seedId: tutorial-history
+    title: Look at the history of a ticket
+    body: Every change to a ticket is kept in its history. Open one and have a look.
+    status: planned
+    kind: task
+    priority: low

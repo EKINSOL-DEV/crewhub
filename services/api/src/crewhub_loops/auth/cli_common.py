@@ -1,0 +1,54 @@
+"""Shared by `crewhub-users` and `crewhub-agents`: open the API's database and seed it."""
+
+import sys
+from pathlib import Path
+
+from crewhub_loops import backup_gate, owner_lock
+from crewhub_loops.db.connection import Database
+from crewhub_loops.db.drain import DrainRequired
+from crewhub_loops.db.migrate import SchemaNewer, exit_newer
+from crewhub_loops.seed.config_loader import seed_all
+from crewhub_loops.settings import Settings
+
+
+def open_db(settings: Settings | None = None) -> Database:
+    """The same SQLite file as the API (WAL, busy timeout), migrated and seeded, so a CLI run
+    on a fresh install works before the API ever started."""
+    settings = settings or Settings()
+    try:
+        owner_lock.hold_for_tool(
+            settings
+        )  # CL-536: in the service profile a tool never runs beside the API
+    except owner_lock.OwnerLockError as exc:
+        raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
+    try:
+        db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    except (
+        SchemaNewer
+    ) as exc:  # CL-292: an older program on a newer database, refused before a write
+        exit_newer(exc)
+    try:
+        # CL-444: the CLI may create the database before the server does; CL-536: the same gate
+        backup_gate.migrate(db.conn, settings)
+    except DrainRequired as exc:  # a pending migration waits for a drained database (CL-75)
+        db.close()
+        raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
+    except SchemaNewer as exc:
+        db.close()
+        exit_newer(exc)
+    except backup_gate.BackupGateRefused as exc:
+        db.close()
+        raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
+    seed_all(db, settings.config_dir)
+    return db
+
+
+def read_secret(path: str | None, *, prompt: str) -> str:
+    """A password or key from `--…-file`, else a tty prompt, else stdin. Never from argv."""
+    if path:
+        return Path(path).read_text().rstrip("\r\n")
+    if sys.stdin.isatty():
+        import getpass
+
+        return getpass.getpass(prompt)
+    return sys.stdin.read().rstrip("\r\n")

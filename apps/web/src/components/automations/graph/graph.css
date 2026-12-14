@@ -1,0 +1,28 @@
+/* Library glue for the Automations graph (CL-496 S2). The look is the kit's (`graph-*`, `card-node`, `chip-edge`, `node-*`, tokens only); this file only makes the kit win over the library's
+   structure-only base.css, which loads after it (the kit's rules and the library's tie on specificity), and sets the height of the canvas (`--graph-h`, from `useFillHeight`: the window down to the dock's bottom space). */
+.graph-host { height: var(--graph-h, max(30rem, calc(100vh - 17rem))); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.graph-markers { position: absolute; width: 0; height: 0; overflow: hidden; }
+.graph-canvas .react-flow { --xy-edge-stroke: var(--text-subtle); --xy-edge-stroke-width: 1.75; background: transparent; }
+.graph-canvas .react-flow__attribution { background: transparent; font-size: var(--text-2xs); color: var(--text-subtle); }
+.graph-canvas .graph-controls { z-index: var(--z-panel); margin: 0; } /* CL-674: the panel layer (--z-panel, 5: the library's own panel layer); the edge labels sit one under it (--z-label, 4) */
+.graph-canvas .react-flow__minimap.graph-minimap { margin: 0; left: auto; top: auto; right: var(--space-3); bottom: var(--space-3); width: 8rem; height: 5.5rem; background: var(--surface); }
+.graph-canvas .graph-minimap .react-flow__minimap-svg { width: 100%; height: 100%; }
+.graph-canvas .react-flow__minimap-node { fill: var(--text-subtle); }
+.graph-note { position: absolute; top: var(--space-3); left: 50%; transform: translateX(-50%); z-index: var(--z-panel); margin: 0; padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-muted); font-size: var(--text-xs); max-width: min(32rem, 90%); text-align: center; box-shadow: var(--shadow-sm); }
+
+/* the handles: the kit's sizes and colours, restated one step stronger than the library's `.react-flow__handle` */
+.graph-canvas .node-row .node-handle { top: 0; width: 0.75rem; height: 0.75rem; min-width: 0; min-height: 0; border: 2px solid var(--surface); border-radius: var(--radius-pill); background: var(--text-muted); transform: translateY(-50%); }
+.graph-canvas .node-row[data-side="in"] .node-handle { left: -0.4375rem; right: auto; }
+.graph-canvas .node-row[data-side="out"] .node-handle { right: -0.4375rem; left: auto; }
+.graph-canvas .react-flow__node { cursor: grab; }
+.graph-canvas .react-flow__edgelabel-renderer { z-index: var(--z-label); }
+/* the global `svg { max-width: 100% }` of the kit would make the edge layer (a 0-wide box) draw nothing */
+.graph-canvas .react-flow__edges svg { max-width: none; }
+
+/* the spare handles (a new arrow starts and ends here): the kit's dashed look, restated one step stronger than the base rule above; a handle a drawn arrow may land on turns solid */
+.graph-canvas .node-row .node-handle[data-spare] { width: 0.875rem; height: 0.875rem; border: 1.5px dashed var(--text-subtle); background: var(--surface); cursor: crosshair; }
+.graph-canvas .node-row .node-handle[data-spare]:hover, .graph-canvas .node-row .node-handle[data-spare].valid { border-style: solid; border-color: var(--accent-strong); background: var(--accent); }
+
+/* CL-519: the toolbar (the kit's `toolbar-graph`) covers the top of the canvas: the one-line note sits under it, and the empty block clears it */
+.graph-canvas .graph-note { top: 4rem; }
+.graph-canvas .graph-empty { padding-top: 3.5rem; }

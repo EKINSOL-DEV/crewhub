@@ -1,0 +1,10 @@
+/* CL-474 slice 1: the layout of the phone shell only (the app bar and menu-bar looks are the kit's). Tokens only. */
+@import "./shell-phone.css";
+.phone-shell > .main { flex: 1; min-width: 0; }
+.phone-shell > .menu-bar { position: sticky; bottom: 0; z-index: var(--z-sticky); }
+.appbar-title { margin: 0; }
+
+/* CL-474: the card-sheet's <dialog> (mobile/CardSheet.tsx): full width at the bottom edge, the scrim behind, the list scrolls. */
+.sheet-dialog { margin: auto 0 0; padding: 0; border: 0; background: transparent; width: 100%; max-width: none; max-height: 100dvh; overflow: visible; color: var(--text); }
+.sheet-dialog::backdrop { background: var(--scrim); }
+.sheet-dialog .menu { flex: 1; overflow-y: auto; }

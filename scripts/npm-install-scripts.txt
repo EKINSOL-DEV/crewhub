@@ -1,0 +1,7 @@
+# CL-597: every package of apps/web/package-lock.json that declares an install script (hasInstallScript), each with its reason.
+# Every npm install that builds or checks what ships runs `npm ci --ignore-scripts` (infra/web.Dockerfile, scripts/make-release-assets.sh,
+# scripts/check.sh, the Makefile), so NONE of these scripts runs there. This list is the reviewed record of which packages have one:
+# scripts/check_install_scripts.py (run by check.sh) fails when the lockfile has an entry with an install script whose name is not here,
+# or when a name here is no longer in the lockfile with one. A new name needs its reason, and the reason says why the build works without the script.
+# One line per name: <package name> | <reason>
+fsevents | macOS only (os: darwin), optional and dev: the file watcher of the vite dev server on a Mac; never installed on Linux, and not used by the build. The registry's metadata of 2.3.3 declares install: node-gyp rebuild (gypfile), which is why the lockfile marks it; its published tarball holds neither a binding.gyp nor an install script, only the prebuilt fsevents.node, so the watcher works without any script.

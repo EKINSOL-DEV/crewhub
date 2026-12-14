@@ -1,0 +1,145 @@
+"""CL-259 plugins: the installed plugins and their per-project switch.
+
+    GET /api/plugins[?project=<slug>]        the installed plugins (with `?project`: on or off
+    there, and its revision)
+    PUT /api/projects/{slug}/plugins/{id}    {enabled, revision}: a human ADMIN only, audited
+    PUT, DELETE /api/plugins/{id}/secrets/{name}   a declared secret of a plugin (CL-259 step 3):
+        a human ADMIN only, audited WITHOUT the value; no route returns a value or anything
+        derived from it. `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
+
+Signed-in people only: not in `ADMIN_ROUTES`, not in the builder list. A plugin's own routes are
+under
+`/api/plugins/<id>/...` (`plugins/loader.py`)."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.state import StateDep
+from crewhub_loops.auth.deps import Principal, require_human
+from crewhub_loops.contracts.plugins import (
+    PluginOut,
+    PluginSecretRequest,
+    PluginsResponse,
+    PluginSwitchRequest,
+)
+from crewhub_loops.domain import plugins as plugin_service
+from crewhub_loops.domain.agent_access import require_human_admin
+from crewhub_loops.domain.projects import get_project
+from crewhub_loops.plugins.loader import Installed, PluginRegistry
+from crewhub_loops.plugins.secrets import SecretStore
+
+MOUNT_ORDER = 660  # CL-592.1: where create_app mounts this router (today's order)
+AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
+    "plugins.disable": {"plugin", "revision"},
+    # CL-259: a human admin switches a plugin on or off for one project (target: the project)
+    "plugins.enable": {"plugin", "revision"},
+    "plugins.secret.remove": {"name", "plugin"},
+    # CL-259 step 3: a human admin sets or removes a plugin's secret (target: the plugin, no value)
+    "plugins.secret.set": {"name", "plugin"},
+}
+router = APIRouter(prefix="/api")
+
+
+def _registry(state: StateDep) -> PluginRegistry:
+    registry = state.services.get("plugins")
+    assert isinstance(registry, PluginRegistry)
+    return registry
+
+
+def _store(state: StateDep) -> SecretStore:
+    store = state.services.get("plugin_secrets")
+    assert isinstance(store, SecretStore)
+    return store
+
+
+def _out(
+    state: StateDep, item: Installed, enabled: bool | None = None, revision: int | None = None
+) -> PluginOut:
+    return PluginOut(
+        id=item.manifest.id,
+        title=item.manifest.title,
+        version=item.manifest.version,
+        contributes=item.manifest.contributes,
+        enabled=enabled,
+        revision=revision,
+        secrets=_store(state).status(state.db, item.manifest.id, item.manifest.secrets),
+    )
+
+
+@router.get("/plugins")
+def list_plugins(
+    state: StateDep,
+    _: Annotated[Principal, Depends(require_human)],
+    project: Annotated[str | None, Query(max_length=64)] = None,
+) -> PluginsResponse:
+    registry = _registry(state)
+    if project is None:
+        return PluginsResponse(
+            plugins=[_out(state, i) for i in registry.list()],
+            secrets_key=_store(state).key_state(),
+        )
+    project_id = str(get_project(state.db, project)["id"])
+    out = []
+    for item in registry.list():
+        enabled, revision = plugin_service.state_of(state.db, project_id, item.manifest.id)
+        out.append(_out(state, item, enabled, revision))
+    return PluginsResponse(plugins=out, secrets_key=_store(state).key_state())
+
+
+@router.put("/projects/{slug}/plugins/{plugin_id}")
+def switch_plugin(
+    state: StateDep,
+    slug: str,
+    plugin_id: str,
+    body: PluginSwitchRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> PluginOut:
+    item = _registry(state).get(plugin_id)
+    if item is None:
+        raise ApiError("not_found", "No such plugin is installed")
+    enabled, revision = plugin_service.set_enabled(
+        state.db,
+        state.bus,
+        slug,
+        plugin_id,
+        body.enabled,
+        revision=body.revision,
+        actor_id=principal.id,
+    )
+    return _out(state, item, enabled, revision)
+
+
+def _declared(state: StateDep, plugin_id: str, name: str) -> Installed:
+    item = _registry(state).get(plugin_id)
+    if item is None or name not in item.manifest.secrets:
+        raise ApiError("not_found", "No such secret")
+    return item
+
+
+@router.put("/plugins/{plugin_id}/secrets/{name}")
+def set_secret(
+    state: StateDep,
+    plugin_id: str,
+    name: str,
+    body: PluginSecretRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> PluginOut:
+    require_human_admin(state.db, principal.id)
+    item = _declared(state, plugin_id, name)
+    _store(state).set(plugin_id, name, body.value.get_secret_value(), actor_id=principal.id)
+    return _out(state, item)
+
+
+@router.delete("/plugins/{plugin_id}/secrets/{name}")
+def remove_secret(
+    state: StateDep,
+    plugin_id: str,
+    name: str,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> PluginOut:
+    require_human_admin(state.db, principal.id)
+    item = _declared(state, plugin_id, name)
+    _store(state).remove(plugin_id, name, actor_id=principal.id)
+    return _out(state, item)

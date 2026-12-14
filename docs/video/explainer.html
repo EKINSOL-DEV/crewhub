@@ -1,0 +1,535 @@
+<!doctype html>
+<!-- The CL-9 explainer: one 1920x1080 stage whose every pixel is a pure function of time. render.mjs calls
+     window.renderAt(seconds) frame by frame and screenshots the stage; nothing here animates on its own (no CSS
+     animation, no requestAnimationFrame), so every render is identical. Text comes from strings.<lang>.js (?lang=en),
+     colours only from design/tokens.css, the screens from capture.mjs (screens/*.png, boxes.json). The timeline is laid
+     out from the text (the CL-9 reading rule, see SHOTS), so every text stays up long enough in either language. -->
+<html lang="nl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>crewhub-loops explainer</title>
+<link rel="stylesheet" href="/design/tokens.css">
+<script>
+  const LANG = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "nl";
+  document.documentElement.lang = LANG;
+  document.write(`<script src="strings.${LANG}.js"><\/script>`);
+</script>
+<style>
+  @font-face {
+    font-family: 'Archivo Variable';
+    font-style: normal;
+    font-weight: 100 900;
+    src: url('/apps/web/node_modules/@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2') format('woff2-variations');
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: var(--bg); overflow: hidden; }
+  body { width: 1920px; height: 1080px; font-family: var(--font-sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+  #stage { position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--bg); }
+  .scene { position: absolute; inset: 0; opacity: 0; }
+  .mark { border-radius: var(--radius-pill); background: linear-gradient(150deg, var(--tangerine), var(--coral)); }
+
+  /* 1 What and 5 End */
+  .hero { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .hero .mark { width: 152px; height: 152px; margin-bottom: 48px; }
+  .hero h1 { font-size: 104px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; margin-bottom: 44px; }
+  .hero p { font-size: 46px; line-height: 1.35; font-weight: 500; color: var(--text); }
+  .hero p div + div { font-weight: 400; color: var(--text-muted); }
+
+  /* captions under the diagram and the screens */
+  #cap { position: absolute; left: 0; right: 0; top: 924px; text-align: center; font-size: 44px; line-height: 1.32; opacity: 0; }
+  #cap div:first-child { font-weight: 600; }
+  #cap div + div { font-weight: 400; color: var(--text-muted); }
+
+  /* 2 How it works */
+  .node { position: absolute; border: 2px solid var(--border-strong); border-radius: 18px; background: var(--surface);
+    padding: 22px 26px; opacity: 0; }
+  .node b { display: block; font-size: 32px; font-weight: 600; line-height: 1.15; }
+  .node span { display: block; font-size: 22px; color: var(--text-muted); margin-top: 6px; line-height: 1.2; }
+  .node.on { border-color: var(--accent); }
+  .node .inner { position: absolute; left: 40px; right: 40px; border: 2px solid var(--border); border-radius: 14px;
+    background: var(--surface-raised); padding: 16px 22px; }
+  .node .pills { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
+  .node .pills i { font-style: normal; font-size: 21px; font-family: var(--font-mono); padding: 6px 12px; border-radius: 10px;
+    background: var(--surface-raised); border: 1px solid var(--border); color: var(--text); }
+  #edges { position: absolute; inset: 0; }
+  .elabel { position: absolute; font-size: 21px; color: var(--text-muted); white-space: nowrap; transform: translateX(-50%); opacity: 0; }
+  .dot { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: var(--radius-pill);
+    background: var(--accent); box-shadow: 0 0 0 7px color-mix(in oklab, var(--accent) 28%, transparent); opacity: 0; }
+
+  /* 3 How you use it: a window onto the real screens */
+  #view { position: absolute; left: 192px; top: 40px; width: 1536px; height: 864px; overflow: hidden;
+    border-radius: 18px; border: 1px solid var(--border); background: var(--bg); }
+  .cut { position: absolute; left: 0; top: 0; transform-origin: 0 0; opacity: 0; }
+  .cut img { display: block; width: 1920px; }
+  .hl { position: absolute; border: 3px solid var(--accent); border-radius: 12px; opacity: 0;
+    box-shadow: 0 0 0 8px color-mix(in oklab, var(--accent) 22%, transparent); }
+  .ghost { position: absolute; border-radius: 10px; background-repeat: no-repeat; opacity: 0;
+    box-shadow: var(--shadow-lg), 0 0 0 2px var(--accent); }
+  .veil { position: absolute; border-radius: 10px; background: var(--surface); opacity: 0; }
+  .cursor { position: absolute; width: 30px; height: 40px; transform-origin: 0 0; opacity: 0; }
+  .cursor path { fill: var(--paper); stroke: var(--ink); stroke-width: 1.6; stroke-linejoin: round; }
+  .click { position: absolute; width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: var(--radius-pill);
+    border: 4px solid var(--accent); opacity: 0; }
+
+  /* 4 Safe */
+  #safe .shield { position: absolute; left: 50%; top: 200px; width: 150px; height: 180px; margin-left: -75px; }
+  #safe .shield path { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; }
+  #safe .lines { position: absolute; left: 0; right: 0; top: 470px; text-align: center; font-size: 56px; line-height: 1.4; }
+  #safe .lines { opacity: 0; }
+  #safe .lines div:first-child { font-weight: 600; }
+  #safe .lines div + div { font-weight: 400; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <section class="scene" id="what"><div class="hero"><div class="mark"></div><h1></h1><p></p></div></section>
+  <section class="scene" id="how"><svg id="edges" width="1920" height="1080"></svg></section>
+  <section class="scene" id="use"><div id="view"></div></section>
+  <section class="scene" id="safe">
+    <svg class="shield" viewBox="0 0 150 180"><path d="M75 8 L138 32 V88 C138 128 110 158 75 172 C40 158 12 128 12 88 V32 Z"/><path d="M48 92 L68 112 L104 72"/></svg>
+    <div class="lines"></div>
+  </section>
+  <section class="scene" id="end"><div class="hero"><div class="mark"></div><h1></h1><p></p></div></section>
+  <div id="cap"></div>
+</div>
+<script>
+const S = window.STRINGS;
+const FPS = 30;
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, parent, html) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html !== undefined) e.innerHTML = html;
+  parent.appendChild(e);
+  return e;
+};
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const lines = (arr) => arr.map((l) => `<div>${esc(l)}</div>`).join("");
+
+/* ---------- time helpers: everything eases in and out, nothing bounces ---------- */
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ease = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const ramp = (t, a, b) => ease(clamp((t - a) / (b - a)));
+const lerp = (a, b, p) => a + (b - a) * p;
+/* keyframes [{t, ...numbers}] -> the eased interpolation at t (held before the first and after the last) */
+function track(kfs, t) {
+  if (t <= kfs[0].t) return kfs[0];
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i], b = kfs[i + 1];
+    if (t < b.t) {
+      const p = ease((t - a.t) / (b.t - a.t));
+      const out = {};
+      for (const k of Object.keys(b)) out[k] = typeof b[k] === "number" && typeof a[k] === "number" ? lerp(a[k], b[k], p) : b[k];
+      return out;
+    }
+  }
+  return kfs[kfs.length - 1];
+}
+
+/* ---------- the reading rule (CL-9) ----------
+   Every text stays fully on screen at least max(3 s, 1 s + words / 2.5 s), and it fades in only once the motion under
+   it has settled. So the timeline is laid out from the text, not the other way round: a shot is a transition
+   (`lead`: the motion before its text may appear), the text fading in, a hold long enough to read it (or longer when
+   the action under it needs `min` seconds), and the next shot's transition starts as the text fades out. The English
+   render therefore gets its own holds. render.mjs measures the result frame by frame and fails below the rule. */
+const words = (arr) => arr.join(" ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+const needed = (arr) => Math.max(3, 1 + words(arr) / 2.5);
+const FADE = 0.3;
+const SLACK = 0.1;
+const SHOTS = [
+  { key: "what", scene: "#what", text: [S.title, ...S.what], lead: 0.9 },
+  { key: "how1", scene: "#how", lead: 2.0 },
+  { key: "how2", scene: "#how", lead: 1.5 },
+  { key: "use1", scene: "#use", lead: 1.3, min: 4.6 },
+  { key: "use2", scene: "#use", lead: 0.5, min: 5.4 },
+  { key: "use3", scene: "#use", lead: 0.5, min: 5.8 },
+  { key: "use4", scene: "#use", lead: 0.5 },
+  { key: "use5", scene: "#use", lead: 0.5 },
+  { key: "safe", scene: "#safe", lead: 0.9 },
+  { key: "end", scene: "#end", text: [S.title, ...S.end], lead: 0.9 },
+];
+const SHOT = {};
+{
+  let t = 0;
+  for (const sh of SHOTS) {
+    sh.text = sh.text ?? S[sh.key];
+    sh.s = t;                         /* the transition starts */
+    sh.in = t + sh.lead;              /* the text starts to fade in */
+    sh.h = sh.in + FADE;              /* fully on screen */
+    sh.e = sh.h + Math.max(needed(sh.text) + SLACK, sh.min ?? 0);  /* starts to fade out; the next shot starts */
+    sh.out = sh.e + FADE;
+    t = sh.e;
+    SHOT[sh.key] = sh;
+  }
+}
+const OUTRO = 0.8;
+const DURATION = Math.ceil((SHOT.end.e + OUTRO) * FPS) / FPS;
+const textOpacity = (sh, t) => Math.min(ramp(t, sh.in, sh.h), 1 - ramp(t, sh.e, sh.out));
+const CAPTIONED = SHOTS.filter((sh) => sh.scene === "#how" || sh.scene === "#use");
+
+/* scenes cross-fade: in over the first shot's transition, out as the last shot's text fades */
+const SCENE_FADE = 0.5;
+const SCENES = [...new Set(SHOTS.map((sh) => sh.scene))].map((id) => {
+  const own = SHOTS.filter((sh) => sh.scene === id);
+  return { id, a: own[0].s, b: id === "#end" ? DURATION : own[own.length - 1].e };
+});
+/* every transition the text must not overlap: [a, b] */
+const MOTION = [];
+const motion = (what, a, b) => MOTION.push({ what, a, b });
+for (const sc of SCENES) {
+  if (sc.a > 0) motion(`${sc.id} fades in`, sc.a, sc.a + SCENE_FADE);
+  motion(`${sc.id} fades out`, sc.id === "#end" ? SHOT.end.e : sc.b, sc.id === "#end" ? SHOT.end.e + OUTRO : sc.b + SCENE_FADE);
+}
+
+/* 1 What */
+$("#what h1").textContent = S.title;
+$("#what p").innerHTML = lines(S.what);
+motion("#what mark", 0.1, 0.9);
+function renderWhat(t) {
+  const m = ramp(t, 0.1, 0.9);
+  $("#what .mark").style.cssText = `opacity:${m};transform:scale(${lerp(0.7, 1, m)})`;
+  const sh = SHOT.what, p = textOpacity(sh, t), y = lerp(16, 0, ramp(t, sh.in, sh.in + 0.5));
+  for (const e of document.querySelectorAll("#what h1, #what p")) e.style.cssText = `opacity:${p};transform:translateY(${y}px)`;
+}
+
+/* 2 How it works: the architecture in two beats (your way and the agents' way in; then the loops back to them) */
+const how = $("#how");
+const NODES = {
+  browser: [100, 120, 300, 120],
+  tailscale: [500, 120, 380, 120],
+  nginx: [980, 120, 220, 120],
+  api: [1300, 120, 520, 690],
+  herdr: [100, 380, 300, 430],
+  cli: [500, 380, 260, 110],
+  socket: [860, 380, 340, 110],
+  probe: [600, 540, 400, 110],
+  postman: [600, 700, 400, 110],
+};
+const nodeEl = {};
+for (const [k, [x, y, w, h]] of Object.entries(NODES)) {
+  const n = el("div", "node", how, `<b>${esc(S.node[k][0])}</b><span>${esc(S.node[k][1])}</span>`);
+  n.style.cssText += `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  nodeEl[k] = n;
+}
+el("div", "inner", nodeEl.api, `<b>${esc(S.node.db[0])}</b><span>${esc(S.node.db[1])}</span>`).style.top = "250px";
+el("div", "inner", nodeEl.api, `<b>${esc(S.node.uploads[0])}</b><span>${esc(S.node.uploads[1])}</span>`).style.top = "400px";
+/* made-up agent names (CL-705): never a real agent or session */
+const PILLS = ["kite-lead", "moss-lead", "fern-lead", "quill-lead"];
+el("div", "pills", nodeEl.herdr, PILLS.map((a) => `<i>${a}</i>`).join(""));
+
+/* edges: horizontal segments [x1, y, x2]; arrowheads at x2 */
+const EDGES = {
+  e1: [400, 180, 500], e2: [880, 180, 980], e3: [1200, 180, 1300],
+  e4: [400, 435, 500], e5: [760, 435, 860], e6: [1200, 435, 1300],
+  e7: [400, 595, 600], e8: [1000, 595, 1300],
+  e9: [1300, 755, 1000], e10: [600, 755, 400],
+};
+const svg = $("#edges");
+const NS = "http://www.w3.org/2000/svg";
+const edgeEl = {};
+for (const [k, [x1, y, x2]] of Object.entries(EDGES)) {
+  const g = document.createElementNS(NS, "g");
+  const line = document.createElementNS(NS, "path");
+  const dir = Math.sign(x2 - x1);
+  const tip = x2 - dir * 4;
+  line.setAttribute("d", `M${x1 + dir * 4} ${y} H${tip - dir * 14}`);
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke-width", "4");
+  line.setAttribute("stroke-linecap", "round");
+  const head = document.createElementNS(NS, "path");
+  head.setAttribute("d", `M${tip} ${y} L${tip - dir * 18} ${y - 10} L${tip - dir * 18} ${y + 10} Z`);
+  g.append(line, head);
+  svg.appendChild(g);
+  edgeEl[k] = { g, line, head, len: Math.abs(x2 - x1) - 22 };
+}
+const LABELS = { events: [1150, 712, S.edge.events], line: [500, 712, S.edge.line] };
+const labelEl = {};
+for (const [k, [x, y, text]] of Object.entries(LABELS)) {
+  labelEl[k] = el("div", "elabel", how);
+  labelEl[k].textContent = text;
+  labelEl[k].style.left = `${x}px`;
+  labelEl[k].style.top = `${y}px`;
+}
+const dot = el("div", "dot", how);
+
+/* a beat: its nodes appear one after the other, then its edges draw; all of it settles before the caption fades in
+   (the shot's lead). The dot then runs the beat's edges under the caption. */
+const BEATS = [
+  { shot: SHOT.how1, nodes: ["browser", "tailscale", "nginx", "api", "herdr", "cli", "socket"], edges: ["e1", "e2", "e3", "e4", "e5", "e6"],
+    labels: [], node0: 0.3, nodeStep: 0.15, edge0: 1.0, edgeStep: 0.1 },
+  { shot: SHOT.how2, nodes: ["postman", "probe"], edges: ["e9", "e10", "e7", "e8"], labels: ["events", "line"],
+    node0: 0.1, nodeStep: 0.2, edge0: 0.5, edgeStep: 0.15 },
+];
+const NODE_IN = 0.5, EDGE_IN = 0.5;
+for (const beat of BEATS) {
+  beat.a = beat.shot.s;
+  beat.b = beat.shot.e;
+  beat.built = beat.a + beat.edge0 + (beat.edges.length - 1) * beat.edgeStep + EDGE_IN;
+  motion(`beat ${beat.shot.key} builds`, beat.a, Math.max(beat.built, beat.a + beat.node0 + (beat.nodes.length - 1) * beat.nodeStep + NODE_IN));
+}
+const neutral = "var(--border-strong)";
+function renderHow(t) {
+  let active = null;
+  for (const beat of BEATS) {
+    const on = t >= beat.a && t < beat.b;
+    if (on) active = beat;
+    beat.nodes.forEach((k, i) => {
+      const a = beat.a + beat.node0 + i * beat.nodeStep;
+      const p = ramp(t, a, a + NODE_IN);
+      nodeEl[k].style.opacity = p;
+      nodeEl[k].style.transform = `translateY(${lerp(14, 0, p)}px)`;
+      nodeEl[k].classList.toggle("on", on && t > a + NODE_IN);
+    });
+    beat.edges.forEach((k, i) => {
+      const e = edgeEl[k];
+      const a = beat.a + beat.edge0 + i * beat.edgeStep;
+      const p = ramp(t, a, a + EDGE_IN);
+      const colour = on ? "var(--accent)" : neutral;
+      e.line.setAttribute("stroke", colour);
+      e.line.setAttribute("stroke-dasharray", `${e.len} ${e.len}`);
+      e.line.setAttribute("stroke-dashoffset", `${e.len * (1 - p)}`);
+      e.head.setAttribute("fill", colour);
+      e.head.style.opacity = ramp(t, a + EDGE_IN - 0.15, a + EDGE_IN);
+    });
+    beat.labels.forEach((k) => { labelEl[k].style.opacity = ramp(t, beat.built - 0.5, beat.built); });
+  }
+  /* the dot runs the active beat's edges in order, pausing inside each box, while its caption is up */
+  let op = 0, x = 0, y = 0;
+  if (active) {
+    const segs = active.edges.map((k) => EDGES[k]);
+    const per = 0.55;
+    const cycle = segs.length * per + 0.5;
+    const u = t - active.shot.h;
+    if (u >= 0 && t < active.b - 0.3) {
+      const c = u % cycle;
+      const i = Math.floor(c / per);
+      if (i < segs.length) {
+        const [x1, sy, x2] = segs[i];
+        const p = ease((c - i * per) / per);
+        x = lerp(x1, x2, p); y = sy;
+        op = Math.min(1, p * 6, (1 - p) * 6);
+      }
+    }
+  }
+  dot.style.cssText = `opacity:${op};left:${x}px;top:${y}px`;
+}
+
+/* 3 How you use it: the captured screens under a camera that only moves between captions */
+const BOX = (() => {
+  const r = new XMLHttpRequest();
+  r.open("GET", "screens/boxes.json", false); // sync on purpose: the timeline below is built from it at load
+  r.send();
+  return JSON.parse(r.responseText);
+})();
+const VIEW_W = 1536, VIEW_H = 864;
+const CUT_FADE = 0.45;
+const pad = (b, p = 8, extra = {}) => ({ x: b.x - p, y: b.y - p, w: b.w + 2 * p, h: b.h + 2 * p, ...extra });
+const mid = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+const at = (b, z) => ({ ...mid(b), z });
+const ask = BOX.ask;
+const doneMid = mid({ ...BOX.cardDone, h: BOX.cardReview.h });
+const progressTab = { x: BOX.tabs.x + 92, y: BOX.tabs.y - 4, w: 76, h: BOX.tabs.h + 8 };
+/* Each cut: the screen, when it fades in, its own camera (centre in screen px, zoom 1 = the full width), highlights,
+   a cursor path with clicks, and for a card move (the agent's or your drag) a lifted copy of the card. A `step` cut is
+   the same view a moment later (the text typed, the tab clicked, the card moved): it is the action under the caption,
+   not a transition. Times are relative to the shot: s (its transition starts), h (its caption is fully up), e (the
+   caption starts to fade out). */
+const CUTS = [];
+{
+  let { s, h, e } = SHOT.use1;
+  const askCam = at(ask, 1.65);
+  CUTS.push(
+    { img: "dashboard", a: s, cam: [{ t: s, x: 960, y: 540, z: 1 }, { t: s + 0.3, x: 960, y: 540, z: 1 }, { t: h - FADE, ...askCam }],
+      cursor: [{ t: h, x: 1150, y: 520, o: 0 }, { t: h + 0.2, x: 1150, y: 520, o: 1 }, { t: h + 0.9, x: ask.x + 330, y: ask.y + 40, o: 1 }], clicks: [h + 1.0] },
+    { img: "dashboard-typed", a: h + 1.1, step: true, cam: [{ t: 0, ...askCam }],
+      hl: [{ ...pad(BOX.askResolved, 8), a: h + 1.5, b: h + 2.9 }],
+      cursor: [{ t: h + 1.1, x: ask.x + 330, y: ask.y + 40, o: 1 }, { t: h + 1.6, x: ask.x + 330, y: ask.y + 40, o: 1 }, { t: h + 2.4, ...mid(BOX.askSend), o: 1 }], clicks: [h + 2.5] },
+    { img: "dashboard-sent", a: h + 2.7, step: true, cam: [{ t: 0, ...askCam }],
+      hl: [{ ...pad(BOX.askSent, 8), a: h + 3.1, b: e + 0.2, spot: true }],
+      cursor: [{ t: h + 2.7, ...mid(BOX.askSend), o: 1 }, { t: h + 3.0, ...mid(BOX.askSend), o: 0 }] },
+  );
+  ({ s, h, e } = SHOT.use2);
+  /* CL-705: the camera frames what the shot points at (the tabs, the thread, the forwarded line), from the boxes, so a new capture with
+     another layout stays in view; at most the old zoom of 2 */
+  const tx0 = BOX.thread.x, tx1 = BOX.tabs.x + BOX.tabs.w, ty0 = BOX.tabs.y, ty1 = BOX.forwarded.y + BOX.forwarded.h;
+  const threadCam = { x: (tx0 + tx1) / 2, y: (ty0 + ty1) / 2, z: Math.min(2.0, 1920 / (tx1 - tx0 + 64), 1080 / (ty1 - ty0 + 64)) };
+  CUTS.push(
+    { img: "ticket", a: s, H: BOX.ticketHeight, cam: [{ t: 0, ...threadCam }],
+      hl: [{ ...pad(BOX.forwarded, 8), a: h + 0.1, b: h + 1.5 }, { ...pad({ ...BOX.leadReply, h: 104 }, 8), a: h + 1.2, b: h + 2.8 }],
+      cursor: [{ t: h + 2.3, x: 1100, y: 1000, o: 0 }, { t: h + 2.5, x: 1100, y: 1000, o: 1 }, { t: h + 3.1, ...mid(progressTab), o: 1 }], clicks: [h + 3.2] },
+    { img: "ticket-progress", a: h + 3.35, step: true, H: BOX["ticket-progressHeight"], cam: [{ t: 0, ...threadCam }],
+      hl: [{ ...progressTab, a: h + 3.5, b: e + 0.2 },
+           /* the text ends well before the row does */
+           { x: BOX.progressFirst.x - 8, y: BOX.progressFirst.y - 8, w: 560, h: BOX.progressThird.y + BOX.progressThird.h - BOX.progressFirst.y + 16, a: h + 3.9, b: e + 0.2, spot: true }],
+      cursor: [{ t: h + 3.35, ...mid(progressTab), o: 1 }, { t: h + 3.8, ...mid(progressTab), o: 0 }] },
+  );
+  ({ s, h, e } = SHOT.use3);
+  const boardCam = { x: 1330, y: 560, z: 1.7 };
+  CUTS.push(
+    /* the agent is working (spinner), then done: it moves its card to Review by itself, waiting on you */
+    { img: "board", a: s, cam: [{ t: 0, ...boardCam }], hl: [{ ...pad(BOX.spinner, 7, { round: true }), a: h, b: h + 1.0 }] },
+    { img: "board-idle", a: h + 0.9, step: true, cam: [{ t: 0, ...boardCam }], drag: { from: BOX.cardFrom, to: BOX.cardReview, a: h + 1.2, b: h + 2.2 } },
+    /* you approve: drag it from Review to Done */
+    { img: "board-review", a: h + 2.15, step: true, cam: [{ t: 0, ...boardCam }],
+      hl: [{ ...pad(BOX.reviewChip, 6), a: h + 2.4, b: h + 3.6 }],
+      drag: { from: BOX.cardReview, to: BOX.cardDone, a: h + 3.7, b: h + 4.8 },
+      cursor: [{ t: h + 3.0, x: 1100, y: 760, o: 0 }, { t: h + 3.2, x: 1100, y: 760, o: 1 }, { t: h + 3.6, ...mid(BOX.cardReview), o: 1 },
+               { t: h + 3.7, ...mid(BOX.cardReview), o: 1 }, { t: h + 4.8, ...doneMid, o: 1 }],
+      clicks: [h + 3.6] },
+    { img: "board-done", a: h + 4.9, step: true, cam: [{ t: 0, ...boardCam }],
+      hl: [{ ...pad(BOX.cardDone, 6), a: h + 5.1, b: e + 0.2 }],
+      cursor: [{ t: h + 4.9, ...doneMid, o: 1 }, { t: h + 5.1, ...doneMid, o: 1 }, { t: h + 5.4, ...doneMid, o: 0 }] },
+  );
+  CUTS.push({ img: "waiting", a: SHOT.use4.s, cam: [{ t: 0, x: 900, y: 280, z: 1.5 }] });
+  CUTS.push({ img: "team", a: SHOT.use5.s, cam: [{ t: 0, x: mid(BOX.teamSessions).x, y: 400, z: 1.4 }] }); /* centred on the sessions (CL-705) */
+}
+const view = $("#view");
+const CURSOR_SVG = `<svg viewBox="0 0 30 40" width="30" height="40"><path d="M2 2 L2 32 L10 25 L15.5 37 L21 34.5 L15.5 23 L26 23 Z"/></svg>`;
+for (const [i, c] of CUTS.entries()) {
+  c.H = c.H ?? 1080;
+  c.b = CUTS[i + 1] ? CUTS[i + 1].a + CUT_FADE : Infinity;
+  /* a new screen fading in and a camera move are transitions; the first cut rides the scene's own fade */
+  if (!c.step && i > 0) motion(`cut ${c.img} fades in`, c.a, c.a + CUT_FADE);
+  c.cam.slice(1).forEach((k, j) => {
+    const p = c.cam[j];
+    if (p.x !== k.x || p.y !== k.y || p.z !== k.z) motion(`camera on ${c.img}`, p.t, k.t);
+  });
+  c.el = el("div", "cut", view);
+  el("img", "", c.el).src = `screens/${c.img}.png`;
+  if (c.drag) {
+    const { from: f } = c.drag;
+    c.veil = el("div", "veil", c.el);
+    c.veil.style.cssText += `left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px`;
+    c.ghost = el("div", "ghost", c.el);
+    c.ghost.style.cssText += `width:${f.w}px;height:${f.h}px;background-image:url(screens/${c.img}.png);background-size:1920px auto;background-position:${-f.x}px ${-f.y}px`;
+  }
+  c.hlEls = (c.hl ?? []).map((h) => {
+    const e = el("div", "hl", c.el);
+    e.style.cssText += `left:${h.x}px;top:${h.y}px;width:${h.w}px;height:${h.h}px${h.round ? ";border-radius:999px" : ""}`;
+    return e;
+  });
+  c.clickEls = (c.clicks ?? []).map(() => el("div", "click", c.el));
+  if (c.cursor) c.cursorEl = el("div", "cursor", c.el, CURSOR_SVG);
+}
+function camera(c, t) {
+  const k0 = track(c.cam, t);
+  const k = (VIEW_W / 1920) * k0.z;
+  const hw = VIEW_W / (2 * k), hh = VIEW_H / (2 * k);
+  const x = clamp(k0.x, hw, 1920 - hw), y = clamp(k0.y, hh, c.H - hh);
+  return { k, x, y };
+}
+function renderUse(t) {
+  for (const c of CUTS) {
+    const vis = t >= c.a - 0.01 && t < c.b;
+    c.el.style.opacity = vis ? ramp(t, c.a, c.a + CUT_FADE) : 0;
+    if (!vis) continue;
+    const { k, x, y } = camera(c, t);
+    c.el.style.transform = `translate(${VIEW_W / 2 - x * k}px, ${VIEW_H / 2 - y * k}px) scale(${k})`;
+    (c.hl ?? []).forEach((h, i) => {
+      const p = Math.min(ramp(t, h.a, h.a + 0.35), 1 - ramp(t, h.b - 0.35, h.b));
+      c.hlEls[i].style.opacity = p;
+      c.hlEls[i].style.borderWidth = `${3 / k}px`;
+      /* a spotlight also dims the rest of the screen */
+      c.hlEls[i].style.boxShadow = `0 0 0 ${8 / k}px color-mix(in oklab, var(--accent) 22%, transparent)` +
+        (h.spot ? `, 0 0 0 ${4000 / k}px color-mix(in oklab, var(--bg) 78%, transparent)` : "");
+    });
+    if (c.cursor) {
+      const cur = track(c.cursor, t);
+      c.cursorEl.style.cssText = `opacity:${cur.o};left:${cur.x}px;top:${cur.y}px;transform:scale(${1 / k})`;
+    }
+    (c.clicks ?? []).forEach((ct, i) => {
+      const p = clamp((t - ct) / 0.5);
+      const on = t >= ct && p < 1;
+      const pos = track(c.cursor, ct);
+      c.clickEls[i].style.cssText = `opacity:${on ? 1 - ease(p) : 0};left:${pos.x}px;top:${pos.y}px;transform:scale(${lerp(0.3, 1.2, ease(p)) / k})`;
+    });
+    if (c.drag) {
+      const { from: f, to: d, a, b } = c.drag;
+      const lift = ramp(t, a - 0.15, a + 0.15);
+      const p = ramp(t, a, b);
+      c.ghost.style.opacity = t < b + 0.2 ? lift : 0;
+      c.ghost.style.left = `${lerp(f.x, d.x, p)}px`;
+      c.ghost.style.top = `${lerp(f.y, d.y, p)}px`;
+      c.ghost.style.transform = `rotate(${lerp(0, 2, lift) * (1 - ramp(t, b - 0.3, b))}deg) scale(${1 + 0.03 * lift * (1 - ramp(t, b - 0.3, b))})`;
+      c.veil.style.opacity = 0.6 * lift;
+    }
+  }
+}
+
+/* 4 Safe */
+$("#safe .lines").innerHTML = lines(S.safe);
+motion("#safe shield", SHOT.safe.s + 0.1, SHOT.safe.s + 0.9);
+function renderSafe(t) {
+  const sh = SHOT.safe;
+  const s = ramp(t, sh.s + 0.1, sh.s + 0.9);
+  $("#safe .shield").style.cssText = `opacity:${s};transform:scale(${lerp(0.85, 1, s)})`;
+  $("#safe .lines").style.cssText = `opacity:${textOpacity(sh, t)};transform:translateY(${lerp(14, 0, ramp(t, sh.in, sh.in + 0.5))}px)`;
+}
+
+/* 5 End card */
+$("#end h1").textContent = S.title;
+$("#end p").innerHTML = lines(S.end);
+motion("#end mark", SHOT.end.s + 0.1, SHOT.end.s + 0.8);
+function renderEnd(t) {
+  const sh = SHOT.end;
+  const m = ramp(t, sh.s + 0.1, sh.s + 0.8);
+  $("#end .mark").style.cssText = `opacity:${m};transform:scale(${lerp(0.8, 1, m)})`;
+  /* the end card holds after its text: only the whole stage fades to the background */
+  const p = ramp(t, sh.in, sh.h), y = lerp(14, 0, ramp(t, sh.in, sh.in + 0.5));
+  for (const e of document.querySelectorAll("#end h1, #end p")) e.style.cssText = `opacity:${p};transform:translateY(${y}px)`;
+}
+
+/* captions under the diagram and the screens */
+const cap = $("#cap");
+let capKey = null;
+window.renderAt = (t) => {
+  for (const sc of SCENES) {
+    const fadeIn = sc.a > 0 ? ramp(t, sc.a, sc.a + SCENE_FADE) : 1;
+    const fadeOut = sc.id === "#end" ? 1 - ramp(t, SHOT.end.e, SHOT.end.e + OUTRO) : 1 - ramp(t, sc.b, sc.b + SCENE_FADE);
+    $(sc.id).style.opacity = Math.min(fadeIn, fadeOut);
+  }
+  renderWhat(t); renderHow(t); renderUse(t); renderSafe(t); renderEnd(t);
+  const c = CAPTIONED.find((sh) => t >= sh.in && t < sh.out);
+  if (c && c.key !== capKey) cap.innerHTML = lines(c.text);
+  capKey = c ? c.key : null;
+  cap.style.opacity = c ? textOpacity(c, t) : 0;
+  cap.style.transform = c ? `translateY(${lerp(12, 0, ramp(t, c.in, c.in + 0.5))}px)` : "";
+};
+
+/* ---------- what render.mjs checks ----------
+   TEXTS: every text on the stage with its word count and the elements that show it. Captions (the running text) are
+   also held to "appear only on a settled frame" and "no two within 3 s"; diagram labels are part of the diagram's
+   own build, so they only have to stay up long enough. The app screens' own UI text is not counted. */
+const effective = (e) => {
+  let o = 1;
+  for (let n = e; n && n.nodeType === 1; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+  return o;
+};
+const TEXTS = [
+  ...SHOTS.map((sh) => ({ key: sh.key, kind: "caption", words: words(sh.text), need: needed(sh.text),
+    els: sh.scene === "#what" ? [$("#what h1")] : sh.scene === "#safe" ? [$("#safe .lines")] : sh.scene === "#end" ? [$("#end h1")] : null })),
+  ...BEATS.map((beat) => {
+    const ws = [...beat.nodes.flatMap((k) => S.node[k]), ...(beat.nodes.includes("api") ? [...S.node.db, ...S.node.uploads] : []),
+      ...(beat.nodes.includes("herdr") ? PILLS : []), ...beat.labels.map((k) => LABELS[k][2])];
+    return { key: `labels ${beat.shot.key}`, kind: "label", words: words(ws), need: needed(ws),
+      els: [...beat.nodes.map((k) => nodeEl[k]), ...beat.labels.map((k) => labelEl[k])] };
+  }),
+];
+window.TIMELINE = () => ({ fps: FPS, duration: DURATION, motion: MOTION,
+  texts: TEXTS.map(({ key, kind, words: w, need }) => ({ key, kind, words: w, need })),
+  shots: SHOTS.map(({ key, s, in: i, h, e, out }) => ({ key, s, in: i, h, e, out })) });
+/* the opacity each text has on screen now (after renderAt): the lowest of its elements, scenes included */
+window.textOpacities = () => Object.fromEntries(TEXTS.map((x) =>
+  [x.key, x.els ? Math.min(...x.els.map(effective)) : capKey === x.key ? effective(cap) : 0]));
+window.FPS = FPS;
+window.DURATION = DURATION;
+window.POSTER = SHOT.use2.h + 1.6;
+window.ready = (async () => {
+  await document.fonts.load("600 44px 'Archivo Variable'");
+  await document.fonts.ready;
+  await Promise.all([...document.images].map((i) => i.decode()));
+  window.renderAt(0);
+})();
+</script>
+</body>
+</html>

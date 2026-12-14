@@ -1,0 +1,9 @@
+/* CL-474 slice 7: the team page on a phone. Tokens only. */
+@import "./row-stack-phone.css";
+.row-stack > .trail .chip { white-space: nowrap; }
+.team-sheet { flex: 1 1 auto; min-height: 0; padding: var(--space-2) var(--space-4) var(--space-3); overflow-y: auto; display: grid; gap: var(--space-2); }
+.team-sheet-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+.team-sheet-h { margin: var(--space-2) 0 0; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-muted); }
+.team-sheet-text { margin: 0; overflow-wrap: anywhere; }
+.team-sheet-tickets { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.team-sheet-tickets a { color: inherit; text-decoration: none; }

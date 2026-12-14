@@ -1,0 +1,42 @@
+/* The Help overview (rows) and its sidebar entry. The modal shell is the kit's `.card-dialog`. Tokens only. */
+.help-intro { margin: 0 0 var(--space-3); color: var(--text-muted); font-size: var(--text-sm); }
+.help-group { margin-bottom: var(--space-4); }
+.help-group:last-child { margin-bottom: 0; }
+.help-group-title { margin: 0 0 var(--space-2); font-size: var(--text-xs); font-weight: var(--weight-medium); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-subtle); }
+.help-list { margin: 0; display: grid; gap: var(--space-1); }
+.help-row { display: grid; grid-template-columns: minmax(7rem, 10rem) 1fr; gap: var(--space-3); align-items: baseline; }
+.help-row dt, .help-row dd { margin: 0; }
+.help-keys { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); }
+.help-then { margin: 0 var(--space-1); font-size: var(--text-2xs); color: var(--text-subtle); }
+/* Help sits at the bottom of the sidebar, directly above the user row, whatever the window height (CL-38): it takes the free
+   space above it, and the foot no longer does. */
+.sidebar-help { margin-top: auto; padding: var(--space-2) var(--space-3); }
+.sidebar-help + .sidebar-foot { margin-top: 0; }
+@media (pointer: coarse) {
+  .sequence-hint { display: none; }
+}
+
+/* The shortcut hint: what `g` can be followed by. The panel itself is the kit's .card-float. */
+.sequence-hint-body { padding: var(--space-3) var(--space-4); }
+.sequence-hint-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); color: var(--text-muted); font-size: var(--text-sm); }
+.sequence-hint-prefix { display: inline-flex; gap: var(--space-1); }
+.sequence-hint-prefix .kbd { font-size: var(--text-lg); padding: var(--space-1) var(--space-3); color: var(--text); background: var(--surface-sunken); }
+.sequence-hint-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.sequence-hint-list li { display: flex; align-items: baseline; gap: var(--space-3); font-size: var(--text-sm); }
+.sequence-hint-list .kbd { min-width: var(--space-6); font-size: var(--text-xs); text-align: center; }
+.sequence-hint-drain {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--border-strong);
+  transform-origin: left; animation: sequence-drain linear forwards;
+}
+@keyframes sequence-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .sequence-hint-drain { display: none; } /* no motion, so no draining bar; the hint still ends on time */
+}
+@media (max-width: 559px) {
+  .help-row { grid-template-columns: 1fr; gap: 0; }
+}
+
+/* CL-423: the crewhub mcp section: text from docs/mcp.md, commands in the kit's code Field. */
+.help-mcp-text { margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
+.help-mcp-text code { font-family: var(--font-mono); font-size: var(--text-xs); }
+.help-group .field { margin-bottom: var(--space-2); }

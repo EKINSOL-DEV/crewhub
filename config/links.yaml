@@ -1,0 +1,20 @@
+# Link plugin configuration (PLAN §4). Read by crewhub_loops.links.config at startup; T1's seed loader
+# reads `linear.team_keys` from here too (project keys may never collide with a Linear team key).
+# Ticket-key prefixes are not listed: they are the project keys (projects.yaml / the projects table).
+# CL-491.2 (PR-0b): the Linear team keys and the workspace are a host's OWN, so this file names neither. A host sets
+# them in its environment (CHL_LINEAR_TEAMS=ABC,XY2 and CHL_LINEAR_WORKSPACE=<slug>, each wins over this file) or in its
+# own seed folder's links.yaml (linear: {team_keys: [...], workspace: ...}). A bare key such as ABC-1 is linked only
+# when BOTH are set, to https://linear.app/<workspace>/issue/ABC-1; without them it is not linked at all (never a
+# guessed address). A full linear.app issue URL is always a Linear link.
+
+# Outline uses only CHL_OUTLINE_HOST in the API environment (a bare hostname such as docs.example.com).
+# An unset or invalid hostname disables Outline links and title fetching.
+
+# Directory of the read-scoped API-key files (compose secrets). A missing or empty file = that type is
+# never fetched, without an error. Override with CHL_LINKS_SECRETS_DIR.
+secrets_dir: /run/secrets
+
+fetch_timeout_seconds: 5
+fetch_retries: 1
+# A link older than this is refreshed lazily when its ticket is opened.
+stale_after_hours: 6

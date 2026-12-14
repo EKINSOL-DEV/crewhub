@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  crewhub-service: written by `crewhub service install` (CL-536 slice 7, macOS). One daily backup of this install at 02:30 (StartCalendarInterval): an online, integrity-checked copy of the database in a folder `state-<date>-<time>-daily` with a SHA256SUMS, the newest 7 kept; with the uploads copy turned on also an uploads archive. It never stops the API. A run missed while the Mac slept is made at wake (launchd coalesces it); one missed while the Mac was off is not.
+  A file of this name without this line is never replaced, started, stopped or removed by crewhub. launchd expands no ~ and no variable: the installer put the paths in and checked the result with plistlib.
+  Logs: the logs folder of the data folder, one file per label (stdout and stderr; a 0700 folder; the output passes the log scrubber before it is written).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-B</string>
+    <string>@XD@/bin/service_jobs.py</string>
+    <string>scrub-run</string>
+    <string>--</string>
+    <string>@XD@/bin/crewhub-backup</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>CREWHUB_LAB_SUFFIX</key>
+    <string>@SUFFIX@</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>2</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

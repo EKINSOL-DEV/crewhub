@@ -1,0 +1,325 @@
+"""Router `deliveries`: postman endpoints, requeue, `seen`, coordinator notifications (PLAN §2, §5).
+
+Claim, state and notification endpoints are role `router` only; listing is `router` or an operator;
+requeue is operators; `seen` is any agent (the domain checks it is the recipient). The state
+machine lives in `domain/deliveries.py`; a handler only maps HTTP to it. Every endpoint first runs
+the lease sweep (`claimed`, started, lease expired -> `uncertain`), so a crashed CLI is settled by
+the next request of anyone who asks, without a background task.
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query
+from fastapi import Response as HttpResponse
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.serializers import delivery_out
+from crewhub_loops.api.state import AppState, StateDep
+from crewhub_loops.auth.deps import (
+    Principal,
+    PrincipalDep,
+    require_agent,
+    require_agent_role,
+    require_operator,
+)
+from crewhub_loops.contracts.common import DeliveryReason, DeliveryState, Response
+from crewhub_loops.contracts.deliveries import (
+    AttemptRequest,
+    ClaimResponse,
+    DeliveriesResponse,
+    DeliveryOut,
+    DeliveryRoute,
+    DmDueResponse,
+    LaneDueResponse,
+    NoticeResponse,
+    NotificationOut,
+    NotificationSentRequest,
+    RetryLaterRequest,
+    RetryLaterResponse,
+    UncertainRequest,
+    UnroutableRequest,
+)
+from crewhub_loops.domain import deliveries as delivery_service
+from crewhub_loops.domain import lane_health, notification_lines
+from crewhub_loops.domain.watchdog import WatchdogConfig
+from crewhub_loops.timeutil import utcnow
+
+MOUNT_ORDER = 510  # CL-592.1: where create_app mounts this router (today's order)
+BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by reason
+    "system_role": [
+        ("POST", "/api/deliveries/claim"),
+        ("POST", "/api/deliveries/{delivery_id}/forwarded"),
+        ("POST", "/api/deliveries/{delivery_id}/requeue"),
+        ("POST", "/api/deliveries/{delivery_id}/retry-later"),
+        ("POST", "/api/deliveries/{delivery_id}/started"),
+        ("POST", "/api/deliveries/{delivery_id}/uncertain"),
+        ("POST", "/api/deliveries/{delivery_id}/unroutable"),
+        ("POST", "/api/notifications/{notification_id}/claim"),
+        ("POST", "/api/notifications/{notification_id}/sent"),
+    ],
+    "own_object": [
+        ("POST", "/api/deliveries/{delivery_id}/seen"),
+    ],
+}
+router = APIRouter(prefix="/api")
+
+RouterDep = Annotated[Principal, Depends(require_agent_role("router"))]
+OperatorDep = Annotated[Principal, Depends(require_operator)]
+AgentDep = Annotated[Principal, Depends(require_agent)]
+NO_CONTENT = HttpResponse(status_code=204)
+
+
+class NotificationDetail(NotificationOut):
+    """A notification plus what the CLI needs for its one line, without further calls."""
+
+    dm_message_id: str | None = None
+    ticket_key: str | None = None  # null only for a delivery-less row (`kinds=all`)
+    state: DeliveryState | None = None
+    last_error: str | None = None
+    delivery_reason: str | None = None  # `stalled` for a watchdog nudge's own delivery alert
+    line: str | None = None  # the finished line of a watchdog row (ids, numbers, UTC only)
+    recipient_session: str | None = None  # the recipient agent row's herdr session
+
+
+class NotificationClaim(Response):
+    claim_id: str
+    # WHO the notice is for now: a notice for the coordinator is resolved at the claim, so a
+    # hand-over between the listing and the claim changes it; the drain types to THIS recipient
+    recipient_id: str | None = None
+    recipient_session: str | None = None
+    # a Planned notice (CL-102) is checked again at the claim and its line built there, from what is
+    # still true: the drain types this one, not the one it listed earlier
+    line: str | None = None
+
+
+class NotificationSent(NotificationSentRequest):
+    claim_id: str
+
+
+class NotificationDetails(Response):
+    """`{"notifications": [...]}`; camelCase like every response."""
+
+    notifications: list[NotificationDetail]
+
+
+def _sweep(state: AppState) -> None:
+    delivery_service.sweep(state.db, state.bus)
+
+
+def _reader_or_operator(principal: PrincipalDep) -> Principal:
+    if principal.kind == "agent" and principal.agent_role == "router":
+        return principal
+    if principal.is_operator:
+        return principal
+    raise ApiError("forbidden", "Router or operator only")
+
+
+ReaderDep = Annotated[Principal, Depends(_reader_or_operator)]
+
+
+@router.get("/deliveries")
+def list_deliveries(
+    principal: ReaderDep,
+    state: StateDep,
+    state_filter: Annotated[DeliveryState | None, Query(alias="state")] = None,
+    due: Annotated[int, Query(ge=0, le=1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=20)] = 20,
+    reason: Annotated[DeliveryReason | None, Query()] = None,
+) -> DeliveriesResponse:
+    _sweep(state)
+    rows = delivery_service.list_deliveries(
+        state.db,
+        state=state_filter,
+        due=bool(due),
+        limit=limit,
+        viewer_id=principal.id,
+        reason=reason,
+    )
+    return DeliveriesResponse(deliveries=[delivery_out(r) for r in rows])
+
+
+@router.get("/deliveries/dm-due", response_model=DmDueResponse)
+def dm_due(_: RouterDep, state: StateDep) -> DmDueResponse:
+    """Is a DM claimable now? One boolean: no id, no count, no timestamp. The event stream does not
+    carry chat events to the postman, so its watcher asks this instead. RouterDep like the claim: it
+    reveals less than the claim already does to the same principals."""
+    _sweep(state)
+    return DmDueResponse(dm_due=delivery_service.dm_due(state.db))
+
+
+@router.get("/deliveries/lane-due", response_model=LaneDueResponse)
+def lane_due(principal: RouterDep, state: StateDep) -> LaneDueResponse:
+    """Is a lane wake claimable now: one boolean. Router key only (the postman's), like `dm-due`.
+    A read: it settles and moves nothing (the claim does that)."""
+    return LaneDueResponse(lane_due=delivery_service.lane_due(state.db))
+
+
+@router.get("/deliveries/{delivery_id}")
+def delivery_detail(delivery_id: str, principal: ReaderDep, state: StateDep) -> DeliveryOut:
+    row = delivery_service.get_delivery(state.db, delivery_id, viewer_id=principal.id)
+    return delivery_out(row)
+
+
+@router.post("/deliveries/claim", response_model=ClaimResponse)
+def claim(
+    principal: RouterDep,
+    state: StateDep,
+    reason: Annotated[DeliveryReason | None, Query()] = None,
+) -> ClaimResponse | HttpResponse:
+    # RouterDep, as for the plain claim: `reason` only narrows what the same principals may already
+    # claim, it grants nothing more (a test pins the principal set to the plain claim's).
+    _sweep(state)
+    got = delivery_service.claim(
+        state.db,
+        state.bus,
+        public_url=state.public_url(),
+        actor_id=principal.id,
+        watchdog_cfg=WatchdogConfig.from_settings(state.settings),
+        reason=reason,
+    )
+    if got is None:
+        return NO_CONTENT
+    route = got["route"]
+    assert isinstance(route, dict)
+    return ClaimResponse(
+        delivery=delivery_out(got["delivery"]),  # type: ignore[arg-type]
+        attempt_id=str(got["attempt_id"]),
+        lease_until=str(got["lease_until"]),
+        route=DeliveryRoute(**route),
+    )
+
+
+@router.post("/deliveries/{delivery_id}/started", status_code=204)
+def started(delivery_id: str, body: AttemptRequest, _: RouterDep, state: StateDep) -> HttpResponse:
+    delivery_service.started(
+        state.db,
+        state.bus,
+        delivery_id,
+        body.attempt_id,
+        watchdog_cfg=WatchdogConfig.from_settings(state.settings),
+    )
+    return NO_CONTENT
+
+
+@router.post("/deliveries/{delivery_id}/forwarded", status_code=204)
+def forwarded(
+    delivery_id: str, body: AttemptRequest, principal: RouterDep, state: StateDep
+) -> HttpResponse:
+    delivery_service.forwarded(state.db, state.bus, delivery_id, body.attempt_id, principal.id)
+    return NO_CONTENT
+
+
+@router.post("/deliveries/{delivery_id}/retry-later")
+def retry_later(
+    delivery_id: str, body: RetryLaterRequest, principal: RouterDep, state: StateDep
+) -> RetryLaterResponse:
+    new_state, notify = delivery_service.retry_later(
+        state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
+    )
+    return RetryLaterResponse(state=new_state, notified=notify, notify_gman=notify)  # type: ignore[arg-type]
+
+
+@router.post("/deliveries/{delivery_id}/uncertain")
+def uncertain(
+    delivery_id: str, body: UncertainRequest, principal: RouterDep, state: StateDep
+) -> NoticeResponse:
+    notify = delivery_service.uncertain(
+        state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
+    )
+    return NoticeResponse(notified=notify, notify_gman=notify)
+
+
+@router.post("/deliveries/{delivery_id}/unroutable")
+def unroutable(
+    delivery_id: str, body: UnroutableRequest, principal: RouterDep, state: StateDep
+) -> NoticeResponse:
+    notify = delivery_service.unroutable(
+        state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
+    )
+    return NoticeResponse(notified=notify, notify_gman=notify)
+
+
+@router.post("/deliveries/{delivery_id}/requeue", status_code=204)
+def requeue(delivery_id: str, principal: OperatorDep, state: StateDep) -> HttpResponse:
+    delivery_service.requeue(state.db, state.bus, delivery_id, principal.id)
+    return NO_CONTENT
+
+
+@router.post("/deliveries/{delivery_id}/seen", status_code=204)
+def seen(delivery_id: str, principal: AgentDep, state: StateDep) -> HttpResponse:
+    delivery_service.mark_seen(state.db, delivery_id, principal.id, state.bus)
+    return NO_CONTENT
+
+
+def _lane_watch_notice(state: AppState) -> None:
+    """Each drain read checks the watcher (independent of the watchdog thread): one coordinator
+    notice per outage, one on recovery. Never fails the read."""
+    try:
+        lane_health.check(state.db, utcnow(), owner_user_id=state.settings.owner_user_id)
+    except Exception:  # noqa: BLE001 - informational
+        return
+
+
+@router.get("/notifications")
+def list_notifications(
+    _: RouterDep,
+    state: StateDep,
+    due: Annotated[int, Query(ge=0, le=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    kinds: Annotated[Literal["deliveries", "all"], Query()] = "deliveries",
+) -> NotificationDetails:
+    _sweep(state)
+    _lane_watch_notice(state)
+    rows = delivery_service.list_notifications(state.db, due=bool(due), limit=limit, kinds=kinds)
+    now = utcnow()
+    return NotificationDetails(
+        notifications=[
+            NotificationDetail(
+                id=r["id"],
+                delivery_id=r["delivery_id"],
+                recipient_id=r["recipient_id"],
+                code=r["code"],
+                created_at=r["created_at"],
+                ticket_key=r["ticket_key"],
+                delivery_recipient_id=r["delivery_recipient_id"],
+                subject=r["subject"],
+                state=r["state"],
+                last_error=r["last_error"],
+                delivery_reason=r["delivery_reason"],
+                dm_message_id=r["dm_message_id"],
+                line=notification_lines.line_for(state.db, r, now),
+                recipient_session=notification_lines.recipient_session(state.db, r["recipient_id"]),
+            )
+            for r in rows
+        ]
+    )
+
+
+@router.post("/notifications/{notification_id}/claim")
+def notification_claim(notification_id: str, _: RouterDep, state: StateDep) -> NotificationClaim:
+    """Exclusive right to prompt the coordinator for this notification (409 for every other
+    drain)."""
+    _sweep(state)
+    claim_id = delivery_service.claim_notification(
+        state.db, notification_id, WatchdogConfig.from_settings(state.settings)
+    )
+    claimed = state.db.query_one(
+        "SELECT recipient_id FROM notifications WHERE id = ?", (notification_id,)
+    )
+    recipient = None if claimed is None else str(claimed["recipient_id"])
+    return NotificationClaim(
+        claim_id=claim_id,
+        recipient_id=recipient,
+        recipient_session=(
+            None if recipient is None else notification_lines.recipient_session(state.db, recipient)
+        ),
+        line=notification_lines.claimed_line(state.db, notification_id, utcnow()),
+    )
+
+
+@router.post("/notifications/{notification_id}/sent", status_code=204)
+def notification_sent(
+    notification_id: str, body: NotificationSent, _: RouterDep, state: StateDep
+) -> HttpResponse:
+    delivery_service.mark_notification_sent(state.db, notification_id, body.outcome, body.claim_id)
+    return NO_CONTENT

@@ -1,0 +1,22 @@
+{
+ "note": "CL-676: ONE case table for the efforts a form offers (effortsOf in leadFields.ts) and the efforts the server takes (efforts_offered in services/api/src/crewhub_loops/domain/models.py). A vitest test and a pytest test both run every case; if the two rules ever differ, one of them fails. null = the form names no effort (it sends medium; the server keeps low, medium, high).",
+ "catalog": [
+  {"kind": "claude", "model": "big", "label": "Big", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"kind": "claude", "model": "small", "label": null, "efforts": ["low", "medium", "high"]},
+  {"kind": "codex", "model": "one", "label": "One", "efforts": ["low", "medium", "high", "xhigh"]},
+  {"kind": "codex", "model": "two", "label": "Two", "efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]},
+  {"kind": "codex", "model": "quiet", "label": "Quiet", "efforts": []},
+  {"kind": "opencode", "model": "oc/free", "label": "oc/free", "efforts": []}
+ ],
+ "cases": [
+  {"what": "opencode, a listed model", "catalog": "full", "kind": "opencode", "model": "oc/free", "efforts": null},
+  {"what": "opencode, a model the list does not hold", "catalog": "full", "kind": "opencode", "model": "oc/other", "efforts": null},
+  {"what": "claude, a listed model: its own", "catalog": "full", "kind": "claude", "model": "big", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"what": "claude, another listed model: its own", "catalog": "full", "kind": "claude", "model": "small", "efforts": ["low", "medium", "high"]},
+  {"what": "codex, a listed model that names no effort", "catalog": "full", "kind": "codex", "model": "quiet", "efforts": null},
+  {"what": "codex, a model the list does not hold: the union of codex's listed efforts, in their order", "catalog": "full", "kind": "codex", "model": "my-own-model", "efforts": ["low", "medium", "high", "xhigh", "minimal", "max", "ultra"]},
+  {"what": "claude, a model the list does not hold: the union of claude's", "catalog": "full", "kind": "claude", "model": "my-own-model", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"what": "codex, a model listed only under claude: not codex's, so the union", "catalog": "full", "kind": "codex", "model": "big", "efforts": ["low", "medium", "high", "xhigh", "minimal", "max", "ultra"]},
+  {"what": "an empty catalog: no listed model for the program (the coordinator's rule, option 1: the form's DEFAULT_EFFORTS)", "catalog": "empty", "kind": "codex", "model": "my-own-model", "efforts": ["low", "medium", "high", "xhigh", "max"]}
+ ]
+}

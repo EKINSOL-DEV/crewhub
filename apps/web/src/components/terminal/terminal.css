@@ -1,0 +1,20 @@
+/* CL-532 slice F: the terminal view inside a chat. Tokens only. The key pad is a page-level look of the Button (a taller touch target), not a new component. */
+.terminal-view { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4); min-height: 0; flex: 1 1 auto; overflow: auto; }
+.terminal-view > :not(.terminal-screen) { flex: none; }
+.terminal-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.terminal-screen { margin: 0; padding: var(--space-3); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; overflow-y: auto; flex: 1 0 11rem; max-height: 34rem; background: var(--surface-sunken); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-md); tab-size: 4; }
+.terminal-note { margin: 0; overflow-wrap: anywhere; }
+.terminal-actions, .terminal-enable, .terminal-trust { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.terminal-enable { flex-direction: column; align-items: flex-start; }
+.terminal-controls { display: grid; gap: var(--space-3); max-width: var(--field-wide); }
+.terminal-keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.terminal-key { min-height: 2.75rem; }
+.terminal-line { display: grid; gap: var(--space-2); }
+.terminal-refusal { margin: 0; color: var(--danger); overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .terminal-screen { max-height: 40vh; font-size: var(--text-xs); }
+  .terminal-key { min-height: 3rem; font-size: var(--text-md); }
+}
+
+/* CL-532 G: the View terminal button under an agent's terminal-wait message. */
+.terminal-wait-open { margin-top: var(--space-2); }

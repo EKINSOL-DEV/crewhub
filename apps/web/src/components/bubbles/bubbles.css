@@ -1,0 +1,51 @@
+/* Layout modifiers of AG0's Card/Field variants; colours and contrast remain in the kit tokens. */
+.bubble-chat-actions { display: flex; align-items: center; }
+p.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A message rendered with Rich (CL-180): paragraphs, lists, code and diagrams at the chat's size. */
+.bubble-message-text.prose { font-size: var(--text-sm); max-width: none; overflow-wrap: anywhere; }
+.bubble-message-text.prose > * + * { margin-top: var(--space-2); }
+.card-chat.bubble-chat {
+  right: var(--space-3);
+  bottom: calc(var(--space-4) + var(--bubble-dock-height) + var(--space-3));
+  /* CL-178: the kit's --chat-w / --chat-h (the person's size) take the place of the fixed 24 by 36 rem, and the screen still bounds them. */
+  max-width: calc(100vw - 2 * var(--space-3));
+  max-height: min(var(--chat-h, 36rem), calc(100dvh - var(--bubble-dock-height) - var(--space-3) - 2 * var(--space-4)));
+}
+/* Focus mode takes the window over the page: the kit's inset replaces the anchoring above (the dock is behind the scrim). */
+/* CL-202, CL-518: the quick-chat bar stays at the bottom centre in focus mode; the window takes the rest, above it (the same offset as the normal window). */
+.card-chat.bubble-chat[data-focus] { right: var(--space-4); bottom: calc(var(--space-4) + var(--bubble-dock-height) + var(--space-3)); max-width: none; max-height: none; }
+.bubble-chat > .card-header, .bubble-chat > .chat-summary, .bubble-chat > .chat-compose { flex-shrink: 0; }
+/* CL-281: the oldest waiting request, pinned between the thread and the message field. It scrolls inside itself (at most half of the chat), so the message field is never covered. */
+.bubble-chat > .chat-pinned { flex: 0 0 auto; max-height: 50%; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--space-1); }
+.bubble-chat > .chat-pinned .request-card-pinned { margin: 0; }
+/* The pinned card is compact, so its two buttons are always in view: the facts in one row, the long line clamped to one line (the thread's card shows it whole), so the question and its two buttons fit the region. */
+.request-card-pinned > .card-body { gap: var(--space-2); }
+.request-card-pinned .notice-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; }
+.request-card-pinned .notice-text > .hint { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.bubble-chat > .card-body { min-height: 0; }
+.bubble-summary-label { margin-right: var(--space-2); }
+.bubble-chat .chat-summary .chip-link + .chip-link { margin-left: var(--space-1); }
+@media (max-width: 899px) {
+  .card-dialog.bubble-dialog {
+    position: fixed; margin: 0; inset: auto; left: 0; top: var(--bubble-viewport-top, 0px);
+    width: 100vw; max-width: none; height: var(--bubble-viewport-height, 100dvh); max-height: none;
+    overflow: hidden;
+  }
+  .bubble-dialog > .card-chat.bubble-chat { position: static; width: 100%; height: 100%; max-height: none; }
+  .bubble-dialog .chat-compose { padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
+}
+.bubble-read-marker { display: block; height: 1px; width: 1px; }
+
+/* Attachments in the compose area (CL-179): a row of file chips above the box (one line, scrolling sideways on a phone), and the drop highlight. Each chip state has its own
+   icon and text, never colour alone. Tokens only. */
+/* The compose form is one flex row (box, paperclip, Send): the chip row and the drop hint take a full first row of their own, above the box. */
+.chat-compose { flex-wrap: wrap; }
+.chat-compose > .chat-files, .chat-compose > .chat-drop-hint { flex: 0 0 100%; min-width: 0; }
+.chat-files { display: flex; flex-wrap: nowrap; gap: var(--space-1); list-style: none; margin: 0; padding: 0; overflow-x: auto; }
+/* One file: the chip (the name ellipsizes, the state text stays) and its Remove Button beside it, never inside the clipped text. */
+.chat-file { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); flex: none; max-width: min(100%, 20rem); }
+/* An error is read in full, below the chip (never cut inside it): it wraps. */
+.chat-file-error { flex: 0 0 100%; margin: 0; color: var(--danger); font-size: var(--text-sm); white-space: normal; overflow-wrap: anywhere; }
+.chat-file .chip { min-width: 0; flex: 0 1 auto; }
+.chip-file .chip-file-name { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.chat-compose[data-over] { outline: 2px dashed var(--accent); outline-offset: -2px; border-radius: var(--radius-md); }

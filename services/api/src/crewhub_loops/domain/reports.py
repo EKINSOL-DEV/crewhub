@@ -1,0 +1,763 @@
+"""CL-498: reports. A report is an entry of a project with a title, a summary and an optional rich
+body, with comments of its own (`report_comments`). Not a ticket: it has no status, key or board.
+
+ONE validator (`validate`), ONE edit function per object, ONE `keep` for the history: every producer
+(a person, an agent; later an automation, a release, a scheduled run) goes through
+`create_report_in_tx`, so "always a title and a summary" holds for all of them.
+
+Rights, as the note says (`docs/notes/cl498-reports.md` §4): any signed-in person and any agent that
+the write boundary lets into the project may write; no new right. The author or an admin edits and
+deletes a report; the author edits a comment, the author or an admin deletes it. A system write has
+the actor `system`.
+
+Who sees what: a report is read like a ticket is. Every signed-in principal reads every project
+(PLAN §0 Q4), a builder key or a reader key reads an exact table of routes of its member projects
+and the report routes are not in it, and the events of a report go through the SAME predicate as
+every other event (`api/stream.event_visibility_sql`, which the activity feed and the stream use).
+`visible_clause` is the one place that says which report ROWS are listed.
+"""
+
+import logging
+import sqlite3
+import unicodedata
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import audit
+from crewhub_loops.domain.agent_validation import key_like, redact_key_like
+from crewhub_loops.domain.comments import mentioned_parties, thread_root
+from crewhub_loops.domain.common import (
+    Reader,
+    decode_cursor,
+    encode_cursor,
+    load_party,
+    require_party,
+)
+from crewhub_loops.domain.projects import get_project, require_active_project
+from crewhub_loops.domain.routing import Route, route_report_comment
+from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.ids import PREFIXES, new_id
+from crewhub_loops.timeutil import now_iso, to_iso, utcnow
+
+logger = logging.getLogger(__name__)
+
+TITLE_MAX = 120
+SUMMARY_MAX = 500
+LIST_LIMIT = 100
+AGENT_REPORTS_PER_DAY = 20  # per agent, per project
+SYSTEM_REPORTS_PER_DAY = 100  # by `system` (automations, releases), per project
+AGENT_COMMENTS_PER_DAY = 50  # per agent, per report
+SOURCES = ("manual", "agent", "automation", "release", "scheduled")
+
+Hook = Callable[[Tx, sqlite3.Row], None]
+
+
+# -- the one validator ----------------------------------------------------------------------------
+
+
+def _line(value: object, field: str, maximum: int) -> str:
+    """A title or a summary: plain text on ONE line. A line break, a control, a bidi override or any
+    other format character is REFUSED, not cleaned: the text is shown in lists, notifications and
+    the postman line, where it must not forge a second line."""
+    if not isinstance(value, str):
+        raise ApiError("validation_error", f"The {field} must be text", {"field": field})
+    text = value.strip()
+    if any(
+        unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in text
+    ):
+        raise ApiError(
+            "validation_error",
+            f"The {field} is one plain line: no line breaks or control characters",
+            {"field": field},
+        )
+    if not 1 <= len(text) <= maximum:
+        raise ApiError(
+            "validation_error",
+            f"The {field} is required, at most {maximum} characters",
+            {"field": field, "max": maximum},
+        )
+    refuse_key_like(text, field)
+    return text
+
+
+def refuse_key_like(text: str, what: str) -> None:
+    """The same refusal as a chat message (`dm._insert`): text that looks like a credential is not
+    stored, because a report is read by everyone who reads the project. A pattern match only."""
+    if key_like(text):
+        raise ApiError(
+            "validation_error",
+            f"The {what} looks like a key",
+            {"field": what, "reason": "key_like"},
+        )
+
+
+def validate(title: object, summary: object) -> tuple[str, str]:
+    """(title, summary), cleaned, or a 400 that names the field. The only place that decides."""
+    return _line(title, "title", TITLE_MAX), _line(summary, "summary", SUMMARY_MAX)
+
+
+# -- reading --------------------------------------------------------------------------------------
+
+
+def visible_clause(alias: str = "r", *, include_archived: bool = False) -> str:
+    """Which report rows are listed: not deleted, and (by default) not archived. Reading the project
+    itself is open to every signed-in principal and refused to the keys with a table of routes (see
+    the module note), so this is the one clause every list asks."""
+    clause = f"{alias}.deleted_at IS NULL"
+    return clause if include_archived else f"{clause} AND {alias}.archived_at IS NULL"
+
+
+def get_report(reader: Reader, slug: str, number: int) -> sqlite3.Row:
+    """The report `number` of the project `slug`, with its project's slug; 404 for a deleted one."""
+    visible = visible_clause("r", include_archived=True)
+    row = reader.query_one(
+        "SELECT r.*, p.slug AS project_slug FROM reports r JOIN projects p ON p.id = r.project_id"  # noqa: S608
+        f" WHERE p.slug = ? AND r.number = ? AND {visible}",
+        (slug, number),
+    )
+    if row is None:
+        raise ApiError("not_found", "Report not found")
+    return row
+
+
+def list_reports(
+    reader: Reader,
+    *,
+    slug: str | None = None,
+    source: str | None = None,
+    author_id: str | None = None,
+    limit: int = 50,
+    cursor: str | None = None,
+    include_archived: bool = False,
+    only_archived: bool = False,
+) -> tuple[list[sqlite3.Row], str | None]:
+    """Newest first, cursor-paged, across projects or in one. `only_archived`: the archive list."""
+    limit = min(max(limit, 1), LIST_LIMIT)
+    where = [visible_clause("r", include_archived=include_archived or only_archived)]
+    if only_archived:
+        where.append("r.archived_at IS NOT NULL")
+    params: list[Any] = []
+    if slug is not None:
+        where.append("r.project_id = ?")
+        params.append(str(get_project(reader, slug)["id"]))
+    if source is not None:
+        if source not in SOURCES:
+            raise ApiError("validation_error", "Unknown source", {"field": "source"})
+        where.append("r.source = ?")
+        params.append(source)
+    if author_id is not None:
+        where.append("r.author_id = ?")
+        params.append(author_id)
+    after = decode_cursor(cursor, 1)
+    if after is not None:
+        if type(after[0]) is not int or not 0 <= after[0] <= 2**63 - 1:  # noqa: E721
+            raise ApiError("validation_error", "Invalid cursor")
+        where.append("r.rowid < ?")
+        params.append(after[0])
+    rows = reader.query(
+        "SELECT r.*, r.rowid AS n, p.slug AS project_slug FROM reports r"  # noqa: S608
+        f" JOIN projects p ON p.id = r.project_id WHERE {' AND '.join(where)}"
+        " ORDER BY r.rowid DESC LIMIT ?",
+        (*params, limit + 1),
+    )
+    page = rows[:limit]
+    return page, (encode_cursor([page[-1]["n"]]) if len(rows) > limit else None)
+
+
+def count_archived(reader: Reader, slug: str | None = None) -> int:
+    """How many archived (not deleted) reports there are, in one project or in all."""
+    where = "deleted_at IS NULL AND archived_at IS NOT NULL"
+    params: tuple[Any, ...] = ()
+    if slug is not None:
+        where += " AND project_id = ?"
+        params = (str(get_project(reader, slug)["id"]),)
+    row = reader.query_one(f"SELECT count(*) AS n FROM reports WHERE {where}", params)  # noqa: S608
+    return 0 if row is None else int(row["n"])
+
+
+def comment_counts(reader: Reader, report_ids: list[str]) -> dict[str, int]:
+    if not report_ids:
+        return {}
+    marks = ", ".join("?" for _ in report_ids)
+    return {
+        str(r["report_id"]): int(r["n"])
+        for r in reader.query(
+            f"SELECT report_id, count(*) AS n FROM report_comments WHERE report_id IN ({marks})"  # noqa: S608
+            " AND deleted_at IS NULL GROUP BY report_id",
+            tuple(report_ids),
+        )
+    }
+
+
+# -- writing a report -----------------------------------------------------------------------------
+
+
+def _since_a_day() -> str:
+    return to_iso(utcnow() - timedelta(days=1))
+
+
+def _too_many(what: str, cap: int) -> ApiError:
+    return ApiError("too_many_requests", f"At most {cap} {what} a day", {"max": cap}, status=429)
+
+
+def create_report(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    *,
+    actor_id: str,
+    title: object,
+    summary: object,
+    body: dict[str, Any] | None,
+    body_text: str = "",
+    source: str = "manual",
+    source_ref: str | None = None,
+    extra: Hook | None = None,
+) -> sqlite3.Row:
+    with write_tx(db, bus) as tx:
+        return create_report_in_tx(
+            tx,
+            slug,
+            actor_id=actor_id,
+            title=title,
+            summary=summary,
+            body=body,
+            body_text=body_text,
+            source=source,
+            source_ref=source_ref,
+            extra=extra,
+        )
+
+
+def create_report_in_tx(
+    tx: Tx,
+    slug: str,
+    *,
+    actor_id: str,
+    title: object,
+    summary: object,
+    body: dict[str, Any] | None,
+    body_text: str = "",
+    source: str = "manual",
+    source_ref: str | None = None,
+    extra: Hook | None = None,
+    payload_extra: dict[str, Any] | None = None,
+) -> sqlite3.Row:
+    """The ONE way a report is made, in the caller's transaction (an automation applies it inside
+    the event's). `extra` binds the attachments with the new row; `payload_extra` is added to the
+    event (an automation says which one made it)."""
+    if source not in SOURCES:
+        raise ApiError("validation_error", "Unknown source", {"field": "source"})
+    project = get_project(tx, slug)
+    require_active_project(tx, str(project["id"]))
+    clean_title, clean_summary = validate(title, summary)
+    if body is not None:
+        refuse_key_like(dumps(body), "body")
+    actor = require_party(tx, actor_id)
+    since = _since_a_day()
+    if actor.kind in ("agent", "system"):
+        agent = actor.kind == "agent"
+        cap = AGENT_REPORTS_PER_DAY if agent else SYSTEM_REPORTS_PER_DAY
+        made = tx.query_one(
+            "SELECT count(*) AS n FROM reports WHERE project_id = ? AND author_id = ?"
+            " AND created_at >= ?",
+            (project["id"], actor_id, since),
+        )
+        if made is not None and int(made["n"]) >= cap:
+            raise _too_many(
+                "reports from one agent in a project"
+                if agent
+                else "automatic reports in a project",
+                cap,
+            )
+    top = tx.query_one(
+        "SELECT COALESCE(MAX(number), 0) AS top FROM reports WHERE project_id = ?",
+        (project["id"],),
+    )
+    number = (int(top["top"]) if top is not None else 0) + 1
+    report_id = new_id(PREFIXES["report"])
+    now = now_iso()
+    tx.execute(
+        "INSERT INTO reports (id, project_id, number, title, summary, body_json, body_text,"
+        " author_id, source, source_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            report_id,
+            project["id"],
+            number,
+            clean_title,
+            clean_summary,
+            None if body is None else dumps(body),
+            body_text if body is not None else "",
+            actor_id,
+            source,
+            source_ref,
+            now,
+        ),
+    )
+    tx.emit(
+        "report.created",
+        actor_id=actor_id,
+        project_id=str(project["id"]),
+        payload={
+            "reportId": report_id,
+            "number": number,
+            "source": source,
+            **(payload_extra or {}),
+        },
+    )
+    audit.record(
+        tx,
+        actor_id=actor_id,
+        action="report.create",
+        target_id=report_id,
+        outcome="created",
+        evidence={"number": number, "source": source, "project": str(project["slug"])},
+    )
+    row = get_report(tx, str(project["slug"]), number)
+    if extra is not None:
+        extra(tx, row)
+    return row
+
+
+def keep(tx: Tx, report: sqlite3.Row, actor_id: str) -> None:
+    """The ONE writer of `report_revisions` (CL-498, the edit history; append-only by trigger):
+    keeps the PREVIOUS title, summary and body of a report, with the version they had and who
+    replaces them. Called by `update_report_in_tx` in the transaction of the edit."""
+    tx.execute(
+        "INSERT INTO report_revisions (report_id, version, actor_id, ts, title, summary, body_json,"
+        " body_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            report["id"],
+            report["version"],
+            actor_id,
+            now_iso(),
+            report["title"],
+            report["summary"],
+            report["body_json"],
+            str(report["body_text"] or ""),
+        ),
+    )
+
+
+REVISIONS_LIST_LIMIT = 50  # the edit history of a report (a ticket's body revisions take 100)
+
+
+def list_revisions(
+    reader: Reader, report_id: str, *, limit: int = REVISIONS_LIST_LIMIT
+) -> list[sqlite3.Row]:
+    """The newest `limit` revisions of the report, newest first (the history `keep` writes; a
+    revision is a copy of text the report itself showed before, so it is as visible as the
+    report is)."""
+    return reader.query(
+        "SELECT * FROM report_revisions WHERE report_id = ? ORDER BY id DESC LIMIT ?",
+        (report_id, min(max(limit, 1), REVISIONS_LIST_LIMIT)),
+    )
+
+
+def _may_change(report: sqlite3.Row, actor_id: str, is_admin: bool) -> None:
+    if report["author_id"] != actor_id and not is_admin:
+        raise ApiError("forbidden", "Only the author or an admin can change a report")
+
+
+def update_report(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    number: int,
+    *,
+    actor_id: str,
+    is_admin: bool,
+    title: object | None,
+    summary: object | None,
+    body: dict[str, Any] | None,
+    body_text: str = "",
+    body_given: bool = False,
+    extra: Hook | None = None,
+) -> sqlite3.Row:
+    """The author or an admin changes the title, the summary and/or the body (`body_given`: the
+    request carried one, an empty one clears it). Nothing that really changes is a true no-op: no
+    revision, event or `edited_at`. Every real change keeps the previous values first."""
+    with write_tx(db, bus) as tx:
+        report = get_report(tx, slug, number)
+        require_active_project(tx, str(report["project_id"]))
+        _may_change(report, actor_id, is_admin)
+        new_title, new_summary = validate(
+            report["title"] if title is None else title,
+            report["summary"] if summary is None else summary,
+        )
+        if body_given and body is not None:
+            refuse_key_like(dumps(body), "body")
+        new_json = (
+            report["body_json"] if not body_given else (None if body is None else dumps(body))
+        )
+        new_text = str(report["body_text"] or "") if not body_given else (body_text if body else "")
+        changed = [
+            name
+            for name, differs in (
+                ("title", new_title != report["title"]),
+                ("summary", new_summary != report["summary"]),
+                ("body", new_json != report["body_json"]),
+            )
+            if differs
+        ]
+        row = report
+        if changed:
+            keep(tx, report, actor_id)
+            tx.execute(
+                "UPDATE reports SET title = ?, summary = ?, body_json = ?, body_text = ?,"
+                " version = version + 1, edited_at = ? WHERE id = ?",
+                (new_title, new_summary, new_json, new_text, now_iso(), report["id"]),
+            )
+            tx.emit(
+                "report.updated",
+                actor_id=actor_id,
+                project_id=str(report["project_id"]),
+                payload={"reportId": report["id"], "number": number, "changed": changed},
+            )
+            audit.record(
+                tx,
+                actor_id=actor_id,
+                action="report.edit",
+                target_id=str(report["id"]),
+                outcome="edited",
+                evidence={
+                    "number": number,
+                    "version": int(report["version"]) + 1,
+                    "changed": changed,
+                    "project": slug,
+                },
+            )
+            row = get_report(tx, slug, number)
+        if extra is not None:
+            extra(tx, row)  # the binding of a file that is already in the text is a no-op
+        return row
+
+
+def delete_report(
+    db: Database, bus: Bus | None, slug: str, number: int, *, actor_id: str, is_admin: bool
+) -> None:
+    """Soft delete by the author or an admin. A deleted report answers 404, like a missing one."""
+    with write_tx(db, bus) as tx:
+        report = get_report(tx, slug, number)
+        require_active_project(tx, str(report["project_id"]))
+        _may_change(report, actor_id, is_admin)
+        tx.execute("UPDATE reports SET deleted_at = ? WHERE id = ?", (now_iso(), report["id"]))
+        tx.emit(
+            "report.deleted",
+            actor_id=actor_id,
+            project_id=str(report["project_id"]),
+            payload={"reportId": report["id"], "number": number},
+        )
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action="report.delete",
+            target_id=str(report["id"]),
+            outcome="deleted",
+            evidence={"number": number, "project": slug},
+        )
+
+
+# -- comments -------------------------------------------------------------------------------------
+
+
+def get_comment(reader: Reader, report_id: str, comment_id: str) -> sqlite3.Row:
+    row = reader.query_one(
+        "SELECT * FROM report_comments WHERE id = ? AND report_id = ?", (comment_id, report_id)
+    )
+    if row is None:
+        raise ApiError("not_found", "Comment not found")
+    return row
+
+
+def comment_routes(
+    tx: Reader, report: sqlite3.Row, actor_id: str, body_text: str, body: dict[str, Any]
+) -> list[Route]:
+    """Who a comment on this report reaches (`routing.route_report_comment`: the project lead
+    always, for a person's comment)."""
+    project = tx.query_one("SELECT lead_id FROM projects WHERE id = ?", (report["project_id"],))
+    return route_report_comment(
+        actor=require_party(tx, actor_id),
+        author=load_party(tx, report["author_id"]),
+        mentioned=mentioned_parties(tx, body_text, body),  # type: ignore[arg-type]
+        lead=load_party(tx, None if project is None else str(project["lead_id"])),
+        report_deleted=report["deleted_at"] is not None,
+    )
+
+
+def create_comment(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    number: int,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    parent_id: str | None = None,
+    extra: Hook | None = None,
+) -> sqlite3.Row:
+    """Add a comment to a report and tell who it concerns: one delivery (reason `report_comment`,
+    the report and comment pointers) per route of `routing.route_report_comment`, in the same
+    transaction. A person's comment always reaches the project lead (the owner, Q8)."""
+    with write_tx(db, bus) as tx:
+        report = get_report(tx, slug, number)
+        require_active_project(tx, str(report["project_id"]))
+        refuse_key_like(dumps(body), "comment")
+        actor = require_party(tx, actor_id)
+        if actor.kind == "agent":
+            made = tx.query_one(
+                "SELECT count(*) AS n FROM report_comments WHERE report_id = ? AND author_id = ?"
+                " AND created_at >= ?",
+                (report["id"], actor_id, _since_a_day()),
+            )
+            if made is not None and int(made["n"]) >= AGENT_COMMENTS_PER_DAY:
+                raise _too_many("comments from one agent on a report", AGENT_COMMENTS_PER_DAY)
+        comment_id = new_id(PREFIXES["report_comment"])
+        root_id = thread_root(
+            tx, "report_comments", "report_id", str(report["id"]), parent_id, comment_id
+        )
+        tx.execute(
+            "INSERT INTO report_comments (id, report_id, parent_id, root_id, author_id, body_json,"
+            " body_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                comment_id,
+                report["id"],
+                parent_id,
+                root_id,
+                actor_id,
+                dumps(body),
+                body_text,
+                now_iso(),
+            ),
+        )
+        seq = tx.emit(
+            "report.commented",
+            actor_id=actor_id,
+            project_id=str(report["project_id"]),
+            payload={
+                "reportId": report["id"],
+                "number": number,
+                "commentId": comment_id,
+                "parentId": parent_id,
+            },
+        )
+        for route in comment_routes(tx, report, actor_id, body_text, body):
+            tx.add_report_delivery(seq, route.recipient_id, str(report["id"]), comment_id)
+        row = get_comment(tx, str(report["id"]), comment_id)
+        if extra is not None:
+            extra(tx, row)
+        return row
+
+
+def update_comment(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    number: int,
+    comment_id: str,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    extra: Hook | None = None,
+) -> sqlite3.Row:
+    """Author-only edit. An unchanged body changes nothing at all."""
+    with write_tx(db, bus) as tx:
+        report = get_report(tx, slug, number)
+        require_active_project(tx, str(report["project_id"]))
+        row = get_comment(tx, str(report["id"]), comment_id)
+        if row["author_id"] != actor_id or row["deleted_at"]:
+            raise ApiError("forbidden", "Only the author can edit a comment")
+        refuse_key_like(dumps(body), "comment")
+        if dumps(body) != row["body_json"] or body_text != row["body_text"]:
+            tx.execute(
+                "UPDATE report_comments SET body_json = ?, body_text = ?, edited_at = ?"
+                " WHERE id = ?",
+                (dumps(body), body_text, now_iso(), comment_id),
+            )
+            tx.emit(
+                "report.comment_updated",
+                actor_id=actor_id,
+                project_id=str(report["project_id"]),
+                payload={"reportId": report["id"], "number": number, "commentId": comment_id},
+            )
+        updated = get_comment(tx, str(report["id"]), comment_id)
+        if extra is not None:
+            extra(tx, updated)
+        return updated
+
+
+def delete_comment(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    number: int,
+    comment_id: str,
+    *,
+    actor_id: str,
+    is_admin: bool,
+) -> None:
+    """Soft delete by the author or an admin; a repeat is a no-op."""
+    with write_tx(db, bus) as tx:
+        report = get_report(tx, slug, number)
+        require_active_project(tx, str(report["project_id"]))
+        row = get_comment(tx, str(report["id"]), comment_id)
+        if row["author_id"] != actor_id and not is_admin:
+            raise ApiError("forbidden", "Only the author or an admin can delete a comment")
+        if row["deleted_at"] is not None:
+            return
+        tx.execute(
+            "UPDATE report_comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id)
+        )
+        tx.emit(
+            "report.comment_deleted",
+            actor_id=actor_id,
+            project_id=str(report["project_id"]),
+            payload={"reportId": report["id"], "number": number, "commentId": comment_id},
+        )
+
+
+def list_comments(
+    reader: Reader, report_id: str, *, limit: int = 50, cursor: str | None = None
+) -> tuple[list[sqlite3.Row], str | None]:
+    """Oldest first, whole threads: `limit` root comments per page plus all their replies."""
+    after = decode_cursor(cursor, 1)
+    params: list[object] = [report_id]
+    where = "report_id = ? AND parent_id IS NULL"
+    if after is not None:
+        if type(after[0]) is not int or not 0 <= after[0] <= 2**63 - 1:  # noqa: E721
+            raise ApiError("validation_error", "Invalid cursor")
+        where += " AND rowid > ?"
+        params.append(after[0])
+    roots = reader.query(
+        f"SELECT rowid AS n, id FROM report_comments WHERE {where} ORDER BY rowid LIMIT ?",  # noqa: S608
+        (*params, limit + 1),
+    )
+    page = roots[:limit]
+    if not page:
+        return [], None
+    next_cursor = encode_cursor([page[-1]["n"]]) if len(roots) > limit else None
+    marks = ", ".join("?" for _ in page)
+    rows = reader.query(
+        f"SELECT * FROM report_comments WHERE root_id IN ({marks}) ORDER BY rowid",  # noqa: S608
+        tuple(r["id"] for r in page),
+    )
+    return rows, next_cursor
+
+
+# -- reports made by the system: facts only (CL-498 S4) ---------------------------------------
+# Titles, summaries and bodies below are built from FACTS (a version, a count, a ticket key and
+# title as TEXT nodes). Nothing is interpolated into markup: a ticket title is data in a text node.
+
+SYSTEM = "system"
+FACTS_SHOWN = 50  # tickets listed in a release report; the rest is a count
+
+
+def plain(value: object, limit: int) -> str:
+    """One line of plain text: controls, separators and format characters become spaces, runs of
+    space one space, at most `limit` characters."""
+    text = "".join(
+        " " if unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") else c
+        for c in str(value)
+    )
+    return " ".join(text.split())[:limit].rstrip()
+
+
+def copied(value: object, limit: int) -> str:
+    """`plain` of a text an AUTOMATIC writer copies into a report and did not write (a ticket title,
+    a release label): what the validator refuses (`agent_validation.key_like`) is replaced by
+    `[redacted]` first, so the copy is never refused and the report is not lost. The redaction runs
+    before the cut."""
+    return plain(redact_key_like(plain(value, 10_000)), limit)
+
+
+def facts_body(lines: list[str], bullets: list[str] | None = None) -> tuple[dict[str, Any], str]:
+    """(envelope, plain text) of a few paragraphs and an optional bullet list, all TEXT nodes."""
+    content: list[dict[str, Any]] = [
+        {"type": "paragraph", "content": [{"type": "text", "text": line}]} for line in lines if line
+    ]
+    if bullets:
+        content.append(
+            {
+                "type": "bulletList",
+                "content": [
+                    {
+                        "type": "listItem",
+                        "content": [
+                            {"type": "paragraph", "content": [{"type": "text", "text": item}]}
+                        ],
+                    }
+                    for item in bullets
+                ],
+            }
+        )
+    envelope = {"v": 1, "profile": "ticket", "doc": {"type": "doc", "content": content}}
+    return envelope, "\n".join([*lines, *(bullets or [])])
+
+
+def release_report_after_publish(tx: Tx, release_id: str) -> None:
+    """CL-498 (the owner, Q2): a report for a PUBLISHED release when the project's `release_report`
+    flag is on (written ON for every new project; an admin switches it off) and its `releases`
+    feature is on. Actor `system`, `source = 'release'`, `source_ref` = the release id (a unique
+    index: one report per release). Never blocks the publish: it runs in a savepoint, and any
+    failure is logged and leaves the publish as it is. A release made only of smoke tickets gets
+    none (smoke data is not announced). The text is facts: the version or title, the date, the
+    count and the tickets as `KEY title` text lines."""
+    from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
+    from crewhub_loops.domain.releases import all_smoke
+
+    release = tx.query_one(
+        "SELECT r.*, p.slug AS project_slug FROM releases r JOIN projects p ON p.id = r.project_id"
+        " WHERE r.id = ?",
+        (release_id,),
+    )
+    if release is None or not (
+        feature_enabled(tx, str(release["project_id"]), RELEASE_REPORT)
+        and feature_enabled(tx, str(release["project_id"]), RELEASES)
+    ):
+        return
+    members = tx.query(
+        "SELECT ticket_id, key, title FROM release_tickets WHERE release_id = ? ORDER BY position",
+        (release_id,),
+    )
+    if all_smoke(tx, [str(m["ticket_id"]) for m in members]):
+        return
+    label = copied(str(release["version"] or release["title"] or f"#{release['number']}"), 80)
+    count = len(members)
+    when = str(release["published_at"] or now_iso())[:10]
+    tickets = f"{count} ticket{'' if count == 1 else 's'}"
+    lines = [f"Release {label} was published on {when} (UTC) with {tickets}."]
+    shown = [f"{plain(m['key'], 40)} {copied(m['title'], 120)}" for m in members[:FACTS_SHOWN]]
+    if count > FACTS_SHOWN:
+        lines.append(f"And {count - FACTS_SHOWN} more.")
+    tx.execute("SAVEPOINT release_report")
+    try:
+        for bullets in (shown, [plain(m["key"], 40) for m in members[:FACTS_SHOWN]]):
+            body, text = facts_body(lines, bullets)
+            try:
+                create_report_in_tx(
+                    tx,
+                    str(release["project_slug"]),
+                    actor_id=SYSTEM,
+                    title=f"Release {label}",
+                    summary=f"Release {label} published: {tickets}",
+                    body=body,
+                    body_text=text,
+                    source="release",
+                    source_ref=release_id,
+                )
+                break
+            except ApiError as refused:
+                detail = refused.detail if isinstance(refused.detail, dict) else {}
+                if detail.get("reason") != "key_like":  # a ticket title that looks like a key:
+                    raise  # try again with the keys only; anything else ends here
+        tx.execute("RELEASE SAVEPOINT release_report")
+    except Exception:
+        logger.warning("reports: no report for release %s", release_id, exc_info=True)
+        tx.execute("ROLLBACK TO SAVEPOINT release_report")
+        tx.execute("RELEASE SAVEPOINT release_report")

@@ -1,0 +1,5 @@
+/* /settings/notifications */
+.notify-types { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.row-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.trouble-title { margin: 0 0 var(--space-1); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.trouble-steps { margin: 0; padding-left: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }

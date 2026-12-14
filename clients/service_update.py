@@ -1,0 +1,839 @@
+"""`crewhub service update <crewhub-loops-TAG.tar.gz>`, its RECOVERY, and `crewhub service restore <file>` (CL-536 slice 5; plan section 3). Standard library only.
+
+THE ORDER (the coordinator's: stop, backup, migrate, flip ONE pointer, start; every name below is a STEP in `UPDATE_STEPS`, and the code calls `step(name)` at each boundary):
+(1) refuse early; VERIFY the signed release (`service_extract`: SHA256SUMS signed by the key pinned at install, the tarball's digest, slice 2's member check) and EXTRACT it
+into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
+launcher refuses every ordinary start from here), the units are stopped, BOTH ports must refuse connections, the owner lock is TAKEN; (3) BACKUP: a verified archive and a
+one-run proof, made DURABLE (files and folder) before the migration is journaled (no verified archive: nothing changed, the old release starts again); (4) MIGRATE through the
+launcher's CANDIDATE mode (the one-shot token, the inherited lock; it never listens), then `integrity_check` and the schema must be the new release's; (5) COMMIT: the ONE pointer
+`XD/current` is flipped by an atomic rename and its parent folder fsynced; (6) the manifest, IN-PROGRESS removed, the lock let go, the units started, the journal says `done`.
+EVERY change is made durable with the helpers of `service_fs` (the file AND its parent folder). The journal (`XS/update/journal`, one JSON line per phase) records the phases.
+
+RECOVERY (`crewhub service update` with no argument, after a crash, a reboot or a kill; the launcher's refusal names it; `crewhub service start` runs the same check first).
+It does NOT trust the journal's last phase: it READS THE POINTER as the disk has it, stops our units (must succeed) and takes the owner lock, then:
+- the pointer names the OLD release: the new one never started, so no write can exist on the new schema. If the update had reached the migration, the verified snapshot is
+  restored (what is replaced is MOVED aside, never deleted) and the old release starts; before the migration the data was never touched;
+- the pointer names the NEW release: writes MAY exist, so there is no restore, ever. The pointer is made durable FIRST (an fsync of its folder, before anything starts), then the
+  update is finished forward;
+- the pointer names neither, the journal cannot be read, or the snapshot cannot be verified: it refuses and starts nothing; IN-PROGRESS stays and the message says what to look at.
+Every step of the recovery is resumable (see `service_restore` for its intermediate files). THE LAST WINDOW: IN-PROGRESS removed but the units not yet started: the journal has no
+terminal line (`done` / `rolled-back`), so the next `crewhub service update` (or `crewhub service start`) sees the unfinished journal and starts the units.
+After the flip there is no automatic rollback (users may have written): `service restore <the update's snapshot>` is the person's choice, and it then also switches the pointer
+back to the previous release (durably) before it restores, and starts THAT release.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+from pathlib import Path
+
+import service_backup
+import service_extract
+import service_fs
+import service_restore
+
+UPDATE_STEPS = (
+    "staged", "in-progress-written", "units-stopped", "ports-closed", "lock-taken", "backup-made", "backup-durable", "migrating-journaled", "token-written",
+    "candidate-done", "migrated-checked", "migrated-journaled", "before-flip", "renamed-before-fsync", "fsynced", "committed-journaled", "units-placed-journaled", "support-installed", "manifest-updated",
+    "in-progress-removed", "units-started",
+)  # fmt: skip
+RECOVERY_STEPS = (
+    "recover-stopped", "recover-locked", "recover-pointer-synced", "recover-old-manifest", "recover-old-in-progress-removed", "recover-old-units-started",
+    *service_restore.RESTORE_STEPS,
+)  # fmt: skip
+ALL_STEPS = frozenset(UPDATE_STEPS) | frozenset(RECOVERY_STEPS)
+PHASES = ("begin", "stopped", "locked", "backed-up", "migrating", "migrated", "committed", "done")
+TERMINAL = ("done", "rolled-back", "aborted")
+RESTORE_WORD = "restore"
+
+
+def step(deps, name: str) -> None:  # noqa: ANN001
+    assert name in ALL_STEPS, name  # a boundary that is not in the list would escape the power-cut test
+    deps.checkpoint(name)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ small things
+def _man(deps, lay) -> dict:  # noqa: ANN001
+    try:
+        data = json.loads(deps.fs.read_bytes(lay.xc / "service.json"))
+    except (OSError, ValueError, service_fs.UnsafePath):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _man_write(deps, lay, manifest: dict) -> None:  # noqa: ANN001
+    service_fs.d_replace(deps.fs, lay.xc / "service.json", json.dumps(manifest).encode(), 0o600)
+
+
+def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
+    out = []
+    for name in lay.names.units:
+        try:
+            if lay.names.ours(deps.fs.read_bytes(lay.units / name, 4096).decode("utf-8", "replace")):
+                out.append(name)
+        except (OSError, service_fs.UnsafePath):
+            continue
+    return out
+
+
+def _units_stop(cmd, deps, lay) -> bool:  # noqa: ANN001
+    ours = _our_units(cmd, deps, lay)
+    if lay.names.server not in ours:
+        return True
+    return cmd.systemctl(deps, "stop", *[j for j in lay.names.jobs if j in ours], lay.names.server).returncode == 0
+
+
+def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bool:  # noqa: ANN001
+    """Start our units; True only when systemd says every one started. A failed start is never reported as a started service. Before ANY unit is started systemd is told to re-read its
+    unit files, unconditionally (a cut update may have replaced a unit file and never told it) and the reload must succeed: a failed reload is red and nothing is started.
+    CL-776: `placed` are the units THIS update placed (`units-placed` in its journal): on Linux each one that is ours and enabled by an install is ENABLED after the reload and before
+    the start (`systemctl enable` of an enabled unit changes nothing, so a run after a cut does it again safely); a refused enable is red and nothing is started. On macOS the start
+    itself loads a placed agent, and launchd loads it at the next login from its folder."""
+    ours = _our_units(cmd, deps, lay)
+    if lay.names.server not in ours:
+        return False
+    if cmd.systemctl(deps, "daemon-reload").returncode != 0:
+        deps.out("RED: systemd could not re-read its unit files, so nothing was started; `crewhub service update` (no argument) or `crewhub service start` tries again")
+        return False
+    enable = [u for u in lay.names.enable if u in placed and u in ours] if not lay.names.darwin else []
+    if enable and cmd.systemctl(deps, "enable", *enable).returncode != 0:
+        deps.out(f"RED: systemd could not enable {', '.join(enable)}, which this update added, so nothing was started; `crewhub service update` (no argument) tries again")
+        return False
+    return cmd.systemctl(deps, "start", lay.names.server, *[j for j in lay.names.jobs if j in ours]).returncode == 0
+
+
+HEALTH_WAIT_S = 60
+STOP_WAIT_S = 30
+DOWN = "the old release did not come back: crewhub is stopped. Start it, then look at it, with these:\n    crewhub service start\n    crewhub service status"
+
+
+def _answers(cmd, deps, lay, rid: str) -> bool:  # noqa: ANN001
+    """The proof that a release RUNS: a health GET on 127.0.0.1:<port>/api/health that names this install and release `rid`, polled until a real deadline of HEALTH_WAIT_S seconds (a monotonic
+    clock: one slow query uses up its share). systemd saying `started` is not it."""
+    manifest = _man(deps, lay)
+    deadline = deps.monotonic() + HEALTH_WAIT_S
+    while True:
+        ok, install, release = cmd.health_view(deps.health(manifest["port"]))
+        if ok and install == manifest["install_id"] and release == rid:
+            return True
+        if deps.monotonic() >= deadline:
+            return False
+        deps.sleep(1)
+
+
+def _capture_own(deps, lay) -> tuple[int, str | None] | None:  # noqa: ANN001
+    """BEFORE the stop: the service's own main process and who it is (start time and command), or None when it has none (it is not running). Read first, because once launchd has unloaded the
+    job nothing names the process any more while it may still be closing and holding its port."""
+    pid = deps.unit_pid(lay.names.server)
+    if pid <= 0:
+        return None
+    return pid, deps.pid_identity(pid)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
+
+
+def _own_gone(deps, lay, own: tuple[int, str | None] | None) -> bool:  # noqa: ANN001
+    """The service's OWN job is no longer running (launchd: not running or not loaded; systemd: inactive) AND THAT process is gone: the OS says the pid does not exist, or an identity that was
+    READ now differs from the one read before the stop (the pid was reused). An identity that cannot be read is UNKNOWN, not gone: the wait goes on."""
+    if deps.unit_state(lay.names.server) in ("active", "activating", "reloading", "deactivating"):
+        return False
+    if own is None:
+        return True
+    pid, who = own
+    if not deps.pid_alive(pid):
+        return True
+    now = deps.pid_identity(pid)
+    return who is not None and now is not None and now != who
+
+
+def _wait_own_gone(deps, lay, own: tuple[int, str | None] | None) -> bool:  # noqa: ANN001
+    """After the stop: wait until a real deadline of STOP_WAIT_S seconds (a monotonic clock) for the service's own job and process to be gone, BEFORE the port is judged: a closing service still
+    holds its port for a moment. False: it did not stop in time."""
+    deadline = deps.monotonic() + STOP_WAIT_S
+    while True:
+        if _own_gone(deps, lay, own):
+            return True
+        if deps.monotonic() >= deadline:
+            return False
+        deps.sleep(1)
+
+
+def _absolute(deps, given: str) -> Path:  # noqa: ANN001
+    """A path given on the command line, made absolute from the working directory BEFORE any descriptor walk (the walk starts at `/` and refuses a relative path)."""
+    path = Path(given)
+    return path if path.is_absolute() else deps.cwd() / path
+
+
+def _drop_token(deps, lay) -> None:  # noqa: ANN001
+    """The one-shot candidate token: the launcher consumes it, but a cut between its writing and the candidate run leaves it, and a left token would block the next update."""
+    token = _update_dir(lay) / "candidate-token"
+    if deps.fs.exists(token):
+        service_fs.d_unlink(deps.fs, token)
+
+
+def _tag_key(tag: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", tag))
+
+
+def _pointer_tag(deps, lay) -> str | None:  # noqa: ANN001
+    target = deps.fs.readlink(lay.xd / "current")
+    return target[len("releases/") :] if target and target.startswith("releases/") else None
+
+
+def _update_dir(lay) -> Path:  # noqa: ANN001
+    return lay.xs / "update"
+
+
+def journal_add(deps, lay, jid: str, phase: str, **extra: object) -> None:  # noqa: ANN001
+    line = json.dumps({"id": jid, "phase": phase, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(deps.now())), **extra}) + "\n"
+    service_fs.d_append(deps.fs, _update_dir(lay) / "journal", line.encode())
+
+
+def journal_all(deps, lay) -> list[dict]:  # noqa: ANN001
+    try:
+        raw = deps.fs.read_bytes(_update_dir(lay) / "journal").decode("utf-8", "replace")
+    except (OSError, service_fs.UnsafePath):
+        return []
+    out = []
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            out.append(entry)
+    return out
+
+
+def _in_progress(deps, lay) -> str | None:  # noqa: ANN001
+    try:
+        return deps.fs.read_bytes(_update_dir(lay) / "IN-PROGRESS", 256).decode().strip() or None
+    except (OSError, service_fs.UnsafePath):
+        return None
+
+
+def _wrapper_path(lay) -> Path:  # noqa: ANN001
+    return lay.home / ".local" / "bin" / "crewhub"
+
+
+def _wrapper_state(cmd, deps, lay) -> str:  # noqa: ANN001
+    """"ours": the `crewhub` command is byte for byte one of the bodies THIS install writes (the form before CL-536, or the current one); "other": a file is there that is anything
+    else (marked or not, a link included): never rewritten; "none": nothing is there."""
+    path = _wrapper_path(lay)
+    try:
+        text = deps.fs.read_bytes(path, 1 << 16).decode("utf-8", "replace")
+    except FileNotFoundError:
+        return "none"
+    except (OSError, service_fs.UnsafePath):
+        return "other"
+    return "ours" if cmd.wrapper_is_ours(lay.xd, lay.xs, lay.xc, text) else "other"
+
+
+def _wrapper_is_ours(cmd, deps, lay) -> bool:  # noqa: ANN001
+    return _wrapper_state(cmd, deps, lay) == "ours"
+
+
+def _support_paths(cmd, deps, lay) -> list[Path]:  # noqa: ANN001
+    """The stable support files this program wrote at install and keeps in step with the active release: the launcher and its siblings in XD/bin, our unit files, and the `crewhub` command when it is ours."""
+    wrapper = [_wrapper_path(lay)] if _wrapper_is_ours(cmd, deps, lay) else []
+    return [lay.xd / "bin" / dest for _src, dest, _mode in cmd.BIN_FILES] + [lay.units / name for name in _our_units(cmd, deps, lay)] + wrapper
+
+
+def _missing_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
+    """CL-776: the units (macOS: agents) of this program's list that have NO file at their path: an install made before a unit was added to the list (the lane watch). Only an
+    absent path counts: a file of that name that is not ours is never replaced (it is left alone and named), and a path behind a link is not looked into."""
+    out = []
+    for name in lay.names.units:
+        try:
+            if deps.fs.lstat(lay.units / name) is None:
+                out.append(name)
+        except (OSError, service_fs.UnsafePath):
+            continue
+    return out
+
+
+def _placed(deps, lay, jid: str) -> list[str]:  # noqa: ANN001
+    """CL-776: the units update `jid` placed, from its journal (`units-placed`, written BEFORE the files): what a run after a cut still has to enable."""
+    names: list[str] = []
+    for entry in journal_all(deps, lay):
+        if entry["id"] == jid and entry.get("phase") == "units-placed" and isinstance(entry.get("units"), list):
+            names += [u for u in entry["units"] if isinstance(u, str) and u not in names]
+    return names
+
+
+def _check_support(cmd, deps, lay, release: Path, port: int) -> None:  # noqa: ANN001
+    """Before anything is stopped: the new release carries every support file and its unit files are in the expected form (a release that cannot be installed whole is refused)."""
+    for src_name, _dest, _mode in cmd.BIN_FILES:
+        if not deps.fs.exists(release / "clients" / src_name):
+            raise cmd.Refused(f"the release has no clients/{src_name}")
+    try:
+        cmd._units_text(release, lay, port, lambda path: deps.fs.read_bytes(path).decode("utf-8", "replace"))  # noqa: SLF001 - raises Refused for a unit not in the expected form
+    except cmd.Refused as exc:
+        if "has no" not in str(exc):
+            raise
+        # CL-776 (the coordinator's Q5): a release older than one of this install's units (the lane watch) is refused before anything is stopped; going back is a restore
+        raise cmd.Refused(
+            f"{exc}: it is older than this install, and an update never goes back to an older release. Nothing was stopped or changed;"
+            " to go back, `crewhub service restore <the snapshot an update made>` puts the previous release back"
+        ) from None
+
+
+def _install_support(cmd, deps, lay, new_tag: str, port: int, place: list[str] | tuple[str, ...] = ()) -> None:  # noqa: ANN001
+    """After the flip and before anything starts: the launcher (XD/bin) and its siblings, and our unit files, are the NEW release's, each replaced durably (written beside, fsynced, renamed,
+    the folder fsynced) only when they differ. Idempotent: the recovery of an update that was cut runs it again. A file that is ALREADY the new one is not taken as done: an earlier run
+    may have been cut after the rename and before the sync (the kill left it in the cache only), so it is fsynced again together with its folder. Units that are not ours are never
+    written. Systemd is told to re-read by `_units_start`, unconditionally, before anything is started."""
+    fs = deps.fs
+    release = lay.xd / "releases" / new_tag
+    for src_name, dest_name, mode in cmd.BIN_FILES:
+        data = fs.read_bytes(release / "clients" / src_name, 1 << 26)
+        dest = lay.xd / "bin" / dest_name
+        if fs.exists(dest) and fs.read_bytes(dest, 1 << 26) == data:
+            service_fs.d_sync(fs, dest)  # already there is not yet durable
+        else:
+            service_fs.d_replace(fs, dest, data, mode)
+    texts = cmd._units_text(release, lay, port, lambda path: fs.read_bytes(path).decode("utf-8", "replace"))  # noqa: SLF001
+    removable, left = service_fs.leftover_temps(fs, lay.units, lay.names.units)  # CL-785: what a cut in an earlier placing left behind, looked at BEFORE this run places anything (an orphan is one only while no unit is there)
+    for path, st in removable:
+        if fs.remove_if(path, st, None, None, False) == "deleted":
+            deps.out(f"removed {path}, a temporary name an interrupted update left")
+        else:
+            deps.out(f"left in place: {path} (it changed while it was looked at)")
+    for line in left:
+        deps.out(f"left in place: {line}")
+    if removable:
+        fs.fsync_dir(lay.units)
+    for name in place:  # CL-776: a unit of the list that had no file (`_missing_units`, recorded in the journal first); placed only where nothing is, in one step (Sol r1 on #1712)
+        if not service_fs.d_place(fs, lay.units / name, texts[name].encode(), 0o644):  # a file appeared at that name since `_missing_units` looked: never ours
+            deps.out(f"the unit file {name} that this update was to add is already there and this install did not write it: it is left alone")
+    for name in _our_units(cmd, deps, lay):
+        wanted = texts[name].encode()
+        dest = lay.units / name
+        if fs.read_bytes(dest, 1 << 20) == wanted:
+            service_fs.d_sync(fs, dest)  # already there is not yet durable
+        else:
+            service_fs.d_replace(fs, dest, wanted, 0o644)
+    _refresh_wrapper(cmd, deps, lay)
+
+
+def _refresh_wrapper(cmd, deps, lay) -> str:  # noqa: ANN001
+    """CL-536: the `crewhub` command, by the EXACT-BYTES rule: it is rewritten only when its whole content is one of the bodies this install writes (the form before CL-536, or the current one); any
+    other file is left alone with one line. Returns "refreshed" (it was an older body and is the current one now), "current" (nothing to change), "left" (not this install's) or "none" (no file)."""
+    fs = deps.fs
+    state = _wrapper_state(cmd, deps, lay)
+    if state == "other":
+        deps.out(cmd.wrapper_left_alone(lay.xd))
+        return "left"
+    if state == "none":
+        return "none"
+    wrapper, body = _wrapper_path(lay), cmd.wrapper_body(lay.xd, lay.xs, lay.xc).encode()
+    seen, before = fs.read_bytes(wrapper, 1 << 16), fs.lstat(wrapper)
+    if seen == body:
+        service_fs.d_sync(fs, wrapper)
+        return "current"
+    if fs.lstat(wrapper) != before or fs.read_bytes(wrapper, 1 << 16) != seen:  # right before the atomic replace: the file is still exactly the one that was judged
+        deps.out(cmd.wrapper_left_alone(lay.xd))
+        return "left"
+    service_fs.d_replace(fs, wrapper, body, 0o755)
+    return "refreshed"
+
+
+def _sync_wrapper_inventory(cmd, deps, lay) -> bool:  # noqa: ANN001
+    """The inventory's entry for the `crewhub` command (ONLY that one: another file's entry is never adopted) and the manifest's hash of the inventory, brought up to date whenever the command is
+    this install's own (old or new body), also when no rewrite was needed: a run that was cut after the rewrite and before this write is repaired by the next one. The file is written first, the
+    hash after, so a cut leaves a file that is this install's own with a stale entry, which this finds. True when something was written."""
+    if not _wrapper_is_ours(cmd, deps, lay):
+        return False
+    try:
+        inv = json.loads(deps.fs.read_bytes(lay.xc / cmd.INVENTORY))
+    except (OSError, ValueError, service_fs.UnsafePath):
+        return False
+    path, digest = str(_wrapper_path(lay)), deps.fs.sha256(_wrapper_path(lay))
+    entries = inv.get("files", [])
+    if any(f.get("path") == path and f.get("sha256") == digest for f in entries):
+        manifest = _man(deps, lay)
+        if manifest.get("inventory_sha256") == hashlib.sha256(deps.fs.read_bytes(lay.xc / cmd.INVENTORY)).hexdigest():
+            return False
+    else:
+        inv["files"] = [f for f in entries if f.get("path") != path] + [{"path": path, "sha256": digest}]
+    data = json.dumps(inv, indent=1).encode()
+    service_fs.d_replace(deps.fs, lay.xc / cmd.INVENTORY, data, 0o600)
+    manifest = _man(deps, lay)
+    manifest["inventory_sha256"] = hashlib.sha256(data).hexdigest()
+    _man_write(deps, lay, manifest)
+    return True
+
+
+def _register_release(cmd, deps, lay, tag: str, tree: str) -> None:  # noqa: ANN001
+    """Add the staged release to the inventory (idempotent), refresh the hash of every support file the update keeps in step, and refresh the hash the manifest holds of the inventory; all replaced durably."""
+    try:
+        inv = json.loads(deps.fs.read_bytes(lay.xc / cmd.INVENTORY))
+    except (OSError, ValueError, service_fs.UnsafePath):
+        return
+    inv.setdefault("releases", {})[tag] = tree
+    try:  # CL-548: the environment hash of the staged release, which uninstall checks the release by (made by the build moments ago)
+        inv.setdefault("venvs", {})[tag] = json.loads(deps.fs.read_bytes(lay.xd / "releases" / tag / ".venv-ok", 1 << 16))["venv_sha256"]
+    except (OSError, ValueError, KeyError, TypeError, service_fs.UnsafePath):
+        pass
+    for path in _support_paths(cmd, deps, lay):
+        if deps.fs.exists(path):
+            inv["files"] = [f for f in inv.get("files", []) if f.get("path") != str(path)] + [{"path": str(path), "sha256": deps.fs.sha256(path)}]
+    data = json.dumps(inv, indent=1).encode()
+    service_fs.d_replace(deps.fs, lay.xc / cmd.INVENTORY, data, 0o600)
+    manifest = _man(deps, lay)
+    manifest["inventory_sha256"] = hashlib.sha256(data).hexdigest()
+    _man_write(deps, lay, manifest)
+
+
+def _finish_forward(cmd, deps, lay, jid: str, begin: dict, lock) -> bool:  # noqa: ANN001
+    """The pointer names the NEW release: complete the update. No restore here, ever. True only when the units are running; a failed start leaves the journal
+    without a terminal line, so the next run retries it (`pending_start`)."""
+    new = begin["new"]
+    _drop_token(deps, lay)
+    missing = _missing_units(cmd, deps, lay)
+    if missing:  # CL-776: recorded BEFORE the files are written, so a run after a cut still enables them
+        journal_add(deps, lay, jid, "units-placed", units=missing)
+    step(deps, "units-placed-journaled")
+    _install_support(cmd, deps, lay, new["tag"], _man(deps, lay)["port"], place=missing)
+    step(deps, "support-installed")
+    manifest = _man(deps, lay)
+    manifest["release"], manifest["previous"] = new["rid"], begin["old"]["rid"]
+    manifest.pop("next", None)
+    _man_write(deps, lay, manifest)
+    _register_release(cmd, deps, lay, new["tag"], new["tree"])
+    step(deps, "manifest-updated")
+    service_fs.d_unlink(deps.fs, _update_dir(lay) / "IN-PROGRESS")
+    step(deps, "in-progress-removed")
+    if lock is not None:
+        deps.release_lock(lock)
+    started = _units_start(cmd, deps, lay, _placed(deps, lay, jid))
+    step(deps, "units-started")
+    if not started:
+        deps.out(f"RED: release {new['rid']} is committed but systemd could not start the service; `crewhub service update` (no argument) or `crewhub service start` tries again")
+        return False
+    if not _answers(cmd, deps, lay, new["rid"]):
+        deps.out(f"RED: the new release {new['rid']} was committed but does not answer yet; nothing is rolled back automatically: see `crewhub service status`/`logs`, fix forward, or `crewhub service restore`")
+        return False
+    journal_add(deps, lay, jid, "done")
+    deps.out(f"crewhub is now release {new['rid']} (started)")
+    return True
+
+
+def _resume_old(cmd, deps, lay, jid: str, begin: dict, lock, *, restore_from: Path | None, reason: str) -> bool:  # noqa: ANN001
+    """The OLD release stays (or comes back): restore the snapshot first if the migration had been reached, then clear IN-PROGRESS and start."""
+    if restore_from is not None:
+        src = service_restore.inspect_source(deps.fs, deps.db, restore_from, deps.db.known_schema(lay.xd / "releases" / begin["old"]["tag"]))
+        aside = service_restore.apply(deps.fs, deps.db, lay.xs, src, now=deps.now(), checkpoint=deps.checkpoint)
+        deps.out(f"the snapshot is back; what it replaced is in {aside}")
+    _drop_token(deps, lay)
+    manifest = _man(deps, lay)
+    manifest["release"] = begin["old"]["rid"]
+    manifest.pop("next", None)
+    _man_write(deps, lay, manifest)
+    step(deps, "recover-old-manifest")
+    service_fs.d_unlink(deps.fs, _update_dir(lay) / "IN-PROGRESS")
+    step(deps, "recover-old-in-progress-removed")
+    if lock is not None:
+        deps.release_lock(lock)
+    started = _units_start(cmd, deps, lay)
+    step(deps, "recover-old-units-started")
+    if not started:
+        deps.out(f"RED: the old release {begin['old']['rid']} is back ({reason}) but systemd could not start the service; `crewhub service update` (no argument) or `crewhub service start` tries again")
+        return False
+    if not _answers(cmd, deps, lay, begin["old"]["rid"]):  # systemd said started: that proves nothing; the old release must ANSWER
+        deps.out(DOWN)
+        return False
+    journal_add(deps, lay, jid, "rolled-back", reason=reason)
+    deps.out(f"the old release {begin['old']['rid']} is running again ({reason})")
+    return True
+
+
+def pending_start(cmd, deps, lay) -> bool | None:  # noqa: ANN001
+    """The last window: the update (or its recovery) removed IN-PROGRESS but died before it started the units, or systemd refused the start. The journal has no terminal
+    line: start them now. None = nothing pending; True = started (journal closed); False = still not started (RED, the journal stays open for the next run)."""
+    if _in_progress(deps, lay) is not None:
+        return None
+    entries = journal_all(deps, lay)
+    if not entries:
+        return None
+    last_id = next((e["id"] for e in reversed(entries) if e.get("phase") == "begin"), None)  # the last update that got as far as stopping the service
+    if last_id is None:
+        return None
+    mine = [e for e in entries if e["id"] == last_id]
+    if mine[-1].get("phase") in TERMINAL:
+        return None
+    tag = _pointer_tag(deps, lay)
+    begin = next(e for e in mine if e.get("phase") == "begin")
+    if tag is None:
+        return None
+    if not _units_start(cmd, deps, lay, _placed(deps, lay, last_id)):
+        deps.out("RED: an update had finished but the service is not started, and systemd could not start it now: see `crewhub service status` and `logs`")
+        return False
+    if not _answers(cmd, deps, lay, _man(deps, lay)["release"]):
+        deps.out("RED: the service was started but does not answer: crewhub is stopped or not ready. See `crewhub service status` and `crewhub service logs`.")
+        return False
+    journal_add(deps, lay, last_id, "done" if tag == begin.get("new", {}).get("tag") else "rolled-back", reason="the units were started by the next run")
+    deps.out("an update had finished but the service was not started: it is started now")
+    return True
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ update --latest
+TAG_RE = re.compile(r"v?[0-9][A-Za-z0-9._-]{0,40}")
+LATEST_MAX, TARBALL_MAX, SUMS_MAX, SIG_MAX = 100, 700_000_000, 100_000, 2000  # the bootstrap's size caps
+
+
+def _release_base(cmd, deps) -> str:  # noqa: ANN001
+    """The download address, by the bootstrap's rule: https; plain http only to this computer (a mirror under test); no user, no path tricks."""
+    from urllib.parse import urlsplit
+
+    base = str(deps.release_base).rstrip("/")
+    try:
+        parts = urlsplit(base)
+        host = parts.hostname
+        port_ok = parts.port is None or 0 < parts.port < 65536
+    except ValueError:
+        raise cmd.Refused("the download address is not usable") from None
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if not host or not port_ok or parts.username or parts.password or parts.path or parts.query or parts.fragment or not (parts.scheme == "https" or (parts.scheme == "http" and loopback)):
+        raise cmd.Refused("the download address must be https (plain http only to this computer)")
+    return base
+
+
+def _fetch_latest(cmd, deps, lay, manifest: dict) -> tuple[Path, Path] | None:  # noqa: ANN001
+    """`crewhub service update --latest`: read /releases/latest, say 'already on <tag>' (None) when it is the installed one, refuse an older one, else fetch that tag's tarball,
+    SHA256SUMS and signature into a private folder under XS/update and return (the tarball, the folder). Nothing is verified HERE: the update road does it on these files, before anything is
+    stopped (the pinned key's signature, the digest, the members, no downgrade). On a failure the folder is removed (by its own file names) and one sentence is the answer."""
+    fs, base = deps.fs, _release_base(cmd, deps)
+    if not fs.exists(_update_dir(lay)):
+        service_fs.d_mkdir(fs, _update_dir(lay))
+    folder = _update_dir(lay) / f"latest-{secrets.token_hex(8)}"
+    service_fs.d_mkdir(fs, folder)
+    try:
+        deps.download(fs, f"{base}/releases/latest", folder / "latest", LATEST_MAX)
+        words = fs.read_bytes(folder / "latest", LATEST_MAX + 1).decode("utf-8", "replace").split()
+        fs.unlink(folder / "latest")
+        tag = words[0] if words else ""
+        if not TAG_RE.fullmatch(tag):
+            raise cmd.Refused("the release list does not name a release: nothing was changed")
+        installed = manifest["release"].split("+", 1)[0]
+        if tag == installed:
+            _remove_assets(fs, folder)
+            # the same release: the install's own files are still refreshed (an update run by an OLDER release's code did not rewrite what a newer one does), by the exact-bytes rule
+            done = _refresh_wrapper(cmd, deps, lay)
+            fixed = _sync_wrapper_inventory(cmd, deps, lay) if done in ("refreshed", "current") else False
+            if done == "refreshed":
+                deps.out(f"already on {tag}; refreshed: the `crewhub` command (it names this install's socket and keys folder now; no restart is needed)")
+            elif fixed:
+                deps.out(f"already on {tag}; refreshed: the install's record of the `crewhub` command")
+            else:
+                deps.out(f"already on {tag}; nothing needed a refresh")
+            return None
+        if _tag_key(tag) <= _tag_key(installed):
+            raise cmd.Refused(f"the latest release {tag} is not newer than the installed {installed}: a downgrade is a restore, not an update; nothing was changed")
+        name = f"crewhub-loops-{tag}.tar.gz"
+        for fname, cap in ((name, TARBALL_MAX), ("SHA256SUMS", SUMS_MAX), ("SHA256SUMS.minisig", SIG_MAX)):
+            deps.download(fs, f"{base}/releases/{tag}/{fname}", folder / fname, cap)
+        return folder / name, folder
+    except BaseException:
+        _remove_assets(fs, folder)
+        raise
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ update
+def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
+    if getattr(args, "latest", False):
+        if args.tarball is not None:
+            raise cmd.Refused("give either a tarball or --latest, not both")
+        lay = cmd.layout(deps)
+        manifest = _man(deps, lay)
+        if not manifest.get("install_id") or not deps.fs.exists(lay.xd / "bin" / "crewhub-launch"):
+            raise cmd.Refused("crewhub is not installed here (`crewhub service install`)")
+        if _in_progress(deps, lay) is not None or deps.fs.exists(_update_dir(lay) / "IN-PROGRESS"):
+            raise cmd.Refused("an update is in progress or was interrupted: finish it with this (no argument):\n    crewhub service update")
+        got = _fetch_latest(cmd, deps, lay, manifest)
+        if got is None:
+            return cmd.EXIT_OK
+        tarball, folder = got
+        try:
+            return cmd_update(cmd, deps, argparse.Namespace(tarball=str(tarball), latest=False))
+        finally:
+            _remove_assets(deps.fs, folder)  # the three downloaded files by their own names, then the folder
+    lay = cmd.layout(deps)
+    manifest = _man(deps, lay)
+    if not manifest.get("install_id") or not deps.fs.exists(lay.xd / "bin" / "crewhub-launch"):
+        raise cmd.Refused("crewhub is not installed here (`crewhub service install`)")
+    jid_open = _in_progress(deps, lay)
+    if args.tarball is None:
+        if jid_open is None:
+            pending = pending_start(cmd, deps, lay)
+            if pending is not None:
+                return cmd.EXIT_OK if pending else cmd.EXIT_RED
+            deps.out("no update is in progress: nothing to do")
+            return cmd.EXIT_OK
+        return recover(cmd, deps, lay, manifest, jid_open)
+    if jid_open is not None or deps.fs.exists(_update_dir(lay) / "IN-PROGRESS"):
+        raise cmd.Refused("an update is in progress or was interrupted: finish it with this (no argument):\n    crewhub service update")
+    tarball = _absolute(deps, args.tarball)
+    tag = tarball.name.removeprefix("crewhub-loops-").removesuffix(".tar.gz")
+    old_rid = manifest["release"]
+    if _tag_key(tag) <= _tag_key(old_rid.split("+", 1)[0]):
+        raise cmd.Refused(f"{tag} is not newer than the installed {old_rid.split('+', 1)[0]}: a downgrade is a restore, not an update")
+    uv = deps.which("uv")
+    if uv is None:
+        raise cmd.Refused("uv is needed to make the release's environment")
+    new_rel = lay.xd / "releases" / tag
+    fs = deps.fs
+    if fs.exists(new_rel):
+        if _leftover_is_ours(deps, lay, tag):
+            fs.rmtree(new_rel)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
+        else:
+            raise cmd.Refused(f"a release folder {tag} is already in {lay.xd / 'releases'} and this update did not make it: move it away, nothing was touched")
+    jid = secrets.token_hex(8)
+    if not fs.exists(_update_dir(lay)):
+        service_fs.d_mkdir(fs, _update_dir(lay))
+    journal_add(deps, lay, jid, "staging", tag=tag)  # recorded BEFORE the folder is made, so that a cut leaves a leftover this program can recognise as its own
+    work = _update_dir(lay) / f"assets-{jid}"
+    made_new = False
+    try:
+        service_fs.d_mkdir(fs, work)
+        verified = service_extract.verify_assets(fs, deps.run, tarball, work, manifest.get("pubkey", ""), deps.minisign)
+        service_fs.d_mkdir(fs, new_rel)
+        made_new = True
+        version, commit = service_extract.extract_release(fs, verified, new_rel, tag)
+        _check_support(cmd, deps, lay, new_rel, manifest["port"])
+        deps.build(new_rel, uv)
+        tree = deps.tree_hash(new_rel)
+        service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
+    except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
+        if made_new:
+            fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
+        _remove_assets(fs, work)
+        if isinstance(exc, (cmd.Refused, service_extract.AssetsRefused)):
+            raise cmd.Refused(str(exc)) from None
+        raise cmd.Refused(f"the new release could not be staged ({type(exc).__name__}); nothing else was touched") from None
+    _remove_assets(fs, work)
+    new_rid = f"{version}+{commit}"
+    step(deps, "staged")
+
+    begin = {"old": {"tag": old_rid.split("+", 1)[0], "rid": old_rid}, "new": {"tag": version, "rid": new_rid, "tree": tree}}
+    journal_add(deps, lay, jid, "begin", **begin)
+    service_fs.d_create(fs, _update_dir(lay) / "IN-PROGRESS", (jid + "\n").encode())
+    step(deps, "in-progress-written")
+    lock = None
+    archive_name: str | None = None
+    proof_name: str | None = None
+    try:
+        own = _capture_own(deps, lay)  # who the service IS, read before the stop
+        if not _units_stop(cmd, deps, lay):
+            raise cmd.Refused("systemd could not stop the service")
+        step(deps, "units-stopped")
+        journal_add(deps, lay, jid, "stopped")
+        if not _wait_own_gone(deps, lay, own):  # the service's own job and process first: a closing service still holds its port for a moment
+            raise cmd.Refused(f"the service did not stop within {STOP_WAIT_S} s: nothing was changed")
+        still = deps.ports_open(manifest["port"])
+        if still:
+            holder = deps.port_holder(still[0])
+            who = holder if holder else "a program that could not be named (lsof or ss did not say)"
+            raise cmd.Refused(f"port {still[0]} is still held by {who} after this service stopped: it is not this service closing, so nothing is changed")
+        step(deps, "ports-closed")
+        lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")
+        step(deps, "lock-taken")
+        journal_add(deps, lay, jid, "locked")
+        made = deps.snapshot(lay, version, commit, manifest["install_id"])
+        if made is not None:
+            archive_name, schema, proof_name = made
+        step(deps, "backup-made")
+        if made is not None:  # the snapshot is DURABLE (files and the folder's entries) BEFORE the migration is journaled
+            for item in (lay.xs / "backup" / archive_name, lay.xs / "backup" / proof_name):
+                service_fs.d_sync(fs, item)
+            fs.fsync_dir(lay.xs / "backup")
+        step(deps, "backup-durable")
+        journal_add(deps, lay, jid, "backed-up", archive=archive_name, proof=proof_name)
+    except (cmd.Refused, service_backup.BackupFailed, OSError, service_fs.UnsafePath) as exc:
+        why = str(exc) if isinstance(exc, (cmd.Refused, service_backup.BackupFailed)) else f"an error stopped the update ({type(exc).__name__})"
+        running = _resume_old(cmd, deps, lay, jid, begin, lock, restore_from=None, reason=why)
+        fs.rmtree(new_rel)
+        raise cmd.Refused(f"the update did not start: {why}; " + ("the old release is running again and nothing was changed" if running else DOWN)) from None
+
+    # migrate behind the candidate mode (skipped when there is no database yet: the new release creates it on its first start)
+    manifest["next"] = new_rid
+    _man_write(deps, lay, manifest)
+    if archive_name is not None and proof_name is not None:
+        journal_add(deps, lay, jid, "migrating")
+        step(deps, "migrating-journaled")
+        token = {"v": 1, "journal_id": jid, "updater_pid": os.getpid(), "release_id": new_rid, "tree_sha256": tree, "proof": proof_name}
+        service_fs.d_create(fs, _update_dir(lay) / "candidate-token", json.dumps(token).encode())
+        step(deps, "token-written")
+        code = deps.run_candidate(lay.xd / "bin" / "crewhub-launch", new_rid, lock)
+        step(deps, "candidate-done")
+        dbfile = lay.xs / "state" / "crewhub.db"
+        if code != 0 or not deps.db.integrity_ok(dbfile) or deps.db.schema(dbfile) != deps.db.known_schema(new_rel):
+            running = _resume_old(cmd, deps, lay, jid, begin, lock, restore_from=lay.xs / "backup" / archive_name, reason="the new release could not migrate the data")
+            raise cmd.Refused("the migration failed or the migrated database failed its checks: the old release and the snapshot of its data are back" + ("" if running else ", but systemd could not start it (RED)"))
+        step(deps, "migrated-checked")
+        journal_add(deps, lay, jid, "migrated")
+        step(deps, "migrated-journaled")
+
+    service_fs.d_flip(fs, lay.xd / "current", f"releases/{version}", lambda name: step(deps, name))
+    journal_add(deps, lay, jid, "committed")
+    step(deps, "committed-journaled")
+    if not _finish_forward(cmd, deps, lay, jid, begin, lock):
+        return cmd.EXIT_RED
+    for _ in range(60):
+        ok, install, release = cmd.health_view(deps.health(manifest["port"]))
+        if ok and install == manifest["install_id"] and release == new_rid:
+            return cmd.EXIT_OK
+        deps.sleep(1)
+    deps.out(f"RED: the new release {new_rid} was committed but does not answer yet; nothing is rolled back automatically: see `crewhub service status`/`logs`, fix forward, or `crewhub service restore`")
+    return cmd.EXIT_RED
+
+
+def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001
+    """A release folder is a leftover of THIS program when the journal says an update staged it and that update never began the stop (a cut during staging or right after),
+    or was rolled back or aborted, and the pointer does not name it."""
+    if _pointer_tag(deps, lay) == tag:
+        return False
+    entries = journal_all(deps, lay)
+    for staged in (e for e in entries if e.get("phase") == "staging" and e.get("tag") == tag):
+        mine = [e for e in entries if e["id"] == staged["id"]]
+        phases = [e.get("phase") for e in mine]
+        if "begin" not in phases or phases[-1] in ("rolled-back", "aborted"):
+            return True
+    return False
+
+
+def _remove_assets(fs, work: Path) -> None:  # noqa: ANN001
+    """The three copies this run made of the release files, by exact name, and their folder."""
+    for name in ("latest", "SHA256SUMS", "SHA256SUMS.minisig"):
+        if fs.exists(work / name):
+            fs.unlink(work / name)
+    for name in fs.listdir(work) if fs.exists(work) else []:
+        if name.startswith("crewhub-loops-") and name.endswith(".tar.gz"):
+            fs.unlink(work / name)
+    if fs.exists(work):
+        try:
+            fs.rmdir(work)
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ recovery
+def recover(cmd, deps, lay, manifest: dict, jid: str) -> int:  # noqa: ANN001
+    entries = [e for e in journal_all(deps, lay) if e["id"] == jid]
+    begin = next((e for e in entries if e.get("phase") == "begin"), None)
+    if begin is None or not isinstance(begin.get("old"), dict) or not isinstance(begin.get("new"), dict):
+        raise cmd.Refused("an update is marked in progress but its journal cannot be read: nothing was started; look at XS/update by hand")
+    phase = entries[-1].get("phase")
+    tag = _pointer_tag(deps, lay)
+    old_tag, new_tag = begin["old"]["tag"], begin["new"]["tag"]
+    if tag not in (old_tag, new_tag):
+        raise cmd.Refused("the release pointer names neither the old nor the new release of this update: nothing was started")
+    if not _units_stop(cmd, deps, lay):
+        raise cmd.Refused("systemd could not stop the service: nothing was changed")
+    step(deps, "recover-stopped")
+    lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")
+    step(deps, "recover-locked")
+    if tag == new_tag:  # writes may exist: the pointer is made durable FIRST, then finish forward; never restore
+        deps.fs.fsync_dir(lay.xd)
+        step(deps, "recover-pointer-synced")
+        new_rel = lay.xd / "releases" / new_tag
+        try:
+            built = deps.fs.exists(new_rel / ".venv-ok") and deps.fs.exists(new_rel / ".tree-sha256") and deps.tree_hash(new_rel) == begin["new"].get("tree")
+        except (OSError, RuntimeError, ValueError, service_fs.UnsafePath):
+            built = False
+        if not built:  # the release the pointer names lacks its environment proof: nothing is started on it
+            deps.release_lock(lock)
+            raise cmd.Refused("the new release's environment is incomplete or is not the one that was staged: nothing was started and IN-PROGRESS stays; `crewhub service restore <the update's snapshot>` puts the old release back")
+        return cmd.EXIT_OK if _finish_forward(cmd, deps, lay, jid, begin, lock) else cmd.EXIT_RED
+    reached = PHASES.index(phase) if phase in PHASES else len(PHASES)  # an unknown phase counts as "reached": restoring is safe when the pointer is old
+    snapshot = None
+    if reached >= PHASES.index("migrating"):
+        backed = next((e for e in entries if e.get("phase") == "backed-up" and e.get("archive")), None)
+        if backed is None:
+            deps.release_lock(lock)
+            raise cmd.Refused("the update had reached the migration but no snapshot is recorded: nothing was started")
+        snapshot = lay.xs / "backup" / backed["archive"]
+    try:
+        started = _resume_old(cmd, deps, lay, jid, begin, lock, restore_from=snapshot, reason="the update was interrupted before its commit")
+    except service_restore.RestoreRefused as exc:
+        deps.release_lock(lock)
+        raise cmd.Refused(f"the snapshot cannot be put back ({exc}): the old release was NOT started and IN-PROGRESS stays") from None
+    return cmd.EXIT_OK if started else cmd.EXIT_RED
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ restore
+def _last_committed(deps, lay) -> tuple[dict, dict] | None:  # noqa: ANN001
+    """(the committed entry, the begin entry) of the most recent update that was committed, if any."""
+    entries = journal_all(deps, lay)
+    for entry in reversed(entries):
+        if entry.get("phase") == "committed":
+            mine = [e for e in entries if e["id"] == entry["id"]]
+            begin = next((e for e in mine if e.get("phase") == "begin"), None)
+            backed = next((e for e in mine if e.get("phase") == "backed-up"), None)
+            if begin is not None:
+                return entry, {**begin, "archive": backed.get("archive") if backed else None}
+    return None
+
+
+def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
+    lay = cmd.layout(deps)
+    manifest = _man(deps, lay)
+    if not manifest.get("install_id") or not deps.fs.exists(lay.xd / "bin" / "crewhub-launch"):
+        raise cmd.Refused("crewhub is not installed here (`crewhub service install`)")
+    fs, db = deps.fs, deps.db
+    if _in_progress(deps, lay) is not None or fs.exists(_update_dir(lay) / "IN-PROGRESS"):
+        raise cmd.Refused("an update is in progress or was interrupted: run this first (no argument):\n    crewhub service update")
+    # restore REFUSES while the service runs or anyone holds the lock: it does not stop the service itself
+    if deps.unit_state(lay.names.server) in ("active", "activating", "reloading"):
+        raise cmd.Refused("the service is running: stop it first (`crewhub service stop`), then restore; nothing was changed")
+    tag = _pointer_tag(deps, lay)
+    if tag is None:
+        raise cmd.Refused("the release pointer is missing")
+    try:
+        source = service_restore.inspect_source(fs, db, _absolute(deps, args.file), db.known_schema(lay.xd / "releases" / tag))
+    except service_restore.RestoreRefused as exc:
+        raise cmd.Refused(f"{exc}: nothing was changed") from None
+    committed = _last_committed(deps, lay)
+    rollback = bool(committed and manifest.get("previous") and committed[1].get("archive") and source.path.name == committed[1]["archive"] and tag == committed[1]["new"]["tag"])
+    deps.out(f"restore from {source.path} ({source.kind}, " + (f"database schema {source.schema}" if source.has_db else "uploads only") + ")")
+    deps.out("this will MOVE ASIDE (into XS/backup/replaced-<time>/, never deleted): " + ", ".join((["crewhub.db, crewhub.db-wal, crewhub.db-shm"] if source.has_db else []) + (["the uploads folder"] if source.has_uploads else [])))
+    if rollback and committed:
+        rows = db.audit_since(lay.xs / "state" / "crewhub.db", committed[0]["at"])
+        deps.out(f"this is the snapshot taken before the update to {tag}: the pointer goes back to {manifest['previous']} and that release is started. {rows} audit rows were written since the update was committed; they are in the database that is moved aside")
+    if not deps.isatty():
+        raise cmd.Refused(f"restore needs a terminal: run it where you can type the word `{RESTORE_WORD}`; nothing was changed")
+    if deps.typed(f"type {RESTORE_WORD} to go on: ").strip() != RESTORE_WORD:
+        raise cmd.Refused("the word typed does not match; nothing was changed")
+    lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")  # refused when anyone holds it
+    try:
+        if rollback and committed:
+            prev_tag = manifest["previous"].split("+", 1)[0]
+            service_fs.d_flip(fs, lay.xd / "current", f"releases/{prev_tag}", lambda _n: None)  # the older program meets a newer database if cut here: it refuses to start, restore again
+            manifest["release"] = manifest["previous"]
+            manifest.pop("previous", None)
+            manifest.pop("next", None)
+            _man_write(deps, lay, manifest)
+        aside = service_restore.apply(fs, db, lay.xs, source, now=deps.now(), checkpoint=deps.checkpoint)
+    except service_restore.RestoreRefused as exc:
+        raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
+    finally:
+        deps.release_lock(lock)
+    if source.has_db:  # CL-725: the key files of this computer the restored database does not know, by NAME only (service_restore.key_lines)
+        for line in service_restore.key_lines(fs, db, lay.xc / "secrets", aside / service_restore.DB, lay.xs / "state" / service_restore.DB):
+            deps.out(line)
+    if rollback:
+        if _units_start(cmd, deps, lay):
+            if not _answers(cmd, deps, lay, _man(deps, lay)["release"]):
+                deps.out(f"RED: restored and rolled back to {manifest['release']}, but it does not answer: crewhub is stopped or not ready. What it replaced is in {aside}. Start it, then look at it, with these:\n    crewhub service start\n    crewhub service status")
+                return cmd.EXIT_RED
+            deps.out(f"restored and rolled back to {manifest['release']} (started). What it replaced is in {aside}.")
+        else:
+            deps.out(f"RED: restored and rolled back to {manifest['release']}, but systemd could not start it. What it replaced is in {aside}. `crewhub service start` tries again.")
+            return cmd.EXIT_RED
+    else:
+        deps.out(f"restored. What it replaced is in {aside}. The service is stopped: `crewhub service start` starts it.")
+    return cmd.EXIT_OK

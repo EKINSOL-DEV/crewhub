@@ -1,0 +1,11 @@
+❯ triage-lead: AS-27 is yours. Ask press-lead for the export details and add a diagram of the
+  Acme Shop and Acme Press integration to the ticket.
+
+● Login expired · Please run /login
+
+✻ Cooked for 0s · done 11:37 AM
+                                                                                                                                                                   Update available! Run: mise upgrade c
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

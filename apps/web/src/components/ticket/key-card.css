@@ -1,0 +1,5 @@
+/* The content of the ticket-key hover card (CL-114 K2), inside the existing Card variant `peek`: the key and the state on one wrapping row,
+   the title below. Layout only, tokens only. */
+.key-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.key-card-key { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
+.key-card-title { margin: var(--space-2) 0 0; overflow-wrap: anywhere; font-weight: var(--weight-medium); }

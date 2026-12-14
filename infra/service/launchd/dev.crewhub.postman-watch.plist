@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  crewhub-service: written by `crewhub service install` (CL-536 slice 7, macOS). The postman watcher of this install in DIRECT mode (it forwards due deliveries itself), as the agent `postman` with its own key. Retried every 30 s, never a permanent stop.
+  A file of this name without this line is never replaced, started, stopped or removed by crewhub. launchd expands no ~ and no variable: the installer put the paths in and checked the result with plistlib.
+  Logs: the logs folder of the data folder, one file per label (stdout and stderr; a 0700 folder; the output passes the log scrubber before it is written).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-B</string>
+    <string>@XD@/bin/service_jobs.py</string>
+    <string>scrub-run</string>
+    <string>--</string>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-B</string>
+    <string>@XD@/current/scripts/postman-watch</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>CREWHUB_LAB_SUFFIX</key>
+    <string>@SUFFIX@</string>
+    <key>CREWHUB_SOCKET</key>
+    <string>@XS@/run/api.sock</string>
+    <key>CREWHUB_NO_AUTOSTART</key>
+    <string>1</string>
+    <key>CREWHUB_SECRETS_DIR</key>
+    <string>@XC@/secrets</string>
+    <key>CREWHUB_AGENT</key>
+    <string>postman</string>
+    <key>POSTMAN_MODE</key>
+    <string>direct</string>
+    <key>POSTMAN_RECEIPTS_DIR</key>
+    <string>@XS@/postman/receipts</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>@XD@/current</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

@@ -1,0 +1,20 @@
+/* CL-474 slice 4: the chat on a phone. ONE full screen between the top and the shell's menu-bar: the thread, and the composer just above the bar. The
+   header is the kit's `.appbar` (the page's own app bar is covered while the chat is open). Tokens only. */
+.phone-chat {
+  position: fixed; inset: 0 0 calc(3.5rem + 1px + env(safe-area-inset-bottom, 0px)) 0; z-index: var(--z-sticky);
+  display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+}
+/* The ticket page hides the menu-bar for its own bar: the chat then takes the whole screen and the ticket's bar steps aside. */
+body:has(.phone-bar) .phone-chat { bottom: 0; }
+body:has(.phone-chat) :is(.phone-bar, .latest-dock) { display: none; }
+html:has(.phone-chat) { overflow: hidden; }
+.phone-chat > .card-chat.bubble-chat { position: static; flex: 1; min-height: 0; width: 100%; max-width: none; height: auto; max-height: none; border: 0; box-shadow: none; }
+.phone-chat .chat-compose { padding-bottom: var(--space-2); }
+.phone-chat-bar { flex: 0 0 auto; }
+.phone-chat-bar .phone-chat-who { flex: 1; min-width: 0; }
+.phone-chat-bar .phone-chat-who .btn { max-width: 100%; justify-content: flex-start; font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.phone-chat-bar .phone-chat-who .btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The chat is the open destination: the page's own item gives up its mark. */
+.menu-bar[data-chat] .menu-bar-item:not([data-chat-item])[aria-current="page"] { color: var(--text-muted); font-weight: var(--weight-medium); }
+.menu-bar[data-chat] .menu-bar-item:not([data-chat-item])[aria-current="page"] .icon { color: inherit; }
+.menu-bar[data-chat] .menu-bar-item:not([data-chat-item])[aria-current="page"]::before { content: none; }

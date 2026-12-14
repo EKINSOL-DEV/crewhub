@@ -1,0 +1,42 @@
+[Unit]
+Description=crewhub-loops team probe (herdr agent list of every session -> PUT /api/team/snapshot)
+
+# systemd USER unit (systemctl --user), same uid as herdr: it must reach herdr's per-session sockets.
+# No After= on the API: it runs outside this user's manager (in docker, or the service install's own unit). A run while the API is
+# down just fails and the timer tries again 30 s later.
+# Install: see docs/team.md.
+[Service]
+Type=oneshot
+Environment=CREWHUB_AGENT=team-probe
+# The key file is read by the script at call time and never enters the environment.
+# While on the preview socket path, override: systemctl --user edit crewhub-team-probe.service
+#   [Service] Environment=CREWHUB_SOCKET=/path/to/the/data/folder/run/api.sock
+Environment=CREWHUB_SOCKET=/run/crewhub-loops/api.sock
+# The folder that holds agent-team-probe.key: FILL IT IN before the first start (usually %h/.config/crewhub-loops/secrets, the default since CL-491 A2).
+# Left as it is, team-probe.sh stops at the key ("team-probe: cannot read the key file ...", exit 1) before it sends anything.
+Environment=CHL_SECRETS_DIR=/path/to/the/secrets/folder
+# CL-610.15: an explicit PATH, the system folders first (the user manager's own PATH starts with the mise shims); ~/.local/bin only after them, for the tools that live there. This unit has no EnvironmentFile, so only a drop-in can replace it.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin
+# The deploy checkout (a TEMPLATE: fill it in, or set ExecStart= in a drop-in). Left as it is, systemd stops the unit at its start: no such program (status 203/EXEC).
+ExecStart=/path/to/the/deploy/checkout/scripts/team-probe.sh
+TimeoutStartSec=20
+# The input pass keeps a key (HMAC of unsent drafts, never leaves the machine) in ~/.local/state/crewhub.
+# ProtectHome=read-only would make it unwritable, so exactly that directory is opened for writing. A
+# ReadWritePaths= path must exist when the unit starts, and nothing inside the sandbox can create it: the
+# `+` prefix runs this one command outside it. It refuses a symlink and creates the directory 0700 (UMask
+# makes the parents 0700 too). `StateDirectory=` is no substitute: on the user manager it becomes a
+# symlink to ~/.config/crewhub, which the script refuses. `-` on both lines: if the directory cannot be made
+# (or is a symlink), the snapshot is still sent and only the input pass is skipped. ($$ is systemd's escape
+# for a literal $.)
+ExecStartPre=-+/usr/bin/sh -c 'd=%h/.local/state/crewhub; if [ -L "$$d" ]; then echo "team-probe: $$d is a symlink" >&2; exit 1; fi; mkdir -p -m 0700 "$$d"'
+ReadWritePaths=-%h/.local/state/crewhub
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077

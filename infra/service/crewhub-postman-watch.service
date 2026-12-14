@@ -1,0 +1,33 @@
+# crewhub-service: written by `crewhub service install` (CL-536). The postman watcher of this install in DIRECT mode (it forwards due deliveries
+# itself, with no `postman` lane), as the agent `postman` with its own key. Exit 3 (auth, configuration or a second watcher holding the lock) is retried too, with a growing pause, never a permanent stop.
+[Unit]
+Description=crewhub postman watcher (this install, direct mode)
+After=crewhub.service
+# never a permanent stop: a missing key is a retry with a growing pause (the start limit is off)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# CL-610.15: the system folders come FIRST, the owner's folders after: a wrong `herdr` or `python3` in ~/.local/bin or a mise shim cannot shadow the installed one (hardening against mistakes; the same user can change the scripts anyway). A `PATH=` line in the jobs.env of the install REPLACES this line.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin
+Environment=CREWHUB_AGENT=postman
+Environment=POSTMAN_MODE=direct
+Environment=CREWHUB_SOCKET=@XS@/run/api.sock
+Environment=CREWHUB_NO_AUTOSTART=1
+Environment=CREWHUB_SECRETS_DIR=@XC@/secrets
+Environment=POSTMAN_RECEIPTS_DIR=@XS@/postman/receipts
+EnvironmentFile=-@XC@/jobs.env
+WorkingDirectory=@XD@/current
+# the API says when the machine's and the agents' keys exist (it makes them within seconds of its first start); bounded, and a miss is a failed start that Restart= retries
+ExecStartPre=@XD@/bin/crewhub-wait-ready @XS@/run/keys-ready 90
+# -I: Python ignores PYTHONPATH and every other PYTHON* variable and the user's site folder, and does not put the script's folder on sys.path, so an
+# inherited environment cannot run code before this program reads its key (CL-610.17, as CL-610.13 did for the other watcher units). -B: no bytecode is written into the checkout.
+ExecStart=@XD@/current/.venv/bin/python -I -B @XD@/current/scripts/postman-watch
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+UMask=0077
+
+[Install]
+WantedBy=default.target

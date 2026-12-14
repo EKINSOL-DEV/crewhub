@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · crewhub</title>
+  <script>try{var t=localStorage.getItem('crewhub-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/archivo@5/index.css">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="kit.css">
+  <style>
+    /* page layout only */
+    .dash { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; margin-top: var(--space-6); }
+    .dash-ask { max-width: 52rem; }
+    @media (max-width: 1099px) { .dash { grid-template-columns: minmax(0, 1fr); } }
+    .ask-hints { display: flex; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-subtle); padding-left: var(--space-1); }
+  </style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <a class="sidebar-brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>crewhub</a>
+    <nav class="sidebar-section" aria-label="Workspace">
+      <ul class="nav">
+        <li><a class="nav-item" href="dashboard.html" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="nav-text">Dashboard</span></a></li>
+        <li><a class="nav-item" href="dashboard.html#waiting"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="nav-text">Waiting on you</span><span class="badge badge-accent">5</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg><span class="nav-text">My tickets</span><span class="nav-meta">12</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span class="nav-text">Team</span></a></li>
+      </ul>
+    </nav>
+    <nav class="sidebar-section" aria-labelledby="projects-label">
+      <div class="sidebar-label"><span id="projects-label">Projects</span><button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="New project"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+      <ul class="nav">
+        <li><a class="nav-item" href="board.html" title="Lead: ops-lead"><span class="project-mark" aria-hidden="true">ao</span><span class="nav-text">Acme Ops</span><span class="nav-meta">6</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: catalog-lead"><span class="project-mark" aria-hidden="true">as</span><span class="nav-text">Acme Shop</span><span class="nav-meta">14</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: press-lead"><span class="project-mark" aria-hidden="true">ap</span><span class="nav-text">Acme Press</span><span class="nav-meta">18</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: news-lead"><span class="project-mark" aria-hidden="true">an</span><span class="nav-text">Acme News</span><span class="nav-meta">9</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: cloud-lead"><span class="project-mark" aria-hidden="true">ac</span><span class="nav-text">Acme Cloud</span><span class="nav-meta">4</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: reach-lead"><span class="project-mark" aria-hidden="true">ar</span><span class="nav-text">Acme Reach</span><span class="nav-meta">7</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: wiki-lead"><span class="project-mark" aria-hidden="true">aw</span><span class="nav-text">Acme Wiki</span><span class="nav-meta">3</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: loop-lead"><span class="project-mark" aria-hidden="true">cl</span><span class="nav-text">crewhub-loops</span><span class="nav-meta">11</span></a></li>
+      </ul>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="avatar avatar-sm" aria-hidden="true">O</span>
+      <span class="grow"><span class="actor-name">Owner</span> <span class="subtle text-xs">admin</span></span>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+    </div>
+  </aside>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <button class="btn btn-ghost btn-icon topbar-menu" type="button" data-nav-toggle aria-controls="sidebar" aria-expanded="false" aria-label="Open navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <form class="topbar-search" role="search" onsubmit="return false">
+      <label class="sr-only" for="q">Search</label>
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+      <input class="input" id="q" type="search" placeholder="Search tickets, projects, people">
+    </form>
+    <div class="topbar-actions">
+      <a class="btn btn-primary btn-sm" href="ticket.html"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg><span>New ticket</span></a>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Notifications, 3 unread"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></button>
+    </div>
+  </header>
+
+  <main class="main" id="main">
+    <div class="page">
+      <header>
+        <p class="eyebrow">Monday 29 September</p>
+        <h1 class="page-title" style="margin-top: var(--space-1)">Good morning, Owner</h1>
+        <p class="page-sub">5 tickets wait on you. 23 updates since you signed off at 23:40.</p>
+      </header>
+
+      <!-- Quick-ask: one field, one receiver. A project resolves to its lead (from config). -->
+      <section class="dash-ask" aria-labelledby="ask-title" style="margin-top: var(--space-6)">
+        <h2 class="sr-only" id="ask-title">Quick ask</h2>
+        <form class="quickask" id="ask" onsubmit="return false">
+          <label class="sr-only" for="ask-text">Your question or request</label>
+          <textarea class="quickask-input" id="ask-text" rows="2" placeholder="Ask something or hand off a task…"></textarea>
+          <div class="quickask-bar">
+            <span class="quickask-to">
+              <label for="ask-to">To</label>
+              <select class="select select-sm" id="ask-to" aria-describedby="ask-resolved">
+                <option value="inbox" data-lead="triage-lead" data-role="control, triages everything">triage-lead</option>
+                <optgroup label="Project (goes to its lead)">
+                  <option value="acme-ops" data-lead="ops-lead">Acme Ops</option>
+                  <option value="acme-shop" data-lead="catalog-lead">Acme Shop</option>
+                  <option value="acme-press" data-lead="press-lead" selected>Acme Press</option>
+                  <option value="acme-news" data-lead="news-lead">Acme News</option>
+                  <option value="acme-cloud" data-lead="cloud-lead">Acme Cloud</option>
+                  <option value="acme-reach" data-lead="reach-lead">Acme Reach</option>
+                  <option value="acme-wiki" data-lead="wiki-lead">Acme Wiki</option>
+                  <option value="crewhub-loops" data-lead="loop-lead">crewhub-loops</option>
+                </optgroup>
+              </select>
+            </span>
+            <span class="resolved" id="ask-resolved" aria-live="polite">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+              <span class="avatar avatar-agent avatar-xs" aria-hidden="true">p</span>
+              <span><strong class="actor-name" data-resolved-name>press-lead</strong> <span class="subtle" data-resolved-role>Acme Press lead</span></span>
+            </span>
+            <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Attach a file"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+            <button class="btn btn-accent btn-sm quickask-send" type="submit"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+          </div>
+        </form>
+        <p class="ask-hints"><span><span class="kbd">Ctrl</span> <span class="kbd">Enter</span> send</span><span>Becomes a ticket in the project, postman routes it.</span></p>
+      </section>
+
+      <div class="dash">
+        <!-- Waiting on you -->
+        <section class="card" id="waiting" aria-labelledby="waiting-title">
+          <header class="card-header">
+            <h2 class="card-title" id="waiting-title">Waiting on you <span class="badge badge-accent">5</span></h2>
+            <a class="btn btn-ghost btn-sm" href="#">View all</a>
+          </header>
+          <ul class="list">
+            <li>
+              <a class="row" href="ticket.html">
+                <span class="priority row-hide-sm" data-priority="high" title="Priority: high"><svg class="icon" aria-hidden="true"><use href="#i-pr-high"/></svg><span class="sr-only">High priority</span></span>
+                <span class="status-icon" data-status="review" title="Review"><svg class="icon" aria-hidden="true"><use href="#i-st-review"/></svg><span class="sr-only">Review</span></span>
+                <span class="row-title">Export preset for v2.3 drops the bleed on A5 cards<span class="row-sub">AP-214 · Acme Press · press-lead asks you to approve PR #412</span></span>
+                <span class="avatar avatar-agent avatar-sm row-hide-sm" title="press-lead (agent)" aria-hidden="true">p</span>
+                <span class="row-meta">18m</span>
+              </a>
+            </li>
+            <li>
+              <a class="row" href="ticket.html">
+                <span class="priority row-hide-sm" data-priority="urgent" title="Priority: urgent"><svg class="icon" aria-hidden="true"><use href="#i-pr-urgent"/></svg><span class="sr-only">Urgent</span></span>
+                <span class="status-icon" data-status="progress" title="In progress"><svg class="icon" aria-hidden="true"><use href="#i-st-progress"/></svg><span class="sr-only">In progress</span></span>
+                <span class="row-title">Pick the shipping rate table for BE and NL before Friday<span class="row-sub">AS-88 · Acme Shop · catalog-lead needs a decision</span></span>
+                <span class="avatar avatar-agent avatar-sm row-hide-sm" title="catalog-lead (agent)" aria-hidden="true">c</span>
+                <span class="row-meta">1h</span>
+              </a>
+            </li>
+            <li>
+              <a class="row" href="ticket.html">
+                <span class="priority row-hide-sm" data-priority="medium" title="Priority: medium"><svg class="icon" aria-hidden="true"><use href="#i-pr-medium"/></svg><span class="sr-only">Medium priority</span></span>
+                <span class="status-icon" data-status="review" title="Review"><svg class="icon" aria-hidden="true"><use href="#i-st-review"/></svg><span class="sr-only">Review</span></span>
+                <span class="row-title">Sign off on the design tokens and the three prototypes<span class="row-sub">CL-3 · crewhub-loops · loop-lead</span></span>
+                <span class="avatar avatar-agent avatar-sm row-hide-sm" title="loop-lead (agent)" aria-hidden="true">l</span>
+                <span class="row-meta">2h</span>
+              </a>
+            </li>
+            <li>
+              <a class="row" href="ticket.html">
+                <span class="priority row-hide-sm" data-priority="medium" title="Priority: medium"><svg class="icon" aria-hidden="true"><use href="#i-pr-medium"/></svg><span class="sr-only">Medium priority</span></span>
+                <span class="status-icon" data-status="planned" title="Planned"><svg class="icon" aria-hidden="true"><use href="#i-st-planned"/></svg><span class="sr-only">Planned</span></span>
+                <span class="row-title">Choose the headline for the October search campaign test<span class="row-sub">AR-17 · Acme Reach · Member mentioned you</span></span>
+                <span class="avatar avatar-sm row-hide-sm" title="Member" aria-hidden="true">M</span>
+                <span class="row-meta">5h</span>
+              </a>
+            </li>
+            <li>
+              <a class="row" href="ticket.html">
+                <span class="priority row-hide-sm" data-priority="low" title="Priority: low"><svg class="icon" aria-hidden="true"><use href="#i-pr-low"/></svg><span class="sr-only">Low priority</span></span>
+                <span class="status-icon" data-status="backlog" title="Backlog"><svg class="icon" aria-hidden="true"><use href="#i-st-backlog"/></svg><span class="sr-only">Backlog</span></span>
+                <span class="row-title">Confirm the NAS backup window moves to 03:30<span class="row-sub">AO-41 · Acme Ops · triage-lead</span></span>
+                <span class="avatar avatar-agent avatar-sm row-hide-sm" title="triage-lead (agent)" aria-hidden="true">t</span>
+                <span class="row-meta">yesterday</span>
+              </a>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Recent activity -->
+        <section class="card" aria-labelledby="activity-title">
+          <header class="card-header">
+            <h2 class="card-title" id="activity-title">Recent activity</h2>
+            <div class="menu-wrap">
+              <button class="btn btn-ghost btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="activity-filter">All <svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+              <div class="menu menu-end" id="activity-filter" role="menu" aria-label="Show activity from" hidden>
+                <button class="menu-item" role="menuitemradio" aria-checked="true" type="button">All</button>
+                <button class="menu-item" role="menuitemradio" aria-checked="false" type="button">People</button>
+                <button class="menu-item" role="menuitemradio" aria-checked="false" type="button">Agents</button>
+                <div class="menu-sep" role="separator"></div>
+                <button class="menu-item" role="menuitemcheckbox" aria-checked="false" type="button">Show postman routing</button>
+              </div>
+            </div>
+          </header>
+          <ol class="feed">
+            <li class="feed-item">
+              <span class="avatar avatar-system avatar-sm" title="postman (system)" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg></span>
+              <p class="feed-text"><strong>postman</strong> forwarded <a href="ticket.html">AP-214</a> to <strong>press-lead</strong><span class="feed-time">12m</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-agent avatar-sm" aria-hidden="true">p</span>
+              <p class="feed-text"><strong>press-lead</strong> asked you to review <a href="ticket.html">AP-214</a><span class="feed-time">18m</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-sm" aria-hidden="true">M</span>
+              <p class="feed-text"><strong>Member</strong> moved <a href="board.html">AP-209</a> to Done<span class="feed-time">40m</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-agent avatar-sm" aria-hidden="true">c</span>
+              <p class="feed-text"><strong>catalog-lead</strong> opened <a href="ticket.html">AS-88</a> in Acme Shop<span class="feed-time">1h</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-sm" aria-hidden="true">T</span>
+              <p class="feed-text"><strong>Teammate</strong> commented on <a href="ticket.html">AN-12</a><span class="feed-time">2h</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-agent avatar-sm" aria-hidden="true">t</span>
+              <p class="feed-text"><strong>triage-lead</strong> linked <span class="mono text-xs">FLOW-123</span> to <a href="ticket.html">AP-214</a><span class="feed-time">3h</span></p>
+            </li>
+            <li class="feed-day eyebrow">Yesterday</li>
+            <li class="feed-item">
+              <span class="avatar avatar-sm" aria-hidden="true">O</span>
+              <p class="feed-text"><strong>You</strong> created the project <a href="board.html">crewhub-loops</a><span class="feed-time">22:35</span></p>
+            </li>
+            <li class="feed-item">
+              <span class="avatar avatar-agent avatar-sm" aria-hidden="true">p</span>
+              <p class="feed-text"><strong>press-lead</strong> moved <a href="board.html">AP-210</a> to Review<span class="feed-time">21:58</span></p>
+            </li>
+          </ol>
+          <footer class="card-footer"><a href="#">Show older activity</a></footer>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast-region" role="status" aria-live="polite"></div>
+<script src="proto.js"></script>
+<script>
+  (function () {
+    var sel = document.getElementById('ask-to');
+    var roles = { 'triage-lead': 'control, triages', 'ops-lead': 'Acme Ops lead', 'catalog-lead': 'Acme Shop lead', 'press-lead': 'Acme Press lead', 'news-lead': 'Acme News lead', 'cloud-lead': 'Acme Cloud lead', 'reach-lead': 'Acme Reach lead', 'wiki-lead': 'Acme Wiki lead', 'loop-lead': 'crewhub-loops lead' };
+    function update() {
+      var lead = sel.selectedOptions[0].dataset.lead;
+      document.querySelector('[data-resolved-name]').textContent = lead;
+      document.querySelector('[data-resolved-role]').textContent = roles[lead] || '';
+      document.querySelector('#ask-resolved .avatar').textContent = lead.charAt(0);
+    }
+    sel.addEventListener('change', update); update();
+    var form = document.getElementById('ask'), text = document.getElementById('ask-text');
+    function send() {
+      var lead = sel.selectedOptions[0].dataset.lead;
+      if (!text.value.trim()) { text.focus(); return; }
+      toast('Sent to ' + lead, 'Ticket created. postman will route it within a minute.');
+      text.value = '';
+    }
+    form.addEventListener('submit', send);
+    text.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
+  })();
+</script>
+</body>
+</html>

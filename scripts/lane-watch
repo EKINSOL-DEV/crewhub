@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""lane-watch: the host side of the lane wake (CL-97 K3a; PLAN-crewhub-loops-wake 3a, 3b, 3g, 3i, 5.2).
+
+Runs as the agent `lane-watch` (role `probe`, CREWHUB_AGENT=lane-watch) on the client library `clients/crewhub.py`.
+Every 3 seconds, never overlapping:
+
+    1. `herdr --session S agent list` for each configured session (parallel, at most 4, 2 s each; a failing session
+       backs off 3 s doubling to 60 s and is reported `ok: false`, its lanes are kept);
+    2. `lane_sweep.step`: the diff (status, seq, gaps, identity) and the reads that are due, P1 (blocked, unknown) first;
+    3. `herdr --session S agent read NAME --source visible` (no `--lines`: the whole viewport, whatever its height) for those reads (at most 8 per sweep, 4 at a
+       time, none started after 2 s into the sweep; the rest stays due and is counted as `skippedReads`), each
+       classified by `lane_signals` in memory: a clear screen is `signal: null`, a screen that could not be read gives
+       no outcome at all (`signalRead: false`: the server leaves its signal state alone);
+    4. the batch is appended to the durable spool and fsynced BEFORE the sweep's state is committed;
+    5. the oldest spooled batches are PUT to `/api/lane-watch/observations` in the slack until the next sweep (at
+       most one PUT per second); a 2xx removes the batch, a failure keeps it and backs off 3 s doubling to 60 s while
+       the sweeps go on. A batch the server rejects as malformed (400, 413, 422) is dropped with a log line,
+       never retried for ever; 401 and 403 are auth and end the process with exit 3.
+
+If the spool is full even after compaction the watcher stops sweeping, keeps draining, and tells the server
+`overflow: true` in a lane-less heartbeat. Nothing is dropped without being counted: when compaction merges rows away,
+their count is written INTO the batches in the spool (`compactedRows`, at most the server's Count limit per batch, the
+rest in small batches of their own). It is part of the batch for good: a replay carries the same number (the server
+counts a batch once), a restart reads it back from the file, and no 2xx resets anything. The server's total of
+these counts is a LOWER BOUND (a crash or out-of-order delivery may undercount); the journal line per compaction
+("the spool compacted N unchanged rows") has the exact count.
+
+WHAT THIS PROCESS NEVER DOES. It runs three herdr verbs, `agent list`, `agent read` and `pane process-info` (read-only), and one
+other command, `ekinsol-gate-slot --status` (read-only, only that argument), and nothing else: it never prompts, types,
+starts, focuses, renames or waits (a source scan in the tests enforces it). K3b: a quiet lane's mode line gives its job
+count (`lane_jobs`), and the gate status gives the pids of the queue, which are matched to the pane's shell by process
+ancestry (`lane_gate`); only a count, a state and `pid`/`none` leave the host, never a path, label or command. Screen text lives in
+memory for one classification: the PUT carries states, ids, counts, a signal kind and a rule id, and the status line
+herdr itself shows in `agent list`. It never chooses a recipient and never creates a wake: that is the server's.
+
+Environment: CREWHUB_SOCKET, CREWHUB_SECRETS_DIR, CREWHUB_AGENT (see crewhub.py); CHL_LANE_SESSIONS (comma separated
+herdr sessions, defaults to the installation name from CHL_INSTANCE); CHL_LANE_WATCH_GATE (CL-776: empty, the default, asks `ekinsol-gate-slot --status` as before;
+`none` = this machine has no gate tool (a service install): it is never looked for or run, nobody is told every 10 minutes that it is
+missing, and quiet lanes report jobs unknown as they did without the tool; anything else is a configuration error); CHL_LANE_WATCH_HOST (the name the server binds the key to, default the
+hostname; fixed after the first batch. CL-768: it names the watcher only; which lanes a gone pane clears is the server's working host); CHL_LANE_SPOOL (the spool file, default ~/.local/state/crewhub/lane-spool.jsonl). CL-735: the PUT's answer names the sessions the
+server knows from its agents and projects that the batch did not name (`unwatchedSessions`); each is told in the journal once, when that set
+changes, and nothing is added to CHL_LANE_SESSIONS. CHL_LANE_FOLLOW (CL-776 piece E): empty, the default, is the above; `server` (the service
+road's units set it) = the watch FOLLOWS the server: each session of that answer that fits the name rule is added to the watched set (told
+once in the journal), up to MAX_SESSIONS with CHL_LANE_SESSIONS counted, and is never taken off while the watch runs; anything else is a
+configuration error. `--once` sweeps once,
+drains the spool for a few seconds and exits (tests, a manual check).
+Exit codes: 0 ok, 1 `--once` could not deliver, 3 auth or configuration (the unit must not spin on it).
+"""
+
+import argparse
+import concurrent.futures
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+CLIENTS = Path(__file__).resolve().parent.parent / "clients"
+if str(CLIENTS) not in sys.path:
+    sys.path.insert(0, str(CLIENTS))
+
+import lane_gate  # noqa: E402
+import lane_jobs  # noqa: E402
+import lane_signals  # noqa: E402
+import lane_spool  # noqa: E402
+import lane_sweep  # noqa: E402
+
+INTERVAL = 3.0  # the target time between two sweep starts
+SWEEP_BUDGET = 2.0  # no read starts later than this into a sweep
+LIST_TIMEOUT = 2.0
+READ_TIMEOUT = 2.0
+READ_GRACE = 0.2  # a read that starts in time may end this long after the budget: a sweep ends within ~2.2 s
+READ_BYTES = 64 * 1024
+LIST_CONCURRENCY = 4
+READ_CONCURRENCY = 4
+GATE_TIMEOUT = 2.0
+GATE_ARGV = ["--status"]  # exactly this: any other argument of ekinsol-gate-slot runs a command under a slot
+PUT_PATH = "/api/lane-watch/observations"
+PUT_TIMEOUT = 2.0
+PUT_GAP = 1.05  # the server allows one PUT per second per key
+PUT_BACKOFF_FIRST = 3.0
+PUT_BACKOFF_MAX = 60.0
+REJECTED = (400, 413, 422)  # the server will never take this batch (404 and 409 are a deploy or a flag: retried)
+RATE_LIMITED = 429  # one PUT per second per key: a fixed 1 s wait, not a failure of the batch
+AUTH = (401, 403)
+ONCE_DRAIN_SECONDS = 10.0
+DEFAULT_SPOOL = "~/.local/state/crewhub/lane-spool.jsonl"
+HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+MAX_SESSIONS = 8
+UNWATCHED_MAX = 20  # CL-735: the server names at most this many unwatched sessions in one answer (contracts/lanes.UNWATCHED_MAX)
+
+
+def log(message: str) -> None:
+    print(f"lane-watch: {message}", file=sys.stderr, flush=True)
+
+
+def load_client() -> ModuleType:
+    path = str(CLIENTS / "crewhub.py")  # CL-610.8: always this checkout's, never a file named by the environment
+    spec = importlib.util.spec_from_file_location("crewhub_client", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"lane-watch: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["crewhub_client"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class ConfigProblem(Exception):
+    """The environment is not usable; the process exits 3."""
+
+
+GATE_NAME = "ekinsol-gate-slot"
+GATE_SETTING = "CHL_LANE_WATCH_GATE"  # CL-776: `none` on a machine without the gate tool (the service road's units set it)
+FOLLOW_SETTING = "CHL_LANE_FOLLOW"  # CL-776 piece E: `server` = the watched sessions follow the server's answer (the service road's units set it)
+GATE_WARN_EVERY = 600.0  # the journal says the gate is unavailable at most this often
+
+
+ROOT = Path("/")
+
+
+def _safe_owner_and_mode(info: os.stat_result) -> bool:
+    return info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022
+
+
+def _dir_ok(path: Path) -> bool:
+    """A directory (not a link) owned by root or this user and writable by neither group nor others."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and _safe_owner_and_mode(info)
+
+
+def _home_anchor() -> Path | None:
+    """`$HOME` as the anchor of a tool under it, or None when it cannot be one: an absolute, normalised, REAL directory (no link anywhere:
+    it equals its own realpath), owned by THIS uid (never root, never "somebody mapped to 65534"), writable by neither group nor others.
+    In a user namespace (a systemd USER unit with `PrivateTmp=true` has one) `/home`, `/` and every other uid's files show up as uid 65534:
+    a tool under a good `$HOME` must not be judged by them, and 65534 is never accepted for anything."""
+    try:
+        home = Path.home()
+        if not home.is_absolute() or os.path.realpath(home) != os.path.normpath(home) or str(home) != os.path.normpath(home):
+            return None
+        info = os.lstat(home)
+    except (OSError, RuntimeError):
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        return None
+    return home
+
+
+def safe_tool_path(path: str, anchor: Path = ROOT) -> str | None:
+    """The path of a tool that may be run, else None. The path must be absolute and contain NO symbolic link anywhere (every
+    component is lstat-ed and none is a link; the path equals its own realpath): a chain of links through directories other people
+    can write cannot be reasoned about, so none is followed. The file must be a regular, executable file owned by root or this
+    user and writable by neither group nor others, and EVERY directory from `anchor` (default `/`) down to its directory must be a
+    real directory owned by root or this user, writable by neither group nor others (a tool somebody can swap by renaming a
+    directory is a tool somebody else can run as us). Used before the file is opened, and again on the open file.
+
+    With the default anchor, a tool UNDER `$HOME` is checked from `$HOME` down (`_home_anchor`: this uid's own real directory, not group/other
+    writable) and `/home` and `/` are NOT judged for it: in a user namespace they are uid 65534. A tool outside `$HOME` keeps the `/` anchor;
+    a `$HOME` that cannot be an anchor means no tool under it. 65534 is accepted nowhere (herdr is not judged here any more: `hostpath.check_program`, CL-651). An explicit `anchor` (a test) is used as given."""
+    if not os.path.isabs(path) or os.path.realpath(path) != os.path.normpath(path):
+        return None
+    given = Path(os.path.normpath(path))
+    try:
+        for part in [*reversed(given.parents)][1:] + [given]:
+            if stat.S_ISLNK(os.lstat(part).st_mode):
+                return None
+        info = os.lstat(given)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        chain = [*given.parents]
+        if anchor == ROOT:
+            # the default anchor: a tool under $HOME is anchored AT $HOME (not at `/`); a bad $HOME means no tool under it (fail closed)
+            try:
+                home = Path(os.path.normpath(str(Path.home())))
+            except RuntimeError:
+                home = None
+            if home is not None and home != ROOT and home in chain:
+                anchor = _home_anchor() or ROOT
+                if anchor == ROOT:
+                    return None
+        if anchor not in chain:
+            return None
+        for directory in chain[: chain.index(anchor) + 1]:
+            if not _dir_ok(directory):
+                return None
+    except OSError:
+        return None
+    return str(given) if (info.st_mode & 0o111 and _safe_owner_and_mode(info)) else None
+
+
+def open_pinned(path: str, anchor: Path = ROOT) -> int | None:
+    """An open, read-only descriptor of the checked file, or None. The file is opened WITHOUT following a link, its descriptor is
+    checked again (regular, executable, owner, mode) and must be the very file the path check saw (device and inode): what runs is
+    this descriptor (`/proc/self/fd/N`), never the path again, so a swap after the check changes nothing.
+
+    KNOWN AND ACCEPTED LIMIT: the descriptor stays open in the child, so a grandchild of the gate tool could inherit it. It is a
+    READ-ONLY descriptor of a non-secret script: it gives no secret and no right to write anything."""
+    real = safe_tool_path(path, anchor)
+    if real is None:
+        return None
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        seen = os.lstat(real)
+        if not (stat.S_ISREG(info.st_mode) and info.st_mode & 0o111 and _safe_owner_and_mode(info)) or (info.st_dev, info.st_ino) != (seen.st_dev, seen.st_ino):
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def resolve_gate_binary(env: dict[str, str] | None = None, home: Path | None = None, anchor: Path = ROOT) -> str | None:
+    """Where `ekinsol-gate-slot` is, or None (unavailable: it is then NEVER run, and the lanes report `gate: missing`). The unit's PATH
+    is `/usr/local/bin:/usr/bin` while the tool lives in `~/.local/bin`: an unfound gate made every quiet lane report `jobs unknown`.
+    Order: `CHL_GATE_SLOT` (an absolute path; when it is set and not safe the answer is None, no fallback), the PATH, `~/.local/bin`;
+    a candidate that fails `safe_tool_path` is skipped, never executed."""
+    env = dict(os.environ) if env is None else env
+    explicit = env.get("CHL_GATE_SLOT", "")
+    if explicit:
+        return safe_tool_path(explicit, anchor)
+    found = shutil.which(GATE_NAME, path=env.get("PATH") or os.defpath)
+    for candidate in (found, str((home or Path(env.get("HOME") or Path.home())) / ".local" / "bin" / GATE_NAME)):
+        if candidate and (checked := safe_tool_path(candidate, anchor)):
+            return checked
+    return None
+
+
+HERDR_NAME = "herdr"
+
+
+def resolve_herdr_binary(hostpath: ModuleType, env: dict[str, str] | None = None) -> str | None:
+    """CL-610.15, CL-651: the ABSOLUTE path of `herdr`, or None when there is none on the PATH. Looked up ONCE, at start, with the unit's PATH (`shutil.which`: the first `herdr` on it),
+    then judged by `hostpath.check_program` (the client's module, handed in by `main`: the ONE rule `postman-watch`, `team-probe.py` and `team-probe.sh` use too). The first hit is the one
+    judged: a bad one is NOT skipped for a later one on the PATH (a wrong `herdr` in front is a mistake to be told about), and it raises `ConfigProblem` with the sentence that names the
+    file. Hardening against mistakes (a wrong herdr in ~/.local/bin or a mise shim), not a boundary against a hostile agent: the same user can change this script."""
+    env = dict(os.environ) if env is None else env
+    found = shutil.which(HERDR_NAME, path=env.get("PATH") or os.defpath)
+    if not found:
+        return None
+    try:
+        return str(hostpath.check_program(found))
+    except hostpath.Refused as exc:
+        raise ConfigProblem(f"herdr is not run: {exc}") from None
+
+
+class Herdr:
+    """The only external calls of this process, by argv with a timeout: herdr's `agent list`, `agent read`, `pane process-info`, and
+    the gate's `--status`."""
+
+    def __init__(self, binary: str = "herdr", gate_binary: str | None = None) -> None:
+        self.binary = binary
+        self.gate_binary = gate_binary  # None: found at each call (resolve_gate_binary)
+        self.gate_anchor = ROOT  # the directory from which the tool's path is checked (a test stands in with its own)
+        self.gate_problem = ""  # why the last gate call gave no answer ("" when it did)
+
+    def run(self, argv: list[str], timeout: float) -> tuple[int, bytes] | None:
+        try:
+            done = subprocess.run(  # noqa: S603 - argv list, no shell
+                [self.binary, *argv],
+                capture_output=True,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.returncode, done.stdout
+
+    def list(self, session: str, timeout: float = LIST_TIMEOUT) -> lane_sweep.Listing:
+        reply = self.run(["--session", session, "agent", "list"], timeout)
+        if reply is None:
+            return lane_sweep.Listing(ok=False, error="timeout")
+        code, out = reply
+        if code != 0:
+            return lane_sweep.Listing(ok=False, error="failed")
+        agents = lane_sweep.parse_agent_list(out.decode("utf-8", "replace"))
+        if agents is None:
+            return lane_sweep.Listing(ok=False, error="bad_json")
+        return lane_sweep.Listing(ok=True, agents=agents)
+
+    def read(self, session: str, name: str, timeout: float = READ_TIMEOUT) -> str | None:
+        """The visible screen of one lane, or None (could not be read)."""
+        reply = self.run(
+            ["--session", session, "agent", "read", name, "--source", "visible"],
+            timeout,
+        )
+        if reply is None or reply[0] != 0 or len(reply[1]) > READ_BYTES:
+            return None
+        return reply[1].decode("utf-8", "replace")
+
+    def shell_pid(self, session: str, pane: str, timeout: float = READ_TIMEOUT) -> int | None:
+        """The pid of the pane's shell from `herdr pane process-info --pane ID` (`result.process_info.shell_pid`, nothing else of the
+        reply is read), or None (not known: the gate state is `none`)."""
+        reply = self.run(["--session", session, "pane", "process-info", "--pane", pane], timeout)
+        if reply is None or reply[0] != 0 or len(reply[1]) > READ_BYTES:
+            return None
+        try:
+            return lane_gate.shell_pid_of(json.loads(reply[1].decode("utf-8", "replace")))
+        except ValueError:
+            return None
+
+    def gate(self, timeout: float = GATE_TIMEOUT) -> lane_gate.Gate | None:
+        """The pids of the gate queue (`ekinsol-gate-slot --status`), or None. Everything but the pids is dropped here. The tool is
+        found and checked (`safe_tool_path`), opened once and run THROUGH THAT DESCRIPTOR: what ran is what was checked."""
+        binary = self.gate_binary or resolve_gate_binary(anchor=self.gate_anchor)
+        fd = None if binary is None else open_pinned(binary, self.gate_anchor)
+        if fd is None:
+            self.gate_problem = "no usable ekinsol-gate-slot (not found, or not owned by root or us, or somebody else can write it or its directories)"
+            return None
+        try:
+            try:
+                done = subprocess.run(  # noqa: S603 - the pinned descriptor, argv exactly ["--status"], no shell
+                    [f"/proc/self/fd/{fd}", *GATE_ARGV], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False, pass_fds=(fd,)
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.gate_problem = "the gate tool could not be run"
+                return None
+        finally:
+            os.close(fd)
+        if done.returncode != 0 or len(done.stdout) > lane_gate.MAX_BYTES:
+            self.gate_problem = f"the gate tool answered exit {done.returncode}"
+            return None
+        gate = lane_gate.parse_status(done.stdout.decode("utf-8", "replace"))
+        self.gate_problem = "" if gate is not None else "the gate tool printed something that is not its status"
+        return gate
+
+
+class Watcher:
+    """One sweep after another. Everything that touches the world is passed in, so a test drives it with a fake
+    clock (`mono`, `wall`), a fake herdr and a fake `put`."""
+
+    def __init__(
+        self,
+        *,
+        sessions: list[str],
+        host: str,
+        herdr: Herdr,
+        put: Callable[[dict[str, Any]], Any],
+        spool: lane_spool.Spool,
+        rules: lane_signals.Rules,
+        mono: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        gate: bool = True,
+        follow: bool = False,
+    ) -> None:
+        self.follow = follow  # CL-776 piece E: True (CHL_LANE_FOLLOW=server): the server's unwatched sessions are added to `sessions`
+        self.gate_wanted = gate  # CL-776: False (CHL_LANE_WATCH_GATE=none): the gate is never looked for, run or warned about
+        self.sessions, self.host, self.herdr, self.put, self.spool, self.rules = (
+            sessions,
+            host,
+            herdr,
+            put,
+            spool,
+            rules,
+        )
+        self.mono, self.wall, self.sleep = mono, wall, sleep
+        self.memo = lane_sweep.Memo()
+        self.parser_version = lane_sweep.parser_version(lane_signals.VERSION, lane_jobs.VERSION)
+        self.gate_warned = -1e9  # monotonic time of the last "gate unavailable" journal line
+        self.gate_status: str | None = None  # "ok" | "missing" once checked; told to the server in every batch after
+        self.put_fails = 0
+        self.put_hold = 0.0  # no PUT before this (monotonic)
+        self.last_put = -1e9
+        self.compacted_logged = 0
+        self.last_rows = 1  # the lane rows of the last batch: what the next one needs room for
+        self.failed_told: set[str] = set()  # sessions whose failed listing was already told in the journal (cleared when the session lists fine again)
+        self.rejected = 0  # batches the server refused as malformed (dropped, logged)
+        self.unwatched: tuple[tuple[str, ...], int] | None = None  # CL-735: the unwatched sessions last told in the journal, and the count beyond them
+        self.stopped = threading.Event()
+
+    # -- the sweep --------------------------------------------------------------------------------
+
+    def _list_one(self, session: str, deadline: float) -> lane_sweep.Listing:
+        """A listing within the shared sweep deadline. A session that cannot start in time is FAILED coverage
+        (`deadline`), never an empty listing: its lanes are not known to be gone."""
+        left = deadline + READ_GRACE - self.mono()
+        if self.mono() >= deadline or left <= 0:
+            return lane_sweep.Listing(ok=False, error="deadline")
+        return self.herdr.list(session, min(LIST_TIMEOUT, max(0.1, left)))
+
+    def _list(self, due: list[str], deadline: float) -> dict[str, lane_sweep.Listing]:
+        if not due:
+            return {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(LIST_CONCURRENCY, len(due))) as pool:
+            futures = {s: pool.submit(self._list_one, s, deadline) for s in due}
+            return {s: f.result() for s, f in futures.items()}
+
+    def _read(
+        self, request: lane_sweep.ReadRequest, status: str, deadline: float
+    ) -> tuple[bool, lane_sweep.Outcome | None]:
+        """(attempted, outcome). Over the budget nothing is attempted: the lane stays due and is counted as skipped."""
+        left = deadline + READ_GRACE - self.mono()
+        if self.mono() >= deadline or left <= 0:
+            return False, None
+        screen = self.herdr.read(request.session, request.name, min(READ_TIMEOUT, max(0.1, left)))
+        if screen is None:
+            return True, None
+        try:
+            # a screen with no region at all (an unreadable or unrecognised layout) was not read: no outcome
+            regions = lane_signals.extract_regions(screen, self.rules.limits)
+            if regions == lane_signals.Regions():
+                return True, None
+            jobs = None
+            if request.jobs:
+                parsed = lane_jobs.parse(regions.mode_line)
+                jobs = (parsed.state, parsed.count)
+            return True, lane_sweep.Outcome(lane_signals.classify(screen, status, self.rules), jobs)
+        except Exception:  # noqa: BLE001 - one odd screen must not stop a sweep
+            return True, None
+
+    def _reads(
+        self, step: lane_sweep.Step, deadline: float
+    ) -> tuple[dict[lane_sweep.Key, lane_sweep.Outcome], set[lane_sweep.Key]]:
+        chosen = lane_sweep.select_reads(step.reads)
+        if not chosen:
+            return {}, set()
+        status = {(o.session, o.name): o.status for o in step.observations}
+        outcomes: dict[lane_sweep.Key, lane_sweep.Outcome] = {}
+        attempted: set[lane_sweep.Key] = set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=READ_CONCURRENCY) as pool:
+            futures = [(r, pool.submit(self._read, r, status[r.key], deadline)) for r in chosen]  # P1 first
+            for request, future in futures:
+                tried, outcome = future.result()
+                if tried:
+                    attempted.add(request.key)
+                if outcome is not None:
+                    outcomes[request.key] = outcome
+        return outcomes, attempted
+
+    def _gates(
+        self, step: lane_sweep.Step, now: float, deadline: float
+    ) -> tuple[dict[lane_sweep.Key, str], int]:
+        """(verdicts, skipped) for EVERY quiet lane past 181 s, from a gate answer of THIS sweep: `pid` (a process of the gate queue
+        descends from the pane's shell), `none` (the queue is empty or none does), or `unknown` (no answer: no time left, the gate
+        call failed or timed out, or the shell pid of the pane is not known). `unknown` is sent as unknown jobs: no wake. Every call
+        has min(2 s, the time left in the sweep) and none starts when there is no time left (counted as skipped). Nothing is cached between sweeps."""
+        wanted = lane_sweep.gate_candidates(step, now)
+        if not wanted:
+            return {}, 0
+        if not self.gate_wanted:  # CL-776: no gate tool on this machine: unknown, as without one, and no call and no warning
+            return {k: "unknown" for k, _ in wanted}, 0
+        left = deadline - self.mono()
+        if left <= 0:
+            return {k: "unknown" for k, _ in wanted}, len(wanted)
+        gate = self.herdr.gate(min(GATE_TIMEOUT, left))
+        if gate is None:
+            self.gate_status = "missing"
+            if self.mono() - self.gate_warned >= GATE_WARN_EVERY:
+                self.gate_warned = self.mono()
+                log(f"the gate status is not available ({getattr(self.herdr, 'gate_problem', '') or 'no answer'}): quiet lanes report "
+                    "jobs unknown and get no quiet wake until it is (set CHL_GATE_SLOT to the tool's absolute path)")
+            return {k: "unknown" for k, _ in wanted}, 0
+        self.gate_status = "ok"
+        verdicts: dict[lane_sweep.Key, str] = {}
+        skipped = 0
+        for key, pane in wanted:
+            if not gate.pids:
+                verdicts[key] = "none"  # an empty queue: nobody waits in it
+                continue
+            left = deadline - self.mono()
+            if left <= 0:
+                verdicts[key], skipped = "unknown", skipped + 1
+                continue
+            # the shell pid is asked for every sweep, never kept: a pane's shell can restart, and a dead pid reads as `none`
+            pid = self.herdr.shell_pid(key[0], pane, min(READ_TIMEOUT, left))
+            verdicts[key] = "unknown" if pid is None else lane_gate.match(gate, pid)
+        return verdicts, skipped
+
+    def sweep(self) -> bool:
+        """One sweep. False: the spool is full and nothing was swept (a heartbeat said so)."""
+        if self.spool.overflow and not self.spool.has_room(self.last_rows):
+            self.heartbeat()
+            return False
+        started = self.mono()
+        now = self.wall()
+        deadline = started + SWEEP_BUDGET  # one deadline for the listing and the reads
+        listings = self._list(lane_sweep.due_sessions(self.memo, self.sessions, now), deadline)
+        step = lane_sweep.step(self.memo, listings, now, sessions=self.sessions)
+        self.tell_failures(step.coverage)
+        outcomes, attempted = self._reads(step, deadline)
+        gates, gate_skipped = self._gates(step, now, deadline)
+        memo, batch = lane_sweep.finish(step, outcomes, now, attempted, gates, gate_skipped)
+        ms = int((self.mono() - started) * 1000)
+        body = batch.body(self.host, ms, self.parser_version, self.spool.rows, self.spool.overflow, self.gate_status)
+        try:
+            self.spool.append(body)  # fsynced BEFORE the state moves on
+        except lane_spool.SpoolFull:
+            log("the spool is full: not sweeping until it drains")
+            self.heartbeat()
+            return False
+        self.memo = memo
+        self.last_rows = max(1, len(body["lanes"]))
+        if self.spool.compacted_rows != self.compacted_logged:
+            log(f"the spool compacted {self.spool.compacted_rows - self.compacted_logged} unchanged rows (total {self.spool.compacted_rows})")
+            self.compacted_logged = self.spool.compacted_rows
+        if step.invalid or step.over_cap:
+            log(f"{step.invalid} agents do not fit the server's shapes, {step.over_cap} are over the lane cap: not sent")
+        return True
+
+    def tell_failures(self, coverage: tuple[tuple[str, bool, str | None, int], ...]) -> None:
+        """One journal line the first time a session cannot be listed, and none at every retry (CL-712). A session that listed fine
+        since is news again when it fails: it is told once more. A session waiting out its backoff was not listed: nothing is learned."""
+        for session, ok, error, _ in coverage:
+            if error == "backoff":
+                continue
+            if ok:
+                self.failed_told.discard(session)
+            elif session not in self.failed_told:
+                self.failed_told.add(session)
+                log(f"herdr session {session} cannot be listed ({error or 'failed'}): is it the name of a running herdr session? (CHL_LANE_SESSIONS)")
+
+    def heartbeat(self) -> None:
+        """Tell the server the spool is full. Not spooled (it has no room), best effort, never raises but auth."""
+        body = {
+            "host": self.host,
+            "sweepAt": lane_sweep.iso(self.wall()),
+            "sweepMs": 0,
+            "full": False,
+            "sessions": [],
+            "skippedReads": 0,
+            "spoolRows": self.spool.rows,
+            "overflow": True,
+            "lanes": [],
+        }
+        if self.mono() < self.put_hold or self.mono() - self.last_put < PUT_GAP:
+            return
+        self.sendable(body)
+
+    # -- delivery ---------------------------------------------------------------------------------
+
+    def sendable(self, body: dict[str, Any]) -> str:
+        """PUT one body. 'ok', 'rejected' (the server will never take it) or 'retry' (backoff set)."""
+        try:
+            answer = self.put(body)
+        except PutFailed as exc:
+            self.last_put = self.mono()
+            if exc.status in AUTH:
+                raise
+            if exc.status in REJECTED:
+                return "rejected"
+            if exc.status == RATE_LIMITED:
+                self.put_hold = self.mono() + PUT_GAP
+                return "retry"
+            self.put_fails += 1
+            self.put_hold = self.mono() + min(PUT_BACKOFF_FIRST * 2 ** (self.put_fails - 1), PUT_BACKOFF_MAX)
+            return "retry"
+        self.last_put = self.mono()  # the server measures the gap between arrivals: from the end of this one
+        self.put_fails = 0
+        self.tell_unwatched(answer)
+        return "ok"
+
+    def tell_unwatched(self, answer: Any) -> None:
+        """CL-735: the server's answer names the sessions it knows from its agents and projects that this watch's batch did not name. Each NEW
+        name is told in the journal ONCE, when the set changes (never every 3 s): that no lane of it is watched, or, for a name this watch's rule
+        can never accept, why. Nothing is added to CHL_LANE_SESSIONS and nothing else changes: the sweep, the watched set and the exit are as
+        before. An answer without the field (an older server) or with None (a batch that named no session) changes nothing."""
+        names = answer.get("unwatchedSessions") if isinstance(answer, dict) else None
+        if not isinstance(names, list):
+            return
+        names = sorted({n for n in names if isinstance(n, str) and _printable_name(n)})
+        if self.follow:  # CL-776 piece E: follow the server: a name that fits is watched from the next sweep on (the sweep keeps its own cap too)
+            for name in names:
+                if lane_sweep.SESSION_RE.fullmatch(name) and name not in self.sessions and len(self.sessions) < MAX_SESSIONS:
+                    self.sessions.append(name)
+                    log(f"herdr session {name!r} is known to the server (an agent's or a project's): its lanes are watched from now on")
+            names = [n for n in names if n not in self.sessions]
+        shown = tuple(names)[:UNWATCHED_MAX]
+        more = answer.get("unwatchedMore")
+        more = more if type(more) is int and 0 <= more <= 10**6 else 0
+        if (shown, more) == self.unwatched:
+            return
+        before = set(self.unwatched[0]) if self.unwatched else set()
+        self.unwatched = (shown, more)
+        for name in shown:
+            if name not in before:
+                log(unwatched_line(name, follow=self.follow))
+        if more:
+            log(f"and {more} more sessions the server knows are not watched (it names at most {UNWATCHED_MAX})")
+        if before and not shown and not more:
+            log("every session the server knows from its agents and projects is watched now")
+
+    def drain_one(self) -> bool:
+        """PUT the oldest spooled batch if one is due. True when one was attempted."""
+        pending = self.spool.pending()
+        if not pending or self.mono() < self.put_hold or self.mono() - self.last_put < PUT_GAP:
+            return False
+        ident, body = pending[0]
+        result = self.sendable(body)  # the compacted count is part of the batch (frozen when it was spooled)
+        if result == "ok":
+            self.spool.ack(ident)
+        elif result == "rejected":
+            self.rejected += 1
+            log(f"the server rejected batch {ident} as malformed: dropped (rejected so far: {self.rejected})")
+            self.spool.drop_rejected(ident)  # its compacted count moves on into a batch of its own
+        return True
+
+    def pump(self, until: float) -> None:
+        """Deliver in the slack until `until`: the oldest batch first, one PUT per second at most."""
+        while not self.stopped.is_set() and self.mono() < until:
+            if not self.drain_one():
+                pending = self.spool.pending()
+                ready = max(self.put_hold, self.last_put + PUT_GAP) if pending else until
+                wait = min(until, ready) - self.mono()
+                self.sleep(wait if wait > 0 else 0.01)
+
+    def run(self) -> None:
+        while not self.stopped.is_set():
+            started = self.mono()
+            self.sweep()
+            self.pump(max(self.mono(), started + INTERVAL))
+
+    def once(self) -> int:
+        self.sweep()
+        deadline = self.mono() + ONCE_DRAIN_SECONDS
+        while self.spool.pending() and self.mono() < deadline and not self.stopped.is_set():
+            self.pump(min(deadline, self.mono() + PUT_GAP))
+        return 0 if not self.spool.pending() else 1
+
+
+class PutFailed(Exception):
+    def __init__(self, status: int | None) -> None:
+        super().__init__(f"PUT failed ({status})")
+        self.status = status
+
+
+def _printable_name(name: str) -> bool:
+    """A name from the server that is safe to print in one journal line (the server sends only session names; this is the host's own fence)."""
+    return 0 < len(name) <= 64 and name.isascii() and name.isprintable() and " " not in name
+
+
+def unwatched_line(name: str, *, follow: bool = False) -> str:
+    """CL-735: the one journal line for a session the server knows and this watch does not watch, with the rule's reason when the name can
+    never be watched (the same rule as `lane_sweep.SESSION_RE`, in words). CL-776: a watch that follows the server leaves a fitting name out
+    only when it already watches as many sessions as it can."""
+    if lane_sweep.SESSION_RE.fullmatch(name) and follow:
+        return f"herdr session {name!r} is known to the server (an agent's or a project's) but the lane watch already watches the most sessions it can ({MAX_SESSIONS}): no lane of it is watched"
+    if lane_sweep.SESSION_RE.fullmatch(name):
+        return f"herdr session {name!r} is known to the server (an agent's or a project's) but CHL_LANE_SESSIONS does not name it: no lane of it is watched"
+    why = [
+        reason
+        for reason, broken in (
+            ("it has an upper-case letter", any(c.isupper() for c in name)),
+            ("it has a dot", "." in name),
+            ("it is longer than 32 characters", len(name) > 32),
+            ("it does not start with a letter", not name[:1].isalpha()),
+        )
+        if broken
+    ] or ["it has a character the rule does not take"]
+    return (
+        f"herdr session {name!r} is known to the server (an agent's or a project's) and can NEVER be watched under that name: {', '.join(why)}. "
+        "A watched session name is lower case, starts with a letter, then lower case letters, digits, underscore or hyphen, at most 32 characters"
+    )
+
+
+def make_put(client: ModuleType, api: Any) -> Callable[[dict[str, Any]], Any]:
+    def put(body: dict[str, Any]) -> Any:
+        try:
+            return api.request("PUT", PUT_PATH, body, timeout=PUT_TIMEOUT)
+        except client.CliError as exc:
+            if exc.code == client.EXIT_AUTH:
+                raise PutFailed(exc.status or 401) from None
+            raise PutFailed(exc.status) from None
+
+    return put
+
+
+def configuration(client: ModuleType) -> tuple[list[str], str, Path]:
+    # Use the client's checked sibling loader directly so even a cached "instance" cannot replace this checkout's file.
+    try:
+        instance, code = client.load_helper("instance")
+        if instance.__file__ != str(CLIENTS / "instance.py"):
+            raise ImportError("instance.py is outside this checkout")
+        exec(code, instance.__dict__)  # noqa: S102
+        if not callable(getattr(instance, "instance_name", None)):
+            raise ImportError("missing instance_name")
+    except FileNotFoundError:
+        raise ConfigProblem("clients/instance.py is missing from this checkout") from None
+    except client.HelperRefused as exc:
+        raise ConfigProblem(str(exc)) from None
+    except (Exception, SystemExit):  # noqa: BLE001 - a broken helper must stop startup, as for the client's vocabulary
+        raise ConfigProblem("cannot load clients/instance.py from this checkout") from None
+    try:
+        default = instance.instance_name(os.environ)
+    except ValueError as exc:
+        raise ConfigProblem(str(exc)) from None
+    configured = os.environ.get("CHL_LANE_SESSIONS")
+    sessions = [s.strip() for s in (configured or default).split(",") if s.strip()]
+    misfit = [s for s in sessions if not lane_sweep.SESSION_RE.fullmatch(s)]
+    if misfit:  # CL-734: say WHICH session and the rule in words (the same rule `lane_sweep.SESSION_RE` holds); the refusal itself is unchanged
+        source = "CHL_LANE_SESSIONS" if configured else "CHL_INSTANCE"
+        raise ConfigProblem(
+            f"{source} names a session that does not fit: {misfit[0][:40]!r}. A watched session name is lower case, starts with a letter, then lower case letters, digits, underscore or hyphen, at most 32 characters. "
+            "The lane watch starts for no session until this is fixed"
+        )
+    if not sessions or len(sessions) > MAX_SESSIONS:
+        raise ConfigProblem("CHL_LANE_SESSIONS is a short comma separated list of herdr session names. The lane watch starts for no session until this is fixed")
+    if len(set(sessions)) != len(sessions):
+        raise ConfigProblem("CHL_LANE_SESSIONS names a session twice")
+    host = (os.environ.get("CHL_LANE_WATCH_HOST") or socket.gethostname()).lower()
+    if not HOST_RE.fullmatch(host):
+        raise ConfigProblem("CHL_LANE_WATCH_HOST is not a host label")
+    spool = Path(os.environ.get("CHL_LANE_SPOOL") or DEFAULT_SPOOL).expanduser()
+    return sessions, host, spool
+
+
+def gate_wanted(env: dict[str, str] | None = None) -> bool:
+    """CL-776: CHL_LANE_WATCH_GATE: empty or not set = True (the gate tool is asked, as before); `none` = False; anything else is
+    `ConfigProblem` (a typo must not silently switch the gate off or on)."""
+    value = (os.environ if env is None else env).get(GATE_SETTING, "")
+    if value == "":
+        return True
+    if value == "none":
+        return False
+    raise ConfigProblem(f"{GATE_SETTING} is empty (ask the gate tool) or none (this machine has no gate tool)")
+
+
+def follow_wanted(env: dict[str, str] | None = None) -> bool:
+    """CL-776 piece E: CHL_LANE_FOLLOW: empty or not set = False (only CHL_LANE_SESSIONS is watched, as before); `server` = True (the server's
+    sessions are added); anything else is `ConfigProblem` (a typo must not silently change what is watched)."""
+    value = (os.environ if env is None else env).get(FOLLOW_SETTING, "")
+    if value == "":
+        return False
+    if value == "server":
+        return True
+    raise ConfigProblem(f"{FOLLOW_SETTING} is empty (watch only CHL_LANE_SESSIONS) or server (also watch the sessions the server knows)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="lane-watch", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--once", action="store_true", help="sweep once, deliver, exit")
+    args = parser.parse_args(argv)
+    client = load_client()
+    try:
+        sessions, host, spool_path = configuration(client)
+        gate = gate_wanted()
+        follow = follow_wanted()
+        rules = lane_signals.load_rules()
+        herdr_path = resolve_herdr_binary(client.hostpath)
+        if herdr_path is None:
+            raise ConfigProblem("herdr is not on the PATH")
+        log(f"herdr: {herdr_path}")
+        api = client.Api(client.agent_name())
+        client.read_key(api.agent)  # fail at start, not at the first PUT
+        spool = lane_spool.Spool(spool_path)
+    except (ConfigProblem, lane_signals.ConfigError, lane_spool.SpoolLocked, lane_spool.SpoolDirError, OSError) as exc:
+        log(f"configuration: {type(exc).__name__}: {exc}")
+        return 3
+    except client.CliError as exc:
+        log(str(exc))
+        return int(exc.code)
+    log(f"watching herdr sessions {','.join(sessions)} on this machine, reporting as {host} (CHL_LANE_SESSIONS and CHL_LANE_WATCH_HOST set them)")
+    if not gate:
+        log(f"no gate tool on this machine ({GATE_SETTING}=none): quiet lanes report jobs unknown")
+    if follow:
+        log(f"following the server ({FOLLOW_SETTING}=server): every session it knows from its agents and projects is watched too, up to {MAX_SESSIONS}")
+    watcher = Watcher(
+        sessions=sessions, host=host, herdr=Herdr(herdr_path), put=make_put(client, api), spool=spool, rules=rules, gate=gate, follow=follow
+    )
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: watcher.stopped.set())
+    try:
+        if args.once:
+            return watcher.once()
+        watcher.run()
+        return 0
+    except PutFailed as exc:
+        log(f"the server refused this key or host ({exc.status}): fix the configuration")
+        return 3
+    finally:
+        spool.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

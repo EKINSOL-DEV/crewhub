@@ -1,0 +1,561 @@
+"""CL-536 slice 3: the backup the SERVICE makes before a migration, and the proof the server asks for.
+
+`services/api/src/crewhub_loops/backup_gate.py` (slice 1) refuses a pending migration in the service profile unless it is handed a
+proof file for a fresh, verified archive. This is the writer of both. Standard library only (copied beside the launcher).
+
+The archive is the format of docs/install.md section 2b, `crewhub-backup-<version>-<UTC>[-n].tar` in `XS/backup/` (0700, the file
+0600): exactly `crewhub.db` (an online SQLite copy, integrity-checked, no write-ahead log of its own), `uploads.tar` (plain files
+and folders only; anything else is skipped and counted, and a name the restore would refuse fails the backup, CL-650) and `BACKUP.json` (schema 1: version, commit, install_id, user_version,
+created_at, and size + sha256 of each part). Never a secret. It is then READ BACK and verified (three plain members, sizes and
+digests, the database's integrity and user_version) before the proof is written; any failure removes what this run made and raises.
+
+THE DAILY BACKUP (`make_daily`) is a different thing with a different shape: the shape of prod's MANUAL snapshots (`~/Backups/crewhub-loops/
+state-<YYYYMMDD>-<HHMMSS>-manual-pre-<sha>/`: `crewhub.db` made by SQLite's online backup and integrity-checked, plus a `SHA256SUMS`), so ONE restore
+road serves both (docs/deploy.md "Backup": check integrity and user_version, stop, move the old `crewhub.db`, `-wal`, `-shm` aside, put the copy in
+place at 0600). Here the folder is `XS/backup/state-<YYYYMMDD>-<HHMMSS>-daily/` (0700; files 0600) with `crewhub.db` (journal mode DELETE: one
+self-contained file, no -wal/-shm needed) and `SHA256SUMS` (`sha256sum` format). The newest 7 `-daily` folders are kept. The UPLOADS copy (only with the flag
+on) is separate, as the plan has it: `XS/backup/uploads-<YYYYMMDD>-<HHMMSS>.tar` with a one-line `.sha256` beside it (plain files and folders only); NO new archive is
+made when the listing of the uploads folder (names, sizes, mtimes) is the same as at the last one, it is refused when the backup disk has less than twice the
+uploads' size free, and the newest 3 are kept. Nothing else in `XS/backup` is ever removed by this program. The pre-migration archive above keeps its own
+format (the gate reads it).
+
+The proof is `XS/backup/.gate-<16 hex>`, JSON `{"v","schema","archive","size","sha256","created"}`, 0600, made exclusively.
+"""
+
+from __future__ import annotations
+
+
+import calendar
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import stat
+import sys
+import tarfile
+import time
+from pathlib import Path
+from typing import Any
+
+DB, UPLOADS, META = "crewhub.db", "uploads.tar", "BACKUP.json"
+MEMBERS = frozenset({DB, UPLOADS, META})
+MAX_PART = 64 * 1024**3
+MAX_META = 64 * 1024  # CL-696: the one cap on BACKUP.json, for the read-back here and the restore's inspection; every writer in the history writes under 1 KiB
+ARCHIVE_SCHEMA = 1  # CL-696: BACKUP.json's "schema"; every writer in the history writes 1
+META_TOO_LARGE = "BACKUP.json is larger than 64 KiB, which no version of this program writes"
+META_NOT_SCHEMA_1 = "BACKUP.json does not say schema 1: this is not an archive format this program knows"
+PROOF_RE = re.compile(r"\.gate-[0-9a-f]{16}")
+SAFE_MEMBER = re.compile(r"[A-Za-z0-9._ @+=,~-]+(/[A-Za-z0-9._ @+=,~-]+)*")
+
+
+def member_name_ok(name: str) -> bool:
+    """CL-650: THE name rule for a member of an uploads tar, one for the writer (`_uploads_tar`, `verify_archive`) and the reader (`service_restore`): relative, no `..`, and every
+    part of the name made of letters, digits and `. _ @ + = , ~ - space` only. A backup this module writes holds no name that a restore would refuse."""
+    return not name.startswith("/") and ".." not in name.split("/") and SAFE_MEMBER.fullmatch(name.rstrip("/")) is not None
+
+
+class MetaRefused(Exception):
+    """CL-696: BACKUP.json is larger than `MAX_META`. The message is one sentence that names the reason and quotes nothing of the archive."""
+
+
+def read_meta(tar: tarfile.TarFile, member: tarfile.TarInfo) -> Any:  # noqa: ANN401 (JSON)
+    """CL-696: BACKUP.json of an archive, read with the cap and parsed, for `verify_archive` and the restore's inspection. Larger than `MAX_META` is a `MetaRefused`
+    (refused by name); JSON that does not parse is the caller's own ValueError. THREAT MODEL: an honest mistake or a damaged file (a hand-made archive, a truncated
+    copy, a later format), not a hostile archive."""
+    if member.size > MAX_META:
+        raise MetaRefused(META_TOO_LARGE)
+    data = tar.extractfile(member).read(MAX_META + 1)  # type: ignore[union-attr]
+    if len(data) > MAX_META:
+        raise MetaRefused(META_TOO_LARGE)
+    return json.loads(data)
+
+
+def meta_is_this_format(meta: object) -> bool:
+    """CL-696: BACKUP.json says `schema` 1, as the Mac readers (`mac-backup.read_copy`, `copydata.read_copy`) demand."""
+    return isinstance(meta, dict) and meta.get("schema") == ARCHIVE_SCHEMA
+
+
+class BackupFailed(RuntimeError):
+    """No verified backup was made: nothing may migrate. The message is one sentence."""
+
+
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def user_version(db: Path) -> int | None:
+    """The schema number of `db`, read-only; None when there is no database file yet."""
+    if not db.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        raise BackupFailed("the database cannot be read to see its schema") from None
+
+
+def _sha(path: Path) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = os.lstat(path)
+    if not path.is_dir() or path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise BackupFailed("the backup folder is not a private folder of this user")
+    if not os.access(path, os.W_OK | os.X_OK):
+        raise BackupFailed("the backup folder cannot be written")
+
+
+def _walk_uploads(uploads: Path):  # noqa: ANN202
+    """(path, arcname) of every entry of the uploads folder; arcname is None for an entry that is no plain file or folder (a link, a device): it is not backed up."""
+    if uploads.is_dir() and not uploads.is_symlink():
+        for here, dirs, files in os.walk(uploads, followlinks=False):
+            for name in sorted(dirs) + sorted(files):
+                path = Path(here) / name
+                os.lstat(path)  # an entry that vanished mid-walk is an error, as it always was
+                plain = not path.is_symlink() and (path.is_dir() or path.is_file())
+                yield path, (path.relative_to(uploads).as_posix() if plain else None)
+
+
+def refused_names(uploads: Path) -> list[str]:
+    """CL-662: the names the writer refuses (the same walk, the same rule): `crewhub service backup --list-names` prints them, on a terminal only. Never logged."""
+    return [arc for _path, arc in _walk_uploads(uploads) if arc is not None and not member_name_ok(arc)]
+
+
+def refusal_text(count: int) -> str:
+    """The one sentence a refused backup says: the count, the rule in words, and the command that lists the names (CL-662). It carries no name."""
+    return (
+        f"{count} file names in the uploads folder are outside what a restore accepts, so a backup of them could not be put back and none was made. "
+        "A path is accepted only when it is relative, no part of it is exactly '..', and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and . _ @ + = , ~ - and nothing else. "
+        "To see which names they are, run this on your own terminal: crewhub service backup --list-names"
+    )
+
+
+def _uploads_tar(uploads: Path, out: Path) -> int:
+    """Plain files and folders into `out`; returns how many entries (links, devices) were skipped. A name the restore's rule refuses fails the backup (CL-650): a count, never a name."""
+    skipped, refused = 0, 0
+    with tarfile.open(out, "w", format=tarfile.PAX_FORMAT) as tar:
+        for path, arcname in _walk_uploads(uploads):
+            if arcname is None:
+                skipped += 1
+            elif not member_name_ok(arcname):
+                refused += 1
+            else:
+                tar.add(path, arcname=arcname, recursive=False)
+    if refused:
+        raise BackupFailed(refusal_text(refused))
+    return skipped
+
+
+def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: float | None = None) -> tuple[Path, int]:
+    """The verified archive of `XS/state/crewhub.db` and `XS/uploads`; returns (its path, the schema it holds)."""
+    db = xs / "state" / "crewhub.db"
+    have = user_version(db)
+    if have is None:
+        raise BackupFailed("there is no database to back up")
+    backup = xs / "backup"
+    _private_dir(backup)
+    work = backup / f".work-{secrets.token_hex(8)}"
+    work.mkdir(mode=0o700)
+    made: list[Path] = []
+    try:
+        copy = work / DB
+        src = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            dst = sqlite3.connect(copy)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise BackupFailed("the copy of the database failed its integrity check")
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        skipped = _uploads_tar(xs / "uploads", work / UPLOADS)
+        parts = {}
+        for name in (DB, UPLOADS):
+            digest, size = _sha(work / name)
+            parts[name] = {"sha256": digest, "size": size}
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+        meta = {
+            "schema": 1, "version": version, "commit": commit, "install_id": install_id, "user_version": have,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "parts": parts,
+        }  # fmt: skip
+        meta_bytes = json.dumps(meta, sort_keys=True, indent=1).encode()
+        counter = 0
+        while True:
+            final = backup / f"crewhub-backup-{version}-{stamp}{f'-{counter}' if counter else ''}.tar"
+            try:
+                fd = os.open(final, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                break
+            except FileExistsError:
+                counter += 1
+        made.append(final)
+        with os.fdopen(fd, "wb") as handle, tarfile.open(fileobj=handle, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name in (DB, UPLOADS):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = parts[name]["size"], 0o600, int(time.time())
+                with open(work / name, "rb") as part:
+                    tar.addfile(info, part)
+            info = tarfile.TarInfo(META)
+            info.size, info.mode, info.mtime = len(meta_bytes), 0o600, int(time.time())
+            tar.addfile(info, io.BytesIO(meta_bytes))
+            handle.flush()
+            os.fsync(handle.fileno())
+        verify_archive(final, work, expect_schema=have)
+        _sync_dir(backup)  # the archive's directory entry is durable
+        if skipped:
+            print(f"backup: {skipped} entries of the uploads folder are not plain files and were not copied")
+        return final, have
+    except BaseException:
+        for path in made:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise
+    finally:
+        for name in (DB, UPLOADS, META):
+            try:
+                os.unlink(work / name)
+            except OSError:
+                pass
+        try:
+            os.rmdir(work)
+        except OSError:
+            pass
+
+
+def verify_archive(archive: Path, work: Path, *, expect_schema: int) -> None:
+    """Read the archive back the way a stranger would: three plain members, sizes and digests as BACKUP.json says, the
+    database passes its integrity check and holds the schema it should."""
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            members = tar.getmembers()
+            if len(members) != 3 or {m.name for m in members} != MEMBERS:
+                raise BackupFailed("the archive does not hold exactly its three parts")
+            by_name = {m.name: m for m in members}
+            for m in members:
+                if not m.isfile() or m.linkname or m.size > MAX_PART:
+                    raise BackupFailed("the archive holds a part that is not a plain file")
+            with tarfile.open(fileobj=tar.extractfile(by_name[UPLOADS]), mode="r:") as inner:  # CL-650: what the restore will judge, judged now
+                if not all((m.isfile() or m.isdir()) and member_name_ok(m.name) for m in inner):
+                    raise BackupFailed("the uploads in the archive hold a member that a restore would refuse")
+            try:
+                meta = read_meta(tar, by_name[META])  # CL-696: with the cap (it was read whole)
+            except MetaRefused as exc:
+                raise BackupFailed(str(exc)) from None
+            for name in (DB, UPLOADS):
+                digest, size = hashlib.sha256(), 0
+                source = tar.extractfile(by_name[name])
+                with open(work / f"verify-{name}", "wb") as out:
+                    while chunk := source.read(1 << 20):  # type: ignore[union-attr]
+                        digest.update(chunk)
+                        size += len(chunk)
+                        out.write(chunk)
+                if (digest.hexdigest(), size) != (meta["parts"][name]["sha256"], meta["parts"][name]["size"]):
+                    raise BackupFailed("a part of the archive does not match its recorded digest")
+        check = sqlite3.connect(work / f"verify-{DB}")
+        try:
+            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or int(check.execute("PRAGMA user_version").fetchone()[0]) != expect_schema:
+                raise BackupFailed("the database inside the archive is damaged or at another schema")
+        finally:
+            check.close()
+        if not meta_is_this_format(meta):  # CL-696: last, so every earlier refusal keeps its sentence
+            raise BackupFailed(META_NOT_SCHEMA_1)
+    except (tarfile.TarError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        raise BackupFailed("the archive could not be read back and verified") from None
+    finally:
+        for name in (DB, UPLOADS):
+            try:
+                os.unlink(work / f"verify-{name}")
+            except OSError:
+                pass
+
+
+def write_proof(archive: Path, schema: int, now: float | None = None) -> Path:
+    """The one-run proof for the server's gate, beside the archive."""
+    digest, size = _sha(archive)
+    body = {
+        "v": 1, "schema": schema, "archive": archive.name, "size": size, "sha256": digest,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+    }  # fmt: skip
+    proof = archive.parent / f".gate-{secrets.token_hex(8)}"
+    fd = os.open(proof, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(body))
+        handle.flush()
+        os.fsync(handle.fileno())
+    _sync_dir(archive.parent)  # the proof's directory entry is durable
+    return proof
+
+
+def drop_old_proofs(backup: Path, older_than_s: float = 3600.0) -> None:
+    """Proofs this program made and nobody consumed (a start that failed): the ones older than an hour, by exact name."""
+    try:
+        names = os.listdir(backup)
+    except OSError:
+        return
+    for name in names:
+        path = backup / name
+        try:
+            if PROOF_RE.fullmatch(name) and time.time() - os.lstat(path).st_mtime > older_than_s:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+# ----------------------------------------------------------------------------------------------------------------- the daily backup
+DAILY_RE = re.compile(r"state-(\d{8})-(\d{6})-daily")
+DAILY_KEEP = 7
+LAST_NAME = "last-daily.json"
+
+
+def _write_sums(folder: Path, names: list[str]) -> None:
+    lines = "".join(f"{_sha(folder / name)[0]}  {name}\n" for name in names)
+    fd = os.open(folder / "SHA256SUMS", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(lines)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _macos_made(folder: Path, name: str) -> bool:
+    """On macOS only: the two kinds of file macOS itself puts into a folder it looks at, `.DS_Store` (Finder) and `._<name>` (AppleDouble, on a volume that cannot hold
+    the extended attributes), and only as a REGULAR file (judged by `lstat`, no link followed): a folder or a link of that name is an extra like any other. Nothing
+    else is ignored, and never on another system."""
+    if sys.platform != "darwin" or not (name == ".DS_Store" or (name.startswith("._") and len(name) > 2)):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(folder / name).st_mode)
+    except OSError:
+        return False
+
+
+def verify_daily(folder: Path) -> int:
+    """Check a daily folder the way `sha256sum -c` and prod's restore steps do; returns the schema number it holds."""
+    try:
+        wanted = {DB, "SHA256SUMS"}
+        found = {p.name for p in folder.iterdir() if not _macos_made(folder, p.name)}
+        if found != wanted:
+            # the names say what is wrong (they are file names of this folder, never content); a failed run leaves its folder, so the same names are on the disk
+            raise BackupFailed(
+                "the backup folder does not hold exactly the expected files"
+                + (f" (extra: {', '.join(sorted(found - wanted))[:200]})" if found - wanted else "")
+                + (f" (missing: {', '.join(sorted(wanted - found))})" if wanted - found else "")
+            )
+        for line in (folder / "SHA256SUMS").read_text().splitlines():
+            digest, _, name = line.partition("  ")
+            if name != DB or _sha(folder / name)[0] != digest:
+                raise BackupFailed("a file of the backup does not match its SHA256SUMS")
+        conn = sqlite3.connect(f"{(folder / DB).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise BackupFailed("the database in the backup fails its integrity check")
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error):
+        raise BackupFailed("the backup could not be read back and verified") from None
+
+
+def make_daily(xs: Path, *, now: float | None = None) -> tuple[Path, int]:
+    """One daily snapshot folder (see the module docstring), read back and verified; returns (its path, the schema it holds). Any SQLite or disk error is a
+    BackupFailed (the caller records it)."""
+    db = xs / "state" / DB
+    if user_version(db) is None:
+        raise BackupFailed("there is no database to back up")
+    backup = xs / "backup"
+    _private_dir(backup)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    folder = backup / f"state-{stamp}-daily"
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        raise BackupFailed("a daily backup of this second already exists") from None
+    except OSError:
+        raise BackupFailed("the backup folder cannot be written") from None
+    try:
+        src = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        try:
+            dst = sqlite3.connect(folder / DB)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise BackupFailed("the copy of the database failed its integrity check")
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.chmod(folder / DB, 0o600)
+        _write_sums(folder, [DB])
+        return folder, verify_daily(folder)
+    except (sqlite3.Error, OSError):
+        raise BackupFailed("the database could not be copied (is the disk full?)") from None
+    finally:
+        if not (folder / "SHA256SUMS").exists() or sys.exc_info()[0] is not None:
+            for name in (DB, "SHA256SUMS"):
+                try:
+                    os.unlink(folder / name)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+
+
+UPLOADS_RE = re.compile(r"uploads-(\d{8}-\d{6})\.tar")
+UPLOADS_KEEP = 3
+LAST_UPLOADS = "last-uploads.json"
+
+
+def uploads_listing(uploads: Path) -> tuple[str, int]:
+    """(a hash of the names, sizes and mtimes of the plain files and folders, the total bytes); links are skipped."""
+    digest, total = hashlib.sha256(), 0
+    rows = []
+    if uploads.is_dir() and not uploads.is_symlink():
+        for here, dirs, files in os.walk(uploads, followlinks=False):
+            for name in dirs + files:
+                path = Path(here) / name
+                info = os.lstat(path)
+                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                    continue
+                rows.append(f"{path.relative_to(uploads).as_posix()}\0{info.st_size if path.is_file() else -1}\0{info.st_mtime_ns}")
+                total += info.st_size if path.is_file() else 0
+    for row in sorted(rows):
+        digest.update(row.encode("utf-8", "surrogateescape") + b"\n")  # CL-650: a name that is not valid UTF-8 is hashed as its bytes; the writer then refuses it with a clean sentence
+    return digest.hexdigest(), total
+
+
+def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None = None) -> Path | None:
+    """The uploads archive (flag on): None when the listing is the same as at the last one; refused when the backup disk has less than twice the uploads' size
+    free; otherwise `uploads-<stamp>.tar` + `.sha256`, read back, with the newest 3 kept."""
+    backup = xs / "backup"
+    _private_dir(backup)
+    listing, total = uploads_listing(xs / "uploads")
+    last = _read_json_file(backup / LAST_UPLOADS)
+    if last is not None and last.get("listing") == listing and (backup / str(last.get("name", ""))).is_file():
+        return None
+    free = shutil.disk_usage(backup).free if free_bytes is None else free_bytes
+    if free < 2 * total + (1 << 20):
+        raise BackupFailed("there is not twice the uploads' size free on the backup disk: no uploads copy was made")
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    final = backup / f"uploads-{stamp}.tar"
+    work = backup / f".uploads-{secrets.token_hex(6)}.tmp"
+    try:
+        _uploads_tar(xs / "uploads", work)
+        os.chmod(work, 0o600)
+        with tarfile.open(work, "r:") as tar:
+            tar.getmembers()  # read back: a damaged archive fails here
+        digest, _ = _sha(work)
+        os.replace(work, final)
+        side = backup / f"uploads-{stamp}.tar.sha256"
+        fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(f"{digest}  {final.name}\n")
+        tmp = backup / f".{LAST_UPLOADS}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps({"listing": listing, "name": final.name}))
+        os.replace(tmp, backup / LAST_UPLOADS)
+    except (OSError, tarfile.TarError, BackupFailed) as exc:
+        for leftover in (work, final):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+        if isinstance(exc, BackupFailed):
+            raise
+        raise BackupFailed("the uploads archive could not be made (is the disk full?)") from None
+    names = sorted(n for n in os.listdir(backup) if UPLOADS_RE.fullmatch(n))
+    for old in names[:-UPLOADS_KEEP]:
+        for victim in (old, old + ".sha256"):
+            try:
+                os.unlink(backup / victim)
+            except OSError:
+                pass
+    return final
+
+
+def _read_json_file(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def prune_daily(backup: Path, keep: int = DAILY_KEEP) -> list[str]:
+    """Remove the daily folders beyond the newest `keep` (by the stamp in the name), by exact name; a folder that holds anything but the files
+    this program makes is left and reported. Returns the names removed."""
+    try:
+        names = sorted(n for n in os.listdir(backup) if DAILY_RE.fullmatch(n))
+    except OSError:
+        return []
+    removed = []
+    for name in names[:-keep] if keep else names:
+        folder = backup / name
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            inside = {p.name for p in folder.iterdir()}
+            made_by_macos = sorted(n for n in inside if _macos_made(folder, n))  # a Finder's `.DS_Store` must not keep an old folder for ever
+            if not inside - set(made_by_macos) <= {DB, "SHA256SUMS"}:
+                continue
+            for item in (DB, "SHA256SUMS", *made_by_macos):
+                try:
+                    os.unlink(folder / item)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(folder)
+            removed.append(name)
+        except OSError:
+            continue
+    return removed
+
+
+def write_last(backup: Path, record: dict) -> None:
+    """The outcome of the last daily run, for `service status` (0600, replaced whole)."""
+    tmp = backup / f".{LAST_NAME}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(record))
+    os.replace(tmp, backup / LAST_NAME)
+
+
+def read_last(backup: Path) -> dict | None:
+    return _read_json_file(backup / LAST_NAME)
+
+
+def latest_daily(backup: Path) -> tuple[str, float] | None:
+    """(name, seconds since it was made) of the newest daily folder, by its stamp; None if there is none."""
+    try:
+        names = sorted(n for n in os.listdir(backup) if DAILY_RE.fullmatch(n))
+    except OSError:
+        return None
+    if not names:
+        return None
+    m = DAILY_RE.fullmatch(names[-1])
+    assert m is not None
+    made = calendar.timegm(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S"))  # the stamp is UTC
+    return names[-1], max(0.0, time.time() - made)

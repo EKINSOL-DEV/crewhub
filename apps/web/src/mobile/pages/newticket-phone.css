@@ -1,0 +1,10 @@
+/* CL-474 slice 5: the layout of New ticket on a phone. The chips are the kit's .chip.chip-menu, the sheet is mobile/CardSheet.tsx; only New ticket's own layout is here. Tokens only. */
+.new-ticket-phone { padding: var(--space-4) var(--space-4) 0; }
+.nt-title .input { font-size: var(--text-lg); font-weight: var(--weight-semibold); }
+.nt-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* The editor's toolbar is ONE row that scrolls sideways (the desktop one wraps to two). */
+.new-ticket-phone .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.new-ticket-phone .toolbar > * { flex: none; }
+/* What stands above the action bar: the blocked-advanced line, what is missing, "create another". The bar itself (Cancel, Create) is FormActions (flow.css, sticky above the menu-bar); it runs to the screen's edges. */
+.nt-actions { display: flex; flex-direction: column; gap: var(--space-2); }
+.nt-phone-form > .phone-flow-actions { margin-inline: calc(-1 * var(--space-4)); }

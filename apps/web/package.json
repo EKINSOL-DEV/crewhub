@@ -1,0 +1,52 @@
+{
+  "name": "@crewhub-loops/web",
+  "private": true,
+  "version": "0.0.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "lint": "oxlint --react-plugin src && cd ../.. && apps/web/node_modules/.bin/oxlint --react-plugin plugins",
+    "test:unit": "vitest run",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@fontsource-variable/archivo": "^5.3.0",
+    "@tanstack/react-query": "^5.104.0",
+    "@tiptap/extension-image": "~3.31.3",
+    "@tiptap/extension-list": "~3.31.3",
+    "@tiptap/extension-table": "~3.31.3",
+    "@tiptap/extensions": "~3.31.3",
+    "@tiptap/pm": "~3.31.3",
+    "@tiptap/react": "~3.31.3",
+    "@tiptap/starter-kit": "~3.31.3",
+    "@xyflow/react": "12.12.0",
+    "mermaid": "12.0.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "react-router-dom": "^7.18.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.7",
+    "@types/node": "^24.19.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "jsdom": "^30.1.1",
+    "oxlint": "^1.86.0",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.1",
+    "vitest": "^5.0.1"
+  }
+}

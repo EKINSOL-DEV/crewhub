@@ -1,0 +1,61 @@
+# The sensitive paths of this repository (CL-678): a pull request that changes a path matched here needs a full review
+# and the coordinator's explicit word written in the PR before it is merged and deployed.
+#
+# CHANGING THIS LIST NEEDS THE COORDINATOR'S EXPLICIT WORD IN THE PR. Adding, removing or narrowing a line changes which pull
+# requests need that word. This file and its matcher are under scripts/, so they are on the list too.
+#
+# One pattern per line: an extended regular expression (grep -E), matched from the START of a repository path (a prefix:
+# `services/` matches every path under services/). Lines that start with `#` and blank lines are ignored; a pattern holds
+# no space or tab. The one matcher of this file is scripts/sensitive-paths.sh (the lead's merge script
+# scripts/lead/merge.sh and the deploy check, outside this repository, call it); scripts/check.sh refuses a list that is missing, empty or holds an
+# invalid pattern.
+
+# Secrets, access, auth and data: the server and its database, and the host programs (the CLI, the host scripts with
+# this list and its matcher, the images and their infrastructure, the CI workflows, and the plugins: their code is copied into the
+# server's image and runs there with the database, CL-710)
+services/
+clients/
+scripts/
+infra/
+\.github/
+plugins/
+
+# The compose files at the repository's root: they decide production's containers, builds and mounts (CL-608). The two lines match
+# only a file in the root (a path is matched from its start): compose.yaml and compose.<name>.yaml, such as compose.omarchy.yaml.
+compose\.yaml
+compose\.[^/]*\.yaml
+
+# What runs on a person's own machine, or decides what the installer trusts (CL-749): the installer at the repository's root, the
+# script a person runs to install the product (the bootstrap runs it), matched as that ONE file (the `$` ends the match: not
+# install.sh.orig, not docs/install.md, not an install.sh in another folder); and the folder signing/, where the release's public key
+# lives (install.sh and the update trust it): a change of that key never passes without the coordinator's word.
+install\.sh$
+signing/
+
+# The Mac app, whole (CL-749, the coordinator's word): it builds the dmg a person installs, and its shell and sidecar run on their Mac.
+apps/desktop/
+# The skills and the seed (CL-749, the coordinator's word): the API image copies both; a skill's text lands in an agent's skills
+# folder on a person's machine, and config/ is the seed of an install. Folders of these names deeper in the tree are NOT matched by
+# these lines (the path is matched from its start); none exists today.
+skills/
+config/
+# What decides the code that ships, outside the folders above (CL-749): the web's dependencies (its lock file and package.json, which
+# also names the build scripts) and its build configuration (vite.config.ts); the Python version uv builds the service's environment
+# with (.python-version, at the root, found from the release's services/api); and what enters the images (.dockerignore, at the root).
+# Each `$` ends the match at that one file. Left out on purpose: the web's tsconfig files (they check types; the build is decided by
+# the files above), the Makefile (a developer helper, nothing that ships runs it).
+apps/web/package-lock\.json$
+apps/web/package\.json$
+apps/web/vite\.config\.ts$
+\.python-version$
+\.dockerignore$
+
+# Key, rights and approval screens of the agents page (a name with Key in it, the rights dialogs, the action dialog)
+apps/web/src/components/agents/(ExternalBot|ConnectWorld|NewKey|.*Key.*|Rights.*|ActionDialog)
+
+# Password and owner login, terminal logins, the session and the API client that carries it
+apps/web/src/components/ownerlogin/
+apps/web/src/pages/SettingsTerminals
+apps/web/src/api/(ownerLogin|session|client)\.ts
+apps/web/src/components/guided/AssistantRoad
+apps/web/src/state/session

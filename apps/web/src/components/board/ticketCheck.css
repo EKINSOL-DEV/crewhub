@@ -1,0 +1,6 @@
+/* CL-393: the ticket check line above the board; tokens only. */
+.ticket-check-line { margin: 0 0 var(--space-3); }
+.ticket-check { margin: 0 0 var(--space-3); }
+.ticket-check-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.ticket-check-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.ticket-check-text { color: var(--text); }

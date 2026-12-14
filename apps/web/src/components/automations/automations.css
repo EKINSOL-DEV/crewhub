@@ -1,0 +1,27 @@
+/* The project's Automations tab (CL-312 S1b). The ticket's life is a list of moments, each with its automations; tokens only. */
+@import "./rule-list.css";
+.automations-actions { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.automations-views { display: inline-flex; gap: var(--space-1); }
+.automations-switch { display: grid; gap: var(--space-1); }
+.automations-life { display: flex; flex-direction: column; gap: var(--space-5); }
+.automation-moment { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--space-4); }
+.automation-moment-name { margin: 0; font-weight: var(--weight-medium); }
+.automation-name { margin: 0; font-weight: var(--weight-medium); }
+.automation-sentence { margin: var(--space-1) 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.automation-controls { display: flex; align-items: center; gap: var(--space-2); }
+.automation-notice { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin: 0; }
+.proposal-by { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-1); }
+.proposal-reason, .proposal-change { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .automation-moment { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+}
+/* CL-487: the rule template of the project's type. */
+.rule-template { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
+.rule-template-result { flex-basis: 100%; display: grid; gap: var(--space-1); }
+.rule-template-result p { margin: 0; }
+/* CL-518 S3: the graph view uses the whole page: a compact head above it (the switch and its hints in one wrapping row), no bottom padding of the page (the main
+   area keeps the dock's space), and the canvas takes the rest of the window height (graph.css, `--graph-h`). The List view keeps its readable width. */
+.automations-page[data-view="graph"] { gap: var(--space-3); }
+.automations-page[data-view="graph"] .automations-switch { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
+.automations-page[data-view="graph"] .automations-switch-hint { font-size: var(--text-xs); }
+.page:has(.graph-fill) { padding-bottom: 0; }

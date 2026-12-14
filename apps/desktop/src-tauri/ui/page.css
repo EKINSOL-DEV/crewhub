@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; }
+body { font-family: system-ui, sans-serif; background: Canvas; color: CanvasText; margin: 0; }
+main { max-width: 40rem; margin: 18vh auto 0; padding: 0 1.5rem; }
+h1 { font-size: 1.4rem; font-weight: 600; }
+#message { font-size: 1.05rem; line-height: 1.5; }
+#log { font-size: 0.8rem; max-height: 14rem; overflow: auto; white-space: pre-wrap; opacity: 0.8; }

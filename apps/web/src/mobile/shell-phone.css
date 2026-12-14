@@ -1,0 +1,4 @@
+/* CL-688 step 6: the two phone frames are one column. The shell (mobile/MobileShell.tsx) and a page outside it (mobile/flow.tsx) share the frame
+   and the sticky app bar; mobile.css and flow.css import this file. Tokens only. */
+.phone-shell, .phone-screen { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+.phone-shell > .appbar, .phone-screen > .appbar { position: sticky; top: 0; z-index: var(--z-sticky); }

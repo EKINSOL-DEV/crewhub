@@ -1,0 +1,40 @@
+# Starter feature tickets (PLAN §6). Idempotent by (project slug, seedId): an existing ticket is never
+# touched, so edit tickets on the board; add new entries here. The owner edits this file.
+# Keys are project slugs from the seed folder's projects.yaml; an unknown slug is reported and skipped.
+creator:
+  - seedId: creator-orders-overview
+    title: Orders overview
+    body: |
+      A list of all orders with status and customer.
+
+      - [ ] list view
+      - [ ] filters by status
+      - [ ] order detail page
+    status: planned
+    labels: [orders]
+  - seedId: creator-editor-autosave
+    title: Editor autosave and draft recovery
+    body: Save drafts while typing and restore them after a crash or reload.
+    labels: [editor]
+  - seedId: creator-asset-library
+    title: Asset library search
+    body: Search uploaded assets by name, type and date.
+    labels: [assets]
+crewhub-loops:
+  - seedId: chl-board-dnd
+    title: Board drag and drop
+    body: |
+      - [ ] move between columns
+      - [ ] reorder inside a column
+      - [ ] keyboard support
+    status: in_progress
+    labels: [board]
+  - seedId: chl-ticket-page
+    title: Ticket page with comments and links
+    body: Header edits, threaded comments, link chips, history.
+    status: planned
+    labels: [ticket]
+  - seedId: chl-postman
+    title: postman delivery to agent lanes
+    body: Forward new tickets and comments to the lead of the project through herdr.
+    labels: [agents]

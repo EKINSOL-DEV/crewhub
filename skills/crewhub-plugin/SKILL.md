@@ -1,0 +1,190 @@
+---
+name: crewhub-plugin
+description: How to make a crewhub plugin (plugins/<id>/: plugin.json, plugin.py with register(ctx), own migrations, a web part on the plugin SDK), the two rules about tables and secrets, and how it is tested and reviewed. Load it only when you are asked to make or change a plugin.
+---
+
+# Making a crewhub plugin
+
+## 0. What this is, and the one thing to know first
+
+A crewhub plugin adds a project tab, a ticket card and its own routes and tables to crewhub-loops. This text is for making one. Load it only when you are asked to make or change a plugin; it is not a standing rule for anything else.
+
+**A plugin is trusted code in the API process.** It is plain Python that runs inside the server with the server's rights, and plain React built into the web app. Nothing walls it in: the rules below are what the loader checks where it can, and what a reviewer holds the plugin to. A plugin is read like a pull request before it is installed, and installing is a deploy.
+
+Where an answer here and the code differ, the code wins and this text is wrong: say so in your PR.
+
+## 1. The shape of a plugin
+
+One folder, `plugins/<id>/`, at the repo root. The id is 2 to 24 characters of `a-z`, `0-9` and `-`, and it is the folder name byte for byte.
+
+| file | what it is |
+|---|---|
+| `plugin.json` | who it is and what it needs (section 2) |
+| `plugin.py` | `register(ctx)`: its routes (section 3) |
+| `migrations/NNN_name.sql` | its own tables, numbered 1..n by itself (section 4) |
+| `web/index.tsx` | its screens: a default export (section 5) |
+| `i18n/en.json` | its words for the web part (section 5) |
+| `README.md` | what it is, its routes, what review checks (hello's is the model) |
+
+A folder in `plugins/` whose name starts with `.` or `_` is skipped by the loader. Anything else in `plugins/` is a plugin and must be valid: **one bad plugin stops the whole server from starting**, with one plain sentence naming it. Test your plugin before you push.
+
+## 2. `plugin.json`, field by field
+
+Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
+
+```json
+{
+  "id": "hello",
+  "version": "0.1.0",
+  "title": "Hello",
+  "sdk": 1,
+  "contributes": { "projectTabs": ["greeting"], "ticketCards": ["greeting"] },
+  "secrets": [],
+  "hosts": []
+}
+```
+
+- `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
+- `version`: `major.minor.patch`, digits only. It is shown on Settings > Plugins and is yours to bump; nothing else reads it.
+- `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
+- `sdk`: must be `1`, the one SDK version this server speaks. Any other number stops the start.
+- `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
+- `secrets`: NAMES only (`[a-z0-9_-]{1,40}`), never a value. See section 7.
+- `hosts`: the outside host names the plugin may call, lower case, bare (`api.example.com`: no scheme, no port, no wildcard).
+- `hostTasks`: the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (today only `twg.bitbucket.prs`). A plugin can add nothing to that list.
+
+What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; an `sdk` other than 1; **`secrets` without `hosts`**; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4).
+
+## 3. `plugin.py` and what `ctx` gives
+
+`plugin.py` defines `register(ctx)`. It is called once at start-up with a `PluginContext`; it registers routes on `ctx.router` and returns.
+
+**Routes.** `ctx.router` is a FastAPI `APIRouter` mounted at `/api/plugins/<id>`. Every route of it needs a signed-in PERSON: an agent key, the lead's admin key and the builder key are refused. There is no per-person project membership in crewhub, so "a project member" means any signed-in person.
+
+- **A route with neither `{slug}` nor `{ref}` in its path stops the start (CL-273):** the switch cannot hold it. Put the project in the path, or declare the route in `plugin.json` under `"installationWide": ["/status"]` (the path inside the plugin, not `/api/plugins/<id>/...`): an explicit, reviewed "this route is for the whole installation". Hello and Bitbucket have none.
+- **The switch is checked from the path.** If a route's path has `{slug}`, the plugin must be ON for that project; if it has `{ref}` (a ticket key or id), the project is resolved from the ticket on the server and the plugin must be ON there; with BOTH, both are checked. Off gives `409 plugin_off` in a plain sentence. A route with NEITHER stops the start (the next point): put the project in the path (`/projects/{slug}/...`, `/tickets/{ref}/...`) and never take a project from a body or a query for a decision.
+- To know who calls, add a parameter `principal: Annotated[Any, Depends(ctx.person)]`; `principal.id` is the person, `principal.is_admin` is true for a human admin. `ctx` has no admin helper: a route that must be admin-only checks `principal.is_admin` itself and refuses with a plain sentence: `raise ApiError("forbidden", "Only an admin can change this")` (`from crewhub_loops.api.errors import ApiError`; `forbidden` is 403, `not_found` 404, `conflict` 409, `validation_error` 400).
+- **A setting of the whole installation** (one value, not one per project) still gets its routes under `/projects/{slug}/...`: the switch then applies and nobody reaches it through a project where the plugin is off, and the value is one row. A route with neither `{slug}` nor `{ref}` is checked for a signed-in person only: write one only on purpose.
+- `/api/plugins/<id>/secrets/<name>` belongs to the core (the Settings screen). A plugin does not register that path.
+
+**What `ctx` gives** (these, and nothing else, are the gateway; read `services/api/src/crewhub_loops/plugins/context.py`):
+
+| member | what it does |
+|---|---|
+| `ctx.id`, `ctx.manifest` | the id and the parsed `plugin.json` |
+| `ctx.router` | the router above |
+| `ctx.read` | a reader: `ctx.read.query(sql, params)` and `.query_one(sql, params)` (rows are `sqlite3.Row`). It can read any table: see rule 2 for what you must not read. Core tables a plugin may read on purpose: `hosts` and `host_reports` (this computer's row and what it reported, for example `twg_installed`; prefer `ctx.this_machine()`), `projects`, `tickets`. Never `plugin_secrets`, another plugin's `p_...` tables, or `host_tasks` (use `ctx.host_task_result`). |
+| `ctx.write()` | a context manager: `with ctx.write() as tx:` is one transaction. `tx.execute(sql, params)` accepts only `INSERT`, `REPLACE INTO`, `UPDATE` and `DELETE FROM` of a table named `p_<id>_...` (no `WITH`, no leading comment, no `schema.table`); anything else raises. `tx.query` / `tx.query_one` read. |
+| `ctx.project(slug)` | the project row (404 when none) |
+| `ctx.ticket(ref)` | the ticket row (404 when none); its `project_id` is its project |
+| `ctx.active_project(project_id)` | the project row, 409 when the project is archived: call it before a write into a project |
+| `ctx.comment(ref, actor_id=..., text=...)` | adds one comment (plain text) on a ticket through the core's comment function, as `actor_id`; returns the row. This is the ONLY way to write a comment. |
+| `ctx.this_machine()` | THIS computer (CL-768: crewhub runs on one device): a `ThisMachine` with its host `id` and `twg_installed` (what its latest report says; None: not known), or None when crewhub cannot ask it (no computer enrolled yet, or the container road, whose local key only reports folders). There is no label and no other computer. |
+| `ctx.usable_machine`, `ctx.usable_machine_from`, `ctx.usable_machines`, `ctx.machine_label`, `EnabledProject.folders_host_id` | **removed in CL-768** (crewhub runs on one computer): use `ctx.this_machine()`. A plugin made for the older SDK that calls one meets a refusal in words, never a crash: in a route a `409 conflict` "This plugin is made for an older crewhub: update it" (detail: the plugin and the removed name), in a timer the same refusal (the timer logs the plugin id and goes on), in `register(ctx)` a stopped start with the reason `sdk_removed`; the log says once per plugin and name which call it was and what to use. Never write new code against them. |
+| `ctx.now()` | the current time, as the server writes it |
+| `ctx.person` | the dependency for the calling person (above) |
+| `ctx.secret(name)` | the value of a secret this plugin declared (section 7) |
+| `ctx.http()` | an `httpx.Client` that reaches only the declared hosts (section 7) |
+| `ctx.host_task(name, values, host=None, *, asked_by)` | asks THIS computer for one fixed task (section 7b); leave `host` out (this computer's id still works; any other id is `404 not_found` "No such host"). `asked_by` is the route's own principal (`Depends(ctx.person)`), always a person. Returns the task: `id`, `values`, `state`... |
+| `ctx.host_task_result(task_id)` | one of THIS plugin's tasks as it stands now: `state` (open, claimed, answered), `answer` (the word), and with `ok` its `version` and `result`; None for an unknown id or another plugin's. |
+| `ctx.on_unload(undo)` | records an undo for a registration. The undos run, in reverse, when the app stops (CL-273); a plugin is still removed by deploying without it, and a switch-off is the project's, not an unload. |
+
+Core tables are never written by SQL: the core's own domain functions are the only writers, and `ctx` offers the ones a plugin may use (`comment`). If you need another, ask the lead: it is a change to the core, not to your plugin.
+
+## 4. Migrations
+
+`plugins/<id>/migrations/001_name.sql`, `002_...`: three digits, an underscore, lower-case letters, digits and underscores, `.sql`. They are numbered 1..n with no gap and they only grow. They are the plugin's own: the core's `user_version` is never touched, and how far a plugin has run is kept in `plugin_schema`.
+
+- All pending files of one plugin run in ONE transaction at start-up, before `plugin.py` is imported. A changed file that was already applied (its checksum is kept) stops the start; so does a folder with fewer files than were applied. To change a table, add a new numbered file.
+- Every statement must begin with `CREATE`, `ALTER`, `DROP`, `INSERT`, `REPLACE INTO`, `UPDATE` or `DELETE` (leading comments are fine) and its target must be named `p_<id>_...`. An index is named `p_<id>_...` too. After the run the loader compares what exists with what existed: any new table, index or trigger not named with the prefix stops the start, in the main and in the temp schema.
+- A migration may NOT contain: `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`; any `TEMP` or `TEMPORARY` object (a temp table is searched before the core table of the same name, and would shadow it); **any `CREATE TRIGGER` or `CREATE VIEW`** (sdk 1: a plugin makes tables and indexes only); **any schema-qualified name** (`main.x`, `temp.x`, anything of the form `a.b` outside a string or a comment); and `ALTER TABLE ... RENAME TO` a name without the prefix (`RENAME COLUMN` is fine).
+- A column may `REFERENCES` a core table (hello's `project_id` does). Reading core tables in an `INSERT ... SELECT` is allowed; writing them is not.
+- Data stays: switching a plugin off, or deploying without it, keeps its tables and rows.
+
+## 5. The web part
+
+Plain React, built into the web app at build time from `plugins/*/web/index.tsx`. There is nothing to load at run time.
+
+- **The only import is `@crewhub/plugin-sdk`.** It gives the five primitives (`Button`, `Card`, `Chip`, `Field`, `Menu`), the React hooks `useState`, `useEffect`, `useMemo`, `useCallback`, `useRef`, the query hooks `useQuery`, `useMutation`, `useQueryClient`, and the types `PluginWeb`, `ProjectTab`, `TicketCard`, `ProjectTabProps`, `TicketCardProps`, `PluginSdk`, `PluginApi`. Do not import `react`, a path of the app, or a package: that would give the plugin its own copy of React or a reach into the app. A new need is a new SDK version, not a new import. Interactive elements are those five primitives (see `apps/web/src/components/primitives/` for their props); a new component is the lead's decision, not yours.
+- **Text, headings and lists:** the SDK has no primitive for them. Use plain `p`, `strong`, `h3`, `ul` and `li` with the kit's own classes (`stack`, `cluster`, `muted`, `mono`, `label`), as the Hello and Bitbucket plugins do. There is no inline-code style either: put `mono` on a `span` or a `code`. A React type is not importable (it would be an import of `react`): take the types the SDK exports, or write the props type yourself. Whatever comes from outside (a title, a name, a branch) is shown as TEXT through React, never as markup (no `dangerouslySetInnerHTML`).
+- **A link to another site** is `Chip.Link` with `href`, `target="_blank"` and `rel="noopener noreferrer"`, and only when the address came in a field you checked; never an `a` of your own.
+- **A screen that waits for an answer** polls with `useQuery({ refetchInterval: (query) => query.state.data?.taskOpen ? 4000 : false })` and stops when it is answered; a refresh by hand is a mutation that sets the query data.
+- **Times** are written by the app's own rule, through `sdk.time` (no words of your own, no `Date` formatting, no `toLocale...`): `sdk.time.ago(iso, now?)` is "how long ago" in a sentence (`5m ago`, `3h ago`, `6d ago`; from 7 days `on 12 Nov`, with the year when it is not this year), `sdk.time.moment(iso, now?)` an exact moment (`18:00` today, else `12 Nov, 18:00`), `sdk.time.future(iso, now?)` a moment ahead in a sentence (`18:00`, `tomorrow 09:00`, `Fri 13 Nov, 09:00`). Each gives "" for a missing or bad time. Keep the clock fresh with a `useState` and a `useEffect` interval and pass it as `now`.
+- **Default export** `{ projectTabs?: [{ id, label, Component }], ticketCards?: [{ id, Component }] }` typed as `PluginWeb`. `id` matches a name in `contributes`; `label` is a key of the plugin's own `i18n/en.json`.
+- A project tab's `Component` gets `{ sdk, slug }`; a ticket card's gets `{ sdk, slug, ticketRef }` (the ticket key). The tab is at `/p/<slug>/x/<plugin>/<tab id>`; the card shows on the ticket page, and in the phone's Details section.
+- `sdk.time` is the app's time rule (see Times above). `sdk.t(key, vars?)` is the plugin's words: `key` is relative to `i18n/en.json` (`"greeting.label"` is `plugin.<id>.greeting.label` in the app's table); `{name}` in a string is replaced by `vars.name`. Every visible string goes through it: no English in the code.
+- `sdk.api.get(path)`, `.post(path, body?)`, `.put(path, body)`, `.del(path)`: paths are relative to `/api/plugins/<id>` and start with `/`. Errors are the app's `ApiError`.
+- Colours only through the variables of `tokens.css`; no hex literal in `plugins/*/web` or in a `.css` file of a plugin: `./scripts/check.sh` refuses it. Lint and typecheck cover `plugins/*/web`.
+- The host wraps every tab and every card in its own error boundary: a plugin that throws shows one plain notice in its own place and the page around it works. Still, handle loading and error states yourself.
+- The web part shows only for a plugin that is ON for the project; the server enforces it too, so never rely on the page hiding something.
+
+## 6. Installing and switching on
+
+- **Installing is a deploy.** The folder is in the release: the API image copies `plugins/` to `/app/plugins`, the web build reads it. Nothing is installed at run time, and there is no upload. (`CHL_PLUGINS_DIR` points the loader at another folder, which is how a test builds a plugin in a temp folder.)
+- **Switching on is per project, by a human admin:** Settings > Plugins, one switch per project (anyone else sees On or Off). Off is the default. The API is `GET /api/plugins?project=<slug>` and `PUT /api/projects/<slug>/plugins/<id>` with `{enabled, revision}` (a compare-and-swap on the revision); it is audited as `plugins.enable` / `plugins.disable`.
+- Removing a plugin = delete the folder and deploy. Its tables and rows stay until someone drops them on purpose.
+
+## 7. Secrets and outside hosts
+
+- A plugin that needs a token declares its NAME in `secrets` and the hosts it calls in `hosts` (a plugin with a secret and no host is refused at start-up).
+- A human admin saves the value on Settings > Plugins, per installation (one value for the whole install, at most 4096 bytes of UTF-8), and can replace or remove it. The value is stored encrypted (AES-256-GCM) under a key file the operator places; it is never shown again and no route returns it or anything derived from it. Without the operator's key file nothing can be saved and `ctx.secret` gives `None`.
+- `ctx.secret(name)` takes a name this plugin declared (any other name raises) and returns the value, or `None` when it is not set, there is no usable key, or the key cannot open it. Handle `None`: show the owner a plain sentence that the secret is missing and where to set it.
+- `ctx.http()` returns an `httpx.Client` for the declared hosts only: `https` only, the exact host name, no user info, no port but 443, no proxy from the environment, at most 3 redirects with every hop checked, a 10-second timeout. Anything else raises before it is sent. Put the secret in a header of such a call, and nowhere else.
+
+> **RULE 1: a plugin owns ONLY the tables named `p_<id>_...`.**
+> Its migrations and `ctx.write()` touch only those. The prefix of one plugin must never be the beginning of another's: `demo` would own `p_demo_other_...`, so the loader refuses to start with `demo` and `demo-other` installed. Core tables are written only through the domain functions `ctx` gives (`ctx.comment`), never by SQL.
+> **Why:** a plugin is trusted code, so the boundary between its data and the core's is a naming rule. If it blurs, one plugin can alter another's data or the core's (a table named `users` that shadows the real one would let a person through as an admin).
+
+> **RULE 2: a secret is reached ONLY through `ctx.secret(name)`, for a name the plugin declared, and used only in a call to a declared host through `ctx.http()`.**
+> A plugin never reads the `plugin_secrets` table (`ctx.read` can reach it: that is why this is a rule), the key file, its path, or another plugin's secret. It never logs a value, returns it from a route, puts it in an error, a comment, a ticket, an audit field or a file, and never asks the owner to paste a secret anywhere but Settings > Plugins.
+> **Why:** the value is the owner's credential for someone else's system. Everything the core does (encryption, one-way storage, no echo, no log) is lost the moment a plugin writes the value somewhere readable.
+
+## 7b. Asking this computer for a fixed task (host tasks)
+
+Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with the person's own login, for example Atlassian's `twg`). A plugin cannot run anything: it asks for a task, and this computer's `crewhub host watch` does it. crewhub runs on one device (CL-768): there is no other computer to ask.
+
+- **A closed list.** The core knows a few tasks by NAME (`plugins/host_tasks.py`, `CORE_TASKS`; today `twg.bitbucket.prs`: the open pull requests of one Bitbucket repository, reduced on this computer). The command that runs a task is built in the CLI's own code and nowhere else. A plugin declares the names it uses in `plugin.json` (`hostTasks`) and can add NOTHING to the list: no command, no path, no argument, no free text. The values of a task are checked by the core's own rule (`workspace` and `repo`: `[A-Za-z0-9][A-Za-z0-9._-]{0,61}`, no other key).
+- **Ask:** `ctx.host_task(name, values, asked_by=principal)` with the person who triggered the request; `ctx.this_machine()` says first whether crewhub can ask this computer at all. At most ONE unanswered task per plugin: a second ask returns the open one WITH ITS values (they may be another project's, so never show them to someone else; say "busy" and try again). A task nobody answered in 2 minutes is closed as `expired`.
+- **The answer comes LATER.** Keep what you show: store the last good answer (and the word of the last answer, whatever it was) in your own tables per project, show it with its age, and let a failed refresh change the word but never take the list away. Read the answer with `ctx.host_task_result(task_id)` on the next request; the screen polls while a task is open.
+- **The words of an answer:** `ok` (with the result), `no_twg`, `not_signed_in`, `timeout`, `too_big`, `failed`, `unknown_task`, `bad_values`, and the server's own `expired`. Give each a plain sentence for the person and name what to do (which command, on this computer).
+- **`asked_by` is not proof against a hostile plugin: plugins are trusted code.** The result is never in a log, an audit row or an event.
+- **No secret of ours.** twg's login stays on this computer; the plugin declares no secret and no outside host for this, and the settings text must say whose reach it uses ("twg acts with the reach of the person signed in on this computer: everyone who may open this tab sees the repository's pull requests through that login").
+
+## 8. Testing a plugin
+
+Test it in memory, the way the existing tests do (read them first; they are the model):
+
+- `services/api/tests/test_plugins.py`: builds a plugin folder in `tmp_path`, starts `create_app(Settings(plugins_dir=..., db_path=Path(":memory:"), ...))` inside a `TestClient`, overrides `current_principal` to a person (a `Principal` of kind `user` and role `admin`, as `test_plugins.py` builds it), and checks: it loads; its migration runs once and not again; a table outside the prefix is refused; a route answers where the plugin is on and is 409 where it is off; off and on again keeps the data; a comment is written through `ctx.comment`.
+- `services/api/tests/test_plugin_secrets.py`: a key generated in the test (`os.urandom(32)`, mode 0400, a temp file; never a real key or a real secret); set, replace, remove; a member and an agent key refused; `ctx.secret` for the plugin's own name only; the outside client with a fake network (`plugin_client(id, hosts, httpx.MockTransport(handler))`) refuses a foreign host.
+- `services/api/tests/test_host_tasks.py` (a fake HOST client with a host key made in the test: read, answer, refusals) and `services/api/tests/test_bitbucket_plugin.py` (the real plugin from the repo, a fake computer that answers the task, each word as its state) are the model for a plugin that asks this computer.
+- Keep each test fast and few, and put no real secret, host or key in a test.
+- **Tests are added only when the lead says so** (AGENTS.md, "a fresh start"): ask in your ticket. `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); note that it does not lint the Python of `plugins/`, so keep it clean by eye and run your plugin's own test.
+- Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
+
+## 9. What review checks
+
+Whoever reviews a plugin reads it like a pull request and checks that:
+
+- every table is named `p_<id>_...`, the ids do not overlap, and migrations hold none of the forbidden statements (section 4);
+- writes go through `ctx.write()` and `ctx.comment()` only, and every route puts the project in its path (`{slug}` or `{ref}`) so the switch applies;
+- no network except `ctx.http()` to declared hosts; no module that opens a socket or runs a program;
+- no secret is read except by `ctx.secret(name)`, none is logged, returned or stored; `plugin_secrets` and the key file are never touched;
+- the web part imports only `@crewhub/plugin-sdk`, uses the five primitives, has no hex colour and no English outside `i18n/en.json`;
+- the README says what it is, its routes and what it needs; the manifest declares exactly what it uses, and no more.
+
+## 10. The worked example: `plugins/hello`
+
+The smallest plugin: a greeting per project, shown as a tab and as a ticket card, with a button that adds a comment. No secret, no outside host. Read the files in this order.
+
+1. `plugin.json`: id `hello`, sdk 1, one tab and one card both named `greeting`, empty `secrets` and `hosts`.
+2. `migrations/001_greetings.sql`: one table, `p_hello_greetings(project_id PRIMARY KEY REFERENCES projects(id), text 1..200 characters, updated_at, updated_by REFERENCES principals(id))`.
+3. `plugin.py`: `register(ctx)` defines three routes: `GET /projects/{slug}/greeting` (reads the row with `ctx.read.query_one`, or the default "Hello, world"); `PUT /projects/{slug}/greeting` (calls `ctx.active_project`, then one upsert inside `with ctx.write() as tx:`, `updated_by` from `ctx.person`); `POST /tickets/{ref}/say-hello` (finds the ticket's project with `ctx.ticket(ref)`, then `ctx.comment(ref, actor_id=principal.id, text="Hello from the hello plugin: <greeting>")`). Both `{slug}` and `{ref}` routes get the 409 switch for free.
+4. `i18n/en.json`: the words, with keys such as `tab`, `title`, `greeting.label`, `ticket.say`.
+5. `web/index.tsx`: `GreetingTab` (a `Card`, a `Field` and a `Button`, with `useQuery` and `useMutation` over `sdk.api`, and a second Card that explains how a plugin works) and `GreetingCard` (the greeting and a `Button` that posts to `/tickets/<ticketRef>/say-hello`), exported as `{ projectTabs: [{ id: "greeting", label: "tab", Component: GreetingTab }], ticketCards: [{ id: "greeting", Component: GreetingCard }] }`.
+6. `README.md`: what is in the folder, how it is installed, switched on and removed, its routes and what review checks.
+
+Make a new plugin by copying this shape, not by editing hello.
+
+## 11. Not in sdk 1
+
+A plugin panel on Settings > Plugins (a plugin's settings live in its own tab for now); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.

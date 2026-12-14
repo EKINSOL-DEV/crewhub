@@ -1,0 +1,29 @@
+/* Layout for the boot, login, settings and users screens only. Tokens only; the kit does the rest. */
+.boot { min-height: 100vh; display: grid; place-items: center; color: var(--text-muted); background: var(--bg); }
+
+.login { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); background: var(--bg); }
+.login-card { width: min(24rem, 100%); }
+.login-brand { display: flex; align-items: center; gap: var(--space-2); justify-content: center; margin-bottom: var(--space-5); font-weight: var(--weight-bold); font-size: var(--text-lg); letter-spacing: var(--tracking-title); }
+.login-error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
+
+.narrow { display: flex; flex-direction: column; gap: var(--space-4); } /* CL-545: the cards of a form page are stacked, one purpose each, never side by side */
+.settings-stack { display: flex; flex-direction: column; gap: var(--space-6); margin-top: var(--space-6); }
+.theme-options { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.theme-option { display: inline-flex; align-items: center; gap: var(--space-2); }
+.theme-option[aria-pressed="true"] { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent-strong); }
+
+.table-wrap { overflow-x: auto; position: relative; }
+.table .cell-actions { display: flex; gap: var(--space-1); justify-content: flex-end; flex-wrap: wrap; }
+.table .cell-actions > .cell-field { position: relative; flex: 1 0 100%; }
+.table .cell-mono { font-family: var(--font-mono); font-size: var(--text-xs); }
+.section-gap { margin-top: var(--space-6); }
+
+/* CL-582: the brand circle takes the instance's colour when one is chosen (--mark-colour, set from the stored value); else it is the kit's. */
+.brand-mark { background: var(--mark-colour, linear-gradient(150deg, var(--tangerine), var(--coral))); }
+.sidebar-brand-name, .login-brand-text { display: flex; flex-direction: column; line-height: var(--leading-tight, 1.2); min-width: 0; }
+.login-brand-text { align-items: flex-start; }
+.brand-sub { font-weight: var(--weight-regular, 400); font-size: var(--text-xs); letter-spacing: normal; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-colour-row { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; } /* the button sits on the picker's own line: no hint under the picker */
+.appbar-brand { display: flex; align-items: center; gap: var(--space-2); }
+.appbar-brand > span:last-child { min-width: 0; }
+.input-colour { width: 4rem; padding: var(--space-1); cursor: pointer; }

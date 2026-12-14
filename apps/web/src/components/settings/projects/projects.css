@@ -1,0 +1,51 @@
+/* Settings → Projects (CL-26): the list, the create form, the project page. Tokens only. */
+.projects-page { display: flex; flex-direction: column; gap: var(--space-6); }
+.projects-table .project-cell { display: flex; align-items: center; gap: var(--space-2); }
+.projects-table .cell-actions { align-items: center; }
+.projects-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) var(--space-4); }
+.project-choices { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; }
+.project-choice { display: flex; flex-direction: column; gap: var(--space-1); }
+.project-route { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.project-impact-text { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+.project-impact-list { margin: 0; padding-left: var(--space-5); font-size: var(--text-sm); color: var(--text-muted); }
+.features-table td:first-child { font-weight: var(--weight-medium); }
+.features-table .cell-mono { white-space: nowrap; }
+.history-row { align-items: flex-start; }
+.history-changes { list-style: none; margin: var(--space-1) 0 0; padding: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.history-changes strong { color: var(--text); font-weight: var(--weight-medium); }
+.label-create { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; }
+.label-create .field-grow { flex: 1 1 14rem; }
+.labels-table .cell-mono { white-space: nowrap; }
+/* stacked on a phone the cell's own column name is above the menu: its label stays for assistive tech only */
+@media (max-width: 39.99rem) { .labels-table .project-choice-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+.label-global { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.label-global li { display: flex; align-items: center; gap: var(--space-1); }
+/* Repos card (T46): a row keeps to one line (the table scrolls in its wrap on a narrow screen); the confirmation may wrap. */
+.repo-toolbar { display: flex; justify-content: flex-end; padding-block: var(--space-2); }
+@media (min-width: 40rem) {
+  .repos-table td { white-space: nowrap; }
+  .repos-table td:first-child { white-space: normal; min-width: 7rem; }
+}
+.repos-table .repo-confirm td { white-space: normal; text-align: right; background: var(--surface-sunken); }
+.repo-name { display: inline-flex; align-items: center; gap: var(--space-1) var(--space-2); flex-wrap: wrap; }
+.repo-cell { display: inline-flex; align-items: center; gap: var(--space-2); }
+.repo-link { font-family: var(--font-mono); font-size: var(--text-xs); }
+.repos-table tr[data-retired] .repo-link { color: var(--text-muted); }
+.repos-table .repo-branch { width: 8rem; }
+/* the column says "Versioning": the menu's own label is for assistive tech there */
+.repos-table .project-choice-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.repo-create { display: grid; gap: var(--space-3); }
+.repo-create-fields { display: flex; align-items: flex-start; gap: var(--space-3); flex-wrap: wrap; max-width: var(--field-wide); } /* CL-545: the same width as every field of a form */
+.repo-create-fields .field { flex: 1 1 10rem; min-width: 0; }
+.repo-create-fields .field-grow { flex: 2 1 14rem; }
+.repo-create-foot { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; }
+/* Rules card (CL-115): groups of rows; a row is the control and, when changed, its chip and Reset. Shared with the ticket's Advanced section. */
+.rules-body { display: flex; flex-direction: column; gap: var(--space-5); }
+.rule-group { display: flex; flex-direction: column; gap: var(--space-3); }
+.rule-group-title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-muted); text-transform: none; }
+.rule-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.rule-control { flex: 1 1 16rem; min-width: 0; }
+.rule-state { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
+.rule-set { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.rule-set-options { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.retention-row { display: grid; gap: var(--space-3); max-width: 24rem; }

@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "InputIn": {
+      "additionalProperties": false,
+      "description": "One lane whose input box holds text (`typed`) or that the parser could not read (`unknown`).\nIds, a hash and a length: the text never leaves the probe host.",
+      "properties": {
+        "session": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+          "title": "Session",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "pane": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+          "title": "Pane",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "idle",
+            "done"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "typed",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "hash": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Hash",
+          "type": "string"
+        },
+        "length": {
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "name",
+        "pane",
+        "status",
+        "state",
+        "hash",
+        "length"
+      ],
+      "title": "InputIn",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": 1,
+      "default": 1,
+      "title": "V",
+      "type": "integer"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/InputIn"
+      },
+      "maxItems": 200,
+      "title": "Inputs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "inputs"
+  ],
+  "title": "TeamInputs",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

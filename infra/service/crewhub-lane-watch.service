@@ -1,0 +1,42 @@
+# crewhub-service: written by `crewhub service install` (CL-776). The lane watch of this install: it sweeps herdr's lanes (read only: agent list, agent read) and
+# PUTs their states to the API as the agent `lane-watch` with its own key, so the lane alerts (CL-772's reminder among them) exist on a service install. Exit 3 (auth or
+# configuration: no key yet, no herdr) is retried too, with a growing pause, never a permanent stop. Its key is not one of the jobs' keys: it may arrive after keys-ready.
+[Unit]
+Description=crewhub lane watch (this install)
+After=crewhub.service
+# never a permanent stop: a missing key is a retry with a growing pause (the start limit is off)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# CL-610.15: the system folders come FIRST, the owner's folders after: a wrong `herdr` or `python3` in ~/.local/bin or a mise shim cannot shadow the installed one (hardening against mistakes; the same user can change the scripts anyway). A `PATH=` line in the jobs.env of the install REPLACES this line.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin
+Environment=CREWHUB_AGENT=lane-watch
+Environment=CREWHUB_SOCKET=@XS@/run/api.sock
+Environment=CREWHUB_NO_AUTOSTART=1
+Environment=CREWHUB_SECRETS_DIR=@XC@/secrets
+# the herdr session of the install's lead (CHL_LEAD_SESSION's default); a `CHL_LANE_SESSIONS=` line in jobs.env replaces it
+Environment=CHL_LANE_SESSIONS=default
+# CL-776 piece E: every other session the server knows (its leads' and projects') is watched too, as the server names it
+Environment=CHL_LANE_FOLLOW=server
+# the spool lives in the install's data folder (0700, made by the watch), never in ~/.local/state
+Environment=CHL_LANE_SPOOL=@XS@/lane-watch/spool.jsonl
+# CL-776 (the coordinator, Q6): a person's machine has no gate tool (ekinsol-gate-slot): never looked for, no warning every 10 minutes
+Environment=CHL_LANE_WATCH_GATE=none
+EnvironmentFile=-@XC@/jobs.env
+WorkingDirectory=@XD@/current
+# the API says when it runs and the machine's and the jobs' keys exist; bounded, and a miss is a failed start that Restart= retries
+ExecStartPre=@XD@/bin/crewhub-wait-ready @XS@/run/keys-ready 90
+# -I: Python ignores PYTHONPATH and every other PYTHON* variable and the user's site folder, and does not put the script's folder on sys.path, so an
+# inherited environment cannot run code before this program reads its key (CL-610.13). -B: no bytecode is written into the release.
+ExecStart=@XD@/current/.venv/bin/python -I -B @XD@/current/scripts/lane-watch
+# a stop ends the sweep; what is not delivered yet stays in the fsynced spool and goes at the next start
+TimeoutStopSec=20
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,150 @@
+/* Preview-only helpers for design/previews/*.html (not part of the kit, not shipped in the app). Each preview shows a light
+   and a dark pair as two real documents (an iframe with its own data-theme and its own viewport width), so the kit's media and
+   container queries answer exactly as they do on a phone. Colours only through the tokens. */
+:root { color-scheme: light dark; }
+.ds-outer { display: grid; gap: var(--space-6); padding: var(--space-4); max-width: 100rem; margin: 0 auto; }
+.ds-section { display: grid; gap: var(--space-2); }
+.ds-section > .menu-label { padding: 0; }
+.ds-note { margin: 0; max-width: 60rem; font-size: var(--text-sm); color: var(--text-muted); }
+.ds-themes { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--ds-min, 24rem)), 1fr)); align-items: start; }
+.ds-themes[data-phone] { grid-template-columns: repeat(auto-fit, 23.4375rem); }
+.ds-panel { display: grid; gap: var(--space-1); min-width: 0; }
+.ds-cap { font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); }
+.ds-frame { display: block; width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg); }
+.ds-frame[data-phone] { width: 23.4375rem; }
+/* Inside a frame */
+.ds-inner { background: var(--bg); min-height: 0; }
+.ds-pad { display: grid; gap: var(--space-4); padding: var(--space-4); }
+.ds-stage { display: grid; gap: var(--space-3); }
+.ds-stage > .menu-label { padding: 0; }
+.ds-static.card-checklist { position: static; width: 100%; max-width: 20rem; }
+.ds-dock { display: flex; justify-content: flex-end; }
+/* Focus, shown (the kit's :focus-visible values on a class) */
+.btn.ds-focus, .chip.ds-focus { outline: 0; box-shadow: var(--focus-ring); }
+.input.ds-focus, .select.ds-focus, .textarea.ds-focus { outline: 0; border-color: var(--text); box-shadow: 0 0 0 3px color-mix(in oklab, var(--text) 16%, transparent); }
+/* CL-178..180 previews: a chat Card drawn in flow instead of fixed, a phone sheet, the corner of a Card, a row of cells; hover shown on a class */
+.card-chat.ds-static { position: relative; right: auto; bottom: auto; }
+.ds-fill { position: relative; min-height: 100%; height: 100%; }
+.ds-fill > .card-chat { position: fixed; }
+.ds-phoneframe { display: block; }
+.ds-phoneframe > .card-chat { width: 100%; max-height: none; border-radius: 0; border-left: 0; border-right: 0; box-shadow: none; }
+.ds-cells { display: flex; flex-wrap: wrap; gap: var(--space-6); align-items: flex-start; }
+.ds-cell { display: grid; gap: var(--space-2); justify-items: center; }
+.ds-corner { position: relative; max-width: 20rem; }
+.ds-corner-body { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.btn-grip.ds-hover { background: var(--surface-sunken); border-color: transparent; color: var(--text); }
+.btn-grip.ds-focus { outline: 0; box-shadow: var(--focus-ring); }
+.bubble-chat-actions { display: flex; align-items: center; }
+.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble-summary-label { margin-right: var(--space-2); }
+/* hover actions shown on a class, the lightbox in flow */
+.card-media.ds-hover .media-actions, .card-diagram.ds-hover .diagram-actions { opacity: 1; }
+.card-dialog.ds-static { display: block; position: static; margin: 0; width: auto; max-width: 100%; }
+.card-lightbox.ds-static .lightbox-body img { max-height: 24rem; }
+/* CL-197 previews: an app shell drawn in flow (sidebar, top bar, the content), a phone shell, skeleton lines, tab states shown on classes */
+.ds-shell { display: flex; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--bg); }
+.ds-shell-side { flex: none; width: 11rem; padding: var(--space-3) var(--space-2); background: var(--surface); border-right: 1px solid var(--border); display: grid; gap: var(--space-3); align-content: start; }
+.ds-shell-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ds-shell .topbar, .ds-shell .menu-tabs, .ds-shell .menu-side { position: static; }
+.ds-spage { padding: var(--space-5) var(--gutter) var(--space-6); display: grid; gap: var(--space-4); }
+.ds-line { height: 0.6rem; border-radius: var(--radius-pill); background: var(--surface-sunken); }
+.ds-shell-phone { max-width: 23.4375rem; min-height: 28rem; }
+.ds-shell-phone .ds-shell-main { min-height: 28rem; }
+.menu-tab.ds-hover { background: var(--surface-sunken); color: var(--text); }
+.menu-tab.ds-focus { outline: 0; box-shadow: var(--focus-ring); }
+
+/* CL-519 graph-toolbar preview: light and dark as nested wrappers in one document (static markup; no iframes). A wrapper sets the page colours, then the
+   dark one re-declares the dark aliases (a copy of tokens.css `:root[data-theme="dark"]`; refresh it when tokens.css changes). The root is data-theme="light". */
+.pv-themes { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--pv-min, 38rem)), 1fr)); align-items: start; }
+.pv-theme { min-width: 0; display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg); color: var(--text); }
+.pv-theme .graph { height: 24rem; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); }
+.toolbar-btn.ds-tip::after { opacity: 1; }
+.toolbar-btn.ds-hover { background: var(--surface-sunken); color: var(--text); }
+.pv-theme[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: var(--ink);
+  --surface: var(--ink-soft);
+  --surface-sunken: color-mix(in oklab, var(--ink) 60%, var(--ink-soft));
+  --surface-raised: var(--ink-card);
+  --surface-inverse: var(--paper);
+  --text: var(--paper);
+  --text-muted: color-mix(in oklab, var(--mist) 80%, var(--mist-text));
+  --text-subtle: color-mix(in oklab, var(--mist-text) 60%, var(--mist));
+  --text-inverse: var(--ink);
+  --border: color-mix(in oklab, var(--mist-dark) 55%, var(--ink-soft));
+  --border-strong: var(--mist-dark);
+  --border-hover: var(--mist-text);
+  --border-input: var(--mist-text);
+  --border-input-hover: color-mix(in oklab, var(--mist-text) 60%, var(--mist));
+  --primary: var(--paper);
+  --primary-hover: var(--mist);
+  --on-primary: var(--ink);
+  --accent: var(--coral);
+  --accent-strong: var(--coral);
+  --accent-text: color-mix(in oklab, var(--coral) 85%, var(--paper));
+  --accent-soft: color-mix(in oklab, var(--coral) 16%, var(--ink-soft));
+  --feed-new: color-mix(in srgb, var(--coral) 8%, var(--surface));
+  --on-accent: var(--ink);
+  --warm: var(--tangerine);
+  --warm-soft: color-mix(in oklab, var(--tangerine) 15%, var(--ink-soft));
+  --focus: var(--coral);
+  --selection: color-mix(in oklab, var(--coral) 40%, var(--ink));
+  --scrim: color-mix(in oklab, var(--ink) 70%, transparent);
+  --shadow-sm: 0 1px 2px color-mix(in oklab, black 30%, transparent);
+  --shadow-md: 0 6px 16px -6px color-mix(in oklab, black 50%, transparent);
+  --shadow-lg: 0 20px 48px -16px color-mix(in oklab, black 65%, transparent);
+  --status-backlog: var(--mist-text);
+  --status-planned: var(--mist);
+  --status-progress: var(--tangerine);
+  --status-review: var(--coral);
+  --status-done: var(--paper);
+  --status-backlog-soft: var(--surface-sunken);
+  --status-planned-soft: var(--surface-sunken);
+  --status-progress-soft: var(--warm-soft);
+  --status-review-soft: var(--accent-soft);
+  --status-done-soft: color-mix(in oklab, var(--mist-dark) 45%, var(--ink-soft));
+  --status-stalled: color-mix(in oklab, var(--mist-text) 50%, var(--mist));
+  --status-stalled-soft: color-mix(in oklab, var(--mist-dark) 40%, var(--ink-soft));
+  --status-attention: color-mix(in oklab, var(--coral) 75%, var(--paper));
+  --status-attention-soft: color-mix(in oklab, var(--coral) 16%, var(--ink-soft));
+  --status-waiting-human: color-mix(in oklab, var(--tangerine) 85%, var(--paper));
+  --status-waiting-human-soft: color-mix(in oklab, var(--tangerine) 15%, var(--ink-soft));
+  --chart-scope: var(--mist-text);
+  --chart-started: var(--tangerine);
+  --chart-completed: var(--paper);
+  --chart-completed-fill: color-mix(in oklab, var(--paper) 12%, transparent);
+  --chart-grid: var(--border);
+  --chart-handoff: var(--coral);
+  --chart-target: var(--text-muted);
+  --priority-urgent: var(--coral);
+  --priority-high: var(--tangerine);
+  --priority-medium: var(--mist);
+  --priority-low: var(--mist-text);
+  --avatar-person-bg: var(--mist-dark);
+  --avatar-person-fg: var(--paper);
+  --avatar-agent-bg: var(--paper);
+  --avatar-agent-fg: var(--ink);
+  --avatar-agent-mark: var(--tangerine);
+  --system-fg: var(--text-subtle);
+  --danger: var(--accent-text);
+  --danger-soft: var(--accent-soft);
+}
+
+/* CL-520 menu-minimised preview: a shell drawn in flow, and stand-ins for the app's own sidebar.css rows in the expanded menu (not kit rules). */
+.pv-pair { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); }
+.pv-app { position: relative; display: flex; height: 42rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg); }
+.pv-app > .sidebar { position: relative; flex: none; height: 100%; width: var(--sidebar-width); border-radius: var(--radius-md) 0 0 var(--radius-md); transition: width 220ms var(--ease); }
+.pv-app[data-minimised] > .sidebar { width: var(--sidebar-mini-width); }
+.pv-main { flex: 1; min-width: 0; display: grid; gap: var(--space-3); align-content: start; padding: var(--space-4); }
+.nav-row { display: flex; align-items: center; }
+.nav-row > .nav-item { flex: 1; min-width: 0; }
+.nav-bar { flex-direction: row; align-items: center; }
+.nav-bar > li { flex: none; } .nav-bar > li:first-child { flex: 1; min-width: 0; }
+.sidebar-help { margin-top: auto; padding: var(--space-2); border-top: 1px solid var(--border); }
+.sidebar-foot { margin-top: 0; padding: var(--space-2); }
+.sidebar:not([data-minimised]) .nav-item[data-icon-only] { width: 2rem; padding: 0; justify-content: center; }
+.sidebar:not([data-minimised]) .nav-item[data-icon-only] .nav-text { display: none; }
+.nav-item > .nav-kbd { font-size: var(--text-2xs); color: var(--text-subtle); }
+.sidebar[data-minimised] .nav-item > .nav-kbd { display: none; }
+.pv-app .nav-item { border: 1px solid transparent; }
+.sidebar[data-minimised] .nav-bar { flex-direction: column; }

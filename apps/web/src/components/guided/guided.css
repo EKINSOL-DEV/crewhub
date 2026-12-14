@@ -1,0 +1,25 @@
+/* CL-419: the guided road of the desktop app (ux-lead's design, CL-413): a rail of five steps on the left and ONE card with ONE main button on the right.
+   Layout only, on tokens; every control, card, chip and field in it is a primitive. The rail is the one new need (a step list): it is asked for in the design system artifact. */
+.guided { display: grid; grid-template-columns: 17rem minmax(0, 1fr); min-height: 100vh; background: var(--bg); color: var(--text); }
+.guided-rail { background: var(--surface); border-right: 1px solid var(--border); padding: var(--space-6) var(--space-4); display: flex; flex-direction: column; gap: var(--space-5); }
+.guided-rail .chip-steps-rail { margin: 0; }
+.guided-main > .guided-row { display: none; align-self: stretch; }
+.guided-main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); padding: var(--space-8); }
+.guided-card { width: 100%; max-width: 36rem; }
+.guided-card .card-body { display: grid; gap: var(--space-4); }
+.guided-card h1 { font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: 1.2; text-wrap: balance; margin: 0; }
+.guided-who { display: flex; gap: var(--space-2); align-items: center; font-size: var(--text-sm); color: var(--text-muted); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.guided-progress { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.guided-progress li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; font-size: var(--text-sm); }
+.guided-progress li[data-state="todo"] .guided-dot { width: 1rem; height: 1rem; border: 1.5px solid var(--border-strong); border-radius: var(--radius-pill); }
+.guided-facts { display: flex; gap: var(--space-3); align-items: center; }
+.guided-choice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.guided-steps-list { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-3); }
+/* below 40rem there is no rail: the plain chip-steps row sits above the card (the design system's rule for chip-steps-rail) */
+@media (max-width: 40rem) { .guided { grid-template-columns: minmax(0, 1fr); } .guided-rail { display: none; } .guided-main > .guided-row { display: flex; padding: var(--space-3) var(--space-4) 0; } .guided-main { padding: var(--space-4); } .guided-choice { grid-template-columns: minmax(0, 1fr); } }
+
+.guided-rail .login-brand { justify-content: flex-start; margin: 0; }
+.guided-ready { display: flex; gap: var(--space-3); align-items: center; }
+.guided-card .eyebrow { word-spacing: 0.3em; } /* the face sets a space very narrow in capitals: "STEP2 OF 5" without it */
+.guided-recovery { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--status-attention); border-radius: var(--radius-md); }
+.guided-recovery p { margin: 0; }

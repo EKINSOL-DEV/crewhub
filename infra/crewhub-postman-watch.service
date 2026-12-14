@@ -1,0 +1,31 @@
+# systemd user unit: wakes the postman lane when deliveries are due (PLAN §5).
+# Install: cp infra/crewhub-postman-watch.service ~/.config/systemd/user/ &&
+#          systemctl --user daemon-reload && systemctl --user enable --now crewhub-postman-watch
+# The environment comes from ~/.config/crewhub/postman-watch.env (optional, one KEY=value per line):
+#   CREWHUB_SOCKET=/run/crewhub-loops/api.sock   (preview host: ~/Work/crewhub-loops-data/run/api.sock)
+#   CREWHUB_SECRETS_DIR=/path/to/the/secrets/folder   (only the path, when the key is not in the default ~/.config/crewhub-loops/secrets; the key stays in its file)
+#   POSTMAN_RECEIPTS_DIR, POSTMAN_HERDR_SESSION
+[Unit]
+Description=crewhub-loops postman watcher
+After=network.target
+
+[Service]
+Type=simple
+Environment=CREWHUB_AGENT=postman
+Environment=CREWHUB_SOCKET=/run/crewhub-loops/api.sock
+# CL-610.15: an explicit PATH, the system folders first (the user manager's own PATH starts with the mise shims); ~/.local/bin only after them, for the tools that live there. A `PATH=` line in postman-watch.env REPLACES it.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin
+EnvironmentFile=-%h/.config/crewhub/postman-watch.env
+WorkingDirectory=%h/Work/crewhub-loops
+# -I: Python ignores PYTHONPATH and every other PYTHON* variable and the user's site folder, and does not put the script's folder on sys.path, so an
+# inherited environment cannot run code before this program reads its key (CL-610.13). -B: no bytecode is written into the checkout.
+ExecStart=/usr/bin/python3 -I -B %h/Work/crewhub-loops/scripts/postman-watch
+Restart=always
+RestartSec=5
+# exit 3 = auth or configuration: restarting cannot fix it
+RestartPreventExitStatus=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

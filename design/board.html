@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme Press board · crewhub</title>
+  <script>try{var t=localStorage.getItem('crewhub-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/archivo@5/index.css">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="kit.css">
+  <style>
+    /* page layout only: the board may use the full width */
+    .page-board { max-width: none; padding-bottom: var(--space-4); }
+    .project-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+    .project-head .project-mark { width: 2rem; height: 2rem; font-size: var(--text-xs); border-radius: var(--radius-sm); }
+    .board-tabs { margin: var(--space-4) 0; }
+    @media (max-width: 559px) {
+      .filter-bar .input { width: 100%; }
+      .filter-bar > .field-search { flex-basis: 100%; }
+      .filter-count { margin-left: 0; }
+      .board { grid-auto-columns: 85vw; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); }
+    }
+  </style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <a class="sidebar-brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>crewhub</a>
+    <nav class="sidebar-section" aria-label="Workspace">
+      <ul class="nav">
+        <li><a class="nav-item" href="dashboard.html"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="nav-text">Dashboard</span></a></li>
+        <li><a class="nav-item" href="dashboard.html#waiting"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="nav-text">Waiting on you</span><span class="badge badge-accent">5</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg><span class="nav-text">My tickets</span><span class="nav-meta">12</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span class="nav-text">Team</span></a></li>
+      </ul>
+    </nav>
+    <nav class="sidebar-section" aria-labelledby="projects-label">
+      <div class="sidebar-label"><span id="projects-label">Projects</span><button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="New project"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+      <ul class="nav">
+        <li><a class="nav-item" href="board.html" title="Lead: ops-lead"><span class="project-mark" aria-hidden="true">ao</span><span class="nav-text">Acme Ops</span><span class="nav-meta">6</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: catalog-lead"><span class="project-mark" aria-hidden="true">as</span><span class="nav-text">Acme Shop</span><span class="nav-meta">14</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: press-lead" aria-current="page"><span class="project-mark" aria-hidden="true">ap</span><span class="nav-text">Acme Press</span><span class="nav-meta">18</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: news-lead"><span class="project-mark" aria-hidden="true">an</span><span class="nav-text">Acme News</span><span class="nav-meta">9</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: cloud-lead"><span class="project-mark" aria-hidden="true">ac</span><span class="nav-text">Acme Cloud</span><span class="nav-meta">4</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: reach-lead"><span class="project-mark" aria-hidden="true">ar</span><span class="nav-text">Acme Reach</span><span class="nav-meta">7</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: wiki-lead"><span class="project-mark" aria-hidden="true">aw</span><span class="nav-text">Acme Wiki</span><span class="nav-meta">3</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: loop-lead"><span class="project-mark" aria-hidden="true">cl</span><span class="nav-text">crewhub-loops</span><span class="nav-meta">11</span></a></li>
+      </ul>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="avatar avatar-sm" aria-hidden="true">O</span>
+      <span class="grow"><span class="actor-name">Owner</span> <span class="subtle text-xs">admin</span></span>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+    </div>
+  </aside>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <button class="btn btn-ghost btn-icon topbar-menu" type="button" data-nav-toggle aria-controls="sidebar" aria-expanded="false" aria-label="Open navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <form class="topbar-search" role="search" onsubmit="return false">
+      <label class="sr-only" for="q">Search</label>
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+      <input class="input" id="q" type="search" placeholder="Search tickets, projects, people">
+    </form>
+    <div class="topbar-actions">
+      <a class="btn btn-primary btn-sm" href="ticket.html"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg><span>New ticket</span></a>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Notifications, 3 unread"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></button>
+    </div>
+  </header>
+  <main class="main" id="main">
+    <div class="page page-board">
+      <header class="page-header" style="margin-bottom: 0">
+        <div>
+          <div class="project-head">
+            <span class="project-mark" aria-hidden="true">ap</span>
+            <h1 class="page-title">Acme Press</h1>
+            <span class="chip"><span class="avatar avatar-agent avatar-xs" aria-hidden="true" style="--size:0.875rem">p</span><span>Lead: press-lead</span></span>
+          </div>
+          <p class="page-sub">The Acme Press web app. 18 open tickets, 2 wait on you.</p>
+        </div>
+        <div class="cluster">
+          <button class="btn btn-sm" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-settings"/></svg>Project settings</button>
+          <a class="btn btn-primary btn-sm" href="ticket.html"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg>New ticket</a>
+        </div>
+      </header>
+
+      <div class="tabs board-tabs" role="tablist" aria-label="Project views">
+        <button class="tab" role="tab" aria-selected="true" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-board"/></svg>Board</button>
+        <button class="tab" role="tab" aria-selected="false" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-list"/></svg>List</button>
+        <button class="tab" role="tab" aria-selected="false" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>Activity</button>
+      </div>
+
+      <form class="filter-bar" role="search" aria-label="Filter the board" onsubmit="return false">
+        <div class="field-search">
+          <label class="sr-only" for="board-q">Filter by text</label>
+          <input class="input input-sm" id="board-q" type="search" placeholder="Filter tickets…">
+        </div>
+        <div class="filter-group" role="group" aria-label="Assignee">
+          <span class="text-sm muted">Assignee</span>
+          <span class="cluster" style="--gap: var(--space-1)" id="assignee-filter"></span>
+        </div>
+        <div class="filter-group">
+          <div class="menu-wrap">
+            <button class="btn btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="label-menu"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-tag"/></svg><span id="label-btn-text">Label</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+            <div class="menu" id="label-menu" role="menu" aria-label="Filter by label" hidden></div>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" id="clear-filters" hidden>Clear</button>
+        </div>
+        <p class="filter-count" aria-live="polite"><strong id="shown-count">0</strong> tickets</p>
+      </form>
+
+      <div class="board" id="board"></div>
+      <p class="hint" style="margin-top: var(--space-2)">Drag cards between columns, or focus a card and press <span class="kbd">Alt</span> + <span class="kbd">←</span> / <span class="kbd">→</span>.</p>
+    </div>
+  </main>
+</div>
+<div class="toast-region" role="status" aria-live="polite"></div>
+<div class="sr-only" aria-live="assertive" id="announce"></div>
+<script src="proto.js"></script>
+<script>
+(function () {
+  var COLUMNS = [
+    { id: 'backlog', name: 'Backlog' }, { id: 'planned', name: 'Planned' },
+    { id: 'progress', name: 'In progress' }, { id: 'review', name: 'Review' }, { id: 'done', name: 'Done' }
+  ];
+  var PEOPLE = {
+    owner: { name: 'Owner', i: 'O', agent: false }, member: { name: 'Member', i: 'M', agent: false },
+    teammate: { name: 'Teammate', i: 'T', agent: false },
+    'press-lead': { name: 'press-lead', i: 'p', agent: true }, 'triage-lead': { name: 'triage-lead', i: 't', agent: true }
+  };
+  var LABELS = { bug: 'coral', export: 'tangerine', editor: 'circle', ui: 'mist', perf: 'ink', 'release-2.3': 'ink', auth: 'circle' };
+  var TICKETS = [
+    { id: 'AP-220', t: 'Batch rename in the asset library', s: 'backlog', p: 'low', a: null, l: ['ui'] },
+    { id: 'AP-218', t: 'Dark mode for the preview pane', s: 'backlog', p: 'medium', a: 'member', l: ['ui'] },
+    { id: 'AP-215', t: 'Import fonts from Google Fonts by name', s: 'backlog', p: 'low', a: 'press-lead', l: ['editor'], links: 1 },
+    { id: 'AP-219', t: 'Keyboard shortcuts cheat sheet', s: 'planned', p: 'medium', a: 'member', l: ['ui'] },
+    { id: 'AP-216', t: 'Per-user export defaults', s: 'planned', p: 'medium', a: 'press-lead', l: ['export'], comments: 3 },
+    { id: 'AP-211', t: 'Serve thumbnails as WebP', s: 'planned', p: 'low', a: 'triage-lead', l: ['perf'] },
+    { id: 'AP-217', t: 'Undo history survives a page reload', s: 'progress', p: 'high', a: 'press-lead', l: ['editor'], links: 2, comments: 5 },
+    { id: 'AP-213', t: 'Faster PDF render for catalogues over 100 pages', s: 'progress', p: 'high', a: 'press-lead', l: ['perf', 'export'], links: 1 },
+    { id: 'AP-212', t: 'Teammate cannot upload HEIC photos from their phone', s: 'progress', p: 'urgent', a: 'teammate', l: ['bug'], comments: 4 },
+    { id: 'AP-214', t: 'Export preset for v2.3 drops the bleed on A5 cards', s: 'review', p: 'high', a: 'press-lead', l: ['bug', 'export', 'release-2.3'], links: 4, comments: 6, waiting: true },
+    { id: 'AP-210', t: 'Settings: link to user management in the sidebar', s: 'review', p: 'medium', a: 'member', l: ['ui'], links: 1, waiting: true },
+    { id: 'AP-209', t: 'Fix horizontal scroll in the sidebar', s: 'done', p: 'medium', a: 'member', l: ['bug', 'ui'] },
+    { id: 'AP-207', t: 'Session cookie renews on activity', s: 'done', p: 'high', a: 'press-lead', l: ['auth'], links: 1 },
+    { id: 'AP-205', t: 'Upload progress bar for assets', s: 'done', p: 'low', a: 'owner', l: ['ui'] }
+  ];
+  var PRIO = { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low' };
+  var filter = { who: new Set(), labels: new Set(), q: '' };
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function avatar(key, size) {
+    if (!key) return '<span class="avatar avatar-system ' + size + '" title="Unassigned"><span class="sr-only">Unassigned</span></span>';
+    var p = PEOPLE[key];
+    return '<span class="avatar ' + (p.agent ? 'avatar-agent ' : '') + size + '" title="' + esc(p.name) + (p.agent ? ' (agent)' : '') + '">' + p.i + '<span class="sr-only">Assignee ' + esc(p.name) + '</span></span>';
+  }
+  function card(t) {
+    return '<li draggable="true" data-id="' + t.id + '">' +
+      '<a class="kcard" href="ticket.html"' + (t.waiting ? ' data-waiting' : '') + ' aria-describedby="' + t.id + '-meta">' +
+        '<span class="kcard-top"><span class="priority" data-priority="' + t.p + '" title="Priority: ' + PRIO[t.p] + '"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-pr-' + t.p + '"/></svg></span>' +
+        '<span class="kcard-id">' + t.id + '</span>' + (t.waiting ? '<span class="dot" title="Waiting on you" style="margin-left:auto"></span>' : '') + '</span>' +
+        '<span class="kcard-title">' + esc(t.t) + '</span>' +
+        '<span class="kcard-foot"><span class="chip-row">' + t.l.map(function (l) { return '<span class="chip chip-label" data-tone="' + LABELS[l] + '">' + l + '</span>'; }).join('') + '</span>' +
+          (t.links ? '<span class="kcard-meta" title="' + t.links + ' links"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-link"/></svg>' + t.links + '</span>' : '') +
+          (t.comments ? '<span class="kcard-meta" title="' + t.comments + ' comments"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-reply"/></svg>' + t.comments + '</span>' : '') +
+          avatar(t.a, 'avatar-xs') + '</span>' +
+        '<span class="sr-only" id="' + t.id + '-meta">' + PRIO[t.p] + ' priority' + (t.waiting ? ', waiting on you' : '') + ', labels ' + t.l.join(', ') + '</span>' +
+      '</a></li>';
+  }
+  function visible(t) {
+    if (filter.who.size && !filter.who.has(t.a || 'none')) return false;
+    if (filter.labels.size && !t.l.some(function (l) { return filter.labels.has(l); })) return false;
+    if (filter.q && (t.t + ' ' + t.id).toLowerCase().indexOf(filter.q) < 0) return false;
+    return true;
+  }
+  var board = document.getElementById('board');
+  function render(focusId) {
+    var shown = 0;
+    board.innerHTML = COLUMNS.map(function (c) {
+      var items = TICKETS.filter(function (t) { return t.s === c.id && visible(t); });
+      shown += items.length;
+      return '<section class="column" data-status="' + c.id + '" aria-labelledby="col-' + c.id + '">' +
+        '<header class="column-header"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-' + c.id + '"/></svg>' +
+        '<h2 id="col-' + c.id + '" style="font-size:inherit">' + c.name + '</h2><span class="badge">' + items.length + '</span>' +
+        '<button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="New ticket in ' + c.name + '"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg></button></header>' +
+        '<ul class="column-cards" data-status="' + c.id + '">' + (items.length ? items.map(card).join('') :
+          '<li class="empty" style="padding: var(--space-6) var(--space-2)"><span class="empty-text">' + (filter.who.size || filter.labels.size || filter.q ? 'No tickets match the filter.' : 'Nothing here yet.') + '</span></li>') +
+        '</ul></section>';
+    }).join('');
+    document.getElementById('shown-count').textContent = shown;
+    document.getElementById('clear-filters').hidden = !(filter.who.size || filter.labels.size || filter.q);
+    if (focusId) { var el = board.querySelector('[data-id="' + focusId + '"] .kcard'); if (el) el.focus(); }
+  }
+  function move(id, status) {
+    var t = TICKETS.find(function (x) { return x.id === id; });
+    if (!t || t.s === status) return;
+    t.s = status;
+    var name = COLUMNS.find(function (c) { return c.id === status; }).name;
+    render(id);
+    document.getElementById('announce').textContent = id + ' moved to ' + name;
+    toast(id + ' moved to ' + name, 'postman tells ' + (t.a && PEOPLE[t.a].agent ? t.a : 'the assignee') + '.');
+  }
+
+  // Drag and drop (HTML5). The app should use dnd-kit with a keyboard sensor.
+  var dragId = null;
+  board.addEventListener('dragstart', function (e) {
+    var li = e.target.closest('[data-id]'); if (!li) return;
+    dragId = li.dataset.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
+    li.querySelector('.kcard').classList.add('is-dragging');
+  });
+  board.addEventListener('dragend', function () { board.querySelectorAll('.is-dragging, .is-over').forEach(function (el) { el.classList.remove('is-dragging', 'is-over'); }); });
+  board.addEventListener('dragover', function (e) {
+    var col = e.target.closest('.column-cards'); if (!col || !dragId) return;
+    e.preventDefault();
+    board.querySelectorAll('.is-over').forEach(function (el) { if (el !== col) el.classList.remove('is-over'); });
+    col.classList.add('is-over');
+  });
+  board.addEventListener('drop', function (e) {
+    var col = e.target.closest('.column-cards'); if (!col || !dragId) return;
+    e.preventDefault(); move(dragId, col.dataset.status); dragId = null;
+  });
+  // Keyboard move: Alt + Left/Right on a focused card.
+  board.addEventListener('keydown', function (e) {
+    if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    var li = e.target.closest('[data-id]'); if (!li) return;
+    e.preventDefault();
+    var t = TICKETS.find(function (x) { return x.id === li.dataset.id; });
+    var i = COLUMNS.findIndex(function (c) { return c.id === t.s; }) + (e.key === 'ArrowRight' ? 1 : -1);
+    if (i >= 0 && i < COLUMNS.length) move(t.id, COLUMNS[i].id);
+  });
+
+  // Filters
+  var af = document.getElementById('assignee-filter');
+  af.innerHTML = ['owner', 'member', 'teammate', 'press-lead', 'triage-lead'].map(function (k) {
+    var p = PEOPLE[k];
+    return '<button class="avatar-toggle" type="button" aria-pressed="false" data-who="' + k + '" title="' + esc(p.name) + '">' +
+      '<span class="avatar ' + (p.agent ? 'avatar-agent ' : '') + 'avatar-sm" aria-hidden="true">' + p.i + '</span><span class="sr-only">' + esc(p.name) + '</span></button>';
+  }).join('');
+  af.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-who]'); if (!b) return;
+    var on = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', on);
+    on ? filter.who.add(b.dataset.who) : filter.who.delete(b.dataset.who);
+    render();
+  });
+  var lm = document.getElementById('label-menu');
+  lm.innerHTML = Object.keys(LABELS).map(function (l) {
+    return '<button class="menu-item" role="menuitemcheckbox" aria-checked="false" type="button" data-label="' + l + '"><span class="chip chip-label" data-tone="' + LABELS[l] + '" style="border:0;padding:0;background:none">' + l + '</span></button>';
+  }).join('');
+  document.addEventListener('menuchange', function (e) {
+    if (e.detail.menu !== lm) return;
+    var l = e.detail.item.dataset.label;
+    e.detail.item.getAttribute('aria-checked') === 'true' ? filter.labels.add(l) : filter.labels.delete(l);
+    document.getElementById('label-btn-text').textContent = filter.labels.size ? 'Label · ' + filter.labels.size : 'Label';
+    render();
+  });
+  document.getElementById('board-q').addEventListener('input', function (e) { filter.q = e.target.value.trim().toLowerCase(); render(); });
+  document.getElementById('clear-filters').addEventListener('click', function () {
+    filter.who.clear(); filter.labels.clear(); filter.q = '';
+    document.getElementById('board-q').value = '';
+    af.querySelectorAll('[aria-pressed]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
+    lm.querySelectorAll('[aria-checked]').forEach(function (b) { b.setAttribute('aria-checked', 'false'); });
+    document.getElementById('label-btn-text').textContent = 'Label';
+    render();
+  });
+  document.querySelectorAll('.tabs [role="tab"]').forEach(function (t) {
+    t.addEventListener('click', function () { t.parentNode.querySelectorAll('[role="tab"]').forEach(function (o) { o.setAttribute('aria-selected', o === t); }); });
+  });
+  render();
+})();
+</script>
+</body>
+</html>

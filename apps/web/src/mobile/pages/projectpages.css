@@ -1,0 +1,5 @@
+/* CL-474 slice 9: the remaining project pages on a phone. A milestone's glyph sits in the row-stack's first column like a status icon; the search field on top. Tokens only. */
+.row-stack > .milestone-icon { grid-row: span 2; margin-top: 0.125rem; }
+.phone-search { padding: var(--space-2) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); }
+/* A step page (Make release): the form takes the page's width, with the page's own gutter. */
+.phone-step { padding: var(--space-4); }

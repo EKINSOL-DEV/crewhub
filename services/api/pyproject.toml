@@ -1,0 +1,81 @@
+[project]
+name = "crewhub-loops-api"
+version = "0.1.0"
+description = "crewhub-loops API: projects, tickets, comments, links, agent socket, postman deliveries"
+requires-python = ">=3.13,<3.14"
+license = { text = "AGPL-3.0-only" }
+dependencies = [
+  "fastapi>=0.115",
+  # pinned: the socket + TCP listeners share one lifespan (PLAN §8, T7)
+  "uvicorn[standard]==0.53.*",
+  "pydantic>=2.8",
+  "pydantic-settings>=2.4",
+  "python-multipart>=0.0.9",
+  "argon2-cffi>=23.1",
+  # CL-259 step 3: AES-256-GCM for the plugin secrets (the standard library has no cipher)
+  "cryptography>=44",
+  "httpx>=0.27",
+  "PyYAML>=6.0",
+  "markdown-it-py>=3.0",
+  "pillow>=10.4",
+  # the Brussels calendar days of the milestone burn-up: the slim container has no system zoneinfo
+  "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "pytest-xdist>=3.6",
+  "ruff>=0.6",
+  "mypy>=1.11",
+  "types-PyYAML",
+]
+
+[project.scripts]
+crewhub-agents = "crewhub_loops.auth.agents_cli:main"
+crewhub-users = "crewhub_loops.auth.users_cli:main"
+crewhub-hosts = "crewhub_loops.auth.hosts_cli:main"
+crewhub-setup-token = "crewhub_loops.auth.setup_token:main"
+crewhub-seed = "crewhub_loops.seed.features:main"
+crewhub-drain-check = "crewhub_loops.db.drain:main"
+
+# CL-536 slice 3: the build backend, LOCKED (with hashes) so that staging a release builds the project with `uv sync --locked --no-build-isolation`
+# from this lock and never downloads unlocked build tooling. Not a default group: the container image does not install it.
+[dependency-groups]
+build = ["hatchling"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crewhub_loops"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "N"]
+ignore = ["S101"]  # assert in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "E501"]
+# API bodies are camelCase by contract (PLAN §2)
+"src/crewhub_loops/api/routers/**" = ["N815", "N803"]
+"src/crewhub_loops/contracts/**" = ["N815", "N803"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# A passing run leaves no tmp_path directories in /tmp/pytest-of-<user> (the API suite writes ~25 MB per test dir; three kept
+# runs filled the per-user /tmp quota). Failed tests keep theirs, for the last run only.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1

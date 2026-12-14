@@ -1,0 +1,17 @@
+/* CL-686 step 7: the phone rules the Automations and the Scheduled pages had twice, character for character (the declarations are equal; each selector keeps BOTH page classes, so each keeps its specificity of 0,2,0).
+   Imported at the top of automations-phone.css and scheduled-phone.css, where the first of these rules stood. `.phone-sheet-text` (the sheets' text) was defined in the Automations file only and used by both pages' sheets: it is here now. Layout only, tokens only. */
+.phone-automations .phone-switch, .phone-scheduled .phone-switch { display: grid; gap: var(--space-1); padding: var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); }
+.phone-automations .phone-switch p, .phone-scheduled .phone-switch p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.phone-automations .phone-group-head, .phone-scheduled .phone-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin: 0; padding: var(--space-4) var(--space-4) var(--space-2); }
+.phone-automations .phone-group-head h2, .phone-scheduled .phone-group-head h2 { margin: 0; font-size: var(--text-xs); letter-spacing: var(--tracking-meta); text-transform: uppercase; color: var(--text-muted); font-weight: var(--weight-medium); }
+.phone-automations .phone-hint, .phone-scheduled .phone-hint { margin: 0; padding: var(--space-2) var(--space-4); color: var(--text-muted); font-size: var(--text-sm); }
+.phone-automations .automation-notice, .phone-scheduled .scheduled-notice, .phone-automations .rule-conflict, .phone-scheduled .rule-conflict { padding: var(--space-3) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); }
+/* A row has no leading glyph: the name and the sentence take the row's whole first column. */
+.phone-automations .row-stack, .phone-scheduled .row-stack { grid-template-columns: minmax(0, 1fr); }
+.phone-automations .row-stack-title, .phone-automations .row-stack-meta, .phone-scheduled .row-stack-title, .phone-scheduled .row-stack-meta { grid-column: 1; }
+.phone-automations .row-stack-meta, .phone-scheduled .row-stack-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-variant-numeric: normal; }
+.phone-automations .phone-row > .field, .phone-automations .phone-row > .chip, .phone-automations .phone-row > .btn:not(.btn-icon), .phone-scheduled .phone-row > .field, .phone-scheduled .phone-row > .chip, .phone-scheduled .phone-row > .btn:not(.btn-icon) { flex: none; margin-inline: var(--space-2) var(--space-1); }
+.phone-automations .phone-row > .chip, .phone-automations .phone-row > .btn:not(.btn-icon), .phone-scheduled .phone-row > .chip, .phone-scheduled .phone-row > .btn:not(.btn-icon) { margin-inline-end: var(--space-4); }
+.phone-automations [data-testid="archived-banner"], .phone-scheduled [data-testid="archived-banner"] { margin: var(--space-3) var(--space-4) 0; }
+.phone-sheet-text { margin: 0; padding: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
+.phone-sheet-text + .phone-sheet-text { color: var(--text-muted); font-size: var(--text-sm); }

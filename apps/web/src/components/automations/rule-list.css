@@ -1,0 +1,14 @@
+/* CL-686 step 7: the desktop rules the Automations and the Scheduled tabs had twice, character for character (each selector keeps both page classes: the specificity is each one's own 0,1,0).
+   Imported at the top of automations.css and scheduled.css. Tokens only. */
+.automations-page, .scheduled-page { display: flex; flex-direction: column; gap: var(--space-5); }
+.automations-head, .scheduled-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
+.automation-list, .scheduled-list { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.automation-card, .scheduled-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-4); align-items: start; }
+.automation-confirm, .scheduled-confirm { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.automation-proposals, .scheduled-group { display: flex; flex-direction: column; gap: var(--space-3); }
+.automation-proposals-title, .scheduled-group-title { margin: 0; font-weight: var(--weight-medium); }
+/* CL-686 step 9: the one "someone else changed this" notice (ConflictNotice): the sentence and its Dismiss button in a wrapping row. */
+.rule-conflict { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin: 0; }
+@media (max-width: 40rem) {
+  .automation-card, .scheduled-card { grid-template-columns: minmax(0, 1fr); }
+}

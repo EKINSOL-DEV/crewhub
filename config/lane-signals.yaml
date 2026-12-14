@@ -1,0 +1,363 @@
+{
+  "version": 4,
+  "_comment": "JSON-compatible YAML (JSON is valid YAML 1.2): the stdlib watcher loads it with json. Signal rules of the lane watch (CL-82 K1, PLAN-crewhub-loops-wake 3e). NO REGEX: a rule is a list of LITERAL phrases that code matches against the lines of its region (equals, starts, ends, contains in order, a numbered option, digits after a prefix), so there is no backtracking class. A rule matches only in its REGION of the CURRENT screen, never in scrollback: form = what a dialog or question form draws (the lines under the bottom-most prompt box; on a screen without a box the selected numbered choice, its options and up to form_context lines before it, never above the last horizontal rule or the last transcript line); tail = the last 3 non-empty lines above the bottom-most prompt box. A prompt box counts only in the exact shape the harness draws it (Claude: two rules around the prompt line, then its mode line; Codex: the composer and a 'model · directory' footer): a box with anything else under it is stale and the bottom-most form wins. Every rule MUST declare status (a list of herdr states, never working): dialogs, question forms and model switches only when herdr itself reports blocked (it recognised an interactive UI), the model picker only under unknown, banners when the lane is not working. A dialog on an idle lane is scrollback. A banner matcher needs a mark (a banner line starts with a mark in column 0, then a space; anything indented, or inside a drawn box, is a tool's or the agent's text, never a banner). When one form matches rules of two kinds (a command that quotes another dialog) there is no signal. Anything ambiguous gives no signal: a miss costs less than a false wake. A matcher is case-sensitive unless it says ci. A term is a matcher or a list of matchers (any of them); every term of all must hold, no matcher of none may. Rules are tried in this order, the first match wins. A rule id is [a-z][a-z0-9_]{1,40}: it travels in the evidence, the screen text never does. Every rule has fixtures clients/fixtures/lanes/<id>.positive.txt and <id>.negative.txt (the same words in scrollback). The folder-trust rule reads the dialog's STRUCTURE, every part in the form region: the question line (starting `Quick safety check:`), the numbered options `1. Yes, I trust this folder` and `2. No, exit`, and the footer `Enter to confirm · Esc to cancel`; a sentence quoting the dialog is not it. Version 3 adds that rule (the classifier's VERSION moves with this file: the watcher reports signals-3). Known gaps (the rounds cover them until K4 measures real captures): unnumbered choices (so the OLDER folder-trust layout of clients/fixtures/input/claude-trust-dialog.ansi, which draws `No, exit` / `Yes, I trust this folder` without numbers and without a rule, is not read: the folder_trust_dialog rule reads the numbered layout), a Codex patch approval with a bullet line between the question and the choice, Claude banners that are drawn under the tool-result mark (not told from tool output yet), an API error wrapped beyond the tail, a question form worded like a permission dialog (two kinds: no signal), a Claude box with a custom statusline under it (banners missed), the model picker under unknown on a screen with no box (the transcript viewer can show text that looks like it). Version 4 adds login_expired (CL-329): the tool's OWN login lines, a FIXED list read from the tools' own strings (Claude Code 2.1.284: 'Login expired · Please run /login', 'OAuth token revoked · Please run /login', 'Not logged in · Please run /login', 'Not logged in · Run /login', and the banner 'API Error: 401 Invalid API key · Please run /login'). It is the one banner-kind rule that may be a whole transcript line without a banner mark (optionally with the result mark ⎿ or the reply mark ●, the real pane draws '● Login expired · Please run /login'); it must equal the WHOLE line, in the tail, at an indent of at most 4. Codex and OpenCode say it in long sentences that wrap ('Your access token could not be refreshed... Please sign in again.', 'Not logged in'): not recognised, no signal.",
+  "limits": {
+    "max_screen_bytes": 65536,
+    "max_line_chars": 400,
+    "tail_lines": 3,
+    "max_form_lines": 40,
+    "form_context": 8,
+    "form_unanchored_lines": 15,
+    "footer_lines": 4
+  },
+  "rules": [
+    {
+      "id": "dangerous_rm_dialog",
+      "kind": "dialog",
+      "region": "form",
+      "status": [
+        "blocked"
+      ],
+      "all": [
+        {
+          "contains": [
+            "dangerous rm operation"
+          ],
+          "ci": true
+        }
+      ]
+    },
+    {
+      "id": "folder_trust_dialog",
+      "kind": "dialog",
+      "region": "form",
+      "status": [
+        "blocked"
+      ],
+      "all": [
+        {
+          "starts": "quick safety check:",
+          "contains": [
+            "project you created",
+            "one you trust"
+          ],
+          "max_indent": 2,
+          "ci": true
+        },
+        {
+          "option": 1,
+          "contains": [
+            "yes, i trust this folder"
+          ],
+          "max_indent": 6,
+          "ci": true
+        },
+        {
+          "option": 2,
+          "contains": [
+            "no, exit"
+          ],
+          "max_indent": 6,
+          "ci": true
+        },
+        {
+          "contains": [
+            "enter to confirm",
+            "esc to cancel"
+          ],
+          "max_indent": 2,
+          "ci": true
+        }
+      ]
+    },
+    {
+      "id": "model_switch_prompt",
+      "kind": "model_switch",
+      "region": "form",
+      "status": [
+        "blocked"
+      ],
+      "all": [
+        {
+          "starts": "switch to",
+          "ends": "?",
+          "ci": true
+        },
+        {
+          "contains": [
+            "keep current model"
+          ],
+          "ci": true
+        }
+      ]
+    },
+    {
+      "id": "model_picker_menu",
+      "kind": "model_switch",
+      "region": "form",
+      "status": [
+        "unknown"
+      ],
+      "all": [
+        {
+          "contains": [
+            "select model"
+          ],
+          "ci": true
+        },
+        [
+          {
+            "contains": [
+              "esc to cancel"
+            ],
+            "ci": true
+          },
+          {
+            "contains": [
+              "esc to exit"
+            ],
+            "ci": true
+          },
+          {
+            "contains": [
+              "esc to go back"
+            ],
+            "ci": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": "question_form",
+      "kind": "question",
+      "region": "form",
+      "status": [
+        "blocked"
+      ],
+      "all": [
+        [
+          {
+            "contains": [
+              "type your answer"
+            ],
+            "ci": true
+          },
+          {
+            "contains": [
+              "type something"
+            ],
+            "ci": true
+          },
+          {
+            "contains": [
+              "enter to select"
+            ],
+            "ci": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": "permission_proceed",
+      "kind": "dialog",
+      "region": "form",
+      "status": [
+        "blocked"
+      ],
+      "all": [
+        [
+          {
+            "starts": "do you want to",
+            "ci": true
+          },
+          {
+            "starts": "would you like to",
+            "ci": true
+          }
+        ],
+        [
+          {
+            "option": 1
+          },
+          {
+            "contains": [
+              "esc to cancel"
+            ],
+            "ci": true
+          },
+          {
+            "contains": [
+              "press enter to confirm"
+            ],
+            "ci": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": "capacity_banner",
+      "kind": "capacity",
+      "region": "tail",
+      "status": [
+        "idle",
+        "done",
+        "blocked",
+        "unknown"
+      ],
+      "all": [
+        {
+          "mark": [
+            "■"
+          ],
+          "contains": [
+            "model",
+            "at capacity"
+          ],
+          "ci": true
+        }
+      ]
+    },
+    {
+      "id": "usage_limit",
+      "kind": "capacity",
+      "region": "tail",
+      "status": [
+        "idle",
+        "done",
+        "blocked",
+        "unknown"
+      ],
+      "all": [
+        [
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "you've hit your",
+            "contains": [
+              "limit"
+            ],
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "approaching usage limit",
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "approaching rate limit",
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "5-hour limit",
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "weekly limit",
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "usage limit reached",
+            "ci": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "starts": "rate limit reached",
+            "ci": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": "login_expired",
+      "kind": "error",
+      "region": "tail",
+      "status": [
+        "idle",
+        "done",
+        "blocked",
+        "unknown"
+      ],
+      "all": [
+        [
+          {
+            "equals": "Login expired · Please run /login",
+            "ci": true,
+            "max_indent": 4,
+            "result": true
+          },
+          {
+            "equals": "OAuth token revoked · Please run /login",
+            "ci": true,
+            "max_indent": 4,
+            "result": true
+          },
+          {
+            "equals": "Not logged in · Please run /login",
+            "ci": true,
+            "max_indent": 4,
+            "result": true
+          },
+          {
+            "equals": "Not logged in · Run /login",
+            "ci": true,
+            "max_indent": 4,
+            "result": true
+          },
+          {
+            "mark": [
+              "■",
+              "⚠"
+            ],
+            "equals": "API Error: 401 Invalid API key · Please run /login",
+            "ci": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": "api_error_banner",
+      "kind": "error",
+      "region": "tail",
+      "status": [
+        "idle",
+        "done",
+        "blocked",
+        "unknown"
+      ],
+      "all": [
+        {
+          "mark": [
+            "■",
+            "⚠"
+          ],
+          "starts": "API Error:",
+          "then_digits": 3
+        }
+      ]
+    }
+  ]
+}

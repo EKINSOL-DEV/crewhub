@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AP-214 · crewhub</title>
+  <script>try{var t=localStorage.getItem('crewhub-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/archivo@5/index.css">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="kit.css">
+  <style>
+    /* page layout only */
+    .ticket { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-8); align-items: start; }
+    .ticket-aside { position: sticky; top: calc(var(--topbar-height) + var(--space-4)); display: flex; flex-direction: column; gap: var(--space-4); }
+    .ticket-title { font-size: var(--text-2xl); line-height: var(--leading-tight); max-width: var(--prose-max); }
+    .ticket-head { display: flex; align-items: flex-start; gap: var(--space-4); justify-content: space-between; margin-bottom: var(--space-3); }
+    .ticket-by { font-size: var(--text-sm); color: var(--text-muted); margin-bottom: var(--space-6); display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+    .block { margin-top: var(--space-8); }
+    .block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
+    .block-title { font-size: var(--text-base); font-weight: var(--weight-semibold); display: flex; align-items: center; gap: var(--space-2); }
+    .attachments { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+    .link-add { display: flex; gap: var(--space-2); margin-top: var(--space-3); max-width: 32rem; }
+    .link-add .hint { margin-top: var(--space-1); }
+    .composer { margin-top: var(--space-6); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); }
+    .ticket-quickmeta { display: none; margin: calc(-1 * var(--space-3)) 0 var(--space-5); }
+    .waiting-banner { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) var(--space-4); border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--border)); background: var(--accent-soft); border-radius: var(--radius-md); margin-bottom: var(--space-6); font-size: var(--text-sm); }
+    .waiting-banner .grow { min-width: 12rem; }
+    @media (max-width: 1099px) {
+      .ticket { grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
+      .ticket-aside { position: static; }
+      .ticket-quickmeta { display: flex; }
+      .ticket-aside .meta-list { grid-template-columns: repeat(auto-fill, minmax(5.5rem, max-content) minmax(8rem, 1fr)); }
+    }
+    @media (max-width: 559px) {
+      .ticket-title { font-size: var(--text-xl); }
+      .composer > .avatar { display: none; }
+      .composer { grid-template-columns: minmax(0, 1fr); }
+      .ticket-aside .meta-list { grid-template-columns: 5.5rem minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <a class="sidebar-brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>crewhub</a>
+    <nav class="sidebar-section" aria-label="Workspace">
+      <ul class="nav">
+        <li><a class="nav-item" href="dashboard.html"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="nav-text">Dashboard</span></a></li>
+        <li><a class="nav-item" href="dashboard.html#waiting"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="nav-text">Waiting on you</span><span class="badge badge-accent">5</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg><span class="nav-text">My tickets</span><span class="nav-meta">12</span></a></li>
+        <li><a class="nav-item" href="#"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span class="nav-text">Team</span></a></li>
+      </ul>
+    </nav>
+    <nav class="sidebar-section" aria-labelledby="projects-label">
+      <div class="sidebar-label"><span id="projects-label">Projects</span><button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="New project"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+      <ul class="nav">
+        <li><a class="nav-item" href="board.html" title="Lead: ops-lead"><span class="project-mark" aria-hidden="true">ao</span><span class="nav-text">Acme Ops</span><span class="nav-meta">6</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: catalog-lead"><span class="project-mark" aria-hidden="true">as</span><span class="nav-text">Acme Shop</span><span class="nav-meta">14</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: press-lead" aria-current="page"><span class="project-mark" aria-hidden="true">ap</span><span class="nav-text">Acme Press</span><span class="nav-meta">18</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: news-lead"><span class="project-mark" aria-hidden="true">an</span><span class="nav-text">Acme News</span><span class="nav-meta">9</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: cloud-lead"><span class="project-mark" aria-hidden="true">ac</span><span class="nav-text">Acme Cloud</span><span class="nav-meta">4</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: reach-lead"><span class="project-mark" aria-hidden="true">ar</span><span class="nav-text">Acme Reach</span><span class="nav-meta">7</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: wiki-lead"><span class="project-mark" aria-hidden="true">aw</span><span class="nav-text">Acme Wiki</span><span class="nav-meta">3</span></a></li>
+        <li><a class="nav-item" href="board.html" title="Lead: loop-lead"><span class="project-mark" aria-hidden="true">cl</span><span class="nav-text">crewhub-loops</span><span class="nav-meta">11</span></a></li>
+      </ul>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="avatar avatar-sm" aria-hidden="true">O</span>
+      <span class="grow"><span class="actor-name">Owner</span> <span class="subtle text-xs">admin</span></span>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+    </div>
+  </aside>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <button class="btn btn-ghost btn-icon topbar-menu" type="button" data-nav-toggle aria-controls="sidebar" aria-expanded="false" aria-label="Open navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <form class="topbar-search" role="search" onsubmit="return false">
+      <label class="sr-only" for="q">Search</label>
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+      <input class="input" id="q" type="search" placeholder="Search tickets, projects, people">
+    </form>
+    <div class="topbar-actions">
+      <a class="btn btn-primary btn-sm" href="ticket.html"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg><span>New ticket</span></a>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Notifications, 3 unread"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+      <button class="btn btn-ghost btn-icon btn-sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></button>
+    </div>
+  </header>
+  <main class="main" id="main">
+    <div class="page">
+      <nav aria-label="Breadcrumb">
+        <ol class="breadcrumb">
+          <li><a href="board.html">Acme Press</a></li>
+          <li><a href="board.html">Board</a></li>
+          <li aria-current="page"><span class="mono">AP-214</span></li>
+        </ol>
+      </nav>
+
+      <div class="ticket">
+        <article aria-labelledby="ticket-title">
+          <div class="ticket-head">
+            <h1 class="ticket-title" id="ticket-title">Export preset for v2.3 drops the bleed on A5 cards</h1>
+            <div class="menu-wrap">
+              <button class="btn btn-ghost btn-icon btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="ticket-menu" aria-label="Ticket actions"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+              <div class="menu menu-end" id="ticket-menu" role="menu" aria-label="Ticket actions" hidden>
+                <button class="menu-item" role="menuitem" type="button"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Copy link<span class="menu-hint">L</span></button>
+                <button class="menu-item" role="menuitem" type="button"><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>Move to project…</button>
+                <button class="menu-item" role="menuitem" type="button"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>Route again via postman</button>
+                <div class="menu-sep" role="separator"></div>
+                <button class="menu-item is-danger" role="menuitem" type="button"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>Delete ticket</button>
+              </div>
+            </div>
+          </div>
+          <p class="ticket-by">
+            <span class="actor"><span class="avatar avatar-xs" aria-hidden="true">O</span><span class="actor-name">Owner</span></span>
+            opened this yesterday at 21:02 · updated 18 minutes ago
+          </p>
+
+          <p class="ticket-quickmeta chip-row" aria-label="Summary">
+            <span class="chip chip-status" data-status="review"><svg class="icon" aria-hidden="true"><use href="#i-st-review"/></svg><span>Review</span></span>
+            <span class="chip chip-priority" data-priority="high"><svg class="icon" aria-hidden="true"><use href="#i-pr-high"/></svg><span>High</span></span>
+            <span class="chip"><span class="avatar avatar-agent avatar-xs" aria-hidden="true" style="--size:0.875rem">p</span><span>press-lead</span></span>
+            <a class="chip" href="#props">All properties</a>
+          </p>
+
+          <div class="waiting-banner" role="note">
+            <span class="dot" aria-hidden="true"></span>
+            <span class="grow"><strong>Waiting on you.</strong> press-lead asks you to approve PR #412 before the v2.3 release build.</span>
+            <button class="btn btn-sm" type="button">Reply</button>
+            <button class="btn btn-primary btn-sm" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>Approve</button>
+          </div>
+
+          <!-- Body: TipTap output rendered with .prose -->
+          <div class="prose">
+            <p>Since the preset refactor, exporting an <strong>A5 greeting card</strong> from the v2.3 build gives a PDF without the 3&nbsp;mm bleed. The printer rejected Friday's batch of 40 cards because the background colour stops at the trim line.</p>
+            <h2>Steps to reproduce</h2>
+            <ol>
+              <li>Open any A5 design with a full-bleed background (for example <em>Autumn wedding, card 2</em>).</li>
+              <li>Export with the <code>Print · A5</code> preset.</li>
+              <li>Open the PDF in a preflight tool: the media box equals the trim box.</li>
+            </ol>
+            <figure>
+              <svg viewBox="0 0 640 300" role="img" aria-labelledby="img-cap">
+                <rect width="640" height="300" fill="var(--surface-sunken)"/>
+                <g font-family="var(--font-sans)" font-size="12">
+                  <text x="24" y="30" fill="var(--text-muted)">Expected</text>
+                  <rect x="40" y="48" width="240" height="220" fill="var(--circle)" opacity=".85"/>
+                  <rect x="52" y="60" width="216" height="196" fill="none" stroke="var(--text)" stroke-dasharray="5 4"/>
+                  <rect x="76" y="100" width="168" height="18" rx="3" fill="var(--paper)" opacity=".9"/>
+                  <rect x="76" y="126" width="120" height="10" rx="3" fill="var(--paper)" opacity=".6"/>
+                  <text x="288" y="56" fill="var(--text-muted)">3 mm bleed</text>
+                  <text x="344" y="30" fill="var(--text-muted)">v2.3 export</text>
+                  <rect x="372" y="60" width="216" height="196" fill="var(--circle)" opacity=".85"/>
+                  <rect x="360" y="48" width="240" height="220" fill="none" stroke="var(--accent-strong)" stroke-width="2" stroke-dasharray="5 4"/>
+                  <rect x="396" y="100" width="168" height="18" rx="3" fill="var(--paper)" opacity=".9"/>
+                  <rect x="396" y="126" width="120" height="10" rx="3" fill="var(--paper)" opacity=".6"/>
+                  <text x="600" y="286" text-anchor="end" fill="var(--accent-text)" font-weight="600">bleed 0 mm</text>
+                </g>
+              </svg>
+              <figcaption id="img-cap">Pasted image · pasted-2026-09-28-2101.png · left the expected sheet, right the v2.3 export where the background stops at the trim line.</figcaption>
+            </figure>
+            <h2>Done when</h2>
+            <ul class="task-list">
+              <li data-checked="true"><input type="checkbox" checked aria-label="Done: A5 preset keeps 3 mm bleed"><span>A5 preset keeps 3&nbsp;mm bleed</span></li>
+              <li data-checked="true"><input type="checkbox" checked aria-label="Done: Test covers A4, A5, A6 and square"><span>Test covers A4, A5, A6 and square</span></li>
+              <li><input type="checkbox" aria-label="Crop marks at 0.5 pt, as the printer asks"><span>Crop marks at 0.5&nbsp;pt, as the printer asks</span></li>
+              <li><input type="checkbox" aria-label="Owner approves the test print"><span>Owner approves the test print</span></li>
+            </ul>
+            <pre><code>// presets/print.ts (current, wrong)
+export const A5 = { ...base, size: [148, 210], bleed: 0 }</code></pre>
+          </div>
+
+          <!-- Links: one chip per link plugin -->
+          <section class="block" aria-labelledby="links-title">
+            <div class="block-head">
+              <h2 class="block-title" id="links-title"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Links <span class="badge">4</span></h2>
+            </div>
+            <ul class="link-list">
+              <li><a class="chip chip-link" data-link="linear" href="#" title="Linear issue FLOW-123"><span class="link-type"><svg class="icon" aria-hidden="true"><use href="#i-linear"/></svg><span class="sr-only">Linear issue</span></span><span class="link-key">FLOW-123</span><span class="link-title">A5 card export loses 3 mm bleed</span><span class="link-state">In Progress</span></a></li>
+              <li><a class="chip chip-link" data-link="github" href="#" title="GitHub pull request"><span class="link-type"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg><span class="sr-only">GitHub pull request</span></span><span class="link-key">acme-press#412</span><span class="link-title">fix(export): keep bleed on print presets</span><span class="link-state">Open · checks passed</span></a></li>
+              <li><a class="chip chip-link" data-link="outline" href="#" title="Outline page on docs.example.com"><span class="link-type"><svg class="icon" aria-hidden="true"><use href="#i-outline"/></svg><span class="sr-only">Outline page</span></span><span class="link-key">Outline</span><span class="link-title">Print specs: bleed, trim and safe zones</span></a></li>
+              <li><a class="chip chip-link" data-link="url" href="#" title="https://www.w3.org/TR/css-page-3/#bleed"><span class="link-type"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span class="sr-only">Web link</span></span><span class="link-key">w3.org</span><span class="link-title">CSS Paged Media: the bleed property</span></a></li>
+            </ul>
+            <form class="link-add" onsubmit="return false">
+              <div class="grow">
+                <label class="sr-only" for="link-input">Add a link</label>
+                <input class="input input-sm" id="link-input" placeholder="Paste a link, FLOW-123 or a PR URL" aria-describedby="link-hint">
+                <p class="hint" id="link-hint">Detected: <span class="mono">FLOW-</span> Linear, <span class="mono">github.com/…/pull/</span> PR, <span class="mono">docs.example.com</span> Outline, anything else a plain link.</p>
+              </div>
+              <button class="btn btn-sm" type="submit">Add</button>
+            </form>
+          </section>
+
+          <!-- Attachments -->
+          <section class="block" aria-labelledby="files-title">
+            <div class="block-head">
+              <h2 class="block-title" id="files-title"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg>Attachments <span class="badge">3</span></h2>
+              <button class="btn btn-ghost btn-sm" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg>Upload</button>
+            </div>
+            <ul class="attachments">
+              <li><a class="attachment" href="#"><span class="attachment-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span><span class="grow"><span class="attachment-name" style="display:block">autumn-wedding-a5-v2.2.pdf</span><span class="attachment-meta">1.2 MB · Owner · yesterday</span></span><svg class="icon icon-sm subtle" aria-hidden="true"><use href="#i-download"/></svg></a></li>
+              <li><a class="attachment" href="#"><span class="attachment-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span><span class="grow"><span class="attachment-name" style="display:block">autumn-wedding-a5-v2.3.pdf</span><span class="attachment-meta">1.1 MB · Owner · yesterday</span></span><svg class="icon icon-sm subtle" aria-hidden="true"><use href="#i-download"/></svg></a></li>
+              <li><a class="attachment" href="#"><span class="attachment-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></span><span class="grow"><span class="attachment-name" style="display:block">pasted-2026-09-28-2101.png</span><span class="attachment-meta">214 KB · inline in the body</span></span><svg class="icon icon-sm subtle" aria-hidden="true"><use href="#i-download"/></svg></a></li>
+            </ul>
+          </section>
+
+          <!-- Activity: comments, replies, system lines, events -->
+          <section class="block" aria-labelledby="activity-title">
+            <div class="block-head">
+              <h2 class="block-title" id="activity-title">Activity</h2>
+              <div class="tabs" role="tablist" aria-label="Activity filter" style="border:0">
+                <button class="tab" role="tab" aria-selected="true" type="button">All</button>
+                <button class="tab" role="tab" aria-selected="false" type="button">Comments</button>
+                <button class="tab" role="tab" aria-selected="false" type="button">History</button>
+              </div>
+            </div>
+
+            <ol class="thread">
+              <li class="event-line"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg><span><strong>Owner</strong> created the ticket in Acme Press · 21:02</span></li>
+              <li class="system-line"><span class="avatar avatar-system avatar-xs" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg></span><span><strong>postman</strong> forwarded to <strong>press-lead</strong> · 21:03</span></li>
+
+              <li>
+                <article class="comment" data-actor="agent" aria-label="Comment by press-lead">
+                  <span class="avatar avatar-agent" aria-hidden="true">p</span>
+                  <div class="comment-main">
+                    <header class="comment-head"><span class="actor-name">press-lead</span><span class="actor-tag">agent</span><time class="comment-time" datetime="2026-09-28T21:34">21:34</time></header>
+                    <div class="comment-body prose prose-sm">
+                      <p>Reproduced. The A5 preset sets <code>bleed: 0</code> since the preset refactor in #398; A4 and square inherit it from <code>base</code>, A5 overrides it. Fix is up in <a href="#">acme-press#412</a>, with a test over all four sizes. Moving to Review.</p>
+                    </div>
+                    <div class="comment-actions"><button class="btn btn-ghost" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-reply"/></svg>Reply</button></div>
+                    <ol class="replies">
+                      <li>
+                        <article class="comment" data-actor="person" aria-label="Reply by Owner">
+                          <span class="avatar avatar-sm" aria-hidden="true">O</span>
+                          <div class="comment-main">
+                            <header class="comment-head"><span class="actor-name">Owner</span><time class="comment-time" datetime="2026-09-28T21:40">21:40</time></header>
+                            <div class="comment-body prose prose-sm"><p>Does this also hit the A6 postcards? Teammate has a batch going out Wednesday.</p></div>
+                          </div>
+                        </article>
+                      </li>
+                      <li>
+                        <article class="comment" data-actor="agent" aria-label="Reply by press-lead">
+                          <span class="avatar avatar-agent avatar-sm" aria-hidden="true">p</span>
+                          <div class="comment-main">
+                            <header class="comment-head"><span class="actor-name">press-lead</span><span class="actor-tag">agent</span><time class="comment-time" datetime="2026-09-28T21:41">21:41</time></header>
+                            <div class="comment-body prose prose-sm"><p>No, A6 still inherits the 3 mm from <code>base</code>. The new test pins it anyway.</p></div>
+                          </div>
+                        </article>
+                      </li>
+                    </ol>
+                  </div>
+                </article>
+              </li>
+
+              <li class="event-line"><span class="status-icon" data-status="review"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-st-review"/></svg></span><span><strong>press-lead</strong> changed status from In progress to Review · 22:40</span></li>
+
+              <li>
+                <article class="comment" data-actor="person" aria-label="Comment by Member">
+                  <span class="avatar" aria-hidden="true">M</span>
+                  <div class="comment-main">
+                    <header class="comment-head"><span class="actor-name">Member</span><time class="comment-time" datetime="2026-09-29T08:12">08:12</time></header>
+                    <div class="comment-body prose prose-sm">
+                      <p>Printed a test sheet from the PR preview; the bleed looks right. One nit: the crop marks are 0.25&nbsp;pt and the printer asked for 0.5&nbsp;pt. <a href="#">@press-lead</a></p>
+                    </div>
+                    <div class="comment-actions"><button class="btn btn-ghost" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-reply"/></svg>Reply</button></div>
+                    <ol class="replies">
+                      <li class="system-line"><span class="avatar avatar-system avatar-xs" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg></span><span><strong>postman</strong> forwarded to <strong>press-lead</strong> · 08:12</span></li>
+                      <li>
+                        <article class="comment" data-actor="agent" aria-label="Reply by press-lead">
+                          <span class="avatar avatar-agent avatar-sm" aria-hidden="true">p</span>
+                          <div class="comment-main">
+                            <header class="comment-head"><span class="actor-name">press-lead</span><span class="actor-tag">agent</span><time class="comment-time" datetime="2026-09-29T08:31">08:31</time></header>
+                            <div class="comment-body prose prose-sm"><p>Changed to 0.5&nbsp;pt in <code>3e1f9c2</code>, pushed to #412. <strong>@Owner</strong> ready for your approval.</p></div>
+                          </div>
+                        </article>
+                      </li>
+                    </ol>
+                  </div>
+                </article>
+              </li>
+
+              <li class="event-line"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-tag"/></svg><span><strong>triage-lead</strong> added the label release-2.3 · 08:35</span></li>
+            </ol>
+
+            <!-- Composer: TipTap-style editor, static mock -->
+            <form class="composer" onsubmit="return false" aria-label="Add a comment">
+              <span class="avatar" aria-hidden="true">O</span>
+              <div class="editor">
+                <div class="toolbar" role="toolbar" aria-label="Formatting">
+                  <button class="toolbar-btn" type="button" aria-pressed="true" title="Bold (Ctrl+B)" aria-label="Bold"><svg class="icon" aria-hidden="true"><use href="#i-bold"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Italic (Ctrl+I)" aria-label="Italic"><svg class="icon" aria-hidden="true"><use href="#i-italic"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Strikethrough" aria-label="Strikethrough"><svg class="icon" aria-hidden="true"><use href="#i-strike"/></svg></button>
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Bullet list" aria-label="Bullet list"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Numbered list" aria-label="Numbered list"><svg class="icon" aria-hidden="true"><use href="#i-list-ordered"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Task list" aria-label="Task list"><svg class="icon" aria-hidden="true"><use href="#i-checklist"/></svg></button>
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Link (Ctrl+K)" aria-label="Link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Inline code" aria-label="Inline code"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Code block" aria-label="Code block"><svg class="icon" aria-hidden="true"><use href="#i-code-block"/></svg></button>
+                  <button class="toolbar-btn" type="button" aria-pressed="false" title="Quote" aria-label="Quote"><svg class="icon" aria-hidden="true"><use href="#i-quote"/></svg></button>
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+                  <button class="toolbar-btn" type="button" title="Attach a file" aria-label="Attach a file"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+                  <button class="toolbar-btn" type="button" title="Insert image" aria-label="Insert image"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></button>
+                </div>
+                <div class="editor-content prose prose-sm" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Comment">
+                  <p><strong>Approved.</strong> Test print looks right on both sizes.</p>
+                  <ul class="task-list">
+                    <li data-checked="false"><input type="checkbox" aria-label="Merge #412 and tag v2.3.1"><span>Merge #412 and tag v2.3.1</span></li>
+                  </ul>
+                </div>
+                <div class="editor-attachments">
+                  <span class="upload-pill"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-image"/></svg>test-print-photo.jpg<span class="progress" role="progressbar" aria-label="Uploading test-print-photo.jpg" aria-valuenow="64" aria-valuemin="0" aria-valuemax="100"><span style="width:64%"></span></span></span>
+                </div>
+                <div class="editor-footer">
+                  <span class="hint">Paste or drop images and files. <span class="kbd">Ctrl</span> <span class="kbd">Enter</span> to send.</span>
+                  <span class="cluster">
+                    <button class="btn btn-sm" type="button">Comment and close</button>
+                    <button class="btn btn-accent btn-sm" type="submit" onclick="toast('Comment posted','postman forwards it to press-lead.')">Comment</button>
+                  </span>
+                </div>
+              </div>
+            </form>
+          </section>
+        </article>
+
+        <!-- Properties -->
+        <aside class="ticket-aside" id="props" aria-label="Ticket properties">
+          <section class="card">
+            <div class="card-body">
+              <dl class="meta-list">
+                <dt>Status</dt>
+                <dd>
+                  <div class="menu-wrap">
+                    <button class="chip chip-menu chip-status" data-status="review" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="status-menu"><svg class="icon" aria-hidden="true"><use href="#i-st-review"/></svg><span>Review</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+                    <div class="menu" id="status-menu" role="menu" aria-label="Set status" hidden>
+                      <button class="menu-item" role="menuitemradio" aria-checked="false" type="button" data-status="backlog"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-backlog"/></svg>Backlog</button>
+                      <button class="menu-item" role="menuitemradio" aria-checked="false" type="button" data-status="planned"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-planned"/></svg>Planned</button>
+                      <button class="menu-item" role="menuitemradio" aria-checked="false" type="button" data-status="progress"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-progress"/></svg>In progress</button>
+                      <button class="menu-item" role="menuitemradio" aria-checked="true" type="button" data-status="review"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-review"/></svg>Review</button>
+                      <button class="menu-item" role="menuitemradio" aria-checked="false" type="button" data-status="done"><svg class="icon status-icon" aria-hidden="true"><use href="#i-st-done"/></svg>Done</button>
+                    </div>
+                  </div>
+                </dd>
+                <dt>Priority</dt>
+                <dd><div class="menu-wrap"><button class="chip chip-menu chip-priority" data-priority="high" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Set priority: High"><svg class="icon" aria-hidden="true"><use href="#i-pr-high"/></svg><span>High</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button></div></dd>
+                <dt>Kind</dt>
+                <dd><div class="menu-wrap"><button class="chip chip-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Set kind: Bug"><span>Bug</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button></div></dd>
+                <dt>Assignee</dt>
+                <dd><div class="menu-wrap"><button class="chip chip-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Set assignee: press-lead"><span class="avatar avatar-agent" aria-hidden="true">p</span><span>press-lead</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button></div></dd>
+                <dt>Waiting on</dt>
+                <dd><div class="menu-wrap"><button class="chip chip-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Set waiting on: Owner"><span class="avatar" aria-hidden="true">O</span><span>Owner</span><svg class="icon menu-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></button></div></dd>
+                <dt>Labels</dt>
+                <dd>
+                  <div class="chip-row"><span class="chip chip-label" data-tone="coral"><span>bug</span></span><span class="chip chip-label" data-tone="tangerine"><span>export</span></span><span class="chip chip-label" data-tone="ink"><span>release-2.3</span></span></div>
+                  <button class="btn btn-sm" type="button" aria-expanded="false">Edit labels</button>
+                </dd>
+                <dt>Project</dt>
+                <dd><a class="actor" href="board.html" style="text-decoration:none"><span class="project-mark" aria-hidden="true">ap</span><span class="actor-name">Acme Press</span></a></dd>
+                <dt>Created</dt>
+                <dd class="muted tnum">28 Sep 21:02</dd>
+              </dl>
+            </div>
+          </section>
+          <section class="card" aria-labelledby="watch-title">
+            <div class="card-header"><h2 class="card-title" id="watch-title">Watching</h2><button class="btn btn-ghost btn-sm" type="button">Unwatch</button></div>
+            <div class="card-body" style="padding-block: var(--space-3)">
+              <span class="avatar-stack">
+                <span class="avatar avatar-sm" title="Owner">O</span>
+                <span class="avatar avatar-sm" title="Member">M</span>
+                <span class="avatar avatar-agent avatar-sm" title="press-lead (agent)">p</span>
+                <span class="avatar avatar-agent avatar-sm" title="triage-lead (agent)">t</span>
+              </span>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast-region" role="status" aria-live="polite"></div>
+<script src="proto.js"></script>
+<script>
+  document.addEventListener('menuchange', function (e) {
+    if (e.detail.menu.id !== 'status-menu') return;
+    var s = e.detail.item.dataset.status, chip = document.querySelector('[aria-controls="status-menu"]');
+    chip.dataset.status = s;
+    chip.querySelector('use').setAttribute('href', '#i-st-' + s);
+    chip.querySelector('span').textContent = e.detail.item.textContent.trim();
+    e.detail.menu.hidden = true; chip.setAttribute('aria-expanded', 'false'); chip.focus();
+    toast('Status changed', 'AP-214 is now ' + e.detail.item.textContent.trim() + '.');
+  });
+  document.querySelectorAll('.tabs [role="tab"]').forEach(function (t) {
+    t.addEventListener('click', function () { t.parentNode.querySelectorAll('[role="tab"]').forEach(function (o) { o.setAttribute('aria-selected', o === t); }); });
+  });
+  document.querySelectorAll('.toolbar-btn[aria-pressed]').forEach(function (b) {
+    b.addEventListener('click', function () { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); });
+  });
+</script>
+</body>
+</html>

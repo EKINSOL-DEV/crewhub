@@ -1,0 +1,67 @@
+/* Dashboard layout and the recent-activity rows. The page uses the width it is given; quick ask and
+   the activity card share the main column, "Waiting on you" is the side column. Tokens only, no hex. */
+.page.page-dash { --dash-side: clamp(26rem, 25vw, 30rem); max-width: none; }
+.dash {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--dash-side);
+  grid-template-areas: "ask side" "activity side";
+  gap: var(--space-6);
+  align-items: start;
+  margin-top: var(--space-6);
+}
+.dash-ask { grid-area: ask; }
+
+/* The setup box while the wizard is open (CL-265): the first and largest thing of the dashboard. A Card, only roomier. */
+.setup-card { margin-top: var(--space-6); padding: var(--space-2); }
+.setup-card .card-title { font-size: var(--text-xl); }
+.setup-text { margin: 0 0 var(--space-3); font-size: var(--text-md); color: var(--text-muted); }
+.setup-steps { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-4); padding: 0; list-style: none; }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.ask-off { margin: var(--space-2) 0 0; padding-left: var(--space-1); font-size: var(--text-sm); color: var(--text-muted); }
+.ask-off a { color: var(--text); font-weight: var(--weight-medium); }
+.dash-side { grid-area: side; min-width: 0; display: flex; flex-direction: column; gap: var(--space-6); } /* same stack gap as the main column */
+.feed-card { grid-area: activity; min-width: 0; }
+@media (max-width: 1099px) {
+  .dash { grid-template-columns: minmax(0, 1fr); grid-template-areas: "ask" "side" "activity"; gap: var(--space-4); margin-top: var(--space-4); }
+  .dash-side { gap: var(--space-4); }
+}
+
+.ask-hints { display: flex; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-subtle); padding-left: var(--space-1); }
+.ask-sent { margin-top: var(--space-2); padding-left: var(--space-1); font-size: var(--text-sm); color: var(--text-muted); }
+.ask-sent a { color: var(--text); font-weight: var(--weight-medium); }
+
+/* Files waiting under the quick-ask field: Chip primitive plus a ghost icon Button to remove. */
+.quickask-files { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0 var(--space-4) var(--space-2); list-style: none; }
+.quickask-files li { min-width: 0; max-width: 100%; }
+.quickask-file { padding-right: 0; }
+.quickask-file > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.quickask-file-name { overflow: hidden; text-overflow: ellipsis; }
+.quickask-file .btn { height: var(--chip-h); width: var(--chip-h); min-width: 0; padding: 0; }
+
+/* Recent activity */
+.feed-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.feed-rich { padding: 0 0 var(--space-2); }
+.feed-rich .feed-item { display: block; padding: 0; border-bottom: 1px solid var(--border); }
+.feed-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-3); padding: var(--space-3) var(--space-4); color: inherit; text-decoration: none; }
+a.feed-link:hover { background: var(--surface-sunken); }
+a.feed-link:focus-visible { outline: 0; box-shadow: inset 3px 0 0 var(--focus); background: var(--surface-sunken); border-radius: 0; }
+.feed-new { display: inline-flex; align-items: center; gap: var(--space-3); }
+.feed-new-count { font-size: var(--text-sm); color: var(--accent-text); font-weight: var(--weight-medium); }
+.feed-key { color: var(--text); font-weight: var(--weight-medium); }
+.feed-rich .feed-item:last-child { border-bottom: 0; }
+.feed-rich .feed-day + .feed-item { border-top: 0; }
+.feed-rich .feed-day { padding: var(--space-4) var(--space-4) var(--space-1); }
+.feed-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.feed-title { color: var(--text); overflow-wrap: anywhere; }
+.feed-detail { color: var(--text-muted); font-size: var(--text-xs); min-width: 0; }
+.feed-excerpt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.feed-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right; white-space: nowrap; }
+.feed-project { font-size: var(--text-xs); color: var(--text-muted); }
+.feed-meta .feed-time { margin-top: 0; font-variant-numeric: tabular-nums; }
+.feed-more { display: flex; justify-content: center; padding: var(--space-3) var(--space-4) var(--space-4); border-top: 1px solid var(--border); }
+@media (max-width: 559px) {
+  .feed-filters { padding-inline: var(--space-3); }
+  .feed-link { grid-template-columns: auto minmax(0, 1fr); padding-inline: var(--space-3); }
+  .feed-meta { grid-column: 2; flex-direction: row; align-items: baseline; gap: var(--space-2); text-align: left; }
+}

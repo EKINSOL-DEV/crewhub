@@ -1,0 +1,12 @@
+{
+  "id": "hello",
+  "version": "0.1.0",
+  "title": "Hello",
+  "sdk": 1,
+  "contributes": {
+    "projectTabs": ["greeting"],
+    "ticketCards": ["greeting"]
+  },
+  "secrets": [],
+  "hosts": []
+}

@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""postman-watch: wakes the postman lane when deliveries are due (PLAN §5 "Wake-up").
+
+Runs as `postman` (CREWHUB_AGENT=postman) on the client library `clients/crewhub.py`. It
+  - checks on start, on every stream (re)connect and every 60 s: drains due the coordinator notifications
+    (the CLI sends them, this only calls it) and asks `GET /api/deliveries?due=1&limit=20`;
+  - follows `delivery.created` events as a hint to check at once;
+  - forwards due DMs AT ONCE, itself: every 3 s it asks the router-only `GET /api/deliveries/dm-due` (one boolean) whether a DM
+    is due (the event stream does not carry chat events to the postman) and then runs `crewhub deliver next
+    --reason dm` as one subprocess at a time (deterministic code: no lane turn, no idle check, no debounce);
+    a burst drains in one loop, a failed run holds the fast path for 30 s, a busy pane is the server's
+    retry-later, and anything left reaches the lane below;
+  - types due LANE wakes into their leads itself, in its own thread, every 2 s (never behind a slow DM step): the router-only `GET /api/deliveries/lane-due` is true only
+    while a wake is due AND its lead's lane is idle (the server holds it while the lead works, using no attempt), then
+    `crewhub deliver next --reason lane` as one subprocess at a time;
+  - prompts postman `deliveries pending: run crewhub deliver next` only while postman is idle or done
+    (herdr reports a lane that finished its turn as `done`; it is as ready for a prompt as `idle`)
+    (5 s debounce). It never prompts twice for the same due deliveries: a wake-up whose line may not
+    have been submitted is uncertain, and an automatic second prompt could type over it; it waits until
+    they are consumed (no longer due) or something new is due, and the probe's unsent-input report and
+    The coordinator's notice cover a stuck line. While postman is working or herdr does not answer it retries
+    every 30 s while anything is due.
+
+POSTMAN_MODE=direct (CL-43 O6b) is the mode for a machine WITHOUT a postman lane: the watcher forwards the ordinary due deliveries itself too,
+by the same single-flight `crewhub deliver next --json` it already runs for DMs and lane wakes (a CLI run that needs no pane), and never prompts a
+lane. Same receipts, same `uncertain` handling: the CLI claims with attempt ids, a row it could not settle is `uncertain` and the server never
+hands it out again, and a receipt left by a kill between the send and its confirmation is flushed by the next run, the first of which is made on
+start. A direct watcher takes a non-blocking flock on `<receipts parent>/locks/postman-watch.lock`: a second one exits 3 and forwards nothing.
+The default, `POSTMAN_MODE=lane`, is exactly the behaviour above (the pc's unit).
+
+Environment: CREWHUB_SOCKET, CREWHUB_SECRETS_DIR, CREWHUB_AGENT (see crewhub.py), POSTMAN_MODE (lane | direct, default lane);
+POSTMAN_HERDR_SESSION (defaults to the installation name from CHL_INSTANCE). The client is always `clients/crewhub.py` of this checkout (CL-610.8: no
+variable chooses another file). `--once` does the start check and exits (tests, cron).
+Exit codes: 0 ok, 3 auth or configuration (the systemd unit must not spin on it).
+"""
+
+import argparse
+import fcntl
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+PROMPT = "deliveries pending: run crewhub deliver next"
+POSTMAN = "postman"
+DEBOUNCE = 5.0
+BUSY_RETRY = 30.0
+PERIODIC = 60.0
+FAIL_BACKOFF = 5.0
+DM_POLL = 3.0  # how often a due DM is looked for (the event stream does not carry DMs to the postman)
+LANE_POLL = 2.0  # how often a due lane wake is looked for: a poll plus one run stays inside 3 s
+DM_RUN_TIMEOUT = 300.0  # one `deliver next --reason dm`: five rows, several herdr calls each
+# CL-610.17: the delivery child holds the postman's key like the watcher does, so it starts Python with -I too (no PYTHONPATH, no user site, not the script's folder on sys.path; it loads
+# crewhub.py by its path and that loads its siblings by path). NOT in the desktop app: there `sys.executable` is the frozen sidecar, which is no Python and takes no -I, and the sidecar
+# recognises this call by its exact argv (apps/desktop/sidecar/entry.py `is_the_deliver_helper`) and runs it in its own process, so no child is started at all.
+CHILD_ISOLATION: tuple[str, ...] = () if getattr(sys, "frozen", False) else ("-I",)
+LANE_MIN_WAIT = 0.2  # a poll that took longer than LANE_POLL still pauses this long
+LANE_HOLD = 3.0  # a lane run that found nothing: look again after 3 s
+DM_ROUNDS = 10  # a burst drains in one loop, but never without end
+MODE_LANE = "lane"
+MODE_DIRECT = "direct"
+WATCH_LOCK = "postman-watch.lock"
+DM_PASS_MAX = 60.0  # and never for long: the lane prompt and the other checks wait for the loop
+
+
+def watcher_mode() -> str:
+    """`POSTMAN_MODE`: `lane` (default, the postman lane is prompted) or `direct` (the watcher forwards itself). Anything else is a
+    configuration error (exit 3): a typo must not silently pick a mode."""
+    mode = os.environ.get("POSTMAN_MODE", MODE_LANE) or MODE_LANE
+    if mode not in (MODE_LANE, MODE_DIRECT):
+        raise SystemExit(f"postman-watch: POSTMAN_MODE must be {MODE_LANE} or {MODE_DIRECT}, not {mode!r}")
+    return mode
+
+
+def acquire_watch_lock(client: Any) -> int | None:
+    """The direct watcher's own lock, in the same 0700 directory as the per-recipient locks: the descriptor (the kernel drops the lock on
+    a crash), or None when another watcher holds it. A lock file that is not ours alone is `client.LockUnsafe`."""
+    path = client.lock_dir() / WATCH_LOCK
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise client.LockUnsafe(f"{path} is not a file of ours")
+        if stat.S_IMODE(info.st_mode) != 0o600:  # `os.open`'s mode only applies to a file it creates: an older, looser one is refused
+            raise client.LockUnsafe(f"{path} is not mode 0600 (group or other can reach it)")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def load_client() -> ModuleType:
+    path = str(Path(__file__).resolve().parent.parent / "clients" / "crewhub.py")  # CL-610.8: always this checkout's, never a file named by the environment
+    spec = importlib.util.spec_from_file_location("crewhub_client", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"postman-watch: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["crewhub_client"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def state_path() -> Path:
+    """Where the wake-up that was attempted is remembered (next to the receipts, 0700 directory)."""
+    env = os.environ.get("POSTMAN_WATCH_STATE")
+    if env:
+        return Path(env).expanduser()
+    receipts = Path(os.environ.get("POSTMAN_RECEIPTS_DIR") or "~/Work/crewhub-loops-data/postman/receipts")
+    return receipts.expanduser().parent / "watch-state.json"
+
+
+def load_prompted(path: Path) -> frozenset[str] | None:
+    """The due ids of the last attempted wake-up, `None` when there is none (or the file is unusable:
+    an unreadable state means a fresh start, which can only cost one prompt)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        ids = data["ids"]
+        if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids):
+            return frozenset(ids)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def save_prompted(path: Path, ids: frozenset[str] | None) -> None:
+    """Write the attempted wake-up down (atomic, fsync'd) BEFORE the prompt is typed, or clear it."""
+    if ids is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"ids": sorted(ids), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def log(message: str) -> None:
+    print(f"postman-watch: {message}", file=sys.stderr, flush=True)
+
+
+class Nudger:
+    """Decides when to prompt postman. `now` is passed in, so tests drive a fake clock."""
+
+    def __init__(self, client: ModuleType, api: Any, session: str, mode: str = MODE_LANE) -> None:
+        self.client, self.api, self.session, self.mode = client, api, session, mode
+        self.direct_hold_until: float | None = None
+        self.receipt_retry_at: float | None = None  # direct mode: the next try to confirm a receipt, independent of anything due
+        self.receipt_backoff = FAIL_BACKOFF
+        # Direct mode: every delivery subprocess (ordinary, DM, lane wake) goes through this one lock, so there is never a second
+        # `deliver next` beside a running one, whichever thread asks (the watcher flock only serialises WATCHERS, not threads).
+        self.flight = threading.Lock()
+        self.last_prompt: float | None = None
+        self.state = state_path()
+        # the due ids the last attempted wake-up was for; remembered across a restart, so a wake-up
+        # whose line may not have been submitted is not repeated by a fresh process either
+        self.prompted: frozenset[str] | None = load_prompted(self.state)
+        self.retry_at: float | None = None
+        self.backoff = FAIL_BACKOFF
+        self.said_waiting = False
+        self.dm_hold_until: float | None = None
+        self.lane_hold_until: float | None = None
+        self.down = False  # the last check could not reach the API: it backs off, the DM poll waits with it
+
+    def fail(self, now: float) -> None:
+        """A check failed (API down): the next try is in the future, 5 s doubling to 60 s.
+
+        Any older deadline is dropped, so an expired one can never make the loop spin.
+        """
+        self.down = True
+        self.retry_at = now + self.backoff
+        self.backoff = min(self.backoff * 2, PERIODIC)
+
+    def due_ids(self) -> frozenset[str]:
+        data = self.api.request("GET", "/api/deliveries?due=1&limit=20")
+        return frozenset(str(d["id"]) for d in data["deliveries"])
+
+    def run_dm_delivery(self, reason: str | None = "dm") -> list[dict[str, str]] | None:
+        """One `deliver next` run, waited for (see `_run_delivery`). In direct mode all callers share one lock: single-flight."""
+        if self.mode != MODE_DIRECT:
+            return self._run_delivery(reason)
+        with self.flight:
+            return self._run_delivery(reason)
+
+    def _run_delivery(self, reason: str | None) -> list[dict[str, str]] | None:
+        """One `crewhub deliver next --reason dm|lane --json`, waited for: there is never a second one
+        beside it. The results, or `None` when the run failed (the rows stay for the hold and the lane)."""
+        try:
+            done = subprocess.run(  # noqa: S603 - argv list, no shell, our own interpreter and client
+                [
+                    sys.executable,
+                    *CHILD_ISOLATION,
+                    self.client.__file__,
+                    "deliver",
+                    "next",
+                    *(["--reason", reason] if reason else []),  # direct mode: every due delivery, the CLI decides
+                    "--json",
+                    *(["--no-drain"] if reason == "lane" else []),  # a wake never waits for a notification
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DM_RUN_TIMEOUT,
+                check=False,
+            )
+            if done.returncode != 0:
+                log(f"{reason or 'direct'} delivery exited {done.returncode}")
+                return None
+            return [r for r in json.loads(done.stdout)["results"] if isinstance(r, dict)]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            log(f"{reason or 'direct'} delivery failed: {type(exc).__name__}")
+            return None
+
+    def dm_due(self) -> bool:
+        """Is a DM due? One boolean from the router-only `dm-due` probe: the event stream does not carry
+        a chat event to the postman, so this is asked every few seconds instead."""
+        return self.api.request("GET", "/api/deliveries/dm-due")["dmDue"] is True
+
+    def fast_dm(self, now: float) -> None:
+        """Forward the due DMs now, without the lane. A run that fails, or finds nothing although a DM is
+        due (a race, or the claim settled it), holds the fast path for 30 s; the lane prompt stays as the fallback, and
+        a DM the recipient could not take (busy pane, retry-later) is due again when the server says."""
+        if self.dm_hold_until is not None and now < self.dm_hold_until:
+            return
+        if not self.dm_due():
+            return
+        started = time.monotonic()
+        for _ in range(DM_ROUNDS):
+            results = self.run_dm_delivery()
+            if not results:  # failed, or nothing claimable although something is due
+                self.dm_hold_until = now + (time.monotonic() - started) + BUSY_RETRY
+                return
+            if len(results) < self.client.MAX_DELIVER_LIMIT or time.monotonic() - started > DM_PASS_MAX:
+                return  # drained (or long enough: the loop has other work; the next poll goes on)
+
+    def lane_due(self) -> bool:
+        """Is a lane wake due AND its lead idle? One boolean from the router-only `lane-due` probe: the
+        server holds a wake while the lead works, so nothing is claimed (and no attempt used) before."""
+        return self.api.request("GET", "/api/deliveries/lane-due")["laneDue"] is True
+
+    def fast_lane(self, now: float) -> None:
+        """Type the due lane wakes into their idle leads now: deterministic code, no lane turn. A run
+        that fails, or finds nothing although one is due (a race, a lead that just started working),
+        holds this path for LANE_HOLD seconds; the server's own 10 s deferral and the next poll follow."""
+        if self.lane_hold_until is not None and now < self.lane_hold_until:
+            return
+        if not self.lane_due():
+            return
+        started = time.monotonic()
+        for _ in range(DM_ROUNDS):
+            results = self.run_dm_delivery("lane")
+            if not results:
+                self.lane_hold_until = now + (time.monotonic() - started) + LANE_HOLD
+                return
+            if len(results) < self.client.MAX_DELIVER_LIMIT or time.monotonic() - started > DM_PASS_MAX:
+                return
+
+    def status(self) -> str | None:
+        try:
+            return self.client.herdr_agent_status(self.session, POSTMAN)
+        except self.client.HerdrDown:
+            return "down"
+
+    def prompt(self, now: float) -> None:
+        try:
+            done = self.client.run_herdr(
+                ["--session", self.session, "agent", "prompt", POSTMAN, PROMPT],
+                self.client._herdr_timeout("POSTMAN_HERDR_PROMPT_TIMEOUT", 20.0),
+            )
+            if done.returncode != 0:
+                log("herdr refused the prompt")
+        except Exception as exc:  # noqa: BLE001 - a failed prompt is not repeated by us, never fatal
+            log(f"prompt failed: {type(exc).__name__}")
+        self.last_prompt = now
+
+    def forward_direct(self, now: float) -> None:
+        """Direct mode: forward the due deliveries now, with no lane in between. One `deliver next` run at a time, rounds and time capped
+        like the DM path. A run that fails (the API or herdr, a receipt it could not confirm: the next run flushes it first) or finds nothing
+        although something is due holds this path for BUSY_RETRY seconds. Nothing here sends: the CLI claims, types, takes the receipt, and
+        ends an unclear send `uncertain`, which the server never hands out again."""
+        started = time.monotonic()
+        for round_ in range(DM_ROUNDS):
+            results = self.run_dm_delivery(None)
+            if results is None or (not results and round_ == 0):  # failed, or nothing although something was due
+                self.direct_hold_until = now + (time.monotonic() - started) + BUSY_RETRY
+                self.soon(self.direct_hold_until)
+                return
+            if not results:
+                return  # a later round found the queue empty: it drained, a new delivery is not held
+            if len(results) < self.client.MAX_DELIVER_LIMIT or time.monotonic() - started > DM_PASS_MAX:
+                return  # drained (or long enough: the other checks have work; the periodic check goes on)
+        self.soon(now + 1.0)  # the round cap, with more perhaps due: soon again
+
+    def recover(self, now: float) -> None:
+        """Direct mode, once on start: one `deliver next` even with nothing due. It first flushes every receipt a kill between the send and
+        its confirmation left (no second send; the row is confirmed `forwarded`), then forwards only what the server hands out as due. A row
+        that is `uncertain` is never handed out, so nothing is ever typed again for it."""
+        if self.mode != MODE_DIRECT:
+            return
+        if self.run_dm_delivery(None) is None:
+            self.direct_hold_until = now + BUSY_RETRY
+
+    def soon(self, at: float) -> None:
+        """Wake the loop no later than `at` (the earlier of this and what is already set)."""
+        self.retry_at = at if self.retry_at is None else min(self.retry_at, at)
+
+    def receipts_waiting(self) -> bool:
+        try:
+            return any(self.client.receipts_dir().glob("*.json"))
+        except OSError:
+            return False
+
+    def recover_receipts(self, now: float) -> None:
+        """Direct mode: while a receipt is left in the receipts directory (a send whose confirmation did not reach the API), keep trying to
+        confirm it, with its own backoff (5 s doubling to 60 s), whether or not anything is due. A row that is already `started` or
+        `uncertain` is never due, so without this a receipt could wait for the next restart. The run flushes receipts before it claims."""
+        if not self.receipts_waiting():
+            self.receipt_retry_at, self.receipt_backoff = None, FAIL_BACKOFF
+            return
+        if self.receipt_retry_at is not None and now < self.receipt_retry_at:
+            self.soon(self.receipt_retry_at)
+            return
+        started = time.monotonic()
+        self.run_dm_delivery(None)
+        finished = now + (time.monotonic() - started)  # the lock wait and the run took time: the pause starts when they end
+        if self.receipts_waiting():
+            self.receipt_retry_at = finished + self.receipt_backoff
+            self.receipt_backoff = min(self.receipt_backoff * 2, PERIODIC)
+            self.soon(self.receipt_retry_at)
+        else:
+            self.receipt_retry_at, self.receipt_backoff = None, FAIL_BACKOFF
+
+    def tick(self, now: float) -> None:
+        """One decision. Called on every check and when a timer (`deadline`) fires."""
+        self.retry_at = None
+        due = self.due_ids()
+        self.backoff = FAIL_BACKOFF  # the API answered
+        self.down = False
+        if self.mode == MODE_DIRECT:
+            self.recover_receipts(now)
+            if not due:
+                self.said_waiting = False
+            elif self.direct_hold_until is not None and now < self.direct_hold_until:
+                self.soon(self.direct_hold_until)
+            else:
+                self.forward_direct(now)
+            return
+        if not due:
+            if self.prompted is not None:
+                self.prompted = None  # consumed (or deferred): the next due delivery gets a fresh wake-up
+                save_prompted(self.state, None)
+            self.said_waiting = False
+            return
+        status = self.status()
+        if status not in ("idle", "done"):  # working, blocked, missing or herdr down: try again later
+            self.retry_at = now + BUSY_RETRY
+            return
+        if self.prompted is not None and due <= self.prompted:
+            # Nothing new since the last wake-up and postman is idle again: the line may not have been
+            # submitted. That is uncertain, and it is not ours to send again; keep watching.
+            if not self.said_waiting:
+                log("the wake-up was sent but the deliveries are still due: not prompting again")
+                self.said_waiting = True
+            self.retry_at = now + PERIODIC
+            return
+        if self.last_prompt is not None and now - self.last_prompt < DEBOUNCE:
+            self.retry_at = self.last_prompt + DEBOUNCE
+            return
+        save_prompted(self.state, due)  # first: a crash or a restart after this must not prompt again
+        self.prompted = due
+        self.prompt(now)
+        self.said_waiting = False
+        self.retry_at = now + PERIODIC
+
+    def deadline(self) -> float | None:
+        return self.retry_at
+
+
+def stream_loop(
+    api: Any,
+    wake: threading.Event,
+    stop: threading.Event,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Follow `delivery.created`; every (re)connect and every event wakes the checker.
+
+    No cursor: each wake is followed by an authoritative due check, so a gap costs nothing.
+    """
+    delay = 1.0
+    while not stop.is_set():
+        try:
+            wake.set()  # a (re)connect always checks
+            for raw in api.stream_lines("/api/events/stream?types=delivery.created"):
+                delay = 1.0
+                try:
+                    if json.loads(raw).get("type") == "delivery.created":
+                        wake.set()
+                except (ValueError, AttributeError):
+                    continue
+                if stop.is_set():
+                    return
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) == 3:
+                log(f"{exc}")
+                stop.set()
+                wake.set()
+                return
+            log(f"stream: {exc}; retrying in {delay:.0f}s")
+        sleep(delay)
+        delay = min(delay * 2, 30.0)
+
+
+def check(client: Any, api: Any, nudger: Nudger, now: float) -> None:
+    try:
+        client.drain_notifications(api)
+    except client.CliError as exc:
+        if exc.code == client.EXIT_AUTH:
+            raise
+        log(f"notifications: {exc}")
+    try:
+        nudger.fast_dm(now)
+    except client.CliError as exc:  # the probe is an optimisation: it never blocks the lane check
+        if exc.code == client.EXIT_AUTH:
+            raise
+        nudger.dm_hold_until = now + FAIL_BACKOFF
+    try:
+        nudger.tick(now)
+    except client.CliError as exc:
+        if exc.code == client.EXIT_AUTH:
+            raise
+        log(f"due check: {exc}")
+        nudger.fail(now)
+
+
+def run(
+    client: Any,
+    api: Any,
+    nudger: Nudger,
+    wake: threading.Event,
+    stop: threading.Event,
+    clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[threading.Event, float], bool] | None = None,
+) -> None:
+    def default_wait(event: threading.Event, timeout: float) -> bool:
+        return event.wait(timeout)
+
+    waiter = wait or default_wait
+    next_periodic = clock()  # the first pass is the start check
+    next_dm = next_periodic + DM_POLL
+    while not stop.is_set():
+        now = clock()
+        if wake.is_set() or now >= next_periodic:
+            wake.clear()
+            next_periodic = now + PERIODIC
+            next_dm = now + DM_POLL
+            check(client, api, nudger, now)
+        elif now >= next_dm and not nudger.down:
+            next_dm = now + DM_POLL
+            try:
+                nudger.fast_dm(now)
+            except client.CliError as exc:
+                if exc.code == client.EXIT_AUTH:
+                    raise
+                nudger.dm_hold_until = now + FAIL_BACKOFF  # the periodic check says what is wrong
+        elif (deadline := nudger.deadline()) is not None and now >= deadline:
+            try:
+                nudger.tick(now)
+            except client.CliError as exc:
+                if exc.code == client.EXIT_AUTH:
+                    raise
+                log(f"due check: {exc}")
+                nudger.fail(now)
+        if stop.is_set():
+            break
+        target = min(t for t in (next_periodic, None if nudger.down else next_dm, nudger.deadline()) if t is not None)
+        waiter(wake, max(0.0, target - clock()))
+
+
+def lane_loop(
+    client: Any,
+    nudger: Nudger,
+    stop: threading.Event,
+    clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[threading.Event, float], bool] | None = None,
+) -> None:
+    """The lane wakes have their own loop (a thread): a poll every LANE_POLL (2 s) from the START of
+    the previous one, whatever the DM step or the lane prompt is doing (a run that takes 0.5 s does
+    not push the next poll to 2.5 s). A slow `deliver next --reason dm` (up to DM_RUN_TIMEOUT) must
+    never hold a wake for an idle lead, and a wake is typed within one poll plus one run of the lead
+    going idle."""
+    waiter = wait or (lambda event, timeout: event.wait(timeout))
+    while not stop.is_set():
+        now = clock()
+        try:
+            nudger.fast_lane(now)
+        except client.CliError as exc:
+            if exc.code == client.EXIT_AUTH:
+                log(f"lane wakes: {exc}")
+                stop.set()  # a key problem: the whole watcher stops, as for the other steps
+                return
+            nudger.lane_hold_until = now + FAIL_BACKOFF
+        except Exception as exc:  # noqa: BLE001 - one bad poll never ends the loop
+            log(f"lane wakes: {type(exc).__name__}")
+        waiter(stop, max(LANE_MIN_WAIT, now + LANE_POLL - clock()))  # start to start, never a spin
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="postman-watch", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--once", action="store_true", help="start check only, then exit")
+    args = parser.parse_args(argv)
+    try:
+        mode = watcher_mode()
+    except SystemExit as exc:
+        log(str(exc))
+        return 3
+    client = load_client()
+    lock_fd: int | None = None
+    try:
+        if mode != MODE_DIRECT:
+            client.check_herdr_program()  # CL-651: the lane mode runs herdr itself: judged once, here, by hostpath's rule, before any call (a direct watcher never runs herdr)
+        if mode == MODE_DIRECT:
+            try:
+                lock_fd = acquire_watch_lock(client)
+            except OSError as exc:  # a symlink (ELOOP), no permission, a read-only disk: restarting cannot fix it
+                log(f"cannot take the watcher lock: {type(exc).__name__}")
+                return 3
+            if lock_fd is None:
+                log("another direct postman-watch holds the lock: this one forwards nothing and stops")
+                return 3
+        session = client.lane_session(None, "POSTMAN_HERDR_SESSION")
+        api = client.Api(client.agent_name())
+        nudger = Nudger(client, api, session, mode)
+        nudger.recover(time.monotonic())
+        if args.once:
+            check(client, api, nudger, time.monotonic())
+            try:
+                nudger.fast_lane(time.monotonic())
+            except client.CliError as exc:  # like every other step of the start check
+                if exc.code == client.EXIT_AUTH:
+                    raise
+                log(f"lane wakes: {exc}")
+            return 0
+        wake, stop = threading.Event(), threading.Event()
+        threading.Thread(target=stream_loop, args=(api, wake, stop), daemon=True).start()
+        threading.Thread(target=lane_loop, args=(client, nudger, stop), daemon=True).start()  # direct mode: its runs share nudger.flight
+        run(client, api, nudger, wake, stop)
+        return 3 if stop.is_set() else 0
+    except client.CliError as exc:
+        log(str(exc))
+        return int(exc.code)
+    except client.LockUnsafe as exc:
+        log(str(exc))
+        return 3
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

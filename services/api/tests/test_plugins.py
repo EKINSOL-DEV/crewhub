@@ -1,0 +1,198 @@
+"""CL-259 plugin core, in memory: a plugin folder built here is loaded, its own migration runs once,
+its table names are held to `p_<id>_`, its routes answer only where a human admin switched it on,
+off and on again keeps the data, and the hello plugin's button writes one comment through the
+comment function."""
+
+import json
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from crewhub_loops.api.main import create_app
+from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.plugins import migrations
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import discover_plugins
+from crewhub_loops.settings import Settings
+from owner_id import OWNER_ID
+
+ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
+LEAD = Principal(
+    id="loop-lead",
+    kind="agent",
+    display_name="loop-lead",
+    via="key",
+    agent_role="lead",
+    operator=True,
+)
+ROOT = Path(__file__).resolve().parents[3]
+A, B = "crewhub-loops", "acme-ops"  # two projects of the repo's seed
+
+DEMO_PLUGIN = """
+def register(ctx):
+    @ctx.router.get("/projects/{slug}/notes")
+    def notes(slug: str):
+        rows = ctx.read.query("SELECT text FROM p_demo_notes WHERE project_id = ?",
+                              (ctx.project(slug)["id"],))
+        return {"notes": [r["text"] for r in rows]}
+
+    @ctx.router.get("/projects/{slug}/tickets/{ref}/both")
+    def both(slug: str, ref: str):
+        return {"ok": True}
+
+    @ctx.router.post("/projects/{slug}/notes")
+    def add(slug: str, text: str):
+        with ctx.write() as tx:
+            tx.execute("INSERT INTO p_demo_notes (project_id, text) VALUES (?, ?)",
+                       (ctx.project(slug)["id"], text))
+        return {"ok": True}
+"""
+
+
+def make_plugin(directory: Path, plugin_id: str, sql: str, code: str = DEMO_PLUGIN) -> Path:
+    folder = directory / plugin_id
+    (folder / "migrations").mkdir(parents=True)
+    manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id.title(), "sdk": 1}
+    (folder / "plugin.json").write_text(json.dumps(manifest))
+    (folder / "plugin.py").write_text(code)
+    (folder / "migrations" / "001_init.sql").write_text(sql)
+    return folder
+
+
+def app_for(tmp_path: Path, plugins: Path) -> FastAPI:
+    return create_app(
+        Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=plugins,
+            watchdog_mode="off",
+        )
+    )
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    plugins = tmp_path / "plugins"
+    make_plugin(
+        plugins, "demo", "CREATE TABLE p_demo_notes (project_id TEXT NOT NULL, text TEXT NOT NULL);"
+    )
+    shutil.copytree(ROOT / "plugins" / "hello", plugins / "hello")
+    app = app_for(tmp_path, plugins)
+    with TestClient(
+        app, base_url="http://localhost", headers={"origin": Settings().public_url}
+    ) as c:
+        app.dependency_overrides[current_principal] = lambda: ADMIN
+        yield c
+
+
+def switch(client: TestClient, slug: str, plugin: str, enabled: bool) -> int:
+    seen = client.get(f"/api/plugins?project={slug}").json()["plugins"]
+    revision = next(p["revision"] for p in seen if p["id"] == plugin)
+    r = client.put(
+        f"/api/projects/{slug}/plugins/{plugin}", json={"enabled": enabled, "revision": revision}
+    )
+    assert r.status_code == 200, r.text
+    return r.status_code
+
+
+def test_a_plugin_is_loaded_and_its_migration_runs_once(client: TestClient) -> None:
+    listed = client.get("/api/plugins").json()["plugins"]
+    assert [p["id"] for p in listed] == ["demo", "hello"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    row = db.query_one("SELECT version FROM plugin_schema WHERE plugin_id = 'demo'")
+    assert row["version"] == 1
+    again = migrations.apply(db, "demo", Path(client.app.state.chl.settings.plugins_dir) / "demo")  # type: ignore[attr-defined]
+    assert again == 1  # nothing pending: not run twice (a second CREATE TABLE would fail)
+
+
+def test_a_table_outside_the_plugins_own_name_stops_the_start(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    make_plugin(plugins, "demo", "CREATE TABLE tickets_copy (id TEXT);")
+    with pytest.raises(PluginError, match="not a table of its own"):
+        with TestClient(app_for(tmp_path, plugins)):
+            pass
+    # sdk 1: no trigger either, even one named like its own on a core table
+    trig = "CREATE TRIGGER p_demo_x AFTER INSERT ON tickets BEGIN SELECT 1; END;"
+    with pytest.raises(PluginError, match="may not CREATE TRIGGER"):
+        migrations.check_statement("demo", trig)
+    # a temp table shadows a core table (searched first) and a rename can take its name: neither passes
+    for sql in (
+        "CREATE TEMP TABLE p_demo_users AS SELECT * FROM users",
+        "create temporary table p_demo_users (id TEXT)",
+        "ALTER TABLE p_demo_users RENAME TO users",
+        "UPDATE temp.users SET role = 'admin'",
+        "INSERT INTO main.p_demo_notes (text) VALUES ('x')",
+        "CREATE TABLE p_demo_x AS SELECT * FROM main.users",
+    ):
+        with pytest.raises(PluginError):
+            migrations.check_statement("demo", sql)
+    migrations.check_statement("demo", "ALTER TABLE p_demo_notes RENAME COLUMN a TO b")
+    migrations.check_statement("demo", "ALTER TABLE p_demo_notes RENAME TO p_demo_old")
+    migrations.check_statement("demo", "INSERT INTO p_demo_notes (text) VALUES ('a.b') -- x. Y")
+
+
+def test_overlapping_ids_and_a_symlinked_folder_stop_the_start(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    make_plugin(plugins, "demo", "CREATE TABLE p_demo_a (id TEXT);")
+    make_plugin(plugins, "demo-other", "CREATE TABLE p_demo_other_a (id TEXT);")
+    with pytest.raises(PluginError, match="plugins demo and demo-other"):
+        discover_plugins(plugins)
+    shutil.rmtree(plugins / "demo-other")
+    real = make_plugin(tmp_path / "elsewhere", "linked", "CREATE TABLE p_linked_a (id TEXT);")
+    (plugins / "linked").symlink_to(real, target_is_directory=True)
+    with pytest.raises(PluginError, match="not a symlink"):
+        discover_plugins(plugins)
+
+
+def test_a_route_answers_where_it_is_on_and_is_409_where_it_is_off(client: TestClient) -> None:
+    assert client.get(f"/api/plugins/demo/projects/{A}/notes").status_code == 409
+    switch(client, A, "demo", True)
+    assert client.get(f"/api/plugins/demo/projects/{A}/notes").json() == {"notes": []}
+    other = client.post("/api/tickets", json={"project": B, "title": "T", "kind": "task"})
+    both = f"/api/plugins/demo/projects/{A}/tickets/{other.json()['ticket']['key']}/both"
+    assert client.get(both).status_code == 409  # on for the slug's project, off for the ticket's
+    off = client.get(f"/api/plugins/demo/projects/{B}/notes")
+    assert off.status_code == 409 and "off for this project" in off.json()["error"]["message"]
+
+
+def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestClient) -> None:
+    switch(client, A, "demo", True)
+    assert client.post(f"/api/plugins/demo/projects/{A}/notes?text=kept").status_code == 200
+    switch(client, A, "demo", False)
+    assert client.get(f"/api/plugins/demo/projects/{A}/notes").status_code == 409
+    switch(client, A, "demo", True)
+    assert client.get(f"/api/plugins/demo/projects/{A}/notes").json() == {"notes": ["kept"]}
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    actions = [r["action"] for r in db.query("SELECT action FROM audit_entries ORDER BY id")]
+    assert [a for a in actions if a.startswith("plugins.")] == [
+        "plugins.enable",
+        "plugins.disable",
+        "plugins.enable",
+    ]
+
+
+def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:
+    client.app.dependency_overrides[current_principal] = lambda: LEAD  # type: ignore[attr-defined]
+    r = client.put(f"/api/projects/{A}/plugins/demo", json={"enabled": True, "revision": 0})
+    assert r.status_code in (401, 403)
+
+
+def test_say_hello_writes_one_comment_through_the_comment_function(client: TestClient) -> None:
+    switch(client, A, "hello", True)
+    made = client.post("/api/tickets", json={"project": A, "title": "T", "kind": "task"})
+    key = made.json()["ticket"]["key"]
+    assert (
+        client.put(f"/api/plugins/hello/projects/{A}/greeting", json={"text": "Hi"}).status_code
+        == 200
+    )
+    said = client.post(f"/api/plugins/hello/tickets/{key}/say-hello")
+    assert said.status_code == 201, said.text
+    comments = client.get(f"/api/tickets/{key}/comments").json()["comments"]
+    assert [c["bodyMarkdown"] for c in comments] == ["Hello from the hello plugin: Hi"]
+    assert comments[0]["author"]["id"] == OWNER_ID  # as the caller, not as the plugin

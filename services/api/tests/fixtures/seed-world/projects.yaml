@@ -1,0 +1,24 @@
+# Fictional Acme Print sample for the API fixtures.
+# `conftest.py` makes the seed read THIS file whenever it is asked for the repository's root config/projects.yaml; an install seeds
+# from config/generic, and production's database is its own register (a fresh production database is a restore).
+# Projects (PLAN §0 Q3, crewhub-loops/DECISIONS.md #2), BOOTSTRAP ONLY (CL-26 T48a). The database is the truth. This
+# file is read once, on a fresh install (no projects and no agents yet), together with agents.yaml and inside the same
+# transaction as the marker `meta.seed_adopted_at`. After that it is not opened at start: an admin's edit (lead, session,
+# name, release settings) can never be undone by it, and a stale file can never block a start. An existing install
+# adopts its projects unchanged (nothing inserted); a project that is only in this file is added on request with
+# `crewhub-seed --import-missing [--dry-run]` on the host, which inserts a project only when both its slug and its key
+# are new and never updates, unarchives or re-enables anything.
+# `key` is the ticket prefix; configured Linear team keys are refused.
+# `release:` (optional) seeds a NEW project's release settings once: `enabled` (the `releases` feature, default off),
+# `scheme` (date | semver), `repo` (owner/repo the lead tags in) and `appNote` (none | crewhub | own).
+projects:
+  - { slug: acme-ops, key: AO, name: Acme Ops, lead: ops-lead, session: acme-ops }
+  - { slug: acme-shop, key: AS, name: Acme Shop, lead: catalog-lead, session: acme }
+  - { slug: acme-press, key: AP, name: Acme Press, lead: press-lead, session: acme, release: { appNote: own } }
+  - { slug: acme-news, key: AN, name: Acme News, lead: news-lead, session: acme }
+  - { slug: acme-cloud, key: AC, name: Acme Cloud, lead: cloud-lead, session: acme-cloud }
+  - { slug: acme-reach, key: AR, name: Acme Reach, lead: reach-lead, session: acme-reach }
+  - { slug: acme-wiki, key: AW, name: Acme Wiki, lead: wiki-lead, session: acme }
+  - { slug: crewhub-loops, key: CL, name: crewhub-loops, lead: loop-lead, session: acme,
+    release: { enabled: true, scheme: date, repo: acme-print/crewhub-loops, appNote: crewhub } }
+  - { slug: inbox, key: AI, name: Acme Intake, lead: triage-lead, session: acme }

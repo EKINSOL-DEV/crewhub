@@ -1,0 +1,48 @@
+# Generic (local install) overlay. Always use both files and the local env file:
+#   docker compose --project-name crewhub-loops --env-file <XC>/env -f compose.yaml -f compose.local.yaml up -d
+# State, uploads and the socket dir are host binds under CHL_STATE_HOME (XS: pre-created, owned by uid 1000);
+# compose must never create them. Loopback port only. The generic seed (config/generic) starts with dispatch
+# gated (O1a). No link-resolver secrets, and no secret in the env file either.
+name: crewhub-loops
+services:
+  api:
+    # The web port is still required whatever else the env file sets (the base file would silently take the pc's 8091):
+    # CHL_PUBLIC_URL below only uses it as a default, so this label keeps the check.
+    labels:
+      com.ekinsol.crewhub.web-port: "${CHL_HTTP_PORT:?set CHL_HTTP_PORT in the env file}"
+    environment:
+      # What crewhub writes into links, and the cookie flag: loopback http and "false" unless the env file says otherwise
+      # (an https address in front of it, e.g. Tailscale Serve: docs/tailscale.md). true | false | auto.
+      CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:${CHL_HTTP_PORT:?set CHL_HTTP_PORT in the env file}}
+      CHL_COOKIE_SECURE: ${CHL_COOKIE_SECURE:-false}
+      CHL_CONFIG_DIR: /app/config/generic
+      # CL-268: the installer's answers (an id and two names, no secret), read by the seed on a FRESH database and by the setup route; the two lead defaults are the server's own
+      # CL-752: the owner id has NO default (a built-in one would name a person, or nobody without saying so): the env file names it
+      CHL_OWNER_USER_ID: ${CHL_OWNER_USER_ID:?set CHL_OWNER_USER_ID=<the id of this install's owner, an enabled admin> in the env file}
+      CHL_LEAD_NAME: ${CHL_LEAD_NAME:-crewhub-lead}
+      CHL_LEAD_SESSION: ${CHL_LEAD_SESSION:-default}
+      CHL_DISPATCH_INITIAL: gated
+      CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
+      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:?set CHL_ALLOWED_ORIGINS in the env file}
+      CHL_WORLD_ORIGIN: ${CHL_WORLD_ORIGIN:-}  # CL-494 step 4: empty = off; one loopback origin for CrewHub World's chat reads
+      # The root of the agents' folders (O6c): the installing user's home, written into the env file by the installer. Empty: the server's default.
+      CHL_AGENT_HOME: ${CHL_AGENT_HOME:-}
+    volumes:
+      - type: bind
+        source: ${CHL_STATE_HOME:?set CHL_STATE_HOME in the env file}/state
+        target: /state
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${CHL_STATE_HOME:?set CHL_STATE_HOME in the env file}/uploads
+        target: /data/uploads
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${CHL_STATE_HOME:?set CHL_STATE_HOME in the env file}/run
+        target: /run/crewhub-loops
+        bind: { create_host_path: false }
+    logging: &chl-logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
+
+  web:
+    logging: *chl-logging

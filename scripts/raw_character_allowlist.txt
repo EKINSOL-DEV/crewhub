@@ -1,0 +1,8 @@
+# CL-693 step 2: the exceptions of scripts/check_raw_characters.py, one per line: `U+XXXX @ path  # reason`.
+# A raw character that is not printable (str.isprintable), tab, newline and carriage return aside, is allowed in that one file only
+# with its reason. Rather write it as its escape: that is always possible in Python, JSON, TypeScript and CSS. Kept to recordings that must stay raw.
+U+00A0 @ services/api/tests/fixtures/lane-close-screens/1-after-typing.txt  # CL-721: a raw recorded herdr screen; Claude Code draws a no-break space after the prompt sign in the box, which the test reads
+U+00A0 @ services/api/tests/fixtures/lane-close-screens/2-at-0.5s.txt  # CL-721: a raw recorded herdr screen; Claude Code draws a no-break space after the prompt sign in the box, which the test reads
+U+00A0 @ services/api/tests/fixtures/lane-close-screens/3-at-1s.txt  # CL-721: a raw recorded herdr screen; Claude Code draws a no-break space after the prompt sign in the box, which the test reads
+U+00A0 @ services/api/tests/fixtures/lane-close-screens/4-at-2s.txt  # CL-721: a raw recorded herdr screen; Claude Code draws a no-break space after the prompt sign in the box, which the test reads
+U+00A0 @ services/api/tests/fixtures/lane-close-screens/5-after-clearing.txt  # CL-721: a raw recorded herdr screen; Claude Code draws a no-break space after the prompt sign in the box, which the test reads

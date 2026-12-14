@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  crewhub-service: written by `crewhub service install` (CL-536 slice 7, macOS). The SERVICE: the API, SQLite and the built web on 127.0.0.1, started by the launcher of the install (outside every release). A crash or a refusal is tried again every 30 s (launchd cannot tell exit 2 or 6 from a crash: `crewhub service status` says why).
+  A file of this name without this line is never replaced, started, stopped or removed by crewhub. launchd expands no ~ and no variable: the installer put the paths in and checked the result with plistlib.
+  Logs: the logs folder of the data folder, one file per label (stdout and stderr; a 0700 folder; the output passes the log scrubber before it is written).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@XD@/bin/crewhub-launch</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>CREWHUB_LAB_SUFFIX</key>
+    <string>@SUFFIX@</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ExitTimeOut</key>
+  <integer>20</integer>
+  <key>StandardOutPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

@@ -1,0 +1,49 @@
+/* Layout for the board, list and dashboard only; the kit does the rest. Tokens only, no hex. */
+.page-header-flush { margin-bottom: 0; }
+.page-board { max-width: none; padding-bottom: var(--space-4); }
+
+.filter-bar .field-search { display: contents; }
+.filter-avatars { --gap: var(--space-1); flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding: var(--space-1); scrollbar-width: thin; }
+.filter-group { min-width: 0; max-width: 100%; }
+.filter-bar .menu { min-width: 11rem; }
+.avatar-system:empty { display: inline-block; }
+
+.column-title { font-size: inherit; }
+.column-empty { padding: var(--space-6) var(--space-2); }
+.kcard.is-overlay { cursor: grabbing; box-shadow: var(--shadow-lg); }
+/* The overlay's lifted shadow must not replace the leading edge of a waiting card (kit: inset 3px edge + shadow). */
+.kcard.is-overlay[data-waiting-human] { box-shadow: inset 3px 0 0 var(--warm), var(--shadow-lg); }
+.kcard.is-overlay[data-waiting] { box-shadow: inset 3px 0 0 var(--accent-strong), var(--shadow-lg); }
+.kcard-dot { margin-left: auto; }
+.kcard-kind { display: inline-flex; color: var(--text-subtle); }
+.kcard-links { margin-top: var(--space-2); }
+.kcard .chip-link { max-width: 100%; }
+.kcard-top + .kcard-title { margin-top: 0; }
+
+.board-hint { margin-top: var(--space-2); }
+.board-state { margin-top: var(--space-6); }
+
+.list-priority { width: 2rem; }
+.list-key { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); white-space: nowrap; }
+.list-title { min-width: 12rem; font-weight: var(--weight-medium); }
+.list-more { display: flex; justify-content: center; margin-top: var(--space-4); }
+
+@media (max-width: 559px) {
+  .filter-bar .input { width: 100%; }
+  .filter-bar > .field-search { display: block; flex-basis: 100%; }
+  /* The filter menus wrap: on a phone the later ones (Outcome, Subtasks, Milestone) were clipped and unreachable. */
+  .filter-bar .filter-group { flex-wrap: wrap; }
+  .filter-count { margin-left: 0; }
+  .board { --col-w: 85vw; grid-auto-columns: 85vw; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); }
+}
+
+/* A long press on a card or a list row opens the context menu: no native callout or text selection over it (iOS/Android). */
+.kcard, .list-title a { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+/* Subtasks under a board card (CL-111 S4): the toggle and, open, the rows. They sit after the card's link in the same `li`. */
+.subtask-expand { margin-top: var(--space-1); }
+.subtask-toggle .icon { transition: transform var(--duration-fast) ease; }
+.subtask-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.subtask-expand-body { margin-top: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); overflow: hidden; }
+.subtask-expand-body > p { padding: var(--space-2) var(--space-3); }
+@media (prefers-reduced-motion: reduce) { .subtask-toggle .icon { transition: none; } }

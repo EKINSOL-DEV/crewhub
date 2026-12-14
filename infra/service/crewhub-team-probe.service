@@ -1,0 +1,18 @@
+# crewhub-service: written by `crewhub service install` (CL-536). One pass of the team probe of this install (herdr agent list of every session ->
+# PUT /api/team/snapshot, as the agent `team-probe`); started by crewhub-team-probe.timer. A run while the API is down just fails; the timer tries again.
+[Unit]
+Description=crewhub team probe (this install)
+
+[Service]
+Type=oneshot
+# CL-610.15: the system folders come FIRST, the owner's folders after: a wrong `herdr` or `python3` in ~/.local/bin or a mise shim cannot shadow the installed one (hardening against mistakes; the same user can change the scripts anyway). A `PATH=` line in the jobs.env of the install REPLACES this line.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin
+Environment=CREWHUB_AGENT=team-probe
+Environment=CREWHUB_SOCKET=@XS@/run/api.sock
+Environment=CREWHUB_NO_AUTOSTART=1
+Environment=CREWHUB_SECRETS_DIR=@XC@/secrets
+EnvironmentFile=-@XC@/jobs.env
+# -I: Python ignores PYTHONPATH and every other PYTHON* variable and the user's site folder, and does not put the script's folder on sys.path (CL-610.13)
+ExecStart=@XD@/current/.venv/bin/python -I -B @XD@/current/scripts/team-probe.py
+TimeoutStartSec=20
+UMask=0077

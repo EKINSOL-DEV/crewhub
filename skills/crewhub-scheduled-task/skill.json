@@ -1,0 +1,8 @@
+{
+  "name": "crewhub-scheduled-task",
+  "version": 3,
+  "files": [
+    "SKILL.md"
+  ],
+  "sha256": "bcd7e6cc52cd06279baeb8927e5e44bde5bb8811a26cf5c6ee587a1282d0951c"
+}

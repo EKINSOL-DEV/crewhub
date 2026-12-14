@@ -1,0 +1,537 @@
+"""Comments: threads on one ticket, edit/soft-delete with history, server-made system comments."""
+
+import json
+import sqlite3
+from collections.abc import Callable
+from typing import Any
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import waits
+from crewhub_loops.domain.common import (
+    CheckTyped,
+    Reader,
+    auto_assign_lead,
+    create_deliveries,
+    decode_cursor,
+    encode_cursor,
+    judged_last,
+    load_party,
+    require_party,
+    snippet,
+)
+from crewhub_loops.domain.projects import require_active_project
+from crewhub_loops.domain.routing import extract_mention_handles, route_comment
+from crewhub_loops.domain.subtasks import is_subtask, note_change
+from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.tickets import get_ticket, top_position
+from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.ids import PREFIXES, new_id
+from crewhub_loops.timeutil import now_iso
+
+CommentHook = Callable[[Tx, sqlite3.Row], None]
+
+
+def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
+    row = reader.query_one("SELECT * FROM comments WHERE id = ?", (comment_id,))
+    if row is None:
+        raise ApiError("not_found", "Comment not found")
+    return row
+
+
+def _history_value(comment_id: str, text: str | None) -> dict[str, Any]:
+    return {"commentId": comment_id, "text": snippet(text)}
+
+
+def _comment_project_id(reader: Reader, comment: sqlite3.Row) -> str:
+    return str(get_ticket(reader, str(comment["ticket_id"]))["project_id"])
+
+
+def mentioned_parties(tx: Tx, body_text: str, body: dict[str, Any]) -> list[Any]:
+    """The parties `@mentioned` in a comment, from its plain text and its doc. ONE function for the
+    comments on a ticket and on a report (CL-498)."""
+    return [
+        party
+        for handle in extract_mention_handles(body_text, body.get("doc"))
+        if (party := load_party(tx, handle)) is not None
+    ]
+
+
+def thread_root(
+    tx: Tx, table: str, owner_column: str, owner_id: str, parent_id: str | None, comment_id: str
+) -> str:
+    """The `root_id` of a new comment: itself, or its parent's root. The parent must be a comment of
+    the SAME owner (a ticket, or a report, CL-498): `table` and `owner_column` are constants of the
+    two callers, never input."""
+    if parent_id is None:
+        return comment_id
+    assert (table, owner_column) in {("comments", "ticket_id"), ("report_comments", "report_id")}
+    parent = tx.query_one(f"SELECT * FROM {table} WHERE id = ?", (parent_id,))  # noqa: S608
+    if parent is None or parent[owner_column] != owner_id:
+        raise ApiError(
+            "validation_error",
+            "Parent comment is not on this ticket"
+            if table == "comments"
+            else "Parent comment is not on this report",
+        )
+    return str(parent["root_id"])
+
+
+def create_comment(
+    db: Database,
+    bus: Bus | None,
+    ref: str,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    parent_id: str | None = None,
+    extra: CommentHook | None = None,
+    route: bool = True,
+    check_typed: CheckTyped | None = None,
+) -> sqlite3.Row:
+    """Add a normal comment and route it: the assignee, and every `@agent` mention.
+
+    `body` is the stored envelope (`{"v":1,"profile":"ticket","doc":…}`), `body_text` its plain
+    text. `extra` runs inside the transaction with the new row (attachment binding). `route=False`
+    (CL-245: a held grill answer) writes the comment and its event but makes no delivery.
+
+    `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
+    writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
+    first, and a refusal rolls the whole transaction back.
+    """
+    with write_tx(db, bus) as tx, judged_last(check_typed):
+        return create_comment_in_tx(
+            tx,
+            ref,
+            actor_id=actor_id,
+            body=body,
+            body_text=body_text,
+            parent_id=parent_id,
+            extra=extra,
+            route=route,
+        )
+
+
+def create_comment_in_tx(
+    tx: Tx,
+    ref: str,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    parent_id: str | None = None,
+    extra: CommentHook | None = None,
+    route: bool = True,
+    held: bool = False,
+) -> sqlite3.Row:
+    """`create_comment` inside the caller's transaction (a grill posts its questions in one).
+    `held`: a person's answer to a question of a round, kept back: it clears no wait and moves no
+    Review ticket."""
+    ticket = get_ticket(tx, ref)
+    require_active_project(tx, str(ticket["project_id"]))
+    comment_id = new_id(PREFIXES["comment"])
+    root_id = thread_root(tx, "comments", "ticket_id", str(ticket["id"]), parent_id, comment_id)
+    now = now_iso()
+    tx.execute(
+        "INSERT INTO comments (id, ticket_id, parent_id, root_id, author_id, kind, body_json,"
+        " body_text, created_at) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?)",
+        (comment_id, ticket["id"], parent_id, root_id, actor_id, dumps(body), body_text, now),
+    )
+    tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
+    seq = tx.emit(
+        "comment.created",
+        actor_id=actor_id,
+        ticket_id=str(ticket["id"]),
+        payload={"commentId": comment_id, "parentId": parent_id},
+    )
+    mentioned = mentioned_parties(tx, body_text, body)
+    actor = require_party(tx, actor_id)
+    if actor.kind == "agent":
+        if auto_assign_lead(tx, ticket, actor_id, bump_version=True) and is_subtask(ticket):
+            note_change(
+                tx,
+                actor_id,
+                str(ticket["parent_id"]),
+                str(ticket["key"]),
+                "assigned",
+                None,
+                actor_id,
+            )
+        waits.ask_in_comment(
+            tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
+        )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
+    elif (
+        actor.kind == "user" and route
+    ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
+        # stays on the person until the round is told (the comment `grill._send` posts is the reply)
+        _review_reply(tx, ticket, actor_id)
+        _in_progress_reply(tx, ticket, actor_id)
+    ticket = get_ticket(tx, str(ticket["id"]))
+    if (
+        route and ticket["held_at"] is None
+    ):  # a prepared ticket wakes nobody: no comment or @mention delivery
+        routes = route_comment(
+            actor=actor,
+            assignee=load_party(tx, ticket["assignee_id"]),
+            mentioned=mentioned,
+            lead=load_party(tx, _project_lead_id(tx, ticket)),
+        )
+        create_deliveries(tx, seq, str(ticket["id"]), routes, comment_id)
+    row = get_comment(tx, comment_id)
+    if extra is not None:
+        extra(tx, row)
+    return row
+
+
+def _project_lead_id(tx: Tx, ticket: sqlite3.Row) -> str | None:
+    row = tx.query_one("SELECT lead_id FROM projects WHERE id = ?", (ticket["project_id"],))
+    return None if row is None else str(row["lead_id"])
+
+
+def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+    """The person a Review ticket waits on answers: back to In progress (top), wait cleared."""
+    if (
+        ticket["status"] != "review"
+        or ticket["waiting_on_id"] != actor_id
+        or ticket["archived_at"] is not None
+    ):
+        return
+    ticket_id = str(ticket["id"])
+    now = now_iso()
+    position = top_position(tx, str(ticket["project_id"]), "in_progress", ticket["parent_id"])
+    change_ticket(
+        tx,
+        ticket_id,
+        {
+            "status": "in_progress",
+            "waiting_on_id": None,
+            "position": position,
+            "status_changed_at": now,
+            "closed_at": None,
+        },
+        now=now,
+    )
+    tx.add_history(ticket_id, actor_id, "status", "review", "in_progress")
+    tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+    tx.emit(
+        "ticket.moved",
+        actor_id=actor_id,
+        ticket_id=ticket_id,
+        payload={
+            "from": "review",
+            "to": "in_progress",
+            "position": position,
+            "reason": "review_reply",
+        },
+    )
+    if is_subtask(ticket):  # the parent hears of it, as of any move of a subtask
+        note_change(
+            tx,
+            actor_id,
+            str(ticket["parent_id"]),
+            str(ticket["key"]),
+            "moved",
+            "review",
+            "in_progress",
+        )
+
+
+def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+    """The person an open ticket (any column but Review and Done) waits on answers: the wait is
+    cleared and the ticket stays where it is (CL-134: a question can park a Backlog or Planned
+    one). Without this an answered question would stay "waiting on a human" for ever, and the
+    watchdog (which leaves such tickets alone) would be blind. Anyone else, an agent or an
+    archived ticket changes nothing; the caller only runs this for a person's normal comment."""
+    if (
+        ticket["status"] in ("review", "done")  # Review is `_review_reply`'s, Done waits on nobody
+        or ticket["waiting_on_id"] != actor_id
+        or ticket["archived_at"] is not None
+    ):
+        return
+    ticket_id = str(ticket["id"])
+    change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+    tx.emit(
+        "ticket.updated",
+        actor_id=actor_id,
+        ticket_id=ticket_id,
+        payload={"changed": ["waiting_on"], "reason": "wait_reply"},
+    )
+
+
+def update_comment(
+    db: Database,
+    bus: Bus | None,
+    comment_id: str,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    extra: CommentHook | None = None,
+    check_typed: CheckTyped | None = None,
+) -> sqlite3.Row:
+    """Author-only edit; history `comment.edited` (old/new text excerpts). `extra` runs inside
+    the transaction with the updated row (attachment binding). Saving an identical body changes
+    nothing at all (it must not refresh `edited_at`: that would count as activity); the SENT body
+    is judged all the same.
+
+    `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
+    writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
+    first, and a refusal rolls the whole transaction back."""
+    with write_tx(db, bus) as tx, judged_last(check_typed):
+        return update_comment_in_tx(
+            tx, comment_id, actor_id=actor_id, body=body, body_text=body_text, extra=extra
+        )
+
+
+def update_comment_in_tx(
+    tx: Tx,
+    comment_id: str,
+    *,
+    actor_id: str,
+    body: dict[str, Any],
+    body_text: str,
+    extra: CommentHook | None = None,
+) -> sqlite3.Row:
+    """`update_comment` inside the caller's transaction (a grill answer is edited in one)."""
+    row = get_comment(tx, comment_id)
+    require_active_project(tx, _comment_project_id(tx, row))
+    if row["kind"] != "normal" or row["author_id"] != actor_id or row["deleted_at"]:
+        raise ApiError("forbidden", "Only the author can edit a comment")
+    if dumps(body) == row["body_json"] and body_text == row["body_text"]:
+        return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
+    now = now_iso()
+    tx.execute(
+        "UPDATE comments SET body_json = ?, body_text = ?, edited_at = ? WHERE id = ?",
+        (dumps(body), body_text, now, comment_id),
+    )
+    tx.add_history(
+        str(row["ticket_id"]),
+        actor_id,
+        "comment.edited",
+        _history_value(comment_id, row["body_text"]),
+        _history_value(comment_id, body_text),
+    )
+    tx.emit(
+        "comment.updated",
+        actor_id=actor_id,
+        ticket_id=str(row["ticket_id"]),
+        payload={"commentId": comment_id, "parentId": row["parent_id"]},
+    )
+    updated = get_comment(tx, comment_id)
+    if extra is not None:
+        extra(tx, updated)
+    return updated
+
+
+def delete_comment(
+    db: Database, bus: Bus | None, comment_id: str, *, actor_id: str, is_admin: bool = False
+) -> None:
+    """Soft delete by the author or an admin; a repeat is a no-op. History `comment.deleted`."""
+    with write_tx(db, bus) as tx:
+        row = get_comment(tx, comment_id)
+        require_active_project(tx, _comment_project_id(tx, row))
+        if row["kind"] != "normal" or (row["author_id"] != actor_id and not is_admin):
+            raise ApiError("forbidden", "Only the author or an admin can delete a comment")
+        if row["deleted_at"] is not None:
+            return
+        tx.execute("UPDATE comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id))
+        tx.add_history(
+            str(row["ticket_id"]),
+            actor_id,
+            "comment.deleted",
+            _history_value(comment_id, row["body_text"]),
+            None,
+        )
+        tx.emit(
+            "comment.deleted",
+            actor_id=actor_id,
+            ticket_id=str(row["ticket_id"]),
+            payload={"commentId": comment_id, "parentId": row["parent_id"]},
+        )
+
+
+def add_system_comment(
+    tx: Tx, delivery: sqlite3.Row, code: str, detail: str | None = None
+) -> str | None:
+    """The delivery outcome as a system comment; a repeat of (delivery, code) returns None."""
+    comment_id = new_id(PREFIXES["comment"])
+    body = {
+        "v": 1,
+        "system": {"code": code, "lead": str(delivery["recipient_id"]), "detail": detail},
+    }
+    cur = tx.execute(
+        "INSERT OR IGNORE INTO comments (id, ticket_id, root_id, author_id, kind, delivery_id,"
+        " system_code, body_json, body_text, created_at)"
+        " VALUES (?, ?, ?, 'system', 'system', ?, ?, ?, '', ?)",
+        (
+            comment_id,
+            delivery["ticket_id"],
+            comment_id,
+            delivery["id"],
+            code,
+            json.dumps(body),
+            now_iso(),
+        ),
+    )
+    if cur.rowcount != 1:
+        return None
+    tx.emit(
+        "comment.created",
+        actor_id="system",
+        ticket_id=str(delivery["ticket_id"]),
+        payload={"commentId": comment_id, "parentId": None},
+    )
+    return comment_id
+
+
+def grill_hidden_ids(reader: Reader, ticket_id: str) -> set[str]:
+    """CL-260: the comments the Grill card shows instead of the thread: each question and its answer
+    (`ticket_grill` says which they are). A question that somebody ELSE replied to stays (nothing
+    ordinary disappears, and no reply is orphaned); its answer is hidden all the same. The comment
+    the server posts when the answers are sent is a plain comment and is not in the table."""
+    hidden: set[str] = set()
+    for row in reader.query(
+        "SELECT question_comment_id AS q, answer_comment_id AS a FROM ticket_grill"
+        " WHERE ticket_id = ?",
+        (ticket_id,),
+    ):
+        other = reader.query_one(
+            "SELECT 1 FROM comments WHERE parent_id = ? AND deleted_at IS NULL AND id IS NOT ?",
+            (row["q"], row["a"]),
+        )
+        if other is None:
+            hidden.add(str(row["q"]))
+        if row["a"] is not None:
+            hidden.add(str(row["a"]))
+    return hidden
+
+
+# the first words of the comment `grill._send` posts with the pairs of questions and answers
+ANSWERS_SUMMARY_PREFIXES = ("Answers to the grill:", "Answers to the questions:")
+
+
+def reader_hidden_ids(reader: Reader, ticket_id: str) -> set[str]:
+    """CL-313: the comments an outside bot (a reader key) never sees: the grill's questions and
+    answers (`grill_hidden_ids`) and every comment listed in `grill_summaries`: the comment the
+    server posts with the pairs and any comment whose text, in any version, started like it.
+    The database lists them: triggers of migration 076 (`trg_comments_summary_*`) fire on every
+    insert and every text update, whoever writes (the API, the importer, a writer to come), and
+    migrations 074 and 076 listed the older ones. A person's own comment that starts the same way
+    is hidden too: it errs on the side of hiding. ONE function: the comments and the history of a
+    ticket both ask it, so a change of the rule is one change. CL-411: two small indexed reads, no
+    scan of the ticket's history or comments per request."""
+    hidden = grill_hidden_ids(reader, ticket_id)
+    for row in reader.query(  # the lasting identity: kept across edits and deletion
+        "SELECT comment_id FROM grill_summaries WHERE ticket_id = ?", (ticket_id,)
+    ):
+        hidden.add(str(row["comment_id"]))
+    return hidden
+
+
+def hides_answer_text(text: object) -> bool:
+    """A history value's own text starts like the comment that carries a person's answers."""
+    return isinstance(text, str) and text.startswith(ANSWERS_SUMMARY_PREFIXES)
+
+
+def list_comments(
+    reader: Reader,
+    ref: str,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+    hide_grill: bool = False,
+    hide_answers: bool = False,
+    newest_first: bool = False,
+) -> tuple[list[sqlite3.Row], str | None, int]:
+    """Whole threads: `limit` root comments per page plus all their replies. Oldest thread first
+    by default; `newest_first` (CL-524: the ticket page) orders the threads by their latest
+    activity, newest first (a thread with a new reply moves up as a whole), the replies inside a
+    thread still oldest to newest. The cursor is opaque either way; a cursor of one order is not
+    valid for the other. The third value is the number of threads after this page (0 on the last).
+    `hide_grill` (the web): the grill's questions and answers are left out, the card shows them
+    (CL-260); the default is the whole thread, as the CLI reads it. `hide_answers` (a reader key,
+    CL-313: an outside bot never sees a person's answers) also leaves out the one comment the
+    server posts with the pairs (`ANSWERS_SUMMARY_PREFIXES`); a person's own comment that starts
+    the same way is hidden too, which errs on the side of hiding."""
+    ticket = get_ticket(reader, ref)
+    after = decode_cursor(cursor, 1)
+    params: list[object] = [ticket["id"]]
+    where = "ticket_id = ? AND parent_id IS NULL"
+    if newest_first:
+        # a thread's activity = the rowid of its latest comment (the root when it has no reply)
+        activity = "coalesce((SELECT max(rowid) FROM comments WHERE root_id = r.id), r.rowid)"
+        older = ""
+        if after is not None:
+            older = f" AND {activity} < ?"
+            params.append(int(after[0]))
+        roots = reader.query(
+            f"SELECT r.id, {activity} AS n FROM comments r"  # noqa: S608
+            f" WHERE r.ticket_id = ? AND r.parent_id IS NULL{older} ORDER BY n DESC LIMIT ?",
+            (*params, limit + 1),
+        )
+    else:
+        if after is not None:
+            where += " AND rowid > ?"
+            params.append(int(after[0]))
+        roots = reader.query(
+            f"SELECT rowid AS n, id FROM comments WHERE {where} ORDER BY rowid LIMIT ?",  # noqa: S608
+            (*params, limit + 1),
+        )
+    page = roots[:limit]
+    if not page:
+        return [], None, 0
+    next_cursor = encode_cursor([page[-1]["n"]]) if len(roots) > limit else None
+    remaining = 0
+    if newest_first and next_cursor is not None:
+        left = reader.query_one(
+            "SELECT count(*) AS n FROM comments r WHERE r.ticket_id = ? AND r.parent_id IS NULL"
+            " AND coalesce((SELECT max(rowid) FROM comments WHERE root_id = r.id), r.rowid) < ?",
+            (ticket["id"], page[-1]["n"]),
+        )
+        remaining = int(left["n"]) if left else 0
+    marks = ", ".join("?" for _ in page)
+    rows = reader.query(
+        f"SELECT *, rowid AS seq FROM comments WHERE root_id IN ({marks}) ORDER BY rowid",  # noqa: S608
+        tuple(r["id"] for r in page),
+    )
+    if newest_first:  # the threads in page order, each thread's comments oldest first
+        place = {str(r["id"]): i for i, r in enumerate(page)}
+        rows = sorted(rows, key=lambda r: place[str(r["root_id"])])
+    if hide_grill or hide_answers:
+        hidden = (reader_hidden_ids if hide_answers else grill_hidden_ids)(
+            reader, str(ticket["id"])
+        )
+        rows = [r for r in rows if r["id"] not in hidden]
+    return rows, next_cursor, remaining
+
+
+def comment_counts(reader: Reader, ticket_ids: list[str]) -> dict[str, int]:
+    """Live (not deleted, not system) comments per ticket."""
+    if not ticket_ids:
+        return {}
+    marks = ", ".join("?" for _ in ticket_ids)
+    rows = reader.query(
+        f"SELECT ticket_id, count(*) AS n FROM comments WHERE ticket_id IN ({marks})"  # noqa: S608
+        " AND kind = 'normal' AND deleted_at IS NULL GROUP BY ticket_id",
+        tuple(ticket_ids),
+    )
+    counts = {str(r["ticket_id"]): int(r["n"]) for r in rows}
+    # CL-260: what the Grill card shows is not counted (the thread does not show it either)
+    for grill in reader.query(
+        f"SELECT id FROM tickets WHERE grill = 1 AND id IN ({marks})",  # noqa: S608
+        tuple(ticket_ids),
+    ):
+        hidden = grill_hidden_ids(reader, str(grill["id"]))
+        if hidden:
+            gone = reader.query_one(
+                f"SELECT count(*) AS n FROM comments WHERE id IN ({', '.join('?' for _ in hidden)})"  # noqa: S608
+                " AND kind = 'normal' AND deleted_at IS NULL",
+                tuple(hidden),
+            )
+            counts[str(grill["id"])] = counts.get(str(grill["id"]), 0) - int(
+                gone["n"] if gone else 0
+            )
+    return counts

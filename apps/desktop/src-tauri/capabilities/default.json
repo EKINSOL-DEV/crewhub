@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "NO permission, on purpose (CL-297, the coordinator's line): no page of the window, local or remote, may call the app. The app acts on its own (menu, timers); the page only shows what Rust evaluates into it.",
+  "windows": ["main"],
+  "permissions": []
+}

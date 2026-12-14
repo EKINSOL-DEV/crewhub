@@ -1,0 +1,13 @@
+● Login expired · Please run /login
+
+● I fixed it; the login works again.
+  The earlier banner said Login expired · Please run /login and went away.
+● Working on AS-27 now.
+● Done: the diagram is in the comment.
+
+✻ Cooked for 2s · done 11:52 AM
+
+────────────────────────────────────────
+❯ 
+────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

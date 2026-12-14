@@ -1,0 +1,116 @@
+/* Fetch wrapper: same-origin cookies, JSON in and out, the error envelope as
+   ApiError. FormData and Blob bodies go through untouched (the browser sets Content-Type and the boundary).
+   `sessionLost()` is the one way to say "the server no longer knows this session": AppProviders registers what
+   happens (drop cached data, show /login); stream.ts calls it when the event stream answers 401. */
+import type { ApiErrorCode } from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  code: ApiErrorCode | "network";
+  detail: unknown;
+  /** The HTTP method of the failed request (set by `request`); the retry policy retries only a GET. */
+  method = "";
+  constructor(status: number, code: ApiError["code"], message: string, detail: unknown = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+/** CL-681: the server's own sentence when a NEW name was refused because it looks like a key (`validation_error`, reason
+    `name_key_like` only, a word of its own: every other refusal keeps its toast; the sentence names the kind, never the name), else `null`. A form shows it and keeps the typed name. */
+export function nameKeyLikeRefusal(error: unknown): string | null {
+  return error instanceof ApiError && error.code === "validation_error" && (error.detail as { reason?: unknown } | null)?.reason === "name_key_like" ? error.message : null;
+}
+
+/** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason
+    `no_claiming_host` only: every other 409 keeps its toast; the sentence names the project and what to change), else `null`. */
+export function noClaimingHostRefusal(error: unknown): string | null {
+  return error instanceof ApiError && error.code === "conflict" && (error.detail as { reason?: unknown } | null)?.reason === "no_claiming_host" ? error.message : null;
+}
+
+/** CL-624 step 3: the server's own sentence when a TYPED text was refused (`text_key_like`: it names the kind and the place, never the
+    value), else `null`. A form shows it and keeps what was typed. */
+export function typedTextRefusal(error: unknown): string | null {
+  return error instanceof ApiError && error.code === "text_key_like" ? error.message : null;
+}
+
+/** Builds the ApiError for a non-ok response (reads the body once; a body that is not the envelope is tolerated). */
+export async function toApiError(res: Response): Promise<ApiError> {
+  let data: unknown = null;
+  try {
+    data = JSON.parse(await res.text());
+  } catch {
+    data = null;
+  }
+  const err = (data as { error?: { code?: ApiErrorCode; message?: string; detail?: unknown } } | null)?.error;
+  return new ApiError(res.status, err?.code ?? "internal_error", err?.message ?? res.statusText, err?.detail ?? null);
+}
+
+/* -- session loss ---------------------------------------------------------------------------- */
+let onSessionLost: (() => void) | null = null;
+export function setSessionLostHandler(fn: (() => void) | null) {
+  onSessionLost = fn;
+}
+export function sessionLost() {
+  onSessionLost?.();
+}
+/** A 401 that means "signed out". bad_credentials is a wrong password typed into a signed-in form; login_ended is the TERMINAL's login that died (Approve on a card of a login that ended): the
+    browser session is fine. */
+export function isSessionLost(e: unknown): boolean {
+  const code: string = e instanceof ApiError ? e.code : "";
+  return e instanceof ApiError && e.status === 401 && code !== "bad_credentials" && code !== "login_ended";
+}
+
+/** The answers a deploy's short API gap gives: a bad gateway, unavailable or timeout, or no answer at all. */
+const GAP_STATUSES = new Set([0, 502, 503, 504]);
+const GAP_RETRIES = 2;
+
+/** Query retry policy: a GET that fails with a 502, 503, 504 or a network error is retried twice (see `retryDelay`).
+    Anything else, and any non-GET request, is never retried. */
+export function shouldRetry(failures: number, e: unknown): boolean {
+  return e instanceof ApiError && e.method === "GET" && GAP_STATUSES.has(e.status) && failures < GAP_RETRIES;
+}
+
+/** The retry rule of a query that is not worth a gap retry: once, and never for an answer the server gave (a status below 500 is its word, not a failure to reach it). */
+export function retryOnce(failures: number, e: unknown): boolean {
+  return !(e instanceof ApiError && e.status < 500) && failures < 1;
+}
+
+/** About 1 s before the first retry, 2 s before the second, so a 2 s gap is bridged. */
+export function retryDelay(failures: number): number {
+  return 1000 * 2 ** failures;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const raw = body instanceof FormData || body instanceof Blob;
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (body !== undefined && !raw) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers,
+      signal,
+      body: body === undefined ? undefined : raw ? (body as BodyInit) : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw Object.assign(new ApiError(0, "network", e instanceof Error ? e.message : "network error"), { method });
+  }
+  if (!res.ok) throw Object.assign(await toApiError(res), { method });
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+export const api = {
+  /* `signal` is optional: a query that may be dropped before it answers (the board peek) passes React Query's. */
+  get: <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, signal),
+  post: <T>(path: string, body?: unknown) => request<T>("POST", path, body === undefined ? {} : body),
+  patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
+  put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
+  del: <T>(path: string) => request<T>("DELETE", path),
+};

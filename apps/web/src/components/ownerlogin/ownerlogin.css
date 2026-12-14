@@ -1,0 +1,20 @@
+/* CL-246/269 C: the owner-request notice (top of the main column, every page) and the Terminals page. Only tokens. */
+.owner-approval { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4) 0; }
+.owner-approval:not(:has(.hint)) { display: contents; }
+.owner-approval .card { margin: 0; }
+.owner-card-facts { display: grid; gap: var(--space-1); margin: 0; font-size: var(--text-sm); }
+.owner-card-facts > div { display: grid; grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr); gap: var(--space-2); }
+.owner-card-facts dt { color: var(--text-muted); }
+.owner-card-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 40rem) { .owner-card-facts > div { grid-template-columns: minmax(0, 1fr); } }
+.terminal-login { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4); }
+.terminal-login .subtle { min-width: 0; }
+.owner-dialog { width: min(48rem, calc(100vw - var(--space-4))); max-height: calc(100dvh - var(--space-4)); overflow-y: auto; }
+.owner-card-stored { min-width: 0; }
+.owner-card-stored .owner-card-facts .owner-card-facts, .owner-card-stored .owner-card-list .owner-card-facts { margin: 0 0 0 var(--space-2); padding-left: var(--space-2); border-left: 2px solid var(--border); }
+.owner-card-list { margin: 0; padding-left: var(--space-4); }
+/* CL-610.10: on a phone the dialog's Approve and Decline stay in view while the stored lines scroll (the Card body is the scroller): the row sticks to the bottom edge of it (over the notice body's own
+   bottom padding), as the card sheet's footer does. The buttons keep their markup order, so the visual order is the tab order and the desktop dialog's order. */
+@media (max-width: 39.9375rem) {
+  .owner-dialog .notice-actions { position: sticky; bottom: calc(-1 * var(--space-3)); z-index: 1; flex: 1 0 calc(100% + 2 * var(--space-4)); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline: calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--accent-soft); }
+}

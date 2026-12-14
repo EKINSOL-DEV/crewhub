@@ -1,0 +1,496 @@
+"""CL-259 plugins: find the plugin folders, check them, run their own migrations, call
+`register(ctx)`.
+
+Called from the lifespan after the links setup. The directory is a setting (`CHL_PLUGINS_DIR`;
+default the image's
+`/app/plugins`, else the repo's `plugins/`), so a test builds a plugin in `tmp_path`. A bad
+manifest, a duplicate
+id, an unknown sdk, a folder name that is not the id byte for byte, a symlink in a folder, a
+migration that touches
+a table that is not the plugin's own: the start stops with ONE plain sentence naming the plugin."""
+
+import asyncio
+import importlib.util
+import json
+import logging
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, FastAPI, Request, params
+from pydantic import ValidationError
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.state import AppState
+from crewhub_loops.auth.deps import Principal, require_human
+from crewhub_loops.contracts.plugins import PLUGIN_ID, SDK_VERSION, PluginManifest
+from crewhub_loops.domain.plugins import plugin_enabled
+from crewhub_loops.domain.projects import get_project
+from crewhub_loops.domain.tickets import get_ticket
+from crewhub_loops.plugins import migrations
+from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
+from crewhub_loops.plugins.secrets import SecretStore
+from crewhub_loops.settings import Settings
+
+MAX_MANIFEST_BYTES = 16 * 1024
+log = logging.getLogger(__name__)
+
+
+def plugins_dir(settings: Settings) -> Path:
+    if settings.plugins_dir != Path():
+        return settings.plugins_dir
+    image = Path("/app/plugins")
+    return image if image.is_dir() else Path(__file__).resolve().parents[5] / "plugins"
+
+
+@dataclass
+class Installed:
+    manifest: PluginManifest
+    folder: Path
+    version_applied: int = 0
+    context: PluginContext | None = None
+
+
+@dataclass
+class PluginRegistry:
+    installed: dict[str, Installed] = field(default_factory=dict)
+    timers: list["_Timer"] = field(default_factory=list)  # CL-501 S2: the `ctx.every` timers
+
+    def list(self) -> list[Installed]:
+        return [self.installed[k] for k in sorted(self.installed)]
+
+    def get(self, plugin_id: str) -> Installed | None:
+        return self.installed.get(plugin_id)
+
+
+def read_manifest(folder: Path) -> PluginManifest:
+    """`plugin.json` of one folder, checked. The folder name is the id, byte for byte."""
+    name = folder.name
+    if PLUGIN_ID.fullmatch(name) is None:
+        raise PluginError(
+            f"plugin folder {name!r}: the id is 2 to 24 lower-case letters, digits and hyphens",
+            reason="invalid_folder_name",
+            plugin=name,
+        )
+    if folder.is_symlink():  # before anything inside it is read
+        raise PluginError(
+            f"plugin {name}: a plugin folder is a real folder, not a symlink",
+            reason="symlink",
+            plugin=name,
+        )
+    path = folder / "plugin.json"
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise PluginError(
+            f"plugin {name}: there is no plugin.json", reason="missing_manifest", plugin=name
+        ) from None
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise PluginError(
+            f"plugin {name}: plugin.json is over {MAX_MANIFEST_BYTES // 1024} KiB",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    try:
+        manifest = PluginManifest.model_validate(json.loads(raw))
+    except (ValueError, ValidationError) as exc:
+        detail = (
+            "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
+            if isinstance(exc, ValidationError)
+            else "it is not JSON"
+        )
+        raise PluginError(
+            f"plugin {name}: plugin.json is not valid ({detail})",
+            reason="invalid_manifest",
+            plugin=name,
+        ) from None
+    if manifest.id != name:
+        raise PluginError(
+            f"plugin {name}: plugin.json says id {manifest.id!r}:"
+            " the folder name and the id are the same, byte for byte",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    if manifest.sdk != SDK_VERSION:
+        raise PluginError(
+            f"plugin {name}: it is made for sdk {manifest.sdk},"
+            f" this server speaks sdk {SDK_VERSION}",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    if manifest.secrets and not manifest.hosts:
+        raise PluginError(
+            f"plugin {name}: it declares secrets, so it must declare the hosts it calls (`hosts`)",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    if name == CORE_PLUGIN:
+        raise PluginError(
+            f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
+        )
+    for wanted in manifest.host_tasks:
+        if wanted not in CORE_TASKS or wanted in CORE_ONLY_TASKS:
+            raise PluginError(
+                f"plugin {name}: it declares the host task {wanted!r},"
+                " which this server does not know",
+                reason="invalid_manifest",
+                plugin=name,
+            )
+    if any(p.is_symlink() for p in folder.rglob("*")):
+        raise PluginError(
+            f"plugin {name}: a plugin folder holds no symlink", reason="symlink", plugin=name
+        )
+    return manifest
+
+
+def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
+    if not directory.is_dir():
+        return []
+    found: list[tuple[Path, PluginManifest]] = []
+    seen: dict[str, Path] = {}
+    for folder in sorted(
+        p for p in directory.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
+    ):
+        manifest = read_manifest(folder)
+        if manifest.id in seen:
+            raise PluginError(
+                f"plugin {manifest.id}: two folders hold it"
+                f" ({seen[manifest.id].name} and {folder.name})",
+                reason="duplicate_id",
+                plugin=folder.name,
+            )
+        seen[manifest.id] = folder
+        found.append((folder, manifest))
+    _refuse_overlap([m.id for _, m in found])
+    return found
+
+
+def _refuse_overlap(ids: list[str]) -> None:
+    """`demo` owns `p_demo_...`, which would also be `demo-other`'s `p_demo_other_...`: refuse the
+    start, before anything is migrated or imported."""
+    for a in ids:
+        for b in ids:
+            if a != b and migrations.prefix_of(b).startswith(migrations.prefix_of(a)):
+                raise PluginError(
+                    f"plugins {a} and {b}: the table names of {a} ({migrations.prefix_of(a)}...)"
+                    f" would include those of {b} ({migrations.prefix_of(b)}...): rename one",
+                    reason="prefix_overlap",
+                    plugin=b,
+                )
+
+
+def _enforced(plugin_id: str, title: str) -> params.Depends:
+    """The router dependency of every plugin route: a signed-in PERSON (an agent key and the
+    builder key are refused), and when the path names a project (`{slug}`) or a ticket (`{ref}`)
+    the plugin must be ON there."""
+
+    def dependency(request: Request, _: Annotated[Principal, Depends(require_human)]) -> None:
+        path = request.path_params
+        state: AppState = request.app.state.chl
+        projects: list[str] = []
+        if "slug" in path:
+            projects.append(str(get_project(state.db, str(path["slug"]))["id"]))
+        if "ref" in path:  # resolved from the ticket, here; a route with BOTH checks both
+            projects.append(str(get_ticket(state.db, str(path["ref"]))["project_id"]))
+        if not all(plugin_enabled(state.db, pid, plugin_id) for pid in projects):
+            raise ApiError(
+                "plugin_off",
+                f"The {title} plugin is off for this project:"
+                " an admin switches it on in Settings > Plugins",
+                status=409,
+            )
+
+    depends: params.Depends = Depends(dependency)
+    return depends
+
+
+def _refuse_routes_without_a_project(manifest: PluginManifest, router: APIRouter) -> None:
+    """CL-273: the project switch is checked from `{slug}` or `{ref}` in the path. A route with
+    neither is not held to it, so the start stops (like every other plugin refusal, one sentence
+    naming the plugin and the route) unless plugin.json declares it under `installationWide`."""
+    prefix = router.prefix
+    for route in router.routes:
+        path = getattr(route, "path", "")
+        local = path[len(prefix) :] if path.startswith(prefix) else path
+        if "{slug}" in path or "{ref}" in path or local in manifest.installation_wide:
+            continue
+        raise PluginError(
+            f"plugin {manifest.id}: the route {local or '/'} names no project ({{slug}}) or"
+            f" ticket ({{ref}}), so the project switch cannot hold it: put the project in the path,"
+            " or declare the route in plugin.json under installationWide",
+            reason="route_without_project",
+            plugin=manifest.id,
+        )
+
+
+def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
+    path = folder / "plugin.py"
+    if not path.is_file():
+        raise PluginError(
+            f"plugin {manifest.id}: there is no plugin.py",
+            reason="missing_plugin_py",
+            plugin=manifest.id,
+        )
+    module_name = f"crewhub_plugin_{manifest.id.replace('-', '_')}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise PluginError(
+            f"plugin {manifest.id}: plugin.py cannot be loaded",
+            reason="import_failed",
+            plugin=manifest.id,
+        )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001 - a plugin's own import error stops the start, named
+        sys.modules.pop(module_name, None)
+        raise PluginError(
+            f"plugin {manifest.id}: plugin.py failed to import ({type(exc).__name__}: {exc})",
+            reason="import_failed",
+            plugin=manifest.id,
+        ) from None
+    if not callable(getattr(module, "register", None)):
+        raise PluginError(
+            f"plugin {manifest.id}: plugin.py has no register(ctx)",
+            reason="no_register",
+            plugin=manifest.id,
+        )
+    return module
+
+
+# The loader's own reason words (CL-451): what `PluginError.reason` may say in the log. `refused` is
+# the default and `migration_refused` what the loader makes of it for a migration.
+REASONS = frozenset(
+    {
+        "refused",
+        "migration_refused",
+        "duplicate_id",
+        "import_failed",
+        "invalid_folder_name",
+        "invalid_manifest",
+        "missing_manifest",
+        "missing_plugin_py",
+        "no_register",
+        "prefix_overlap",
+        "register_failed",
+        "route_without_project",
+        "sdk_removed",
+        "symlink",
+    }
+)
+
+
+def _folder_names(directory: Path) -> set[str]:
+    """The real folders (no link, no file) of the plugins directory: a refusal names one of them."""
+    try:
+        return {c.name for c in directory.iterdir() if c.is_dir() and not c.is_symlink()}
+    except OSError:
+        return set()
+
+
+def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
+    """Load every plugin of the directory (all or the start stops), run its own migrations,
+    register it."""
+    from crewhub_loops.api.security import (
+        assert_plain_inclusions,
+        assert_route_kinds_known,
+        assert_routes_guarded,
+    )
+
+    registry = PluginRegistry()
+    secrets = SecretStore(state.db, state.bus, state.settings.plugin_secrets_key_file)
+    state.services["plugin_secrets"] = secrets
+    transport = state.services.get("plugin_http_transport")  # a test's fake network; none in prod
+    directory = plugins_dir(state.settings)
+    stopped_at = ""
+    try:
+        for folder, manifest in discover_plugins(directory):
+            stopped_at = folder.name
+            _load_one(app, state, registry, secrets, transport, folder, manifest)
+    except PluginError as exc:
+        # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
+        # our own code and the class; the sentence stays out (a migration error embeds the text
+        # of the error behind it)
+        # CL-451: a plugin's own register() can raise PluginError(reason=<its text>,
+        # plugin=<its text>), so the two values are checked before they reach the log: a reason
+        # that is not one of the loader's fixed words is `register_failed`, and the plugin is the
+        # folder being loaded
+        reason = exc.reason if exc.reason in REASONS else "register_failed"
+        plugin = stopped_at or (exc.plugin if exc.plugin in _folder_names(directory) else "")
+        log.error(
+            "plugin %s: %s (%s)",
+            plugin or "(the plugin folders)",
+            reason,
+            type(exc).__name__,
+        )
+        raise
+    log.info(
+        "plugins: %d loaded from %s (%s)",
+        len(registry.installed),
+        directory,
+        ", ".join(sorted(registry.installed)) or "none",
+    )
+    state.services["plugins"] = registry
+    assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
+    assert_routes_guarded(app)  # the boot check holds for what a plugin added too
+    assert_route_kinds_known(app)  # CL-615: and only route kinds the checks judge
+    return registry
+
+
+def _load_one(  # type: ignore[no-untyped-def]
+    app: FastAPI,
+    state: AppState,
+    registry: PluginRegistry,
+    secrets: SecretStore,
+    transport,
+    folder: Path,
+    manifest: PluginManifest,
+) -> None:
+    """One plugin: its own migrations, its module, `register(ctx)`; then one log line (id,
+    version, own schema version, migrations applied now)."""
+    installed = Installed(manifest, folder)
+    row = state.db.query_one(
+        "SELECT version FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
+    )
+    before = int(row["version"]) if row is not None else 0
+    try:
+        installed.version_applied = migrations.apply(state.db, manifest.id, folder)
+    except PluginError as exc:
+        if exc.reason == "refused":  # nothing more specific was set: it came from the migrations
+            exc.reason = "migration_refused"
+        exc.plugin = exc.plugin or manifest.id
+        raise
+    module = _load_module(manifest, folder)
+    router = APIRouter(
+        prefix=f"/api/plugins/{manifest.id}",
+        dependencies=[_enforced(manifest.id, manifest.title)],
+    )
+    ctx = PluginContext(
+        manifest,
+        state.db,
+        state.bus,
+        router,
+        secrets.reader_for(manifest.id, manifest.secrets),
+        transport,
+    )
+    ctx.in_register = True  # a name the SDK removed refuses with `sdk_removed` here (CL-768)
+    try:
+        module.register(ctx)
+    except PluginError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise PluginError(
+            f"plugin {manifest.id}: register(ctx) failed ({type(exc).__name__}: {exc})",
+            reason="register_failed",
+            plugin=manifest.id,
+        ) from None
+    finally:
+        ctx.in_register = False
+    _refuse_routes_without_a_project(manifest, router)
+    app.include_router(router)
+    installed.context = ctx
+    registry.installed[manifest.id] = installed
+    log.info(
+        "plugin %s: loaded, version %s, schema version %d, %d migration(s) applied now",
+        manifest.id,
+        manifest.version,
+        installed.version_applied,
+        installed.version_applied - before,
+    )
+
+
+def unload_plugins(registry: PluginRegistry) -> None:
+    """Every registration's undo, in reverse. Run when the app stops (the lifespan, CL-273); the
+    routes stay mounted until then: a switch-off is the project's, not the process's."""
+    for installed in registry.list():
+        if installed.context is not None:
+            for undo in reversed(installed.context.undo):
+                undo()
+            installed.context.undo.clear()
+
+
+TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
+TIMER_STOP_WAIT_S = 20.0  # how long a stop waits for a callback that is running
+
+
+@dataclass
+class _Timer:
+    """One registration's timer: its task, its stop flag, and the worker thread now running."""
+
+    plugin_id: str
+    seconds: int
+    fn: Callable[[], None]
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    inflight: "asyncio.Future[None] | None" = None
+    task: "asyncio.Task[None] | None" = None
+
+
+async def _timer_loop(timer: _Timer) -> None:
+    """Wait, run `fn` in a worker thread, wait again. The wait starts when `fn` ends, so a run
+    never overlaps itself and a slow `fn` cannot pile runs up. A raising `fn` is logged by plugin
+    id and exception name only (the text of the error stays out) and the timer goes on. The stop
+    flag ends the wait at once and is checked before every run; a run that is in flight is kept in
+    `timer.inflight` so the stop can AWAIT it (cancelling the task does not join a thread)."""
+    loop = asyncio.get_running_loop()
+    delay = float(min(TIMER_FIRST_DELAY_S, timer.seconds))
+    while True:
+        try:
+            await asyncio.wait_for(timer.stop.wait(), timeout=delay)
+            return  # stopped while waiting
+        except TimeoutError:
+            pass
+        delay = float(timer.seconds)
+        if timer.stop.is_set():  # the wait ended at the same moment as the stop: start nothing
+            return
+        # NO await between the check above and the submit below: a stop that sets its flag later
+        # finds this run in `timer.inflight` (it yields once before it collects the runs)
+        timer.inflight = loop.run_in_executor(None, timer.fn)
+        try:
+            await asyncio.shield(timer.inflight)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a plugin's own error never stops its timer
+            log.warning(
+                "plugin %s: a timer function failed (%s)", timer.plugin_id, type(exc).__name__
+            )
+        finally:
+            if timer.inflight is not None and timer.inflight.done():
+                timer.inflight = None
+
+
+def start_plugin_timers(registry: PluginRegistry) -> None:
+    """Start the timers the plugins registered with `ctx.every`: ONE asyncio task per
+    registration. Called from the lifespan (a running loop) after every plugin loaded."""
+    for installed in registry.list():
+        if installed.context is None:
+            continue
+        for seconds, fn in installed.context.timers:
+            timer = _Timer(installed.manifest.id, seconds, fn)
+            timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
+            registry.timers.append(timer)
+
+
+async def stop_plugin_timers(registry: PluginRegistry) -> None:
+    """Set every stop flag, then AWAIT each callback that is running (at most
+    `TIMER_STOP_WAIT_S` in all; a thread cannot be killed, so one that is still running after
+    that is named in ONE log line, by plugin id only), then end the tasks. Run before the plugins'
+    undos and before the database closes, so a callback never meets a closed database."""
+    timers, registry.timers = registry.timers, []
+    for timer in timers:
+        timer.stop.set()
+    await asyncio.sleep(0)  # a timer whose wait just ended runs its check and submit before this
+    running = [t.inflight for t in timers if t.inflight is not None and not t.inflight.done()]
+    if running:
+        await asyncio.wait(running, timeout=TIMER_STOP_WAIT_S)
+    for timer in timers:
+        if timer.inflight is not None and not timer.inflight.done():
+            log.warning("plugin %s: a timer function is still running at shutdown", timer.plugin_id)
+    tasks = [t.task for t in timers if t.task is not None]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

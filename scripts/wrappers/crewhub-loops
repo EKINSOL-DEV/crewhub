@@ -1,0 +1,24 @@
+#!/bin/sh
+# crewhub-loops-wrapper: host-cli v1
+# The `crewhub-loops` command of a local install (CL-43 O1c): runs the host CLI of the release that
+# XD/current points at. The installer copies this file to ~/.local/bin and records it in the manifest; the marker
+# line above is how an install tells a wrapper it wrote from a file that is not its own.
+set -eu
+
+XD=${CHL_HOST_DATA_DIR:-${HOME:?crewhub-loops: HOME is not set}/.local/share/crewhub-loops}
+CLI="$XD/current/clients/crewhub_host.py"
+PYTHON=${CHL_PYTHON:-python3}
+
+if [ ! -f "$CLI" ]; then
+  echo "crewhub-loops: no installed release at $XD/current (run the installer)" >&2
+  exit 3
+fi
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+  echo "crewhub-loops: $PYTHON is not installed (python3 3.11 or newer is required)" >&2
+  exit 3
+fi
+if ! "$PYTHON" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+  echo "crewhub-loops: $PYTHON is too old (python3 3.11 or newer is required)" >&2
+  exit 3
+fi
+exec "$PYTHON" "$CLI" "$@"

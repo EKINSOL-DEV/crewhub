@@ -1,0 +1,583 @@
+{
+  "$defs": {
+    "HostReport": {
+      "additionalProperties": false,
+      "description": "Version 1. A `folders` key is refused as any unknown key is (v2 has it).",
+      "properties": {
+        "docker": {
+          "$ref": "#/$defs/ReportDocker"
+        },
+        "doctorVersion": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+          "title": "Doctorversion",
+          "type": "string"
+        },
+        "executors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportExecutors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "herdr": {
+          "$ref": "#/$defs/ReportHerdr"
+        },
+        "host": {
+          "$ref": "#/$defs/ReportHost"
+        },
+        "observedAt": {
+          "title": "Observedat",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMaximum": 9007199254740992,
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/ReportTailscale"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReportTool"
+          },
+          "maxItems": 64,
+          "title": "Tools",
+          "type": "array"
+        },
+        "twg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportTwg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "v": {
+          "const": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "observedAt",
+        "doctorVersion",
+        "host",
+        "herdr",
+        "docker",
+        "tailscale",
+        "v"
+      ],
+      "title": "HostReport",
+      "type": "object"
+    },
+    "HostReportV2": {
+      "additionalProperties": false,
+      "description": "Version 2 (O7): v1 plus the machine's check of the folders of the projects it was asked\nabout.",
+      "properties": {
+        "docker": {
+          "$ref": "#/$defs/ReportDocker"
+        },
+        "doctorVersion": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+          "title": "Doctorversion",
+          "type": "string"
+        },
+        "executors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportExecutors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/ReportFolder"
+          },
+          "maxItems": 110,
+          "title": "Folders",
+          "type": "array"
+        },
+        "herdr": {
+          "$ref": "#/$defs/ReportHerdr"
+        },
+        "host": {
+          "$ref": "#/$defs/ReportHost"
+        },
+        "observedAt": {
+          "title": "Observedat",
+          "type": "string"
+        },
+        "seq": {
+          "exclusiveMaximum": 9007199254740992,
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/ReportTailscale"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReportTool"
+          },
+          "maxItems": 64,
+          "title": "Tools",
+          "type": "array"
+        },
+        "twg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportTwg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "v": {
+          "const": 2,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "observedAt",
+        "doctorVersion",
+        "host",
+        "herdr",
+        "docker",
+        "tailscale",
+        "v",
+        "folders"
+      ],
+      "title": "HostReportV2",
+      "type": "object"
+    },
+    "ReportDocker": {
+      "additionalProperties": false,
+      "properties": {
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "installed"
+      ],
+      "title": "ReportDocker",
+      "type": "object"
+    },
+    "ReportExecutors": {
+      "additionalProperties": false,
+      "description": "What can execute an agent action on the machine (CL-131): the user unit of an ordinary\naction, the unit of a create and the launch timer (enabled). null: the lookup itself failed (no\nuser manager, no answer), never \"not installed\". Advisory: it is only ever shown.",
+      "properties": {
+        "create": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Create"
+        },
+        "launcher": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Launcher"
+        },
+        "ordinary": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ordinary"
+        }
+      },
+      "required": [
+        "ordinary",
+        "create",
+        "launcher"
+      ],
+      "title": "ReportExecutors",
+      "type": "object"
+    },
+    "ReportFolder": {
+      "additionalProperties": false,
+      "description": "The machine's check of one folder of one project (O7). The path is judged by the API's own\nfolder syntax, NOT by\n`_safe`: a directory name of 32 plain characters is a fine path and a secret-shaped one is not\na reason to refuse every\nreport of the machine.",
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "enum": [
+                "missing",
+                "not_directory",
+                "unreadable",
+                "symlink",
+                "not_owned",
+                "outside_roots"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Problem"
+        },
+        "project": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Project",
+          "type": "string"
+        },
+        "projectRevision": {
+          "exclusiveMaximum": 9007199254740992,
+          "minimum": 1,
+          "title": "Projectrevision",
+          "type": "integer"
+        },
+        "role": {
+          "enum": [
+            "root",
+            "extra"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "projectRevision",
+        "role",
+        "path",
+        "ok"
+      ],
+      "title": "ReportFolder",
+      "type": "object"
+    },
+    "ReportHerdr": {
+      "additionalProperties": false,
+      "properties": {
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "sessions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReportSession"
+          },
+          "maxItems": 64,
+          "title": "Sessions",
+          "type": "array"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "installed"
+      ],
+      "title": "ReportHerdr",
+      "type": "object"
+    },
+    "ReportHost": {
+      "additionalProperties": false,
+      "properties": {
+        "arch": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$",
+          "title": "Arch",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 64,
+          "title": "Label",
+          "type": "string"
+        },
+        "os": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$",
+          "title": "Os",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "os",
+        "arch"
+      ],
+      "title": "ReportHost",
+      "type": "object"
+    },
+    "ReportSession": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "running": {
+          "title": "Running",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "running"
+      ],
+      "title": "ReportSession",
+      "type": "object"
+    },
+    "ReportTailscale": {
+      "additionalProperties": false,
+      "properties": {
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "serving": {
+          "default": false,
+          "title": "Serving",
+          "type": "boolean"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "installed"
+      ],
+      "title": "ReportTailscale",
+      "type": "object"
+    },
+    "ReportTool": {
+      "additionalProperties": false,
+      "properties": {
+        "auth": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auth"
+        },
+        "authMethod": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authmethod"
+        },
+        "capabilities": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 0,
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Errorcode"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "profile": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Profile",
+          "type": "string"
+        },
+        "providers": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Providers",
+          "type": "array"
+        },
+        "tool": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "title": "Tool",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+~:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "tool",
+        "profile",
+        "installed"
+      ],
+      "title": "ReportTool",
+      "type": "object"
+    },
+    "ReportTwg": {
+      "additionalProperties": false,
+      "description": "CL-259 step 5: Atlassian's `twg` is at its fixed place on the machine (the user's own file\nin the user's own folder). Only the file is looked at; twg is never started for the\nreport. The key is absent from an older doctor (unknown).",
+      "properties": {
+        "installed": {
+          "title": "Installed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "installed"
+      ],
+      "title": "ReportTwg",
+      "type": "object"
+    }
+  },
+  "description": "What a doctor may send: a v1 or a v2 report, told apart by `v` (anything else is a 400).",
+  "discriminator": {
+    "mapping": {
+      "1": "#/$defs/HostReport",
+      "2": "#/$defs/HostReportV2"
+    },
+    "propertyName": "v"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/HostReport"
+    },
+    {
+      "$ref": "#/$defs/HostReportV2"
+    }
+  ],
+  "title": "HostReportIn"
+}

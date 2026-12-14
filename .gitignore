@@ -1,44 +1,38 @@
-# Dependencies
-node_modules/
-__pycache__/
-*.pyc
-.venv/
-venv/
-
-# Build output
-frontend/dist/
-*.egg-info/
-
-# Environment
+# env / secrets
 .env
-*.pem
-
-# OS
-.DS_Store
-Thumbs.db
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Logs
-*.log
-logs/
-
-# Data
-*.db
-*.sqlite
-
-# Testing
-.coverage
-coverage.xml
-htmlcov/
+.env.*
+!.env.example
+!.env.prod.example
+!.env.local.example
+*.credentials
+*.key
+# python
+__pycache__/
+*.py[cod]
+.venv/
 .pytest_cache/
-
-# Docker volumes
-data/
-data/
-docs/features/overview/.backups/
-frontend/src-tauri/target/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+# node
+node_modules/
+apps/web/dist/
+apps/web/test-results/
+# local state (native dev, compose socket dir, sqlite files)
+/.dev/
+/run/*
+!/run/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+# gate temp files (scripts/check.sh)
+/.tmp/
+# os / editors
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+# desktop app (CL-297)
+apps/desktop/build/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/

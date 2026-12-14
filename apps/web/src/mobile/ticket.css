@@ -1,0 +1,53 @@
+/* CL-474 slice 3, moved here from components/ticket/ticket.css (CL-113, design C): Details / Activity tabs under the title, and the bottom bar
+   (TicketBar) fixed to the bottom with room kept for it. The phone shell's own menu-bar gives way to it on this page, as in the design. */
+.phone-tabs { position: sticky; top: calc(var(--control-h-touch) + var(--space-4) + 1px); z-index: var(--z-panel); background: var(--bg); margin-bottom: var(--space-4); }
+.phone-panel > .composer { margin-top: 0; }
+.phone-panel .block { margin-top: 0; }
+.phone-panel .ticket-aside { position: static; max-height: none; overflow: visible; margin: 0; padding: 0; }
+main.ticket-phone { padding-bottom: calc(var(--control-h) + var(--space-8) + var(--control-h-sm) + var(--space-5) + env(safe-area-inset-bottom, 0px)); }
+/* CL-290: the latest activity as ONE line fixed right above the bottom bar (a Card variant: the row, then up to two small Buttons). The bar is
+   one control tall plus its padding and border; the strip never grows (the item is cut to the line) and is hidden while a field has focus. */
+.latest-dock {
+  position: fixed; left: 0; right: 0; z-index: var(--z-sticky);
+  bottom: calc(var(--control-h) + var(--space-4) + 1px + env(safe-area-inset-bottom, 0px));
+  margin: 0;
+}
+.latest-dock[hidden] { display: none; }
+.latest-dock .card-body { flex-direction: row; align-items: center; gap: var(--space-2); flex-wrap: nowrap; }
+.latest-dock .latest-row { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: var(--space-1); margin: calc(-1 * var(--space-1)); } /* room for the focus ring of the line's Button */
+.latest-dock .thread { margin: 0; padding: 0; list-style: none; }
+.latest-dock .event-line, .latest-dock .system-line { flex-wrap: nowrap; white-space: nowrap; min-width: 0; }
+.latest-dock .event-line > span, .latest-dock .system-line > span { overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.latest-dock time, .latest-dock [data-kind="comment"] .chip { display: none; } /* the line keeps its room for the words */
+.latest-dock .btn { flex: 0 0 auto; }
+/* The text is a disclosure: the Button primitive (ghost, sm) laid out as the line: avatar, name, the cut words. Grown (`data-open`), the whole comment sits above
+   the line, the strip at most 40% of the screen, the comment scrolling inside, so the bottom buttons below stay free. */
+.latest-dock .latest-dock-toggle { gap: var(--space-2); width: 100%; min-width: 0; justify-content: flex-start; padding: 0; color: var(--text); font-weight: var(--weight-regular, 400); white-space: nowrap; }
+.latest-dock .latest-dock-toggle:hover { background: transparent; }
+.latest-dock .latest-dock-toggle strong { color: var(--text-muted); font-weight: var(--weight-medium); flex: 0 0 auto; }
+.latest-dock .latest-dock-toggle span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.latest-dock[data-open] .card-body { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.latest-dock-full { grid-row: 1; grid-column: 1 / -1; max-height: calc(40vh - var(--control-h-sm) - var(--space-4)); overflow-y: auto; padding-block: var(--space-2); border-bottom: 1px solid var(--border); overscroll-behavior: contain; }
+.latest-dock-full time { display: block; margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); }
+.latest-dock-full .prose { margin: 0; }
+.phone-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-sticky); /* under the nav drawer and its scrim, over the page */
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+  background: var(--surface); border-top: 1px solid var(--border);
+}
+.phone-bar .btn { justify-content: center; }
+.phone-bar-main { flex: 1; min-width: 0; }
+/* The toasts stand above the bar (and its safe-area inset) while the bar is there. kit.css is mirrored from the design files, so the rule lives here. */
+body:has(.phone-bar) .toast-region { bottom: calc(var(--control-h) + var(--space-5) + var(--space-3) + env(safe-area-inset-bottom, 0px)); }
+.phone-bar .next-review { display: flex; flex: 1; min-width: 0; }
+.phone-bar .next-review .btn, .phone-bar .next-review .subtle { flex: 1; justify-content: center; text-align: center; }
+.phone-bar .next-review:not(:empty) { min-height: var(--control-h); align-items: center; } /* the region is the slot: as tall as the button it replaces */
+.phone-bar .next-review .subtle { display: flex; align-items: center; justify-content: center; align-self: stretch; min-height: 0; margin: 0; padding: 0; } /* the quiet line fills the slot, which is as tall as the button it replaces */
+/* The title sits full width at the top of the body with its project under it; the shell's menu-bar is replaced by the ticket's own bar. */
+.ticket-phone .ticket-head { flex-direction: column; align-items: stretch; gap: var(--space-1); }
+.ticket-phone .ticket-title { max-width: none; }
+.ticket-phone .ticket-head > .btn { align-self: flex-start; margin-left: calc(-1 * var(--space-2)); }
+.ticket-phone-project { margin: 0 0 var(--space-3); font-size: var(--text-sm); color: var(--text-muted); }
+.ticket-phone-project a { color: inherit; }
+body:has(.phone-bar) .phone-shell > .menu-bar { display: none; }

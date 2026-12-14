@@ -1,0 +1,69 @@
+/* The plugins router's api module (CL-259): the plugin list, the per-project switch, the secrets, and the api helper of one plugin's own routes (`/api/plugins/<id>`). */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, shouldRetry } from "./client";
+import type { PluginApi } from "../plugins/sdk";
+import type { PluginOut, PluginsResponse, PluginSwitchRequest } from "../plugins/types";
+
+const secretPath = (id: string, name: string) => `/api/plugins/${id}/secrets/${name}`;
+
+export const pluginKeys = {
+  all: ["plugins"] as const,
+  project: (slug: string) => ["plugins", slug] as const,
+};
+
+/** The installed plugins; with a slug, each carries `enabled` and `revision` for that project. */
+export function usePlugins(slug?: string) {
+  return useQuery({
+    queryKey: slug ? pluginKeys.project(slug) : pluginKeys.all,
+    queryFn: () => api.get<PluginsResponse>(slug ? `/api/plugins?project=${encodeURIComponent(slug)}` : "/api/plugins"),
+    retry: shouldRetry,
+    staleTime: 30_000,
+  });
+}
+
+/** The plugins that are on for a project (the tabs and cards come from these). */
+export function useEnabledPlugins(slug: string): PluginOut[] {
+  const q = usePlugins(slug);
+  return (q.data?.plugins ?? []).filter((p) => p.enabled);
+}
+
+/** A human admin's switch; the revision is the one seen (a stale one is the server's 409). */
+export function useSwitchPlugin(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: PluginSwitchRequest & { id: string }) =>
+      api.put<PluginOut>(`/api/projects/${encodeURIComponent(slug)}/plugins/${id}`, body),
+    onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.project(slug) }),
+  });
+}
+
+/* The secret value goes up in one request and is never kept: no cache entry, and the mutation is dropped at once (gcTime 0), so the
+   browser holds it only in the field until the answer. The answer carries no value either. */
+export function useSetSecret(id: string, name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (value: string) => api.put<PluginOut>(secretPath(id, name), { value }),
+    onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.all }),
+  });
+}
+
+export function useRemoveSecret(id: string, name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: () => api.del<PluginOut>(secretPath(id, name)),
+    onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.all }),
+  });
+}
+
+/** The api helper of one plugin, bound to /api/plugins/<id>. */
+export function pluginApi(id: string): PluginApi {
+  const base = `/api/plugins/${id}`;
+  return {
+    get: (path) => api.get(base + path),
+    post: (path, body) => api.post(base + path, body),
+    put: (path, body) => api.put(base + path, body),
+    del: (path) => api.del(base + path),
+  };
+}
