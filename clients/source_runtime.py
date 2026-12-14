@@ -1,0 +1,177 @@
+"""Local source installation: one foreground API serving the built browser app.
+
+This runner is separate from the signed service and desktop launchers. It owns
+only the installation directory, and never enables a service or agent jobs.
+"""
+
+import argparse
+import errno
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+
+class Refused(Exception):
+    """An actionable failure, without a traceback."""
+
+
+def valid_config(owner: str, port: int) -> None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,31}", owner) or owner in {
+        "system",
+        "legacy-import",
+        "owner-unset",
+        "crewhub-lead",
+        "postman",
+        "team-probe",
+        "builder",
+    }:
+        raise Refused("choose an owner ID of 2–32 lowercase letters, digits or hyphens")
+    if not 1024 <= port <= 65535:
+        raise Refused("port must be from 1024 to 65535")
+
+
+def environment(root: Path, owner: str, port: int) -> dict[str, str]:
+    # Settings from another CrewHub must never select its database, bind address,
+    # desktop/service mode, or public origin for this installation.
+    env = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("CHL_")
+    }
+    source = root / "source"
+    origin = f"http://127.0.0.1:{port}"
+    env.update(
+        {
+            "CHL_OWNER_USER_ID": owner,
+            "CHL_STATE_DIR": str(root / "data/state"),
+            "CHL_UPLOADS_DIR": str(root / "data/uploads"),
+            "CHL_SOCKET_PATH": str(root / "run/api"),
+            "CHL_CONFIG_DIR": str(source / "config/generic"),
+            "CHL_PLUGINS_DIR": str(source / "plugins"),
+            "CHL_SKILLS_DIR": str(source / "skills"),
+            "CHL_WEB_DIR": str(source / "apps/web/dist"),
+            "CHL_AGENT_HOME": str(Path.home()),
+            "CHL_HOST": "127.0.0.1",
+            "CHL_PORT": str(port),
+            "CHL_PUBLIC_URL": origin,
+            "CHL_ALLOWED_ORIGINS": origin,
+            "CHL_ALLOWED_HOSTS": "127.0.0.1,localhost",
+            "CHL_COOKIE_SECURE": "false",
+            "CHL_DISPATCH_INITIAL": "gated",
+            "CHL_DECODE_WATCHDOG": "true" if sys.platform == "darwin" else "false",
+        }
+    )
+    return env
+
+
+def read_config(path: Path) -> tuple[str, int]:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        owner, port = config["owner"], config["port"]
+        if not isinstance(owner, str) or type(port) is not int:
+            raise ValueError
+        valid_config(owner, port)
+    except (OSError, ValueError, KeyError, TypeError, Refused) as exc:
+        raise Refused(
+            "config.json is missing or invalid; repair its owner and port values "
+            "(reinstalling preserves this file)"
+        ) from exc
+    return owner, port
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--owner", required=True)
+    init.add_argument("--port", type=int, required=True)
+    commands.add_parser("start", help="run in this terminal; Ctrl+C stops the server")
+    commands.add_parser(
+        "setup-code", help="replace an unused/expired first-account code"
+    )
+    users = commands.add_parser("users", help="account recovery; stop the server first")
+    users.add_argument("args", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    config_path = root / "config.json"
+    if args.command == "init":
+        valid_config(args.owner, args.port)
+        if not config_path.exists():
+            with config_path.open("x", encoding="utf-8") as file:
+                json.dump({"owner": args.owner, "port": args.port}, file)
+                file.write("\n")
+            config_path.chmod(0o600)
+        else:
+            read_config(config_path)
+        return 0
+    owner, port = read_config(config_path)
+    if len(os.fsencode(root / "run/api")) >= 104:
+        raise Refused(
+            "installation path is too long for the socket; use a shorter --dir"
+        )
+    env = environment(root, owner, port)
+    for path in (root / "data/state", root / "data/uploads", root / "run"):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.command == "users":
+        os.execve(
+            sys.executable,
+            [sys.executable, "-m", "crewhub_loops.auth.users_cli", *args.args],
+            env,
+        )
+    if args.command == "start":
+        if not (root / "source/apps/web/dist/index.html").is_file():
+            raise Refused("web build is missing; rerun the installer")
+        # Fail before rotating the setup code or opening the database.
+        try:
+            with socket.socket() as probe:
+                # Match serve.bind_tcp: completed requests in TIME_WAIT must not
+                # prevent an immediate restart after the previous server stopped.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise Refused(
+                    f"port {port} is already in use; stop that server or change port in config.json"
+                ) from exc
+            raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
+    # The token CLI returns 3 once the first account exists. Keep the token off
+    # files and URLs; write it to stdout (the caller may explicitly redirect it).
+    result = subprocess.run(
+        [sys.executable, "-m", "crewhub_loops.auth.setup_token"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in (0, 3):
+        print(result.stderr, file=sys.stderr, end="")
+        raise Refused("could not prepare setup; no server was started")
+    if result.returncode == 0:
+        print(f"\nOpen http://127.0.0.1:{port}/setup\nUser name: {owner}\nSetup code:")
+        print(result.stdout.strip())
+        print(
+            "Choose your display name and password in the browser. The code expires in 24 hours."
+        )
+    elif args.command == "setup-code":
+        print("Setup is complete. To reset a password: crewhub users set-password <id>")
+        return 3
+    if args.command == "setup-code":
+        return 0
+    print(
+        f"\nStarting CrewHub at http://127.0.0.1:{port}/ — wait for 'Application startup complete'."
+    )
+    print("Press Ctrl+C to stop; run this command again to restart.", flush=True)
+    os.execve(sys.executable, [sys.executable, "-m", "crewhub_loops.serve"], env)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (Refused, OSError) as exc:
+        print(f"crewhub: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None

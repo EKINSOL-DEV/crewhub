@@ -25,6 +25,7 @@ import { ApiError } from "../api/client";
 import { MissingHint, ticketChecks } from "../components/MissingHint";
 import { useT } from "../i18n";
 import { usePageLayout } from "../mobile/layout";
+import { useSession } from "../state/session";
 import { NewTicketPhone } from "../mobile/pages/NewTicketPhone";
 
 /* "Create another" (CL-203) is remembered for the session: a person who files several tickets in a row keeps the choice between them. */
@@ -59,6 +60,7 @@ export default function NewTicketPage() {
   const [params] = useSearchParams();
   const { toast, toastError } = useToast();
   const projects = useProjects();
+  const { isAdmin } = useSession();
   const principals = usePrincipals();
   const linkTypes = useLinkTypes();
   const create = useCreateTicket();
@@ -131,7 +133,8 @@ export default function NewTicketPage() {
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!project) return toast(t("ticket.new.needProject"));
+    if (create.isPending || uploading || !title.trim() || overrideBlocked) return;
+    if (!chosen) return toast(t("ticket.new.needProject"));
     create.mutate(
       {
         project,
@@ -175,6 +178,29 @@ export default function NewTicketPage() {
       },
     );
   }
+
+  // Do not strand a new install in a form whose required project picker has no choices.
+  // Cached choices remain usable during a failed background refresh; typed ticket fields stay in state.
+  if (!projects.data || list.length === 0)
+    return (
+      <main className={phone ? "phone-page" : "page"} data-testid="page-newticket">
+        <h1 className="page-title">{t("ticket.new.title")}</h1>
+        <Card>
+          {projects.isPending ? <Card.State role="status">{t("common.loading")}</Card.State> : projects.isError ? (
+            <Card.Body role="alert" className="stack">
+              <p>{t("ticket.new.projectsError")}</p>
+              <Button onClick={() => void projects.refetch()} disabled={projects.isFetching}>{t("board.retry")}</Button>
+            </Card.Body>
+          ) : (
+            <Card.Body className="stack">
+              <p>{t(isAdmin ? "ticket.new.noProjectsAdmin" : "ticket.new.noProjectsMember")}</p>
+              {isAdmin ? <Button variant="primary" to="/settings/projects/new">{t("ticket.new.createProject")}</Button> : null}
+            </Card.Body>
+          )}
+          <Card.Footer><Button variant="ghost" to="/">{t("ticket.new.cancel")}</Button></Card.Footer>
+        </Card>
+      </main>
+    );
 
   if (phone)
     return (
@@ -394,7 +420,7 @@ export default function NewTicketPage() {
               }}
             />
             <MissingHint checks={ticketChecks(title, uploading)} />
-            <Button variant="primary" size="sm" type="submit" disabled={create.isPending || uploading || !title.trim() || overrideBlocked}>
+            <Button variant="primary" size="sm" type="submit" disabled={create.isPending || uploading || !title.trim() || !chosen || overrideBlocked}>
               {t(create.isPending ? "ticket.new.creating" : "ticket.new.create")}
             </Button>
           </span>

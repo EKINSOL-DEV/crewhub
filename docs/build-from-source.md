@@ -1,5 +1,8 @@
 # Build from source on Linux and macOS
 
+For a local installation with one command, see [Install locally](install-source.md).
+This page is for contributors who want Vite hot reload.
+
 Run the Python API and Vite web server directly from a fresh checkout. This guide
 does not yet cover containers (Compose) or the signed service install.
 

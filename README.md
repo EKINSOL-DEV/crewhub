@@ -13,9 +13,35 @@ See the [integration guide](docs/integrators/README.md) for details.
 
 The stack uses FastAPI, React, TipTap, local users and read-only containers.
 
-## Build from source
+## Install locally with one command
 
-Follow the [Linux and macOS guide](docs/build-from-source.md) to install dependencies, set up the owner account and run crewhub locally.
+On **macOS or Linux** (Intel/AMD or ARM64), with Git and curl installed:
+
+```sh
+script=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
+```
+
+This installs the current **develop** source in `~/.local/share/crewhub-source`,
+provisions missing runtimes locally, builds the browser app and starts it at
+**http://127.0.0.1:8091**. Copy the setup code shown in your terminal, open
+`http://127.0.0.1:8091/setup`, and create your first account with user name **admin**
+and a password of your choice. No default password is installed.
+
+Keep the terminal open while using CrewHub. Stop with **Ctrl+C**; restart with:
+
+```sh
+~/.local/share/crewhub-source/crewhub start
+```
+
+See the [installation guide](docs/install-source.md) for a custom user name or
+port, reviewing the script before running it, recovery, backups and removal.
+This starts the browser app and API; agent automation and background services
+require separate configuration.
+
+## Develop from source
+
+For an editable checkout and Vite hot reload, follow the
+[Linux and macOS development guide](docs/build-from-source.md).
 
 ## Integrators
 
@@ -29,8 +55,10 @@ served like the lead skill and loaded only when an agent is asked to make a plug
 
 ## From other devices
 
-crewhub listens on `127.0.0.1` only. To reach it from your other devices over HTTPS with Tailscale Serve, follow
-`docs/tailscale.md` (also shown in the setup wizard): you run the commands yourself, and crewhub changes nothing for you.
+The source installer above supports access from the same computer only.
+For service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
+to reach crewhub from your other devices over HTTPS. You run the commands yourself;
+crewhub changes nothing for you.
 
 ## Layout
 

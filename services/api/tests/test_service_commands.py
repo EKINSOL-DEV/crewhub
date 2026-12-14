@@ -1472,8 +1472,14 @@ def adopt_setup(tmp_path: Path) -> tuple[Path, Recorder, Path, list[str]]:
 
 def test_adopt_proves_no_other_server_can_use_the_database(tmp_path: Path) -> None:
     home, run, state, shown = adopt_setup(tmp_path)
+    # This test checks a real state directory; its owner is the runner's UID,
+    # which is not necessarily the synthetic UID used by other service fakes.
     deps = deps_for(
-        home, run, which=lambda name: "/fake/docker" if name == "docker" else None, out=shown.append
+        home,
+        run,
+        which=lambda name: "/fake/docker" if name == "docker" else None,
+        out=shown.append,
+        uid=os.getuid,
     )
     inspect_fmt = "{{.Name}}\t{{range .Mounts}}{{.Source}}\t{{end}}"
     ps = ("ps", "-a", "-q", "--no-trunc")
@@ -1503,7 +1509,7 @@ def test_adopt_proves_no_other_server_can_use_the_database(tmp_path: Path) -> No
     assert (
         service_cmd.main(
             ["migrate", "--adopt"],
-            deps_for(home, run, which=deps.which, proc_holders=lambda _p: [4242]),
+            deps_for(home, run, which=deps.which, proc_holders=lambda _p: [4242], uid=os.getuid),
         )
         == 6
     )

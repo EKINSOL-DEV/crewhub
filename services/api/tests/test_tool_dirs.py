@@ -40,7 +40,19 @@ def bare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, P
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.delenv("CREWHUB_PROGRAM_DIRS", raising=False)
-    return load_crewhub(), home
+    crewhub = load_crewhub()
+    # Clearing PATH does not hide the usual absolute fallback folders. Keep their
+    # order and loose/strict classification, but look only inside this fake home.
+    for name in ("LOOSE_PROGRAM_DIRS", "PROGRAM_DIRS"):
+        monkeypatch.setattr(
+            crewhub,
+            name,
+            tuple(
+                str(home / "system" / folder.lstrip("/")) if folder.startswith("/") else folder
+                for folder in getattr(crewhub, name)
+            ),
+        )
+    return crewhub, home
 
 
 def test_the_newest_node_by_number_wins_and_nothing_under_a_folder_others_may_write_is_used(
