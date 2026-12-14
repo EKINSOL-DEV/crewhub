@@ -1,0 +1,525 @@
+"""Source installer regressions, without network, dependency installs or a live API.
+
+Run with: python3 -m unittest discover -s scripts -p test_source_install.py
+"""
+
+import contextlib
+import errno
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "source_runtime", REPO / "clients/source_runtime.py"
+)
+runtime = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(runtime)
+
+
+class ReplacedProcess(Exception):
+    """Stop a test where the launcher would replace itself with the server."""
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        previous_umask = os.umask(0o077)
+        self.addCleanup(os.umask, previous_umask)
+        self.temp = tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.call("init", "--owner", "alice", "--port", "18765")
+
+    def call(self, *args):
+        return runtime.main(["--root", str(self.root), *args])
+
+    def built_web(self):
+        index = self.root / "source/apps/web/dist/index.html"
+        index.parent.mkdir(parents=True)
+        index.write_text("<!doctype html>", encoding="utf-8")
+
+    def test_environment_cannot_select_another_install(self):
+        inherited = {
+            "HOME": str(self.root),
+            "PATH": "/usr/bin:/bin",
+            "TERM": "xterm",
+            "CHL_DB_PATH": "/another/database",
+            "CHL_OWNER_FROM_SETUP": "1",
+            "CHL_SERVICE_PROFILE": "1",
+            "CHL_HOST": "0.0.0.0",
+            "CHL_COOKIE_SECURE": "true",
+            "CHL_ALLOWED_ORIGINS": "https://elsewhere.test",
+        }
+        with patch.dict(os.environ, inherited, clear=True):
+            env = runtime.environment(self.root, "alice", 18765)
+        self.assertNotIn("CHL_DB_PATH", env)
+        self.assertNotIn("CHL_OWNER_FROM_SETUP", env)
+        self.assertNotIn("CHL_SERVICE_PROFILE", env)
+        self.assertEqual(env["CHL_STATE_DIR"], str(self.root / "data/state"))
+        self.assertEqual(env["CHL_HOST"], "127.0.0.1")
+        self.assertEqual(env["CHL_ALLOWED_ORIGINS"], "http://127.0.0.1:18765")
+        self.assertEqual(env["CHL_PUBLIC_URL"], env["CHL_ALLOWED_ORIGINS"])
+        self.assertEqual(env["CHL_COOKIE_SECURE"], "false")
+        self.assertEqual(env["TERM"], "xterm")
+
+    def test_macos_images_use_memory_watchdog(self):
+        for platform, expected in (("darwin", "true"), ("linux", "false")):
+            with (
+                self.subTest(platform=platform),
+                patch.object(runtime.sys, "platform", platform),
+            ):
+                self.assertEqual(
+                    runtime.environment(self.root, "alice", 18765)[
+                        "CHL_DECODE_WATCHDOG"
+                    ],
+                    expected,
+                )
+
+    def test_init_keeps_saved_choices_and_private_permissions(self):
+        original = (self.root / "config.json").read_bytes()
+        self.call("init", "--owner", "bob", "--port", "18766")
+        self.assertEqual((self.root / "config.json").read_bytes(), original)
+        self.assertEqual((self.root / "config.json").stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_saved_config_is_not_reported_as_installed_or_overwritten(self):
+        for content in (
+            "not json",
+            '{"owner":"alice","port":true}',
+            '{"owner":"postman","port":8091}',
+        ):
+            with self.subTest(content=content):
+                (self.root / "config.json").write_text(content)
+                with self.assertRaisesRegex(
+                    runtime.Refused, "repair.*reinstalling preserves"
+                ):
+                    self.call("init", "--owner", "bob", "--port", "18766")
+                self.assertEqual((self.root / "config.json").read_text(), content)
+
+    def test_reserved_owner_and_invalid_port_refused_before_saving(self):
+        for owner, port in (
+            ("postman", 8091),
+            ("A", 8091),
+            ("alice", 80),
+            ("alice", 65536),
+        ):
+            with (
+                self.subTest(owner=owner, port=port),
+                self.assertRaises(runtime.Refused),
+            ):
+                runtime.valid_config(owner, port)
+
+    def test_port_conflict_does_not_rotate_setup_code(self):
+        self.built_web()
+        with patch.object(runtime.socket, "socket") as occupied:
+            occupied.return_value.__enter__.return_value.bind.side_effect = OSError(
+                errno.EADDRINUSE, "address in use"
+            )
+            with (
+                patch.object(runtime.subprocess, "run") as run,
+                self.assertRaisesRegex(runtime.Refused, "already in use"),
+            ):
+                self.call("start")
+            run.assert_not_called()
+
+    def test_listener_permission_error_is_not_reported_as_port_conflict(self):
+        self.built_web()
+        with patch.object(runtime.socket, "socket") as listener:
+            listener.return_value.__enter__.return_value.bind.side_effect = OSError(
+                errno.EPERM, "operation not permitted"
+            )
+            with (
+                patch.object(runtime.subprocess, "run") as run,
+                self.assertRaisesRegex(
+                    runtime.Refused, "cannot listen.*operation not permitted"
+                ),
+            ):
+                self.call("start")
+            run.assert_not_called()
+
+    def test_missing_build_does_not_rotate_setup_code(self):
+        with (
+            patch.object(runtime.subprocess, "run") as run,
+            self.assertRaisesRegex(runtime.Refused, "web build is missing"),
+        ):
+            self.call("start")
+        run.assert_not_called()
+
+    def test_closed_setup_code_returns_recovery_without_launching(self):
+        done = subprocess.CompletedProcess([], 3, "", "")
+        with (
+            patch.object(runtime.subprocess, "run", return_value=done),
+            patch.object(runtime.os, "execve") as execute,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(self.call("setup-code"), 3)
+        execute.assert_not_called()
+        self.assertIn("users set-password", output.getvalue())
+        self.assertNotIn("Setup code:", output.getvalue())
+
+    def test_setup_failure_does_not_launch_server(self):
+        self.built_web()
+        done = subprocess.CompletedProcess([], 1, "", "database unavailable\n")
+        with (
+            patch.object(runtime.socket, "socket"),
+            patch.object(runtime.subprocess, "run", return_value=done),
+            patch.object(runtime.os, "execve") as execute,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(runtime.Refused, "no server was started"),
+        ):
+            self.call("start")
+        execute.assert_not_called()
+
+    def test_restart_after_setup_runs_server_without_another_code(self):
+        self.built_web()
+        done = subprocess.CompletedProcess([], 3, "", "")
+        with (
+            patch.object(runtime.socket, "socket"),
+            patch.object(runtime.subprocess, "run", return_value=done),
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess) as execute,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(ReplacedProcess),
+        ):
+            self.call("start")
+        self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.serve")
+        self.assertNotIn("Setup code:", output.getvalue())
+
+    def test_fresh_setup_prints_code_only_to_terminal(self):
+        done = subprocess.CompletedProcess([], 0, "test-only-code\n", "")
+        with (
+            patch.object(runtime.subprocess, "run", return_value=done),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(self.call("setup-code"), 0)
+        self.assertIn("User name: alice", output.getvalue())
+        self.assertIn("test-only-code", output.getvalue())
+        self.assertNotIn("test-only-code", (self.root / "config.json").read_text())
+        self.assertNotIn("?token", output.getvalue())
+
+
+class InstallerTests(unittest.TestCase):
+    """Exercise the actual Bash flow with stand-in external programs."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.install = self.root / "install"
+        self.log = self.root / "calls.jsonl"
+        self.env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("CHL_")
+        }
+        self.env.update(
+            {
+                "HOME": str(self.root),
+                "PATH": str(self.bin) + ":/usr/bin:/bin",
+                "TEST_CALLS": str(self.log),
+                "TEST_RUNTIME": str(REPO / "clients/source_runtime.py"),
+                "TEST_FAKE_PROGRAM": str(self.bin / "fake"),
+                "TEST_REAL_TAR": shutil.which("tar"),
+            }
+        )
+        fake = self.bin / "fake"
+        fake.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + """
+import hashlib, io, json, os, pathlib, shutil, sys, tarfile
+tool = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ['TEST_CALLS'], 'a') as f:
+    f.write(json.dumps([tool, *args]) + '\\n')
+if tool == 'git':
+    if args[0] == 'clone':
+        dest = pathlib.Path(args[-1])
+        for path in ('.git', 'services/api/.venv/bin', 'apps/web', 'clients'):
+            (dest / path).mkdir(parents=True, exist_ok=True)
+        (dest / 'services/api/.venv/bin/python').symlink_to(sys.executable)
+        shutil.copyfile(os.environ['TEST_RUNTIME'], dest / 'clients/source_runtime.py')
+    elif args[0] == '-C':
+        print('https://github.com/EKINSOL-DEV/crewhub.git')
+    else:
+        sys.exit(7)
+elif tool == 'npm' and args == ['run', 'build']:
+    if os.environ.get('TEST_FAIL_BUILD'):
+        sys.exit(12)
+    pathlib.Path('dist').mkdir(exist_ok=True)
+    pathlib.Path('dist/index.html').write_text('<!doctype html>')
+elif tool == 'uv':
+    if os.environ.get('TEST_UV_ENV'):
+        pathlib.Path(os.environ['TEST_UV_ENV']).write_text(json.dumps({key: value for key, value in os.environ.items() if key.startswith('UV_')}))
+elif tool == 'node' and os.environ.get('TEST_NODE_VERSION') and '/tools/node/bin/' not in sys.argv[0]:
+    version = json.dumps(os.environ['TEST_NODE_VERSION'])
+    script = 'Object.defineProperty(process.versions,"node",{value:' + version + '});' + args[1]
+    os.execv(os.environ['TEST_REAL_NODE'], [os.environ['TEST_REAL_NODE'], '-e', script])
+elif tool == 'tar':
+    os.execv(os.environ['TEST_REAL_TAR'], [os.environ['TEST_REAL_TAR'], *args])
+elif tool == 'curl':
+    if not os.environ.get('TEST_ALLOW_BOOTSTRAP'):
+        sys.exit('unexpected network request')
+    url, output = args[-3], pathlib.Path(args[-1])
+    if url.endswith('/install.sh'):
+        output.write_text('cp "$TEST_FAKE_PROGRAM" "$UV_UNMANAGED_INSTALL/uv"\\nchmod 700 "$UV_UNMANAGED_INSTALL/uv"\\n')
+    elif url.endswith('.tar.gz'):
+        with tarfile.open(output, 'w:gz') as archive:
+            for name in ('node', 'npm'):
+                data = pathlib.Path(os.environ['TEST_FAKE_PROGRAM']).read_bytes()
+                entry = tarfile.TarInfo(output.name.removesuffix('.tar.gz') + '/bin/' + name)
+                entry.size, entry.mode = len(data), 0o700
+                archive.addfile(entry, io.BytesIO(data))
+    elif url.endswith('SHASUMS256.txt'):
+        archive = next(output.parent.glob('*.tar.gz'))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if os.environ.get('TEST_BAD_CHECKSUM'):
+            digest = '0' * 64
+        output.write_text(digest + '  ' + archive.name + '\\n')
+    else:
+        sys.exit('unexpected download URL')
+""",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+        for name in ("git", "curl", "uv", "node", "npm"):
+            (self.bin / name).symlink_to(fake)
+
+    def bootstrap_tools(self):
+        # Restrict PATH so a host's installed Node/uv cannot hide the missing-tool path.
+        self.env["PATH"] = str(self.bin)
+        self.env["TEST_ALLOW_BOOTSTRAP"] = "1"
+        for name in (
+            "uname",
+            "tar",
+            "shasum",
+            "sha256sum",
+            "mkdir",
+            "wc",
+            "tr",
+            "touch",
+            "rmdir",
+            "rm",
+            "awk",
+            "mv",
+            "cat",
+            "chmod",
+            "dirname",
+            "sh",
+            "cp",
+        ):
+            found = shutil.which(name)
+            if found:
+                (self.bin / name).symlink_to(found)
+        (self.bin / "tar").unlink()
+        (self.bin / "tar").symlink_to(self.bin / "fake")
+        for name in ("uv", "node", "npm"):
+            (self.bin / name).unlink()
+
+    def run_install(self, *args):
+        return subprocess.run(
+            [
+                "/bin/bash",
+                str(REPO / "scripts/install-source.sh"),
+                "--dir",
+                str(self.install),
+                "--no-start",
+                *args,
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_install_then_resume_preserves_data_and_choices(self):
+        first = self.run_install("--owner", "alice", "--port", "18765", "--ref", "main")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        config = json.loads((self.install / "config.json").read_text())
+        self.assertEqual(config, {"owner": "alice", "port": 18765})
+        sentinel = self.install / "keep-my-data"
+        sentinel.write_text("existing data")
+        second = self.run_install("--owner", "bob", "--port", "18766")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads((self.install / "config.json").read_text()), config)
+        self.assertEqual(sentinel.read_text(), "existing data")
+        self.assertEqual(sum(call[:2] == ["git", "clone"] for call in self.calls()), 1)
+        self.assertIn(["uv", "sync", "--locked", "--python", "3.13"], self.calls())
+        self.assertIn(["npm", "ci", "--ignore-scripts"], self.calls())
+        self.assertNotIn("curl", [call[0] for call in self.calls()])
+        self.assertTrue(os.access(self.install / "crewhub", os.X_OK))
+        self.assertFalse((self.install / ".install-lock").exists())
+
+    def test_inherited_uv_settings_cannot_redirect_installation(self):
+        captured = self.root / "uv-env.json"
+        self.env.update(
+            {
+                "UV_PROJECT_ENVIRONMENT": "/unrelated/venv",
+                "UV_PROJECT": "/unrelated/project",
+                "UV_WORKING_DIRECTORY": "/unrelated/cwd",
+                "UV_CONFIG_FILE": "/unrelated/config.toml",
+                "UV_NO_CONFIG": "0",
+                "TEST_UV_ENV": str(captured),
+            }
+        )
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = json.loads(captured.read_text())
+        self.assertEqual(
+            env["UV_PROJECT_ENVIRONMENT"],
+            str(self.install.resolve() / "source/services/api/.venv"),
+        )
+        self.assertEqual(env["UV_NO_CONFIG"], "1")
+        self.assertNotIn("UV_PROJECT", env)
+        self.assertNotIn("UV_WORKING_DIRECTORY", env)
+        self.assertNotIn("UV_CONFIG_FILE", env)
+
+    def test_live_or_uncheckable_socket_blocks_rebuild_but_stale_socket_allows_it(self):
+        first = self.run_install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        python = self.install / "source/services/api/.venv/bin/python"
+        python.unlink()
+        python.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + """
+import errno, os, socket, sys
+from unittest.mock import patch
+if sys.argv[1:3] == ['-I', '-c']:
+    code = sys.argv[3]
+    sys.argv = ['-c', *sys.argv[4:]]
+    with patch('socket.socket') as probe:
+        answer = os.environ['TEST_SOCKET_RESULT']
+        if answer == 'stale':
+            probe.return_value.__enter__.return_value.connect.side_effect = OSError(errno.ECONNREFUSED, 'refused')
+        elif answer == 'denied':
+            probe.return_value.__enter__.return_value.connect.side_effect = OSError(errno.EACCES, 'denied')
+        exec(code, {'__name__': '__main__'})
+else:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+"""
+        )
+        python.chmod(0o700)
+        for answer in ("live", "denied", "stale"):
+            with self.subTest(answer=answer):
+                self.env["TEST_SOCKET_RESULT"] = answer
+                self.log.unlink()
+                result = self.run_install()
+                if answer == "stale":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(["npm", "run", "build"], self.calls())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("stop", result.stderr)
+                    self.assertNotIn("uv", [call[0] for call in self.calls()])
+                    self.assertNotIn("npm", [call[0] for call in self.calls()])
+                self.assertFalse((self.install / ".install-lock").exists())
+
+    def test_existing_unowned_directory_is_untouched(self):
+        self.install.mkdir()
+        sentinel = self.install / "keep"
+        sentinel.write_text("do not replace")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a source install", result.stderr)
+        self.assertEqual(list(self.install.iterdir()), [sentinel])
+
+    def test_build_failure_can_be_resumed(self):
+        self.env["TEST_FAIL_BUILD"] = "1"
+        failed = self.run_install()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse((self.install / ".install-lock").exists())
+        self.assertFalse((self.install / "config.json").exists())
+        self.env.pop("TEST_FAIL_BUILD")
+        resumed = self.run_install()
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue((self.install / "config.json").is_file())
+
+    def test_paths_with_spaces_are_supported(self):
+        self.install = self.root / "my install"
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.install / "source/apps/web/dist/index.html").is_file())
+
+    def test_install_lock_is_left_to_its_owner(self):
+        self.install.mkdir()
+        (self.install / ".crewhub-source-install").touch()
+        lock = self.install / ".install-lock"
+        lock.mkdir()
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another install is running", result.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertFalse((self.install / "source").exists())
+
+    def test_bad_arguments_do_not_create_installation(self):
+        for args in (
+            ("--owner", "postman"),
+            ("--port", "0"),
+            ("--ref", "--invalid"),
+            ("--unknown",),
+        ):
+            with self.subTest(args=args):
+                result = self.run_install(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.install.exists())
+
+    def test_missing_uv_and_node_are_provisioned_locally(self):
+        self.bootstrap_tools()
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.install / "tools/uv").is_file())
+        self.assertTrue((self.install / "tools/node/bin/node").is_file())
+        self.assertIn(["npm", "ci", "--ignore-scripts"], self.calls())
+        self.assertEqual(sum(call[0] == "curl" for call in self.calls()), 3)
+
+    def test_bad_node_checksum_stops_before_extraction_or_build(self):
+        self.bootstrap_tools()
+        self.env["TEST_BAD_CHECKSUM"] = "1"
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("tar", [call[0] for call in self.calls()])
+        self.assertNotIn("npm", [call[0] for call in self.calls()])
+        self.assertFalse((self.install / "config.json").exists())
+        self.assertFalse((self.install / ".install-lock").exists())
+
+    @unittest.skipUnless(
+        shutil.which("node"), "Node is optional for the installer version-gate proof"
+    )
+    def test_actual_node_expression_rejects_versions_below_locked_dependencies(self):
+        self.env["TEST_ALLOW_BOOTSTRAP"] = "1"
+        self.env["TEST_REAL_NODE"] = shutil.which("node")
+        for version, accepted in (
+            ("22.22.1", False),
+            ("22.22.2", True),
+            ("24.14.9", False),
+            ("24.15.0", True),
+            ("25.0.0", False),
+            ("26.0.0", True),
+        ):
+            with self.subTest(version=version):
+                self.install = self.root / version
+                self.env["TEST_NODE_VERSION"] = version
+                self.log.unlink(missing_ok=True)
+                result = self.run_install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                downloaded = any(call[0] == "curl" for call in self.calls())
+                self.assertEqual(downloaded, not accepted)
+
+
+if __name__ == "__main__":
+    unittest.main()

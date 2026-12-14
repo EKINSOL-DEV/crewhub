@@ -91,5 +91,8 @@ const board: Record<string, string> = {
   "list.col.updated": "Updated",
   "list.more": "Load more",
   "list.empty": "No tickets match.",
+  "list.loadError": "Tickets could not be loaded.",
+  "list.refreshError": "Tickets could not be refreshed. The last loaded tickets are still shown.",
+  "list.moreError": "More tickets could not be loaded. The tickets already loaded are still shown.",
 };
 export default board;
