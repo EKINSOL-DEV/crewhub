@@ -66,14 +66,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.21.0
-      - name: Install uv without changing the shell profile
+      - name: Install uv from a checksum-verified release archive
         shell: bash
         run: |
           set -euo pipefail
+          cd "$RUNNER_TEMP"
           curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
-            https://astral.sh/uv/0.12.16/install.sh -o "$RUNNER_TEMP/uv-install.sh"
-          UV_UNMANAGED_INSTALL="$RUNNER_TEMP/crewhub-uv" sh "$RUNNER_TEMP/uv-install.sh"
-          printf '%s\n' "$RUNNER_TEMP/crewhub-uv" >> "$GITHUB_PATH"
+            https://github.com/astral-sh/uv/releases/download/0.12.16/uv-x86_64-unknown-linux-gnu.tar.gz \
+            -o uv-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' \
+            '8e5c6e5523dffc2dcf615bd995554c84c9feb4e577808a3fb8698a639d3f8d9c' \
+            'uv-x86_64-unknown-linux-gnu.tar.gz' | sha256sum --check --strict
+          tar -xzf uv-x86_64-unknown-linux-gnu.tar.gz uv-x86_64-unknown-linux-gnu/uv
+          printf '%s\n' "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
       - name: Run installer regressions and the entire repository gate
         shell: bash
         run: |
