@@ -55,8 +55,10 @@ served like the lead skill and loaded only when an agent is asked to make a plug
 
 ## From other devices
 
-crewhub listens on `127.0.0.1` only. To reach it from your other devices over HTTPS with Tailscale Serve, follow
-`docs/tailscale.md` (also shown in the setup wizard): you run the commands yourself, and crewhub changes nothing for you.
+The source installer above supports access from the same computer only.
+For service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
+to reach crewhub from your other devices over HTTPS. You run the commands yourself;
+crewhub changes nothing for you.
 
 ## Layout
 
