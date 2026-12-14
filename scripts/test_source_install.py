@@ -5,14 +5,18 @@ Run with: python3 -m unittest discover -s scripts -p test_source_install.py
 
 import contextlib
 import errno
+import hashlib
 import importlib.util
 import io
 import json
 import os
+import platform
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,10 +38,10 @@ class RuntimeTests(unittest.TestCase):
     def setUp(self):
         previous_umask = os.umask(0o077)
         self.addCleanup(os.umask, previous_umask)
-        self.temp = tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="ch-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.call("init", "--owner", "alice", "--port", "18765")
+        self.root = Path(self.temp.name).resolve()
+        self.call("init", "--owner", "test-owner", "--port", "18765")
 
     def call(self, *args):
         return runtime.main(["--root", str(self.root), *args])
@@ -54,15 +58,17 @@ class RuntimeTests(unittest.TestCase):
             "TERM": "xterm",
             "CHL_DB_PATH": "/another/database",
             "CHL_OWNER_USER_ID": "different-owner",
+            "chl_db_path": "/another/lowercase-database",
             "CHL_SERVICE_PROFILE": "1",
             "CHL_HOST": "0.0.0.0",
             "CHL_COOKIE_SECURE": "true",
             "CHL_ALLOWED_ORIGINS": "https://elsewhere.test",
         }
         with patch.dict(os.environ, inherited, clear=True):
-            env = runtime.environment(self.root, "alice", 18765)
+            env = runtime.environment(self.root, "test-owner", 18765)
         self.assertNotIn("CHL_DB_PATH", env)
-        self.assertEqual(env["CHL_OWNER_USER_ID"], "alice")
+        self.assertEqual(env["CHL_OWNER_USER_ID"], "test-owner")
+        self.assertNotIn("chl_db_path", env)
         self.assertNotIn("CHL_SERVICE_PROFILE", env)
         self.assertEqual(env["CHL_STATE_DIR"], str(self.root / "data/state"))
         self.assertEqual(env["CHL_HOST"], "127.0.0.1")
@@ -78,7 +84,7 @@ class RuntimeTests(unittest.TestCase):
                 patch.object(runtime.sys, "platform", platform),
             ):
                 self.assertEqual(
-                    runtime.environment(self.root, "alice", 18765)[
+                    runtime.environment(self.root, "test-owner", 18765)[
                         "CHL_DECODE_WATCHDOG"
                     ],
                     expected,
@@ -86,14 +92,14 @@ class RuntimeTests(unittest.TestCase):
 
     def test_init_keeps_saved_choices_and_private_permissions(self):
         original = (self.root / "config.json").read_bytes()
-        self.call("init", "--owner", "bob", "--port", "18766")
+        self.call("init", "--owner", "other-owner", "--port", "18766")
         self.assertEqual((self.root / "config.json").read_bytes(), original)
         self.assertEqual((self.root / "config.json").stat().st_mode & 0o777, 0o600)
 
     def test_invalid_saved_config_is_not_reported_as_installed_or_overwritten(self):
         for content in (
             "not json",
-            '{"owner":"alice","port":true}',
+            '{"owner":"test-owner","port":true}',
             '{"owner":"postman","port":8091}',
         ):
             with self.subTest(content=content):
@@ -101,15 +107,15 @@ class RuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     runtime.Refused, "repair.*reinstalling preserves"
                 ):
-                    self.call("init", "--owner", "bob", "--port", "18766")
+                    self.call("init", "--owner", "other-owner", "--port", "18766")
                 self.assertEqual((self.root / "config.json").read_text(), content)
 
     def test_reserved_owner_and_invalid_port_refused_before_saving(self):
         for owner, port in (
             ("postman", 8091),
             ("A", 8091),
-            ("alice", 80),
-            ("alice", 65536),
+            ("test-owner", 80),
+            ("test-owner", 65536),
         ):
             with (
                 self.subTest(owner=owner, port=port),
@@ -157,7 +163,7 @@ class RuntimeTests(unittest.TestCase):
             self.skipTest("this executor prohibits loopback listeners")
         port = listener.getsockname()[1]
         (self.root / "config.json").write_text(
-            json.dumps({"owner": "alice", "port": port})
+            json.dumps({"owner": "test-owner", "port": port})
         )
         return listener, port
 
@@ -246,7 +252,7 @@ class RuntimeTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             self.assertEqual(self.call("setup-code"), 0)
-        self.assertIn("User name: alice", output.getvalue())
+        self.assertIn("User name: test-owner", output.getvalue())
         self.assertIn("test-only-code", output.getvalue())
         self.assertNotIn("test-only-code", (self.root / "config.json").read_text())
         self.assertNotIn("?token", output.getvalue())
@@ -256,12 +262,14 @@ class InstallerTests(unittest.TestCase):
     """Exercise the actual Bash flow with stand-in external programs."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="ci-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.install = self.root / "install"
+        self.installer = REPO / "scripts/install-source.sh"
+        self.fixture_script = None
         self.log = self.root / "calls.jsonl"
         self.env = {
             key: value
@@ -271,6 +279,7 @@ class InstallerTests(unittest.TestCase):
         self.env.update(
             {
                 "HOME": str(self.root),
+                "TMPDIR": str(self.root),
                 "PATH": str(self.bin) + ":/usr/bin:/bin",
                 "TEST_CALLS": str(self.log),
                 "TEST_RUNTIME": str(REPO / "clients/source_runtime.py"),
@@ -318,8 +327,11 @@ elif tool == 'curl':
     if not os.environ.get('TEST_ALLOW_BOOTSTRAP'):
         sys.exit('unexpected network request')
     url, output = args[-3], pathlib.Path(args[-1])
-    if url.endswith('/install.sh'):
-        output.write_text('cp "$TEST_FAKE_PROGRAM" "$UV_UNMANAGED_INSTALL/uv"\\nchmod 700 "$UV_UNMANAGED_INSTALL/uv"\\n')
+    if output.name.startswith('uv-') and url.endswith('/' + output.name):
+        shutil.copyfile(os.environ['TEST_UV_ARCHIVE'], output)
+        if os.environ.get('TEST_BAD_UV_CHECKSUM'):
+            with output.open('ab') as stream:
+                stream.write(b'corrupt')
     elif url.endswith('.tar.gz'):
         with tarfile.open(output, 'w:gz') as archive:
             for name in ('node', 'npm'):
@@ -328,7 +340,7 @@ elif tool == 'curl':
                 entry.size, entry.mode = len(data), 0o700
                 archive.addfile(entry, io.BytesIO(data))
     elif url.endswith('SHASUMS256.txt'):
-        archive = next(output.parent.glob('*.tar.gz'))
+        archive = next(output.parent.glob('node-*.tar.gz'))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if os.environ.get('TEST_BAD_CHECKSUM'):
             digest = '0' * 64
@@ -346,10 +358,22 @@ elif tool == 'curl':
         # Restrict PATH so a host's installed Node/uv cannot hide the missing-tool path.
         self.env["PATH"] = str(self.bin)
         self.env["TEST_ALLOW_BOOTSTRAP"] = "1"
+        # Pin the local fixture only in the script passed to Bash on stdin.
+        cpu = "aarch64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+        system = "apple-darwin" if sys.platform == "darwin" else "unknown-linux-gnu"
+        archive = self.root / "uv.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(self.bin / "fake", arcname=f"uv-{cpu}-{system}/uv")
+        self.env["TEST_UV_ARCHIVE"] = str(archive)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.fixture_script = re.sub(
+            r"uv_sha256=\w+", f"uv_sha256={digest}", self.installer.read_text()
+        )
         for name in (
             "uname",
             "tar",
             "gzip",
+            "mktemp",
             "shasum",
             "sha256sum",
             "mkdir",
@@ -375,15 +399,17 @@ elif tool == 'curl':
             (self.bin / name).unlink()
 
     def run_install(self, *args):
+        script = ["-s", "--"] if self.fixture_script else [str(self.installer)]
         return subprocess.run(
             [
                 "/bin/bash",
-                str(REPO / "scripts/install-source.sh"),
+                *script,
                 "--dir",
                 str(self.install),
                 "--no-start",
                 *args,
             ],
+            input=self.fixture_script,
             env=self.env,
             capture_output=True,
             text=True,
@@ -395,13 +421,13 @@ elif tool == 'curl':
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_install_then_resume_preserves_data_and_choices(self):
-        first = self.run_install("--owner", "alice", "--port", "18765", "--ref", "main")
+        first = self.run_install("--owner", "test-owner", "--port", "18765", "--ref", "main")
         self.assertEqual(first.returncode, 0, first.stderr)
         config = json.loads((self.install / "config.json").read_text())
-        self.assertEqual(config, {"owner": "alice", "port": 18765})
+        self.assertEqual(config, {"owner": "test-owner", "port": 18765})
         sentinel = self.install / "keep-my-data"
         sentinel.write_text("existing data")
-        second = self.run_install("--owner", "bob", "--port", "18766")
+        second = self.run_install("--owner", "other-owner", "--port", "18766")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads((self.install / "config.json").read_text()), config)
         self.assertEqual(sentinel.read_text(), "existing data")
@@ -536,8 +562,18 @@ else:
         self.assertIn(["npm", "ci", "--ignore-scripts"], self.calls())
         self.assertEqual(sum(call[0] == "curl" for call in self.calls()), 3)
 
+    def test_bad_uv_checksum_stops_before_extraction(self):
+        self.bootstrap_tools()
+        self.env["TEST_BAD_UV_CHECKSUM"] = "1"
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("curl", [call[0] for call in self.calls()])
+        self.assertNotIn("tar", [call[0] for call in self.calls()])
+        self.assertFalse((self.install / "tools/uv").exists())
+
     def test_bad_node_checksum_stops_before_extraction_or_build(self):
         self.bootstrap_tools()
+        (self.bin / "uv").symlink_to(self.bin / "fake")
         self.env["TEST_BAD_CHECKSUM"] = "1"
         result = self.run_install()
         self.assertNotEqual(result.returncode, 0)

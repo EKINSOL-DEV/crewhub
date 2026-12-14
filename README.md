@@ -18,7 +18,7 @@ The stack uses FastAPI, React, TipTap, local users and read-only containers.
 On **macOS or Linux** (Intel/AMD or ARM64), with Git and curl installed:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh | bash
+script=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
 ```
 
 This installs the current **develop** source in `~/.local/share/crewhub-source`,

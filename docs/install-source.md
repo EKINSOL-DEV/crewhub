@@ -4,7 +4,8 @@ This installs the browser app and API from the current **develop** branch. It is
 a source build, not a signed desktop release or a background service. Git and
 curl must already be installed. The installer uses a suitable Node.js/npm and uv
 from your PATH when available; otherwise it downloads uv 0.12.16 and Node.js
-24.21.0 into its own directory. uv supplies Python 3.13 if needed. No sudo,
+24.21.0 into its own directory, and checks each download against a pinned
+SHA-256 before it is unpacked. uv supplies Python 3.13 if needed. No sudo,
 Docker, shell-profile changes or global npm/Python packages are required.
 
 Supported: macOS and glibc-based Linux on x86_64 or ARM64. Internet access to
@@ -14,11 +15,7 @@ installer.
 
 ## Install and create your account
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh | bash
-```
-
-The command downloads and executes a script. To inspect it first:
+Download and inspect the installer before running it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o install-source.sh
@@ -37,7 +34,7 @@ start an external agent process.
 To choose a different account ID, port or installation directory on first install:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh | bash -s -- --owner alice --port 8092 --dir "$HOME/crewhub"
+bash install-source.sh --owner admin2 --port 8092 --dir ./crewhub
 ```
 
 Use a short path: the full socket path (`<directory>/run/api`) must be less than

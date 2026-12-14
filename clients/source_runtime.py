@@ -38,7 +38,7 @@ def environment(root: Path, owner: str, port: int) -> dict[str, str]:
     # Settings from another CrewHub must never select its database, bind address,
     # desktop/service mode, or public origin for this installation.
     env = {
-        key: value for key, value in os.environ.items() if not key.startswith("CHL_")
+        key: value for key, value in os.environ.items() if not key.upper().startswith("CHL_")
     }
     source = root / "source"
     origin = f"http://127.0.0.1:{port}"

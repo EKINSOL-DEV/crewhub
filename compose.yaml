@@ -25,8 +25,8 @@ services:
       CHL_LANE_WAKES_FORCE_OFF: ${CHL_LANE_WAKES_FORCE_OFF:-}
       CHL_SCHEDULED_TASKS_FORCE_OFF: ${CHL_SCHEDULED_TASKS_FORCE_OFF:-}
       CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
-      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:${CHL_HTTP_PORT:-8091},http://localhost:${CHL_HTTP_PORT:-8091}}
-      CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:${CHL_HTTP_PORT:-8091}}  # links and accepted origins follow the published web port
+      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091}
+      CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:8091}
       CHL_WORLD_ORIGIN: ${CHL_WORLD_ORIGIN:-}  # CL-494 step 4: empty = off; one loopback origin for CrewHub World's chat reads
       TZ: ${CHL_TZ:-}  # CL-716: the install's time zone (Scheduled, the report archive); empty = the image's clock file (UTC). An install sets CHL_TZ, e.g. Europe/Brussels (docs/install.md)
     volumes:

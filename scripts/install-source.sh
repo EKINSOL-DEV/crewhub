@@ -8,7 +8,7 @@ usage() {
   cat <<'HELP'
 Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--no-start]
 Install the browser app locally on Linux/macOS, then run it in this terminal.
-Requires Git and curl. uv, Python 3.13 and Node are provisioned locally if needed.
+Requires Git, curl and uv. Python 3.13 and Node are provisioned locally if needed.
 Defaults: ~/.local/share/crewhub-source, owner admin, port 8091, ref develop.
 Re-running resumes installation without updating source or replacing configuration.
 HELP
@@ -45,29 +45,72 @@ case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) 
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
 [[ $install_dir = /* ]] || install_dir=$PWD/$install_dir
-[ ! -L "$install_dir" ] || fail 'installation directory must not be a symbolic link'
+check_path() {
+  [ ! -L "$1" ] || fail "refusing symbolic link: $1"
+  [ ! -e "$1" ] || [ -O "$1" ] || fail "path is not owned by the current user: $1"
+}
+check_install_dir() {
+  local path=$install_dir
+  # Reject links even above the first directory we write into.
+  while [ -n "$path" ]; do
+    [ ! -L "$path" ] || fail "refusing symbolic link: $path"
+    path=${path%/*}
+  done
+  check_path "$install_dir"
+  path=${install_dir%/*}
+  while [ -n "$path" ] && [ ! -e "$path" ]; do path=${path%/*}; done
+  path=${path:-/}
+  check_path "$path"
+}
+check_launcher() {
+  check_install_dir
+  check_path "$install_dir/crewhub"
+  [ ! -e "$install_dir/crewhub" ] || [ -f "$install_dir/crewhub" ] || fail 'expected a regular launcher file'
+}
+check_launcher
+check_path "$install_dir/.crewhub-source-install"
 if [ -e "$install_dir" ] && [ ! -f "$install_dir/.crewhub-source-install" ]; then
   fail "directory already exists and is not a source install: $install_dir; use --dir with a new directory"
 fi
 mkdir -p "$install_dir"
+check_install_dir
 install_dir=$(cd "$install_dir" && pwd -P)
 # Unix sockets have a smaller limit on macOS; reject before downloading anything.
 [ "$(LC_ALL=C printf '%s' "$install_dir/run/api" | wc -c | tr -d ' ')" -lt 104 ] || fail 'installation path is too long for the agent socket; choose a shorter --dir'
-touch "$install_dir/.crewhub-source-install"
+for path in .downloads tools tools/{uv,node,node/bin,uv-cache,python,npm-cache} \
+  source source/{.git,services,services/api,services/api/.venv,services/api/.venv/bin} \
+  source/{apps,apps/web,apps/web/dist,apps/web/node_modules} \
+  config.json data data/{state,uploads} run; do
+  check_path "$install_dir/$path"
+done
+if [ ! -e "$install_dir/.crewhub-source-install" ]; then
+  ( set -C; : > "$install_dir/.crewhub-source-install" )
+fi
 mkdir -p "$install_dir/tools"
 # mkdir is portable and atomic; never build over a concurrent installation.
 mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is running; if it was interrupted, remove $install_dir/.install-lock and retry"
-cleanup() { rm -rf "$install_dir/.downloads"; rmdir "$install_dir/.install-lock"; }
+cleanup() {
+  if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp"; fi
+  if [ -n "${downloads:-}" ]; then rm -rf "$downloads"; fi
+  rmdir "$install_dir/.install-lock"
+}
+launcher_tmp=
+downloads=
 trap cleanup EXIT
-mkdir -p "$install_dir/.downloads"
+downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX")
 fetch() { curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 "$1" -o "$2"; }
+verify_archive() {
+  if command -v sha256sum >/dev/null; then sha256sum -c selected.sha256; else shasum -a 256 -c selected.sha256; fi
+}
 
+github_base=https://github.com
+origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
   [ ! -e "$install_dir/source" ] || fail 'source directory is incomplete; move it aside and rerun (keep config.json and data)'
   printf 'Downloading CrewHub (%s)…\n' "$ref"
-  git clone --depth 1 --branch "$ref" https://github.com/EKINSOL-DEV/crewhub.git "$install_dir/source"
+  git clone --depth 1 --branch "$ref" "$origin" "$install_dir/source"
 else
-  [ "$(git -C "$install_dir/source" remote get-url origin)" = 'https://github.com/EKINSOL-DEV/crewhub.git' ] || fail 'source checkout has an unexpected origin'
+  [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
   printf 'Resuming the existing checkout; --ref, --owner and --port do not replace saved choices.\n'
 fi
 
@@ -101,9 +144,23 @@ if command -v uv >/dev/null; then
 elif [ -x "$install_dir/tools/uv" ]; then
   uv_bin=$install_dir/tools/uv
 else
-  printf 'Installing uv locally…\n'
-  fetch https://astral.sh/uv/0.12.16/install.sh "$install_dir/.downloads/uv.sh"
-  UV_UNMANAGED_INSTALL="$install_dir/tools" sh "$install_dir/.downloads/uv.sh"
+  uv_version=0.12.16
+  # The Docker image digest does not authenticate these release archives.
+  case "$os-$arch" in
+    linux-x64)    target=x86_64-unknown-linux-gnu; uv_sha256=8e5c6e5523dffc2dcf615bd995554c84c9feb4e577808a3fb8698a639d3f8d9c ;;
+    linux-arm64)  target=aarch64-unknown-linux-gnu; uv_sha256=36d913ee9c647481d64f1a0a0485f85ff2feaee605c341fc22e73398f9212c26 ;;
+    darwin-x64)   target=x86_64-apple-darwin; uv_sha256=a42bcc9ce97eb8b364d7f162233a9c6b8c0ee25388e551d362809795127e0c31 ;;
+    darwin-arm64) target=aarch64-apple-darwin; uv_sha256=b6e03fae61704b1aa622f12b792a69483e837b83068e44f4fd34f8a07a8f74a3 ;;
+  esac
+  [[ $uv_sha256 =~ ^[0-9a-f]{64}$ ]] || fail "missing pinned SHA-256 for uv $uv_version ($target); install uv first"
+  archive=uv-$target.tar.gz
+  ( cd "$downloads"
+    fetch "$github_base/astral-sh/uv/releases/download/$uv_version/$archive" "$archive"
+    printf '%s  %s\n' "$uv_sha256" "$archive" > selected.sha256
+    verify_archive
+    tar -xzf "$archive" "uv-$target/uv"
+    mv "uv-$target/uv" "$install_dir/tools/uv"
+  )
   uv_bin=$install_dir/tools/uv
 fi
 # Locked dependencies need recent Node patches, not just major 22 or 24.
@@ -115,12 +172,12 @@ if ! node_ok; then
   node_version=24.21.0
   archive=node-v${node_version}-${os}-${arch}.tar.gz
   printf 'Installing Node.js %s locally…\n' "$node_version"
-  fetch "https://nodejs.org/dist/v$node_version/$archive" "$install_dir/.downloads/$archive"
-  fetch "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" "$install_dir/.downloads/SHASUMS256.txt"
-  ( cd "$install_dir/.downloads"
+  fetch "https://nodejs.org/dist/v$node_version/$archive" "$downloads/$archive"
+  fetch "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" "$downloads/SHASUMS256.txt"
+  ( cd "$downloads"
     awk -v file="$archive" '$2 == file { print }' SHASUMS256.txt > selected.sha256
     [ "$(wc -l < selected.sha256 | tr -d ' ')" = 1 ] || fail 'Node checksum is missing or ambiguous'
-    if command -v sha256sum >/dev/null; then sha256sum -c selected.sha256; else shasum -a 256 -c selected.sha256; fi
+    verify_archive
     tar -xzf "$archive"
     rm -rf "$install_dir/tools/node"
     mv "node-v${node_version}-${os}-${arch}" "$install_dir/tools/node"
@@ -137,13 +194,18 @@ printf 'Installing locked dependencies and building the web app…\n'
 ( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts; npm run build )
 python_bin=$install_dir/source/services/api/.venv/bin/python
 "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
-cat > "$install_dir/crewhub" <<'LAUNCHER'
+check_launcher
+launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX")
+cat > "$launcher_tmp" <<'LAUNCHER'
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd -P)
 exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_runtime.py" --root "$root" "$@"
 LAUNCHER
-chmod 700 "$install_dir/crewhub"
+chmod 700 "$launcher_tmp"
+check_launcher
+mv -f "$launcher_tmp" "$install_dir/crewhub"
+launcher_tmp=
 printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'
 cleanup
