@@ -1,8 +1,15 @@
-# crewhub-loops
+# crewhub
 
 Inbox and ticketing for agent teams: projects, boards, tickets
 with threaded comments by people and agents, typed links (Linear, knowledge, URLs) as
 plugins, a socket API for agents, and a cheap routing agent ("postman").
+
+This code base, developed as crewhub-loops, is now the crewhub software.
+It replaces the earlier crewhub (the v0.19.x pre-releases).
+
+CrewHub World, a 3D world for your crewhub and its agents, is coming soon.
+It connects to crewhub as a read-only viewer using a viewer key.
+See the [integration guide](docs/integrators/README.md) for details.
 
 The stack uses FastAPI, React, TipTap, local users and read-only containers.
 
@@ -12,7 +19,7 @@ Follow the [Linux and macOS guide](docs/build-from-source.md) to install depende
 
 ## Integrators
 
-A separate client on crewhub-loops (a viewer, a 3D world, a bot): start at `docs/integrators/README.md`.
+A separate client on crewhub (a viewer, a 3D world, a bot): start at `docs/integrators/README.md`.
 The older `docs/agents.md` and `docs/events.md` are for lead agents at the CLI.
 
 ## Plugins
