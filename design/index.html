@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>crewhub prototypes</title>
+  <script>try{var t=localStorage.getItem('crewhub-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/archivo@5/index.css">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="kit.css">
+  <style>
+    .wrap { max-width: 56rem; margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-12); }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-8); }
+    .screens { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--space-4); list-style: none; margin: var(--space-6) 0 0; padding: 0; }
+    .screen { display: flex; flex-direction: column; gap: var(--space-2); height: 100%; padding: var(--space-5); color: var(--text); text-decoration: none; }
+    .screen:hover { border-color: var(--border-hover); }
+    .screen:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+    .screen h2 { font-size: var(--text-lg); display: flex; align-items: center; gap: var(--space-2); }
+    .screen p { color: var(--text-muted); font-size: var(--text-sm); }
+    .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: var(--space-2); list-style: none; padding: 0; margin: var(--space-4) 0 0; }
+    .swatch { font-size: var(--text-xs); color: var(--text-muted); }
+    .swatch span { display: block; height: 2.5rem; border-radius: var(--radius-sm); border: 1px solid var(--border); margin-bottom: var(--space-1); }
+    .demo { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-top: var(--space-4); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <span class="sidebar-brand" style="padding:0;height:auto"><span class="brand-mark" aria-hidden="true"></span>crewhub</span>
+    <button class="btn btn-ghost btn-icon btn-sm" type="button" data-theme-toggle aria-label="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></button>
+  </header>
+  <main>
+    <p class="eyebrow">Design prototypes · 28 September 2026</p>
+    <h1 class="page-title" style="margin-top: var(--space-2)">Tokens, kit and three screens</h1>
+    <p class="page-sub" style="max-width: 40rem">Static HTML on <code>tokens.css</code> and <code>kit.css</code>. Sample data, no backend. Try the theme toggle and a narrow window.</p>
+
+    <ul class="screens">
+      <li><a class="card screen" href="dashboard.html"><h2><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Dashboard</h2><p>Quick-ask with receiver picker and resolved lead, tickets waiting on you, recent activity.</p></a></li>
+      <li><a class="card screen" href="ticket.html"><h2><svg class="icon" aria-hidden="true"><use href="#i-ticket"/></svg>Ticket</h2><p>AP-214: rich body with a pasted image, typed link chips, attachments, threaded comments by people and agents, postman lines, the editor.</p></a></li>
+      <li><a class="card screen" href="board.html"><h2><svg class="icon" aria-hidden="true"><use href="#i-board"/></svg>Board</h2><p>Acme Press kanban with five status columns, assignee and label filters, drag and drop, keyboard move.</p></a></li>
+    </ul>
+
+    <section style="margin-top: var(--space-10)" aria-labelledby="pal">
+      <h2 class="section-title" id="pal">Palette</h2>
+      <ul class="swatches">
+        <li class="swatch"><span style="background:var(--ink)"></span>ink #232323</li>
+        <li class="swatch"><span style="background:var(--ink-soft)"></span>ink-soft #2c2c2c</li>
+        <li class="swatch"><span style="background:var(--ink-card)"></span>ink-card #333333</li>
+        <li class="swatch"><span style="background:var(--paper)"></span>paper #fcfcfc</li>
+        <li class="swatch"><span style="background:var(--mist)"></span>mist #d9d9d9</li>
+        <li class="swatch"><span style="background:var(--mist-dark)"></span>mist-dark #4d4d4d</li>
+        <li class="swatch"><span style="background:var(--mist-text)"></span>mist-text #8c8c8c</li>
+        <li class="swatch"><span style="background:var(--coral)"></span>coral #fe676e</li>
+        <li class="swatch"><span style="background:var(--coral-text)"></span>coral-text #e0454d</li>
+        <li class="swatch"><span style="background:var(--tangerine)"></span>tangerine #fd8f52</li>
+        <li class="swatch"><span style="background:var(--circle)"></span>circle #d5565e</li>
+      </ul>
+    </section>
+
+    <section style="margin-top: var(--space-10)" aria-labelledby="kitdemo">
+      <h2 class="section-title" id="kitdemo">Kit at a glance</h2>
+      <div class="demo">
+        <button class="btn btn-primary" type="button">Primary</button>
+        <button class="btn" type="button">Default</button>
+        <button class="btn btn-ghost" type="button">Ghost</button>
+        <button class="btn btn-danger" type="button">Delete</button>
+        <button class="btn btn-accent" type="button"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+        <button class="btn btn-icon" type="button" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+      </div>
+      <div class="demo">
+        <span class="chip chip-status" data-status="backlog"><svg class="icon" aria-hidden="true"><use href="#i-st-backlog"/></svg><span>Backlog</span></span>
+        <span class="chip chip-status" data-status="planned"><svg class="icon" aria-hidden="true"><use href="#i-st-planned"/></svg><span>Planned</span></span>
+        <span class="chip chip-status" data-status="progress"><svg class="icon" aria-hidden="true"><use href="#i-st-progress"/></svg><span>In progress</span></span>
+        <span class="chip chip-status" data-status="review"><svg class="icon" aria-hidden="true"><use href="#i-st-review"/></svg><span>Review</span></span>
+        <span class="chip chip-status" data-status="done"><svg class="icon" aria-hidden="true"><use href="#i-st-done"/></svg><span>Done</span></span>
+      </div>
+      <div class="demo">
+        <span class="chip chip-priority" data-priority="urgent"><svg class="icon" aria-hidden="true"><use href="#i-pr-urgent"/></svg><span>Urgent</span></span>
+        <span class="chip chip-priority" data-priority="high"><svg class="icon" aria-hidden="true"><use href="#i-pr-high"/></svg><span>High</span></span>
+        <span class="chip chip-priority" data-priority="medium"><svg class="icon" aria-hidden="true"><use href="#i-pr-medium"/></svg><span>Medium</span></span>
+        <span class="chip chip-priority" data-priority="low"><svg class="icon" aria-hidden="true"><use href="#i-pr-low"/></svg><span>Low</span></span>
+        <span class="chip chip-label" data-tone="coral">bug</span>
+        <span class="chip chip-label" data-tone="tangerine">export</span>
+        <span class="chip chip-label" data-tone="circle">editor</span>
+        <span class="chip chip-label" data-tone="ink">release-2.3</span>
+        <span class="chip chip-label" data-tone="mist">ui</span>
+      </div>
+      <div class="demo">
+        <span class="actor"><span class="avatar" aria-hidden="true">O</span><span class="actor-name">Owner</span></span>
+        <span class="actor"><span class="avatar" aria-hidden="true">M</span><span class="actor-name">Member</span></span>
+        <span class="actor"><span class="avatar avatar-agent" aria-hidden="true">g</span><span class="actor-name">triage-lead</span><span class="actor-tag">agent</span></span>
+        <span class="actor"><span class="avatar avatar-agent" aria-hidden="true">c</span><span class="actor-name">press-lead</span><span class="actor-tag">agent</span></span>
+        <span class="actor"><span class="avatar avatar-system" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg></span><span class="actor-name">postman</span><span class="actor-tag">system</span></span>
+      </div>
+      <div class="card" style="margin-top: var(--space-4)">
+        <div class="empty">
+          <span class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg></span>
+          <p class="empty-title">Nothing waits on you</p>
+          <p class="empty-text">When an agent or a teammate needs a decision from you, the ticket shows up here.</p>
+          <button class="btn btn-sm" type="button" onclick="toast('Toast example', 'This is how confirmations look.')">Show a toast</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast-region" role="status" aria-live="polite"></div>
+<script src="proto.js"></script>
+</body>
+</html>

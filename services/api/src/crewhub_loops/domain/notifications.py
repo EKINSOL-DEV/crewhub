@@ -1,0 +1,288 @@
+"""Browser notifications (CL-13): per-user preferences and which events matter to a viewer.
+
+Relevance is computed on read, on the viewer's own stream (`notify=1`): a stream row gets a
+`notify` type when the event concerns them, they are not its actor, the type is switched on and
+do-not-disturb is not active. The server decides, so a second device agrees. Nothing but the type
+is added to the envelope (no bodies).
+"""
+
+import json
+import sqlite3
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.contracts.notifications import NOTIFY_DEFAULTS, NOTIFY_TYPES, NotificationPrefs
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.agent_access import is_owner
+from crewhub_loops.domain.coordinator import coordinator_id
+from crewhub_loops.domain.lanes import is_coordinators_lane
+from crewhub_loops.domain.routing import extract_mention_handles
+from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
+
+_UNSET: Any = object()
+
+
+def _read_row(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT notify_prefs, dnd_until FROM users WHERE principal_id = ?", (user_id,)
+    ).fetchone()
+    return row
+
+
+def _resolve(row: sqlite3.Row | None) -> tuple[dict[str, bool], str | None]:
+    types = dict(NOTIFY_DEFAULTS)
+    dnd: str | None = None
+    if row is not None:
+        try:
+            stored = json.loads(row["notify_prefs"]) if row["notify_prefs"] else {}
+        except ValueError:
+            stored = {}
+        if isinstance(stored, dict):
+            types.update({k: v for k, v in stored.items() if k in types and isinstance(v, bool)})
+        until = row["dnd_until"]
+        if until:
+            try:
+                if parse_iso(str(until)) > utcnow():
+                    dnd = str(until)
+            except (ValueError, OverflowError):
+                dnd = None
+    return types, dnd
+
+
+def prefs_of(conn: sqlite3.Connection, user_id: str) -> tuple[dict[str, bool], str | None]:
+    return _resolve(_read_row(conn, user_id))
+
+
+def get_prefs(db: Database, user_id: str) -> NotificationPrefs:
+    with db.lock:
+        types, dnd = prefs_of(db.conn, user_id)
+    return NotificationPrefs(types=types, dnd_until=dnd)  # type: ignore[arg-type]
+
+
+DND_PAST = timedelta(minutes=5)
+DND_MAX = timedelta(days=30)
+
+
+def _valid_dnd(value: str) -> str:
+    """A full ISO-8601 timestamp with an offset, from 5 minutes ago to 30 days ahead; else 400."""
+    bad = ApiError(
+        "validation_error", "dndUntil must be a timestamp with offset, up to 30 days ahead"
+    )
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise bad from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None or "T" not in value.upper():
+        raise bad
+    try:
+        instant = parsed.astimezone(UTC)
+    except (OverflowError, ValueError):
+        raise bad from None
+    now = utcnow()
+    if not now - DND_PAST <= instant <= now + DND_MAX:
+        raise bad
+    return to_iso(instant)
+
+
+def update_prefs(
+    db: Database,
+    user_id: str,
+    *,
+    types: dict[str, bool] | None = None,
+    dnd_until: str | None = _UNSET,
+) -> NotificationPrefs:
+    """Merge `types` into the stored switches; set `dnd_until` (ISO, None = off) when given."""
+    normalized: str | None = None
+    if dnd_until is not _UNSET and dnd_until is not None:
+        normalized = _valid_dnd(dnd_until)
+    with db.write() as conn:
+        row = _read_row(conn, user_id)
+        if row is None:
+            raise ApiError("not_found", "User not found")
+        if types:
+            try:
+                stored = json.loads(row["notify_prefs"]) if row["notify_prefs"] else {}
+            except ValueError:
+                stored = {}
+            stored = {**(stored if isinstance(stored, dict) else {}), **types}
+            conn.execute(
+                "UPDATE users SET notify_prefs = ? WHERE principal_id = ?",
+                (json.dumps(stored, separators=(",", ":")), user_id),
+            )
+        if dnd_until is not _UNSET:
+            conn.execute(
+                "UPDATE users SET dnd_until = ? WHERE principal_id = ?", (normalized, user_id)
+            )
+    return get_prefs(db, user_id)
+
+
+def _mentions(viewer: str, body_json: str | None, body_text: str | None) -> bool:
+    doc: object = None
+    if body_json:
+        try:
+            parsed = json.loads(body_json)
+        except ValueError:
+            parsed = None
+        doc = parsed.get("doc") if isinstance(parsed, dict) else None
+    return viewer in extract_mention_handles(body_text or "", doc)
+
+
+def relevance(
+    conn: sqlite3.Connection, viewer: str, events: Sequence[sqlite3.Row]
+) -> dict[int, str]:
+    """`seq -> notify type` for the events (rows of `stream._SELECT`) that concern `viewer`."""
+    types, dnd = prefs_of(conn, viewer)
+    if dnd is not None or not any(types.values()):
+        return {}
+    out: dict[int, str] = {}
+    candidates = [e for e in events if e["tid"] is not None and e["aid"] != viewer]
+    if not candidates:
+        return out
+    payloads = {int(e["seq"]): json.loads(e["payload"]) for e in candidates}
+    ids = sorted({e["tid"] for e in candidates})
+    marks = ", ".join("?" for _ in ids)
+    sql = (
+        "SELECT id, created_by, assignee_id, waiting_on_id"  # noqa: S608
+        f" FROM tickets WHERE id IN ({marks})"
+    )
+    tickets = {r["id"]: r for r in conn.execute(sql, ids)}
+    created = sorted({e["tid"] for e in candidates if e["type"] == "ticket.created"})
+    bodies: dict[str, sqlite3.Row] = {}
+    if created:  # a body is read only where it can matter: a new ticket
+        bm = ", ".join("?" for _ in created)
+        sql = f"SELECT id, body_json, body_text FROM tickets WHERE id IN ({bm})"  # noqa: S608
+        bodies = {r["id"]: r for r in conn.execute(sql, created)}
+    comment_ids = [
+        c
+        for e in candidates
+        if e["type"] == "comment.created"
+        and isinstance(c := payloads[int(e["seq"])].get("commentId"), str)
+    ]
+    comments: dict[str, sqlite3.Row] = {}
+    if comment_ids:
+        cm = ", ".join("?" for _ in comment_ids)
+        sql = (
+            "SELECT id, body_json, body_text FROM comments"  # noqa: S608
+            f" WHERE kind = 'normal' AND deleted_at IS NULL AND id IN ({cm})"
+        )
+        comments = {r["id"]: r for r in conn.execute(sql, comment_ids)}
+    for e in candidates:
+        ticket = tickets.get(e["tid"])
+        if ticket is None:
+            continue
+        matched = _matches(viewer, e, payloads[int(e["seq"])], ticket, bodies, comments)
+        chosen = next((t for t in NOTIFY_TYPES if t in matched and types[t]), None)
+        if chosen is not None:
+            out[int(e["seq"])] = chosen
+    return out
+
+
+COORDINATOR_BLOCKED = "coordinator_blocked"
+BLOCKED_REMINDER = "blocked_reminder"  # the lane alert of a lane blocked for 10 minutes (CL-772)
+# A lane alert emits `lane.alert` at EVERY change of its row; `state` tells them apart. Only the
+# opening event says `open` (it woke someone) or `suppressed` (it woke nobody, as a lead-less
+# lane's). A forward says `delivered`, an end says `resolved`. A cap summary re-opens a carrier row
+# as `open` with the category `held back` (`lanes.HELD_CATEGORY`): that is no opening either.
+OPENING_STATES = ("open", "suppressed")
+HELD_CATEGORY = "held back"
+
+
+def owner_notices(
+    db: Database,
+    viewer: str,
+    owner_user_id: str | None,
+    events: Sequence[sqlite3.Row],
+) -> dict[int, str]:
+    """CL-772: `seq -> the coordinator's agent id` for the `lane.alert` events of kind
+    `blocked_reminder` whose lane is the coordinator's, on the reminder's OPENING event only (one
+    notice per blocked stretch), when `viewer` is THE OWNER, the type is on and do-not-disturb
+    is off. It has no ticket, so it is not a `relevance` row. Nothing is read unless the batch holds
+    such an event: every other stream is answered exactly as before. The owner and the coordinator
+    are read now, per call (the caller reads the owner id from the live settings at each batch:
+    in the desktop app it changes at the first account, CL-327). "The coordinator's own lane" is
+    decided by piece 3's own `lanes.is_coordinators_lane` with the alert's session and name, so the
+    owner hears of exactly the lanes piece 3 withholds the coordinator's notice for.
+    Each such event is marked `coordinator_blocked` by the caller, and the id is what a click on
+    the notice opens (CL-774): the coordinator's own page, also for a lane bound to it under
+    another name (the lane's name may be no agent's, or another agent's)."""
+    if not owner_user_id:
+        return {}
+    named: dict[int, tuple[str, str]] = {}
+    for event in events:
+        if event["type"] != "lane.alert" or event["aid"] == viewer:
+            continue
+        payload = json.loads(event["payload"])
+        if not isinstance(payload, dict) or payload.get("kind") != BLOCKED_REMINDER:
+            continue
+        if payload.get("state") not in OPENING_STATES or payload.get("category") == HELD_CATEGORY:
+            continue
+        session, name = payload.get("session"), payload.get("name")
+        if isinstance(session, str) and session and isinstance(name, str) and name:
+            named[int(event["seq"])] = (session, name)
+    if not named or not is_owner(db, viewer, owner_user_id):
+        return {}
+    types, dnd = prefs_of(db.conn, viewer)
+    if dnd is not None or not types.get(COORDINATOR_BLOCKED):
+        return {}
+    coordinator = coordinator_id(db)
+    if coordinator is None:
+        return {}
+    return {
+        seq: coordinator
+        for seq, (session, name) in named.items()
+        if is_coordinators_lane(db, session, name)
+    }
+
+
+def _matches(
+    viewer: str,
+    e: sqlite3.Row,
+    payload: dict[str, Any],
+    ticket: sqlite3.Row,
+    bodies: dict[str, sqlite3.Row],
+    comments: dict[str, sqlite3.Row],
+) -> set[str]:
+    mine = viewer in (ticket["created_by"], ticket["assignee_id"])
+    waiting = ticket["waiting_on_id"] == viewer
+    found: set[str] = set()
+    kind = e["type"]
+    if kind == "ticket.created":
+        if payload.get("assigneeId") == viewer:
+            found.add("new_ticket")
+        if waiting:
+            found.add("waiting_on_me")
+        body = bodies.get(str(e["tid"]))
+        if body is not None and _mentions(viewer, body["body_json"], body["body_text"]):
+            found.add("mention")
+    elif kind == "ticket.updated":
+        changed = payload.get("changed") or []
+        if viewer in (payload.get("newMentions") or []):
+            found.add("mention")
+        if "assignee" in changed and ticket["assignee_id"] == viewer:
+            found.add("new_ticket")
+        if "waiting_on" in changed and waiting:
+            found.add("waiting_on_me")
+    elif kind == "ticket.moved":
+        # a Done ticket rejected (or taken back) keeps its column but is a status change (CL-89)
+        if (
+            payload.get("from") != payload.get("to")
+            or payload.get("resolution")
+            or payload.get("resolutionCleared")
+        ):
+            if mine:
+                found.add("status_mine")
+            if payload.get("to") == "review" and waiting:
+                found.add("waiting_on_me")
+    elif kind == "comment.created":
+        comment = comments.get(str(payload.get("commentId")))
+        if comment is not None:
+            if mine or waiting:
+                found.add("comment_on_mine")
+            if _mentions(viewer, comment["body_json"], comment["body_text"]):
+                found.add("mention")
+    elif kind == "ticket.progress" and payload.get("kind") in ("done", "question"):
+        if ticket["created_by"] == viewer or waiting:
+            found.add("agent_done_question")
+    return found

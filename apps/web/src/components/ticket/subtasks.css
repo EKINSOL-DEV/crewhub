@@ -1,0 +1,12 @@
+/* A subtask row (CL-111 S4), on the ticket page and under a board card: the kit's `.row` with its own columns. Tokens only. */
+.row.row-subtask { grid-template-columns: auto auto minmax(0, 1fr) auto; } /* CL-549: `.row.row-subtask`, so these columns beat the kit's five-column `.row` whichever file loads last (it did not: the title took an `auto` column and squeezed the assignee chip) */
+.row.row-subtask-compact { min-height: 0; padding: var(--space-1) var(--space-3); gap: var(--space-2); }
+/* The list is its own container: the layout follows the width the card is given (a main column, a phone tab, a board column), never the viewport. */
+.subtask-list { container-type: inline-size; }
+@container (max-width: 34rem) {
+  .row.row-subtask { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .row-subtask .row-id { grid-column: 2; grid-row: 2; }
+}
+/* CL-549: the assignee chip is never squeezed into a half-empty box by its column: the ticket page's row keeps the whole chip (the title gives way), the board's compact row has the icon-only chip, one box for every row, on the right. */
+.row-subtask > .chip-person { justify-self: end; }
+.row-subtask:not(.row-subtask-compact) > .chip-person { min-width: max-content; }

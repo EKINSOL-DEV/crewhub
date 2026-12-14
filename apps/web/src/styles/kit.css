@@ -1,0 +1,1948 @@
+/* ============================================================================
+   crewhub-loops kit: a thin, class-based component layer on top of tokens.css.
+   Rules for this file:
+   - Every colour, radius, shadow, size comes from a token. No hex values here.
+   - Components are plain classes (.btn, .chip, .avatar ...). Variants are extra
+     classes (.btn-primary) or data attributes that mirror domain values
+     (data-status="progress", data-priority="high", data-link="linear").
+   - State lives in ARIA where possible (aria-current, aria-selected,
+     aria-pressed, aria-expanded), so styling and accessibility cannot drift.
+   Sections: base, shell, page, buttons, forms, chips, avatars, cards, lists,
+   tabs, toolbar and editor, menu, toast, empty state, prose, thread, feed,
+   quick-ask, chat and bubbles, board, milestones, utilities.
+   ========================================================================== */
+
+/* ── Base ──────────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'ss01' on;
+  overflow-x: clip;
+}
+h1, h2, h3, h4 { margin: 0; line-height: var(--leading-tight); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-title); }
+p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+img, svg { display: block; max-width: 100%; }
+a { color: var(--accent-text); text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+::selection { background: var(--selection); color: var(--text); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-xs); }
+[hidden] { display: none !important; }
+hr { border: 0; border-top: 1px solid var(--border); margin: var(--space-4) 0; }
+
+.icon { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.icon-sm { width: 0.875rem; height: 0.875rem; }
+.icon-lg { width: 1.25rem; height: 1.25rem; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+  position: absolute; left: var(--space-2); top: -3rem; z-index: var(--z-toast);
+  padding: var(--space-2) var(--space-3); background: var(--primary); color: var(--on-primary);
+  border-radius: var(--radius-sm); text-decoration: none;
+}
+.skip-link:focus { top: var(--space-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
+
+/* ── App shell: sidebar + top bar + main ───────────────────────────────── */
+.app {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(var(--topbar-height), auto) minmax(0, 1fr);
+  grid-template-areas: "sidebar topbar" "sidebar main";
+  min-height: 100vh;
+}
+/* The sidebar column's surface and edge run the full page height; the sidebar itself is one viewport tall, sticky, and
+   scrolls on its own, so a long page never shows the canvas under it (DESIGN-11). */
+.app::before { content: ""; grid-area: sidebar; background: var(--surface); border-right: 1px solid var(--border); }
+.sidebar {
+  grid-area: sidebar;
+  position: sticky; top: 0;
+  height: 100vh; height: 100dvh;
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.sidebar-brand {
+  display: flex; align-items: center; gap: var(--space-2);
+  height: var(--topbar-height);
+  padding: 0 var(--space-4);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-title);
+  color: var(--text);
+  text-decoration: none;
+  flex: none;
+}
+.brand-mark {
+  width: 1.375rem; height: 1.375rem; border-radius: var(--radius-pill);
+  background: linear-gradient(150deg, var(--tangerine), var(--coral));
+  flex: none;
+}
+.sidebar-section { padding: var(--space-2) var(--space-2); }
+.sidebar-section + .sidebar-section { border-top: 1px solid var(--border); }
+.sidebar-label {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  font-size: var(--text-2xs); font-weight: var(--weight-semibold);
+  text-transform: uppercase; letter-spacing: var(--tracking-meta);
+  color: var(--text-subtle);
+}
+.sidebar-foot { margin-top: auto; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.nav { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.nav-item {
+  position: relative;
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: 2rem;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  text-decoration: none;
+  font-size: var(--text-base);
+  min-width: 0;
+}
+.nav-item:hover { background: var(--surface-sunken); color: var(--text); }
+.nav-item[aria-current="page"] { background: var(--surface-sunken); color: var(--text); font-weight: var(--weight-medium); }
+.nav-item[aria-current="page"]::before {
+  content: ""; position: absolute; left: calc(-1 * var(--space-2)); top: 6px; bottom: 6px;
+  width: 3px; border-radius: 0 3px 3px 0; background: var(--accent);
+}
+/* Touch: a navigation link is at least the 40px hit area (sidebar, settings section menu). */
+@media (pointer: coarse) { .nav-item { min-height: var(--control-h-touch); } }
+.nav-item .nav-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-item .nav-meta { font-size: var(--text-xs); color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+.nav-item .nav-lead { font-size: var(--text-xs); color: var(--text-subtle); white-space: nowrap; }
+.project-dot {
+  width: 0.625rem; height: 0.625rem; border-radius: 3px; flex: none;
+  background: var(--project-color, var(--mist-text));
+}
+
+.topbar {
+  grid-area: topbar;
+  position: sticky; top: 0; z-index: var(--z-topbar);
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: var(--topbar-height); padding: var(--space-2) var(--gutter); /* the buttons keep air above and below, whatever their height (CL-197) */
+  background: color-mix(in oklab, var(--bg) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar .topbar-menu { display: none; }
+.topbar-search { position: relative; flex: 1; max-width: 26rem; }
+.topbar-search > .icon { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); color: var(--text-subtle); pointer-events: none; z-index: 1; /* above the combobox wrapper, which is positioned and comes later */ }
+.topbar-search .input { padding-left: var(--space-8); height: var(--control-h-sm); background: var(--surface); }
+/* Two classes: `.btn` (later in this file) sets display too and would show them on a desktop bar. */
+.topbar .topbar-search-close, .topbar .topbar-search-open { display: none; }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-1); }
+.main { grid-area: main; min-width: 0; }
+.scrim { display: none; }
+
+/* A narrower top bar (the side menu folds to its icon rail here, see menu-minimised). */
+@media (max-width: 899px) {
+  .topbar { padding: var(--space-2) var(--space-4); }
+  .topbar-search { max-width: none; }
+}
+@media (max-width: 559px) {
+  .topbar-search { display: none; }
+  .topbar .topbar-search-open { display: inline-flex; }
+  /* The search over the whole top bar (CL-112): opened by its icon, closed by its button; the list lies full width under the bar. */
+  .topbar-search[data-open] { display: flex; align-items: center; gap: var(--space-2); position: absolute; inset: 0; z-index: 1; max-width: none; padding: 0 var(--space-4); background: var(--bg); }
+  .topbar-search[data-open] > .icon { left: calc(var(--space-4) + var(--space-3)); }
+  .topbar-search[data-open] .menu-search { flex: 1; min-width: 0; }
+  .topbar .topbar-search[data-open] .topbar-search-close { display: inline-flex; flex: none; }
+  :root { --gutter: var(--space-4); }
+}
+
+/* CL-306: at 375 px the bar held 417 px of content (menu 36, search 32, "New ticket" 108, "Agent chats" 121, bell 32, theme 32 and the gaps and padding) and
+   its actions ran 26 px past the window. Below 480 px a labelled action keeps its icon and gives up its visible label: the same square as the icon buttons
+   beside it. The label stays in the accessibility tree (the text is only drawn at font-size 0, and the icons are sized in rem, so they do not shrink). */
+@media (max-width: 479px) {
+  .topbar-actions > .btn:not(.btn-icon), .topbar-actions > .menu-wrap > .btn:not(.btn-icon) { width: var(--control-h-sm); padding: 0; gap: 0; justify-content: center; font-size: 0; }
+}
+
+/* ── Page ──────────────────────────────────────────────────────────────── */
+.page { max-width: var(--content-max); margin: 0 auto; padding: var(--space-6) var(--gutter) var(--space-12); }
+.page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-bottom: var(--space-6); }
+.page-title { font-size: var(--text-2xl); }
+.page-sub { color: var(--text-muted); margin-top: var(--space-1); }
+.eyebrow { font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); }
+.breadcrumb { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; font-size: var(--text-sm); color: var(--text-muted); list-style: none; margin: 0 0 var(--space-3); padding: 0; }
+.breadcrumb a { color: inherit; text-decoration: none; }
+.breadcrumb a:hover { color: var(--text); text-decoration: underline; }
+.breadcrumb li + li::before { content: "/"; margin-right: var(--space-1); color: var(--text-subtle); }
+.section-title { font-size: var(--text-lg); }
+@media (max-width: 559px) { .page-title { font-size: var(--text-xl); } .page { padding-top: var(--space-4); } }
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  height: var(--control-h);
+  padding: 0 var(--control-pad-x);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--control-text); font-weight: var(--weight-medium);
+  line-height: 1; white-space: nowrap; text-decoration: none;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
+}
+.btn:hover { border-color: var(--border-hover); background: var(--surface-sunken); }
+.btn:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.btn-sm { height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); gap: var(--space-1); }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+/* The accent button is rare: one per screen at most (quick-ask send, comment send). */
+.btn-accent { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-accent:hover { background: color-mix(in oklab, var(--accent) 88%, var(--ink)); border-color: transparent; }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+.btn-ghost:hover { background: var(--surface-sunken); border-color: transparent; color: var(--text); }
+.btn-danger { color: var(--danger); border-color: color-mix(in oklab, var(--danger) 40%, var(--border-strong)); }
+.btn-danger:hover { background: var(--danger-soft); border-color: var(--danger); }
+/* Active filter: a button whose filter has a value. */
+.btn[data-active] { border-color: var(--accent-strong); }
+/* Link: a navigation action that reads as an inline text link (a toast's action). Still a .btn: focus ring, hit area. */
+.btn-link, .btn-link.btn-sm { height: auto; min-height: var(--control-h-sm); padding: 0; background: transparent; border-color: transparent; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.btn-link:hover { background: transparent; border-color: transparent; text-decoration-thickness: 2px; }
+.btn-icon { width: var(--control-h); padding: 0; }
+.btn-icon.btn-sm { width: var(--control-h-sm); }
+/* Button variant `btn-wrap` (CL-695, `Button wrap`): a label that may run over several lines. The Button is as tall as its text needs, at least its size's height; a dense one keeps a little space above and below. */
+.btn-wrap { height: auto; min-height: var(--control-h); white-space: normal; }
+.btn-wrap.btn-sm { min-height: var(--control-h-sm); padding-block: var(--space-1); }
+.btn-kbd { margin-left: var(--space-1); font-size: var(--text-2xs); opacity: 0.7; }
+
+/* Sortable table header (CL-275), a variant of Button (`variant="sort"`): the label of a column header. It takes the header's own type, shows an arrow when
+   its column is sorted (`data-sorted`) and on hover or focus, and sits flush with the other headers' text. */
+.btn-sort, .btn-sort.btn-sm { height: auto; min-height: 0; padding: var(--space-1) var(--space-2); margin-inline: calc(-1 * var(--space-2)); gap: var(--space-1); background: transparent; border-color: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.btn-sort:hover { background: var(--surface-sunken); border-color: transparent; color: var(--text); }
+.btn-sort .icon { opacity: 0; }
+.btn-sort:is(:hover, :focus-visible) .icon, .btn-sort[data-sorted] .icon { opacity: 1; }
+.btn-sort[data-sorted] { color: var(--text); }
+/* Variant `segmented` (CL-37): one of two or three choices that switch a view in place (the milestone breakdown's
+   Assignees | Labels). A toggle group, not tabs: Buttons with aria-pressed in a `.segmented` group (role="group" with an
+   aria-label), equal widths, exactly one pressed; pressing the pressed one does nothing (it stays pressed). The pressed one
+   is filled, semibold and has the darker edge, so it does not read by colour alone; an unpressed one on hover keeps the
+   plain --surface fill (only its edge and text darken), so hovering never looks pressed. */
+.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); }
+.btn-segmented { min-width: 0; color: var(--text-muted); }
+.btn-segmented[aria-pressed="false"]:hover { background: var(--surface); color: var(--text); }
+.btn-segmented[aria-pressed="true"] { background: var(--surface-sunken); border-color: var(--border-hover); color: var(--text); font-weight: var(--weight-semibold); }
+
+/* ── Forms ─────────────────────────────────────────────────────────────── */
+.field { display: flex; flex-direction: column; gap: var(--space-1); }
+.label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text); }
+.hint { font-size: var(--text-xs); color: var(--text-subtle); }
+/* hint-error (CL-695, CL-706): the hint of a field that is wrong: the same hint, in the danger colour, with a small alert icon before the message (FieldError). The row is a flex line: the icon does not shrink and a long message wraps beside it. */
+.hint-error { display: flex; align-items: flex-start; gap: var(--space-1); color: var(--danger); }
+.hint-error > .icon { width: 1em; height: 1em; margin-top: 0.25em; }
+/* Form row: fields side by side, wrapping when they do not fit. The row is one grid and every field takes its three rows
+   (label, control, hint) from it through subgrid, so labels, controls and hints line up across the columns whatever the
+   length of a hint or a label (T76). A control without a label (the submit Button) goes in a `.form-row-action`, which puts
+   it on the control row. A row without any hint has no hint row. */
+.form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: var(--space-3); }
+.form-row > * { grid-row: span 3; min-width: 0; }
+.form-row:not(:has(.hint)) > * { grid-row: span 2; }
+.form-row > .field, .form-row > .form-row-action { display: grid; grid-template-rows: subgrid; row-gap: var(--space-1); }
+.form-row > .field > .label { grid-row: 1; }
+.form-row > .field > :not(.label, .hint, .sr-only), .form-row > .form-row-action > * { grid-row: 2; }
+.form-row > .field > .hint { grid-row: 3; }
+.form-row > .form-row-action > * { justify-self: start; }
+/* Field control="checkbox": the label wraps the box. */
+.label-option { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+/* CL-610.10: on a coarse pointer the whole label is the hit area and it is no shorter than the 40px minimum (the toggle of an automation or scheduled row, the label editor: 21-24px before). */
+@media (pointer: coarse) { .label-option { min-height: var(--control-h-touch); } }
+/* Field checkbox: the semantic input keeps native keyboard/label behavior. */
+.label-option input[type="checkbox"] {
+  appearance: none; flex: none; width: var(--space-4); height: var(--space-4); margin: 0;
+  border: 1px solid var(--text-subtle); border-radius: var(--radius-xs);
+  background: var(--surface); color: var(--surface); cursor: pointer;
+}
+.label-option input[type="checkbox"]:checked {
+  background-color: var(--accent-strong); border-color: var(--accent-strong);
+  background-image: linear-gradient(45deg, transparent 42%, currentColor 42%, currentColor 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, currentColor 42%, currentColor 58%, transparent 58%);
+  background-size: 35% 40%, 55% 65%; background-position: 25% 58%, 70% 42%; background-repeat: no-repeat;
+}
+.label-option input[type="checkbox"]:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.label-option input[type="checkbox"]:disabled { cursor: not-allowed; }
+.label-option:has(input[type="checkbox"]:disabled) { color: var(--text-subtle); cursor: not-allowed; }
+.label-option input[type="checkbox"][aria-invalid="true"] { border-color: var(--danger); }
+/* The Field's edge is --border-input: at least 3:1 on every surface (WCAG 1.4.11, T73); hover darkens it, focus and
+   error recolour it. The editor and quick-ask frames are typed in too, so they take the same edge. */
+.input, .select, .textarea {
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--control-text);
+  transition: border-color var(--duration-fast) var(--ease);
+}
+.input::placeholder, .textarea::placeholder { color: var(--text-subtle); }
+.input:hover, .select:hover, .textarea:hover { border-color: var(--border-input-hover); }
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible { outline: 0; border-color: var(--text); box-shadow: 0 0 0 3px color-mix(in oklab, var(--text) 16%, transparent); } /* CL-610.11: ink, not coral: coral on a field means invalid */
+.input[aria-invalid="true"], .select[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); }
+.input:disabled, .select:disabled, .textarea:disabled { opacity: 0.5; border-color: var(--border-input); background-color: var(--surface-sunken); cursor: not-allowed; }
+.textarea { height: auto; min-height: 5rem; padding: var(--space-2) var(--space-3); line-height: var(--leading-body); resize: vertical; }
+/* Field textarea auto-grow (a message box): one control tall at rest, grows with its content to five lines, and only
+   then scrolls. The Field sets the height and marks data-overflow; until then no scrollbar is drawn. */
+.textarea-grow { min-height: var(--control-h); max-height: calc(5lh + 2 * var(--space-2) + 2px); resize: none; overflow-y: hidden; }
+.textarea-grow[data-overflow] { overflow-y: auto; }
+/* Field file: the browser picker is styled with the Button and Field tokens. */
+.input-file { padding: 0; min-width: 0; cursor: pointer; }
+.input-file::file-selector-button {
+  height: 100%; margin-right: var(--space-3); padding: 0 var(--control-pad-x);
+  border: 0; border-right: 1px solid var(--border-strong); background: var(--surface-sunken);
+  color: var(--text); font: inherit; cursor: pointer;
+}
+.input-file:hover::file-selector-button { background: var(--surface-sunken); }
+.input-file:disabled::file-selector-button { cursor: not-allowed; }
+/* The native select draws the Menu's chevron (.menu-caret): two 1.5px strokes, --text-subtle, 12px from the edge. */
+.select {
+  appearance: none;
+  padding-right: var(--space-8);
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 0.75px), var(--text-subtle) calc(50% - 0.75px), var(--text-subtle) calc(50% + 0.75px), transparent calc(50% + 0.75px)),
+    linear-gradient(-45deg, transparent calc(50% - 0.75px), var(--text-subtle) calc(50% - 0.75px), var(--text-subtle) calc(50% + 0.75px), transparent calc(50% + 0.75px));
+  background-position: right 18px top 50%, right 12px top 50%;
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+.select-sm, .input-sm { height: var(--control-h-sm); }
+
+/* ── Chips and badges ──────────────────────────────────────────────────── */
+/* Text in a chip is always --text or --text-muted (AA); colour lives in the icon/dot. */
+.chip {
+  display: inline-flex; align-items: center; gap: 0.3125rem;
+  height: var(--chip-h); max-width: 100%; min-width: 0; /* CL-610.10: a chip is never wider than its container: the text is cut with an ellipsis (a flex item may shrink below its text) */
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--text-xs); font-weight: var(--weight-medium);
+  line-height: 1; white-space: nowrap; text-decoration: none;
+  vertical-align: middle;
+}
+/* CL-610.10: the text span clips what is wider than the chip (the ellipsis), so its own box must hold the glyphs: at the chip's `line-height: 1` the span is 12px tall and its text 13px
+   (sans) or 14px (the monospace chips: milestone keys, model names, link keys), and the descenders (g, j, p, q, y) were cut. 2px of padding above and below gives the clip box room for
+   them in both, and the equal negative margin takes the room back out of the layout: the text, the chip's height, its centring and a `.chip-wrap` sentence do not move (a larger
+   line-height moved the text up by 0.9px in every chip). `box-sizing: border-box` keeps a span with its own size (a dot, a spinner, the step number, the link glyph) the size it was:
+   the padding goes inside its box. A rule that sets its own margin on the span (`chip-steps-rail`) sets its padding too. */
+.chip > span:not(.avatar) { overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; padding-block: 2px; margin-block: -2px; }
+.chip .icon { width: 0.8125rem; height: 0.8125rem; }
+a.chip:hover, button.chip:hover { border-color: var(--border-hover); color: var(--text); }
+button.chip { cursor: pointer; }
+.chip:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+/* Touch: a compact anchor chip keeps its size but gets a 40px hit area. */
+@media (pointer: coarse) {
+  a.chip:not(.chip-link) { position: relative; }
+  a.chip:not(.chip-link)::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: var(--control-h-touch); transform: translateY(-50%); }
+}
+
+/* A static chip that carries a person or an agent (the project's lead): 4px taller than a fact chip, so the avatar is inset
+   and an agent's mark (the dot and its 2px ring stick out 4px) stays inside the border; 18px avatar, 4px above and below. */
+.chip-person { height: calc(var(--chip-h) + var(--space-1)); gap: var(--space-2); padding: 0 var(--space-3) 0 var(--space-2); }
+.chip-person > .avatar { --size: 1.125rem; }
+/* A long name ellipsizes instead of widening the chip past its column (the label span may shrink). */
+.chip-person > span:not(.avatar) { min-width: 0; }
+/* chip-icon (CL-549): the icon-only form of a chip, a variant and no new component: a square box the height of the chip, no label, no padding, the icon centred both ways. `.chip-person.chip-icon` is 28px by 28px and never shrinks (a row cannot squeeze it), so an agent's
+   mark (the dot and its ring stick out 4px) stays inside the border; the name is the chip's accessible label (`role="img"`, `aria-label`) and its tooltip. Dense rows (a board card's subtasks) use it for every row, so the chips are one column. */
+.chip-icon { --chip-icon-size: var(--chip-h); flex: none; width: var(--chip-icon-size); min-width: var(--chip-icon-size); justify-content: center; gap: 0; padding: 0; }
+.chip-person.chip-icon { --chip-icon-size: calc(var(--chip-h) + var(--space-1)); }
+
+/* Milestones (CL-37). The milestone a ticket is in: its state diamond (.milestone-icon) and the key in mono, "CL-M3";
+   the title is its tooltip. */
+.chip-milestone { font-family: var(--font-mono); }
+/* Prepared: a held ticket, no agent is told until the hand-off. Quiet: sunken fill on a solid border-strong edge. */
+.chip-prepared { background: var(--surface-sunken); border-color: var(--border-strong); }
+.chip-prepared .icon { color: var(--text-subtle); }
+/* Warn: a fact that needs a look (an overdue target date, "2 open tickets" on a done milestone). Tangerine tint, the
+   icon in --warm, the text --text. */
+.chip-warn { background: var(--warm-soft); border-color: transparent; color: var(--text); }
+.chip-warn .icon { color: var(--warm); }
+/* Chip variant `chip-dot` (CL-695, `Chip.Dot`): a state as a dot and a word. The dot's colour and, for some states, the chip's tint carry the state; the label carries the words. `data-tone`: the agent's
+   status (working, idle, done, blocked, unknown) and the lane's unsent input (typed: text may be waiting; maybe: it is not known). The chip keeps the base chip's border and fill unless its tone says otherwise. */
+.chip-dot::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: var(--radius-pill); background: var(--ac); flex: none; }
+.chip-dot[data-tone="working"] { --ac: var(--status-progress); background: var(--status-progress-soft); }
+.chip-dot[data-tone="idle"] { --ac: var(--status-backlog); }
+.chip-dot[data-tone="done"] { --ac: var(--status-done); background: var(--status-done-soft); }
+.chip-dot[data-tone="blocked"] { --ac: var(--danger); background: var(--danger-soft); }
+.chip-dot[data-tone="unknown"] { --ac: var(--text-subtle); background: transparent; border-color: var(--border); }
+.chip-dot[data-tone="maybe"] { background: transparent; border-color: var(--border); }
+.chip-dot[data-tone="typed"]::before, .chip-dot[data-tone="maybe"]::before { background: var(--warm); }
+/* Delivery: the postman's state of one handed-off ticket (data-state = the delivery state). Each state has its own icon. */
+.chip-delivery .icon { color: var(--text-subtle); }
+.chip-delivery[data-state="claimed"]    { color: var(--text); }
+.chip-delivery[data-state="claimed"] .icon { color: var(--status-progress); }
+.chip-delivery[data-state="forwarded"]  { background: var(--status-done-soft); border-color: transparent; color: var(--text); }
+.chip-delivery[data-state="forwarded"] .icon { color: var(--status-done); }
+.chip-delivery[data-state="uncertain"]  { background: var(--warm-soft); border-color: transparent; color: var(--text); }
+.chip-delivery[data-state="uncertain"] .icon { color: var(--warm); }
+.chip-delivery[data-state="unroutable"] { background: var(--danger-soft); border-color: transparent; color: var(--text); }
+.chip-delivery[data-state="unroutable"] .icon { color: var(--danger); }
+.chip-delivery[data-state="obsolete"]   { border-style: dashed; border-color: var(--border-strong); }
+.chip-delivery[data-state="obsolete"] > span { text-decoration: line-through; }
+/* Chat (CL-48): a message the agent answered, "Answered": the reply arrow in --status-done, no fill. A chat message shows queued
+   (pending), delivered (forwarded) or answered; each of the three has its own icon, so the state reads without colour. */
+.chip-delivery[data-state="answered"] { color: var(--text); }
+.chip-delivery[data-state="answered"] .icon { color: var(--status-done); }
+/* A pane that waits on a question of its own (CL-285 C): the sentence as a chip, the warm family of "needs a person"; `.chip-wrap` lets any chip's text wrap
+   (a sentence, not a word), the icon stays at the top. */
+.chip-wrap { height: auto; min-height: var(--chip-h); padding-block: 0.125rem; white-space: normal; align-items: flex-start; text-align: left; }
+.chip-wrap .icon { margin-top: 0.125rem; flex: none; }
+.chip-delivery[data-state="blocked"] { background: var(--warm-soft); border-color: transparent; color: var(--text); }
+.chip-delivery[data-state="blocked"] .icon { color: var(--warm); }
+
+/* Status: icon shape + colour + soft fill. Values mirror the ticket status. */
+.chip-status { border-color: transparent; color: var(--text); }
+.chip-status .icon { color: var(--sc); stroke-width: 2; }
+.chip-status[data-status="backlog"]  { --sc: var(--status-backlog);  background: var(--status-backlog-soft); }
+.chip-status[data-status="planned"]  { --sc: var(--status-planned);  background: var(--status-planned-soft); }
+.chip-status[data-status="progress"] { --sc: var(--status-progress); background: var(--status-progress-soft); }
+.chip-status[data-status="review"]   { --sc: var(--status-review);   background: var(--status-review-soft); }
+.chip-status[data-status="done"]     { --sc: var(--status-done);     background: var(--status-done-soft); }
+.status-icon { color: var(--sc); }
+[data-status="backlog"]  { --sc: var(--status-backlog); }
+[data-status="planned"]  { --sc: var(--status-planned); }
+[data-status="progress"] { --sc: var(--status-progress); }
+[data-status="review"]   { --sc: var(--status-review); }
+[data-status="done"]     { --sc: var(--status-done); }
+
+/* Priority: bars icon, colour reinforces. Usable as a chip or bare icon. */
+.priority { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--pc); }
+[data-priority="urgent"] { --pc: var(--priority-urgent); }
+[data-priority="high"]   { --pc: var(--priority-high); }
+[data-priority="medium"] { --pc: var(--priority-medium); }
+[data-priority="low"]    { --pc: var(--priority-low); }
+.chip-priority { color: var(--text-muted); }
+.chip-priority .icon { color: var(--pc); fill: currentColor; stroke: none; }
+.priority .icon { fill: currentColor; stroke: none; }
+/* A shown label on the bare form reads like the chip's: the colour stays on the glyph (--pc fails 4.5:1 as text). */
+.priority > :not(.icon) { color: var(--text-muted); }
+
+/* Labels: neutral chip with a palette dot. Tones: neutral, coral, tangerine, circle, ink. */
+.chip-label::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: var(--radius-pill); background: var(--lc, var(--mist-text)); flex: none; }
+.chip-label[data-tone="coral"]     { --lc: var(--coral); }
+.chip-label[data-tone="tangerine"] { --lc: var(--tangerine); }
+.chip-label[data-tone="circle"]    { --lc: var(--circle); }
+.chip-label[data-tone="ink"]       { --lc: var(--text); }
+.chip-label[data-tone="mist"]      { --lc: var(--mist); }
+/* Mist is 1.4:1 on paper: its dot gets a --border-hover ring (the global awaiting-deploy label, CL-27). */
+.chip-label[data-tone="mist"]::before { box-shadow: inset 0 0 0 1px var(--border-hover); }
+/* Waiting: who a ticket waits on, danger-tinted. */
+.chip-waiting { margin-top: var(--space-2); color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+/* Waiting on a person who is not you (CL-27, data-human): tangerine. data-me wins when both are set. */
+.chip-waiting[data-human]:not([data-me]) { color: var(--status-waiting-human); background: var(--status-waiting-human-soft); }
+/* Questions waiting on a person (CL-272): a playful chip with a question mark, never an alarm. For the person asked (data-mine) it is the accent family and the
+   question mark gives one small nudge when the card appears (not with reduced motion). Everyone else gets the quiet chip. */
+.chip-questions { color: var(--text-muted); background: var(--surface-sunken); border-color: transparent; }
+.chip-questions[data-mine] { color: var(--text); background: var(--warm-soft); border-color: var(--warm); }
+.chip-questions[data-mine] > svg { color: var(--warm); }
+.chip-questions[data-mine] > svg { animation: questions-nudge 0.9s ease-out 1; transform-origin: 50% 80%; }
+@keyframes questions-nudge { 0% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 55% { transform: rotate(10deg); } 80% { transform: rotate(-4deg); } 100% { transform: rotate(0); } }
+@media (prefers-reduced-motion: reduce) { .chip-questions[data-mine] > svg { animation: none; } }
+/* Watchdog states (CL-27). Stalled: muted, a dashed --status-stalled border like the card's dashed edge ("Stalled 41 min").
+   Needs attention: coral with a solid border (an agent waits on an approval dialog). Both lead with an icon. */
+.chip-stalled { color: var(--status-stalled); background: var(--status-stalled-soft); border-style: dashed; border-color: var(--status-stalled); }
+.chip-attention { color: var(--status-attention); background: var(--status-attention-soft); border-color: var(--status-attention); }
+/* Blocked by another ticket until it reaches Review (CL-44): muted like Stalled, a solid border and a clock icon. */
+.chip-blocked { color: var(--status-stalled); background: var(--status-stalled-soft); border-color: var(--status-stalled); }
+/* Chip variant `chip-rejected` (CL-89), on Chip.Status: a Done ticket a person closed as won't do. Not a colour: an x icon, a
+   dashed border and muted text (--text-muted stays AA); a Done ticket keeps its solid chip. The icon-only form (dense rows) swaps
+   the status glyph for the same x. */
+.chip-rejected { background: transparent; border-style: dashed; border-color: var(--border-strong); color: var(--text-muted); }
+.chip-rejected .icon { color: var(--text-subtle); }
+.status-icon[data-resolution="rejected"] { color: var(--text-subtle); }
+/* A rejected ticket's title reads as set aside wherever a ticket is listed (board card, list row): muted and struck through. */
+.kcard[data-rejected] .kcard-title, [data-rejected] .row-title, tr[data-rejected] .list-title a { color: var(--text-muted); text-decoration: line-through; text-decoration-color: var(--text-subtle); }
+/* A trailing secondary part of a chip (CL-48): the observed model's age ("3 min"), "for Owner" on an acting person. Sans,
+   regular, --text-subtle (AA on every chip fill), after a thin --border rule; a descendant, so it may sit inside the label span. */
+.chip .chip-meta { font-family: var(--font-sans); font-weight: var(--weight-regular); color: var(--text-subtle); padding-left: var(--space-2); border-left: 1px solid var(--border); white-space: nowrap; }
+/* Model (CL-48, the agents table and the crewhub lead card): a model id in mono, "claude-fable-5-1". Configured and observed are
+   two chips; the observed one carries its age as .chip-meta. data-unknown: the model was never observed: "unknown" in sans,
+   --text-subtle, on a dashed --border-strong edge (dashed = not a fact yet, as the obsolete delivery and the system avatar).
+   Drift between configured and observed: the observed chip also takes .chip-warn (the tangerine tint and the alert icon). */
+.chip-model { font-family: var(--font-mono); }
+.chip-model[data-unknown] { font-family: var(--font-sans); color: var(--text-subtle); border-style: dashed; border-color: var(--border-strong); }
+/* Acting (CL-48): a person chip for an agent that acts for the owner, "crewhub-lead | for Owner", wherever an actor shows (the
+   confirmation notice, the agents table, an audit line). The delegation is a fact to see, so this .chip-meta is --text-muted,
+   not subtle. The words come through i18n; CSS never writes them. */
+.chip-acting .chip-meta { color: var(--text-muted); }
+/* Progress kind on a ticket's Progress tab (start, update, done, question). */
+.chip-progress { border-color: transparent; color: var(--text); }
+.chip-progress[data-kind="start"]    { background: var(--status-progress-soft); }
+.chip-progress[data-kind="done"]     { background: var(--status-done-soft); }
+.chip-progress[data-kind="question"] { background: var(--danger-soft); }
+
+/* Chip menu: a chip that opens its choices (Menu's chip trigger: status, priority, kind, assignee, waiting on).
+   It is a control, so it takes the control height, text and a visible border; the status tint stays.
+   An avatar sits inside with an 8px inset so an agent's spark shows; one chevron (.menu-caret) closes every chip menu. */
+.chip-menu {
+  height: var(--control-h);
+  padding: 0 var(--space-2) 0 var(--control-pad-x-sm);
+  gap: var(--space-2);
+  border-color: var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--control-text);
+}
+.chip-menu.chip-status { border-color: transparent; }
+.chip-menu .icon { width: 1rem; height: 1rem; }
+.chip-menu > .avatar { --size: var(--chip-avatar); margin-left: calc(-1 * var(--space-1)); }
+.chip-menu > span:not(.avatar) { min-width: 0; }
+.chip-menu[aria-expanded="true"] { border-color: var(--border-hover); }
+.chip-menu[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+.menu-caret, .chip.chip-menu .menu-caret { width: 1rem; height: 1rem; color: var(--text-subtle); fill: none; stroke: currentColor; stroke-width: 1.75; }
+
+/* Link chips: one per link plugin (data-link = plugin id). Icon + key + title + optional state. */
+.chip-link {
+  height: auto; min-height: var(--control-h-sm);
+  padding: var(--space-1) var(--space-2);
+  gap: var(--space-2);
+  color: var(--text);
+  font-weight: var(--weight-regular);
+  font-size: var(--text-sm);
+}
+.chip-link .link-type { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: var(--radius-xs); background: var(--surface-sunken); color: var(--text-muted); flex: none; }
+.chip-link .link-key { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); flex: none; }
+.chip-link .link-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip-link .link-state { font-size: var(--text-xs); color: var(--text-subtle); flex: none; }
+/* Chip variant modifier `chip-link-inline` (CL-114, CL-199): a link chip inside running text, a ticket key in a comment, a description, a release
+   note or a chat message. It is as tall as the line of the text around it (`1lh`, the border included) and its key is `--key-badge-scale` of that
+   text (0.9em), so it reads as one of the words, not as a smaller label hanging below them; the text's own baseline, so it never makes its line
+   taller; it breaks inside a long key instead of overflowing a phone. The one place every key in running text is sized. */
+.chip-link.chip-link-inline { display: inline-flex; align-items: center; box-sizing: border-box; height: 1lh; min-height: 0; padding: 0 var(--space-1); font-size: inherit; line-height: inherit; vertical-align: baseline; max-width: 100%; text-decoration: none; }
+.chip-link.chip-link-inline .link-key { font-size: var(--key-badge-scale); overflow-wrap: anywhere; }
+.chip-link[data-link="linear"] .link-type { color: var(--text); }
+.chip-link[data-link="github"] .link-type { color: var(--text); }
+.chip-link[data-link="outline"] .link-type { color: var(--warm); }
+.chip-link[data-link="url"] .link-type { color: var(--text-subtle); }
+.link-list { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.link-list li, .link-list .chip-link { max-width: 100%; }
+.link-list .chip-link .link-state { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+
+.badge {
+  display: inline-grid; place-items: center;
+  min-width: 1.25rem; height: 1.25rem; padding: 0 0.375rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken); color: var(--text-muted);
+  font-size: var(--text-2xs); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums;
+}
+.badge-accent { background: var(--accent); color: var(--on-accent); }
+.chip-row { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
+
+/* ── Avatars: people are round, agents are square with a spark, system is an outline ─ */
+.avatar {
+  --size: 1.75rem;
+  position: relative;
+  display: inline-grid; place-items: center;
+  width: var(--size); height: var(--size); flex: none;
+  border-radius: var(--radius-pill);
+  background: var(--avatar-person-bg); color: var(--avatar-person-fg);
+  font-size: calc(var(--size) * 0.4); font-weight: var(--weight-semibold);
+  line-height: 1; text-transform: uppercase; user-select: none;
+}
+.avatar-agent {
+  border-radius: calc(var(--size) * 0.24);
+  background: var(--avatar-agent-bg); color: var(--avatar-agent-fg);
+  font-family: var(--font-mono); font-weight: var(--weight-bold); text-transform: lowercase;
+  letter-spacing: -0.02em;
+}
+.avatar-agent::after {
+  content: ""; position: absolute; right: -2px; top: -2px;
+  width: calc(var(--size) * 0.32); height: calc(var(--size) * 0.32);
+  border-radius: var(--radius-pill); background: var(--avatar-agent-mark);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.avatar-system { background: transparent; color: var(--system-fg); border: 1px dashed var(--border-strong); border-radius: calc(var(--size) * 0.24); }
+.avatar-system .icon { width: 55%; height: 55%; }
+.avatar-xs { --size: 1.25rem; }
+.avatar-sm { --size: 1.5rem; }
+.avatar-lg { --size: 2.25rem; }
+/* An uploaded picture (CL-584): fills the avatar's own box and takes its shape (round, or the agent's square); the agent's dot stays on top. */
+.avatar > img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.avatar-stack { display: inline-flex; }
+.avatar-stack .avatar { box-shadow: 0 0 0 2px var(--surface); }
+.avatar-stack .avatar + .avatar { margin-left: -0.375rem; }
+.actor { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.actor-name { font-weight: var(--weight-medium); color: var(--text); white-space: nowrap; }
+.actor-tag { font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 1px 4px; }
+
+/* ── Cards ─────────────────────────────────────────────────────────────── */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+/* CL-278: two Cards that follow each other in one column never touch: the standard space between them. The rule has no weight of its own (`:where`), so a
+   card that sets its own margin (`.block`, `.subtasks-card`) keeps it. A column that already spaces its children with a `gap` (flex or grid) says so in the
+   second rule, so the space is never doubled: a new gap column joins that list. */
+:where(.card + .card) { margin-top: var(--space-4); }
+:is(.stack, .dash-side, .ticket-aside, .phone-panel, .agents-inventory, .agent-page) > .card + .card { margin-top: 0; }
+.card-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.card-title { font-size: var(--text-base); font-weight: var(--weight-semibold); display: flex; align-items: center; gap: var(--space-2); }
+.card-body { padding: var(--space-4); }
+/* Card body part `card-body-compact` (CL-695, `Card.Body compact`): less room round the content, for a card that is a line or two in a small place. */
+.card .card-body.card-body-compact { padding: var(--space-2) var(--space-3); } /* three classes: it must also beat `.card-notice .card-body` and the other variants' own body padding */
+/* Card part `card-state` (CL-695, `Card.State`; also `Card variant="state"`): one line of state in a card: loading, empty, failed, or a help sentence. */
+.card-state { padding: var(--space-4); color: var(--text-muted); font-size: var(--text-sm); }
+/* Card modifier `card-bleed` (CL-695, `Card bleed`): edge to edge. Square corners and no side borders, for a Card that takes the whole width of its screen (the phone's latest-activity dock, the chat window in a narrow window and on the phone). */
+.card-bleed { border-radius: 0; border-inline: 0; }
+/* Card modifier `card-feature` (CL-695, `Card feature`): the first and largest card of a screen (the guided road's cards): a roomier body, also in the bodies of the cards inside it. */
+.card-feature .card-body { padding: var(--space-6); }
+.card-footer { padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); font-size: var(--text-sm); }
+/* Card variant `card-dialog`: the modal shell. A native <dialog class="card-dialog"> around a .card; the browser
+   traps focus, makes the page behind inert, closes on Escape and returns the focus. */
+.card-dialog {
+  padding: 0; border: 0; background: transparent; color: var(--text);
+  width: min(38rem, calc(100vw - 2 * var(--space-4))); max-height: calc(100dvh - 2 * var(--space-4));
+  overflow: visible;
+}
+.card-dialog::backdrop { background: var(--scrim); }
+.card-dialog > .card { max-height: calc(100dvh - 2 * var(--space-4)); display: flex; flex-direction: column; }
+.card-dialog .card-body { overflow-y: auto; }
+/* Card variant `card-float`: a transient floating panel that is not a dialog (the shortcut hint): fixed at the top centre,
+   above the page, and it never takes the pointer or the focus. */
+.card-float {
+  position: fixed; top: var(--space-4); left: 50%; transform: translateX(-50%);
+  z-index: var(--z-toast); width: min(22rem, calc(100vw - 2 * var(--space-4)));
+  overflow: hidden; pointer-events: none; box-shadow: var(--shadow-lg);
+}
+/* Variant `peek` (CL-87): a floating card beside a board card after a short hover or keyboard focus, showing that ticket's latest
+   activity. Fixed at the coordinates the usePeek hook sets (--peek-x, --peek-y), above the board, never takes the pointer, at most
+   22rem and never wider than the viewport. Body only; a one-row .thread inside. */
+.card-peek {
+  position: fixed; left: var(--peek-x, 0); top: var(--peek-y, 0); z-index: var(--z-menu);
+  width: min(22rem, calc(100vw - 2 * var(--space-4))); pointer-events: none; box-shadow: var(--shadow-md);
+}
+.card-peek .card-body { padding: var(--space-3) var(--space-4); }
+.card-peek .event-line { flex-wrap: wrap; }
+/* Card modifier `card-peek-hoverable` (CL-114): the peek card of a ticket key can be entered with the pointer (WCAG 1.4.13: hoverable), so it takes the
+   pointer; the board's peek stays click-through. The card itself closes 150 ms after the pointer has left both the link and the card. */
+.card-peek.card-peek-hoverable { pointer-events: auto; }
+/* Variant `notice` (CL-27): a body-only card above a ticket's content that states a condition. A title line (with the
+   state chip), a muted hint or a row of facts, at most one sm Button on the right that wraps below on a phone.
+   data-state tints it: stalled (dashed --status-stalled border, stalled tint), attention (solid coral border, attention tint). */
+.card-notice { box-shadow: none; }
+.card-notice .card-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-4); }
+.notice-text { flex: 1 1 16rem; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.notice-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-weight: var(--weight-semibold); }
+.notice-hint { color: var(--text-muted); font-size: var(--text-sm); }
+.notice-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; font-size: var(--text-sm); }
+.notice-facts > div { display: flex; gap: var(--space-1); min-width: 0; }
+.notice-facts dt { color: var(--text-muted); }
+.notice-facts dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.card-notice[data-state="stalled"] { background: var(--status-stalled-soft); border-style: dashed; border-color: var(--status-stalled); }
+.card-notice[data-state="attention"] { background: var(--status-attention-soft); border-color: var(--status-attention); }
+/* State request (CL-48, AG9b): a bound action that waits on the owner's click, "crewhub-lead asks to restart cl-lead, for
+   Owner". The coral family of waiting on you: a solid --accent-strong edge on --accent-soft (the edge is at least 3:1 on the
+   tint in both themes), the action's facts in .notice-facts, and two sm Buttons in .notice-actions, Confirm (primary) and
+   Decline (default): the one notice with two Buttons. It is told apart from attention by its content, a person chip and the
+   two Buttons, not by its tint alone. On a phone the actions wrap under the text. */
+.card-notice[data-state="request"] { background: var(--accent-soft); border-color: var(--accent-strong); }
+.notice-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* ── Lists and tables ──────────────────────────────────────────────────── */
+.list { list-style: none; margin: 0; padding: 0; }
+.row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center; gap: var(--space-3);
+  min-height: var(--row-height);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  color: var(--text); text-decoration: none;
+  position: relative;
+}
+.list > li:last-child .row { border-bottom: 0; }
+.row:hover { background: var(--surface-sunken); }
+.row:focus-visible { outline: 0; box-shadow: inset 3px 0 0 var(--focus); background: var(--surface-sunken); border-radius: 0; }
+.row-id { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-medium); }
+.row-sub { display: block; font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
+.row-meta { font-size: var(--text-xs); color: var(--text-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 559px) {
+  .row { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: var(--space-1); }
+  .row .row-id { grid-column: 2; grid-row: 2; }
+  .row .row-hide-sm { display: none; }
+  .row .row-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .row .row-sub { white-space: nowrap; }
+}
+
+.table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.table th { text-align: left; font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.table td { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); vertical-align: middle; }
+.table tbody tr:hover td { background: var(--surface-sunken); }
+/* Name link: a link in a cell names the row's thing (a project, a ticket, a release), so it reads as a name: the text
+   colour, underlined on hover and focus only, never the accent body link (T76). Chips and Buttons keep their own look.
+   :where() keeps it at one class, so a table's own class can still restyle its link. */
+.table :where(td a:not(.btn, .chip)) { color: var(--text); font-weight: var(--weight-medium); text-decoration: none; }
+.table :where(td a:not(.btn, .chip)):is(:hover, :focus-visible) { text-decoration: underline; }
+
+/* Table, stacked variant (CL-610.18): a table of FORM rows (a field with Save, a menu, a count, Delete) cannot be squeezed
+   onto a phone. Under 40rem each row is a block and each cell a line: its column name (td[data-label], the th text) on top,
+   the value under it, a cell without a data-label (the actions) last. Wide screens keep the table. */
+@media (max-width: 39.99rem) {
+  .table-stack, .table-stack tbody, .table-stack tr, .table-stack td { display: block; }
+  .table-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .table-stack tr { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+  .table-stack td { padding: var(--space-1) var(--space-3); border-bottom: 0; white-space: normal; min-width: 0; }
+  .table-stack tbody tr:hover td { background: none; }
+  .table-stack td:empty { display: none; }
+  .table-stack td[data-label]::before { content: attr(data-label); display: block; margin-bottom: var(--space-1); font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); }
+}
+
+/* ── Tabs ──────────────────────────────────────────────────────────────── */
+.tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.tab {
+  position: relative;
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: var(--control-h); padding: 0 var(--space-3);
+  border: 0; background: none; color: var(--text-muted);
+  font-size: var(--control-text); font-weight: var(--weight-medium);
+  cursor: pointer; white-space: nowrap;
+}
+a.tab { text-decoration: none; }
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { color: var(--text); }
+.tab[aria-selected="true"]::after { content: ""; position: absolute; left: var(--space-2); right: var(--space-2); bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+/* A tab that is a route link (NavLink): aria-current in place of aria-selected. */
+.tab[aria-current="page"] { color: var(--text); }
+.tab[aria-current="page"]::after { content: ""; position: absolute; left: var(--space-2); right: var(--space-2); bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.tab:focus-visible { outline: 0; box-shadow: inset var(--focus-ring); border-radius: var(--radius-sm); }
+
+/* ── Toolbar and editor (TipTap-shaped) ────────────────────────────────── */
+.toolbar { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.toolbar-btn {
+  display: inline-grid; place-items: center;
+  width: var(--control-h-sm); height: var(--control-h-sm);
+  border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--text-muted); cursor: pointer;
+}
+.toolbar-btn:hover { background: var(--surface-sunken); color: var(--text); }
+.toolbar-btn[aria-pressed="true"] { background: var(--surface-sunken); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.toolbar-btn:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.toolbar-sep { width: 1px; height: 1.125rem; margin: 0 var(--space-1); background: var(--border); }
+
+.editor {
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  transition: border-color var(--duration-fast) var(--ease);
+}
+.editor:focus-within { border-color: var(--text); box-shadow: 0 0 0 3px color-mix(in oklab, var(--text) 14%, transparent); }
+.editor .toolbar { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); }
+.editor-content { min-height: 6rem; padding: var(--space-3) var(--space-4); outline: 0; }
+.editor-content:focus-visible { outline: 0; }
+.editor-content .placeholder { color: var(--text-subtle); }
+.editor-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
+.editor-attachments { display: flex; gap: var(--space-2); flex-wrap: wrap; padding: 0 var(--space-4) var(--space-3); }
+.upload-pill { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-muted); }
+.progress { width: 3rem; height: 3px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.progress > span { display: block; height: 100%; background: var(--accent); }
+
+/* ── Dropdown / menu ───────────────────────────────────────────────────── */
+.menu-wrap { position: relative; display: inline-block; }
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  top: calc(100% + 4px); left: 0;
+  min-width: 13rem; max-width: min(20rem, 90vw);
+  padding: var(--space-1);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  list-style: none; margin: 0;
+}
+.menu[hidden] { display: none; }
+.menu-end { left: auto; right: 0; }
+.menu-label { padding: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-2xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: var(--tracking-meta); color: var(--text-subtle); }
+/* A labelled set of options in a listbox (CL-121): `role="group"`, its drawn label a block above the rows. */
+.menu-group-wrap { list-style: none; }
+.menu-group > .menu-label { display: block; }
+.menu-group-rows { list-style: none; margin: 0; padding: 0; }
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-2);
+  width: 100%; min-height: var(--control-h); padding: var(--space-1) var(--space-2);
+  border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--text); text-align: left; text-decoration: none;
+  font-size: var(--control-text); cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--surface-sunken); outline: 0; }
+.menu-item[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--accent-strong); font-weight: var(--weight-bold); }
+.menu-item .menu-hint { margin-left: auto; font-size: var(--text-xs); color: var(--text-subtle); }
+.menu-item.is-danger { color: var(--danger); }
+.menu-sep { height: 1px; margin: var(--space-1) 0; background: var(--border); }
+/* Context variant (trigger "context"): opens at the pointer, fixed in the viewport. A submenu unfolds under its row. */
+.menu-context { position: fixed; top: 0; left: 0; max-height: calc(100vh - var(--space-4)); overflow-y: auto; }
+.menu-item[aria-haspopup="menu"]::after { content: ""; margin-left: auto; width: 0.5rem; height: 0.5rem; border: solid var(--text-subtle); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.menu-item[aria-haspopup="menu"][aria-expanded="true"]::after { transform: rotate(-135deg); }
+.menu-sub { list-style: none; margin: 0 0 var(--space-1) var(--space-3); padding: 0 0 0 var(--space-1); border-left: 1px solid var(--border); }
+.menu-sub[hidden] { display: none; }
+.menu-context > ul { list-style: none; margin: 0; padding: 0; }
+.menu-field { display: flex; gap: var(--space-1); align-items: flex-end; margin-top: var(--space-1); padding: var(--space-2) var(--space-2) var(--space-1); border-top: 1px solid var(--border); }
+.menu-field .field { flex: 1; min-width: 0; }
+/* Combobox variant (trigger "combobox"): the list hangs under a Field, as wide as the field. A row is a key or name
+   (.menu-text), its title (.menu-hint, ellipsized) and a chip; the active row is the one Enter chooses. */
+.menu-combobox { display: block; min-width: 0; }
+.menu-combobox > .menu { right: 0; min-width: 0; max-width: none; max-height: 20rem; overflow-y: auto; }
+.menu-combobox .menu-item[data-active] { background: var(--surface-sunken); }
+/* The rows of the previous text, while the answer to this one is on its way: shown, not to be chosen. */
+.menu-combobox .menu-item[aria-disabled="true"] { opacity: 0.55; cursor: progress; }
+.menu-combobox .menu-item[aria-disabled="true"]:hover { background: none; }
+.menu:not(.menu-combobox) .menu-item[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+.menu:not(.menu-combobox) .menu-item[aria-disabled="true"]:hover { background: none; }
+.menu-combobox .menu-text { flex: none; font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.menu-combobox .menu-item .menu-hint { flex: 1; min-width: 0; margin-left: 0; font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-combobox .menu-item > .chip { flex: none; }
+.menu-combobox .menu-item[data-checked]::after { content: "✓"; color: var(--accent-strong); font-weight: var(--weight-bold); }
+.menu-note { padding: var(--space-2) var(--space-3); font-size: var(--text-sm); color: var(--text-muted); }
+/* Search variant of the combobox (CL-112): the top bar's search box, `.menu-wrap.menu-combobox.menu-search` on the form. The list
+   is wider than the field (up to 36rem, or the viewport minus the gutters), a hit is a 44px strip (key, title, status chip), the
+   exact key typed goes first under its own label, and a foot line says how many are shown and which keys work. `data-wide` (a
+   narrow screen, where the search takes the whole top bar) lays the list over the full width under the bar. */
+.menu-search { display: block; }
+.menu-search > .menu { width: max(100%, min(36rem, calc(100vw - 2 * var(--gutter)))); max-width: none; max-height: min(30rem, 70dvh); container-type: inline-size; }
+.menu-search .menu-item { min-height: var(--control-h-lg); }
+.menu-search .menu-text { min-width: 4.25rem; }
+.menu-search .menu-item[data-exact] { box-shadow: inset 2px 0 0 var(--accent-strong); }
+.menu-search .menu-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.menu-search .menu-note .icon { color: var(--text-subtle); }
+.menu-search .menu-note[data-state="error"] { color: var(--text); }
+.menu-search .menu-note[data-state="error"] .icon { color: var(--danger); }
+.menu-search .menu-note .btn { margin-left: auto; }
+/* Strips variant of the Menu (CL-117, `trigger: "strips"`): a status dot with its count on a sidebar row, `button.menu-dot` in a `[data-status]` wrapper,
+   that opens the search's strips (key, title, status chip) in `.menu.menu-strips`, fixed at the button in a portal. A zero is dimmed
+   and does not open. */
+.menu-dot { display: inline-flex; align-items: center; gap: 2px; min-width: 2.25rem; min-height: var(--control-h-sm, 1.75rem); padding: 0 var(--space-1); border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); font: inherit; font-size: var(--text-xs); font-variant-numeric: tabular-nums; cursor: pointer; }
+.menu-dot .icon { color: var(--sc); }
+[data-status="progress"] > .menu-dot { --sc: var(--status-progress); }
+[data-status="review"] > .menu-dot { --sc: var(--status-review); }
+.menu-dot:hover, .menu-dot[aria-expanded="true"], .menu-dot:focus-visible { background: var(--surface-sunken); color: var(--text); }
+.menu-dot[aria-disabled="true"] { color: var(--text-subtle); cursor: default; }
+.menu-dot[aria-disabled="true"] .icon { opacity: 0.45; }
+.menu-dot[aria-disabled="true"]:hover { background: none; color: var(--text-subtle); }
+.menu-dot-n { min-width: 1ch; text-align: right; }
+.menu-strips { position: fixed; right: auto; max-width: none; max-height: min(24rem, 70dvh); overflow-y: auto; }
+.menu-strips > ul { list-style: none; margin: 0; padding: 0; }
+.menu-strips .menu-item { min-height: var(--control-h-lg); }
+.menu-strips .menu-text { flex: none; min-width: 4.25rem; font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.menu-strips .menu-item .menu-hint { flex: 1; min-width: 0; margin-left: 0; font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-strips .menu-item > .chip { flex: none; }
+.menu-strips .menu-foot { margin-top: var(--space-1); padding: var(--space-2) var(--space-3) var(--space-1); border-top: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-subtle); }
+.menu-search .menu-foot { position: sticky; bottom: calc(-1 * var(--space-1)); display: flex; justify-content: space-between; gap: var(--space-3); margin: var(--space-1) calc(-1 * var(--space-1)) calc(-1 * var(--space-1)); padding: var(--space-2) var(--space-3); background: var(--surface-raised); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-md) var(--radius-md); font-size: var(--text-xs); color: var(--text-subtle); }
+.menu-search .menu-keys { white-space: nowrap; }
+.menu-search .field-busy { position: absolute; right: var(--space-3); top: 50%; transform: translateY(-50%); }
+.menu-search[data-wide] > .menu { position: fixed; top: var(--topbar-height); left: 0; right: 0; width: auto; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+@container (max-width: 28rem) {
+  .menu-search .menu-item { flex-wrap: wrap; row-gap: 0; padding-block: var(--space-2); }
+  .menu-search .menu-item .menu-hint { order: 3; flex-basis: 100%; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .menu-search .menu-item > .chip { margin-left: auto; }
+  .menu-search .menu-keys { display: none; }
+}
+
+/* ── Toast ─────────────────────────────────────────────────────────────── */
+.toast-region { position: fixed; z-index: var(--z-toast); right: var(--space-4); bottom: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); max-width: min(24rem, calc(100vw - 2rem)); }
+.toast {
+  display: flex; align-items: flex-start; gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  background: var(--surface-inverse); color: var(--text-inverse);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+  font-size: var(--text-sm);
+  animation: toast-in var(--duration-base) var(--ease);
+}
+.toast .toast-body { flex: 1; min-width: 0; }
+.toast .toast-title { font-weight: var(--weight-semibold); }
+.toast .btn-ghost { color: inherit; opacity: 0.75; height: 1.5rem; width: 1.5rem; }
+.toast .btn-ghost:hover { background: color-mix(in oklab, var(--text-inverse) 12%, transparent); opacity: 1; color: inherit; }
+.toast .toast-action { color: inherit; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.toast-mark { width: 3px; align-self: stretch; border-radius: 3px; background: var(--accent); flex: none; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* ── Empty state ───────────────────────────────────────────────────────── */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); padding: var(--space-8) var(--space-4); color: var(--text-muted); }
+.empty-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-pill); background: var(--surface-sunken); color: var(--text-subtle); margin-bottom: var(--space-1); }
+.empty-title { color: var(--text); font-weight: var(--weight-semibold); }
+.empty-text { font-size: var(--text-sm); max-width: 22rem; }
+
+/* ── Prose: ticket body and comments (the TipTap output) ───────────────── */
+.prose { font-size: var(--text-md); line-height: var(--leading-prose); color: var(--text); max-width: var(--prose-max); overflow-wrap: anywhere; }
+.prose > * + * { margin-top: var(--space-3); }
+.prose h2 { font-size: var(--text-lg); margin-top: var(--space-6); }
+.prose h3 { font-size: var(--text-md); margin-top: var(--space-5); }
+.prose ul, .prose ol { padding-left: var(--space-6); margin-bottom: 0; }
+.prose li + li { margin-top: var(--space-1); }
+.prose code { font-family: var(--font-mono); font-size: 0.875em; padding: 0.1em 0.35em; border-radius: var(--radius-xs); background: var(--surface-sunken); border: 1px solid var(--border); }
+.prose pre { font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-body); padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); background: var(--surface-sunken); border: 1px solid var(--border); overflow-x: auto; }
+.prose pre code { padding: 0; border: 0; background: none; font-size: inherit; }
+.prose blockquote { margin-left: 0; padding-left: var(--space-4); border-left: 3px solid var(--border-strong); color: var(--text-muted); }
+.prose figure { margin-left: 0; margin-right: 0; }
+/* An image is shown at its own size, never stretched to the column: no `width` here, so the width attribute (the pixels the upload
+   measured) applies, `max-width` keeps a big one inside the column and `height: auto` keeps the ratio (the attributes also reserve
+   the space before the file arrives). Nothing is cropped: no overflow on the figure. */
+/* `svg:not(.icon)`: a Button inside a figure (a diagram's Full screen and Download, CL-252) keeps its 1rem icon instead of an auto height and a border. */
+.prose figure img, .prose figure svg:not(.icon) { display: block; max-width: 100%; height: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+.prose figure a { display: block; width: fit-content; max-width: 100%; }
+.prose figcaption { margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-subtle); }
+/* GitHub-style tables (CL-234), a variant of the rendered text: as wide as the content needs, scrolling sideways inside the column when that is wider than the column (the region is focusable, so the keyboard scrolls it too). Cells keep ordinary word breaks (the text's `anywhere` would crush a column to a letter). */
+.prose .prose-table { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.prose .prose-table:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.prose table { border-collapse: collapse; min-width: 100%; width: max-content; font-size: var(--text-sm); line-height: var(--leading-body); overflow-wrap: normal; word-break: normal; }
+.prose th, .prose td { padding: var(--space-2) var(--space-3); border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.prose .prose-table tr > :first-child { border-left: 0; }
+.prose .prose-table tr > :last-child { border-right: 0; }
+.prose .prose-table thead th, .prose .prose-table tbody tr:first-child > * { border-top: 0; }
+.prose .prose-table tbody tr:last-child > * { border-bottom: 0; }
+.prose th { background: var(--surface-sunken); font-weight: var(--weight-semibold); color: var(--text); }
+.prose tbody tr:nth-child(even) > td { background: color-mix(in oklab, var(--surface-sunken) 45%, transparent); }
+.prose th p, .prose td p { margin: 0; }
+.prose th p + p, .prose td p + p { margin-top: var(--space-1); }
+.prose [data-align="center"] { text-align: center; }
+.prose [data-align="right"] { text-align: right; }
+.prose-sm { font-size: var(--text-base); }
+.task-list { list-style: none; padding-left: var(--space-1) !important; }
+.task-list li { display: flex; gap: var(--space-2); align-items: flex-start; }
+.task-list input { margin-top: 0.35em; accent-color: var(--accent-strong); width: 1rem; height: 1rem; flex: none; }
+.task-list li[data-checked="true"] > span { color: var(--text-subtle); text-decoration: line-through; }
+
+/* ── Attachments ───────────────────────────────────────────────────────── */
+.attachment {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); text-decoration: none; min-width: 0;
+}
+.attachment:hover { border-color: var(--border-hover); }
+.attachment-icon { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--text-muted); flex: none; }
+.attachment-name { font-size: var(--text-sm); font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-meta { font-size: var(--text-xs); color: var(--text-subtle); }
+
+/* ── Thread: comments, replies, system lines, events ───────────────────── */
+.thread { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.comment { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); }
+.comment-main { min-width: 0; }
+.comment-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-1); font-size: var(--text-sm); }
+.comment-time { color: var(--text-subtle); font-size: var(--text-xs); }
+.comment-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); }
+.comment[data-actor="agent"] > .comment-main > .comment-body { background: color-mix(in oklab, var(--surface-sunken) 60%, var(--surface)); }
+.comment-actions { display: flex; gap: var(--space-1); margin-top: var(--space-1); }
+.comment-actions .btn { height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-text); }
+.replies { list-style: none; margin: var(--space-3) 0 0; padding: 0 0 0 var(--space-4); border-left: 2px solid var(--border); display: flex; flex-direction: column; gap: var(--space-3); }
+.replies .comment-body { padding: var(--space-2) var(--space-3); }
+.system-line, .event-line {
+  display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  font-size: var(--text-sm); color: var(--system-fg);
+  padding-left: calc(1.75rem + var(--space-3) - 1.25rem);
+}
+.event-line > span { min-width: 0; overflow-wrap: anywhere; }
+.system-line strong, .event-line strong { color: var(--text-muted); font-weight: var(--weight-medium); }
+.system-line code { font-family: var(--font-mono); font-size: var(--text-xs); }
+@media (max-width: 559px) { .replies { padding-left: var(--space-3); } .comment { gap: var(--space-2); } }
+
+/* ── Activity feed ─────────────────────────────────────────────────────── */
+.feed { list-style: none; margin: 0; padding: var(--space-2) 0; }
+.feed-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); padding: var(--space-2) var(--space-4); font-size: var(--text-sm); }
+.feed-text { color: var(--text-muted); min-width: 0; }
+.feed-text strong { color: var(--text); font-weight: var(--weight-medium); }
+.feed-text a { color: var(--text); text-decoration: none; font-weight: var(--weight-medium); }
+.feed-text a:hover { text-decoration: underline; }
+.feed-time { display: block; font-size: var(--text-xs); color: var(--text-subtle); margin-top: 1px; }
+.feed-day { padding: var(--space-3) var(--space-4) var(--space-1); }
+/* New since you last looked (CL-25): a faint tint (--feed-new) and a 3px accent bar on the leading edge, the bar is the main cue. */
+.feed-item[data-new] { background: var(--feed-new); box-shadow: inset 3px 0 0 var(--accent); }
+
+/* ── Quick-ask ─────────────────────────────────────────────────────────── */
+.quickask {
+  background: var(--surface);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  transition: border-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease);
+}
+.quickask:focus-within { border-color: var(--text); box-shadow: var(--shadow-md), 0 0 0 3px color-mix(in oklab, var(--text) 12%, transparent); }
+.quickask-input { display: block; width: 100%; min-height: 4.5rem; padding: var(--space-4) var(--space-4) var(--space-2); border: 0; background: none; resize: none; font-size: var(--text-md); line-height: var(--leading-body); }
+.quickask-input:focus-visible { outline: 0; }
+.quickask-input::placeholder { color: var(--text-subtle); }
+.quickask-bar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); }
+.quickask-to { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
+.quickask-to .select { width: auto; min-width: 10rem; }
+.resolved { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
+.resolved .icon { color: var(--text-subtle); }
+.quickask-send { margin-left: auto; }
+
+/* ── Chat and bubbles (CL-48) ──────────────────────────────────────────── */
+/* The dock (layout `dock`, AG10b; CL-518: at the BOTTOM CENTRE): a horizontal pill fixed at the bottom of the window, centred on the main area (so it clears the
+   sidebar or the narrow rail: `--dock-side`), above the page (--z-drawer: under menus and toasts), on --surface. The page keeps a bottom space while it shows
+   (`.main`), and the chat window opens above it, at the right edge. Each bubble is a Button `avatar` (.avatar-toggle with an lg avatar) in a .dock-bubble: at full opacity here (the
+   ring of aria-pressed marks the open chat, in --accent-strong here: on the dock the ring alone says which chat is open, so
+   it is at least 3:1 on --surface, where the filter bar's avatars also change their opacity and keep --accent), with a
+   presence mark at its bottom right (.dock-dot: a hollow --text-subtle ring for offline, a filled --text-muted dot for idle,
+   the kit's .spinner for working, so the three differ in shape, each at least 3:1 on --surface, and the name says it in the
+   tooltip) and the person's unread count at its top left (.dock-badge on a .badge.badge-accent; the top right is the
+   agent's spark). Last comes the "…" Menu (Pin an agent): its list opens upward, right-aligned, so it stays in the
+   viewport. Below 900px there is no dock: the app puts one Button in the top bar and opens the chat
+   as a card-dialog. */
+.dock {
+  --dock-side: var(--sidebar-width);
+  position: fixed; left: calc(var(--dock-side) + (100vw - var(--dock-side)) / 2); bottom: var(--space-4); transform: translateX(-50%); z-index: var(--z-drawer);
+  display: flex; flex-direction: row; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3); /* more left and right: the first and last avatar (and the badge and the presence dot that stick out) clear the pill's curve */
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-md);
+}
+body:has(.app[data-minimised]) .dock { --dock-side: var(--sidebar-mini-width, 3.5rem); }
+/* the page keeps room under its last line while the dock shows */
+body:has(.dock) .main { padding-bottom: calc(3.5rem + var(--space-4) + var(--space-3)); }
+.dock-bubble { position: relative; display: block; }
+.dock .avatar-toggle { display: block; opacity: 1; }
+.dock .avatar-toggle[aria-pressed="true"] .avatar { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-strong); }
+.dock .avatar-toggle[aria-pressed="false"]:hover .avatar { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--border-hover); }
+.dock-dot { position: absolute; right: -2px; bottom: -2px; width: 0.75rem; height: 0.75rem; border-radius: var(--radius-pill); background: var(--text-muted); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.dock-dot[data-presence="offline"] { background: var(--surface); border: 2px solid var(--text-subtle); }
+.dock-dot.spinner { background: var(--surface); }
+/* A pane that waits on a question (CL-285 C): not a dot but a larger warm disc with the alert mark, so the shape differs, not only the colour. */
+.dock-dot[data-presence="blocked"] { width: 1rem; height: 1rem; right: -4px; bottom: -4px; display: grid; place-items: center; background: var(--warm); color: var(--surface); }
+.dock-dot[data-presence="blocked"] .icon { width: 0.75rem; height: 0.75rem; }
+@media (prefers-reduced-motion: reduce) { .dock-dot.spinner { background: var(--accent-strong); } }
+.dock-badge { position: absolute; left: -0.375rem; top: -0.375rem; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+/* A request that waits for the owner's click (CL-240): the same badge at the bottom left, an alert mark instead of a count. */
+.dock-request { position: absolute; left: -0.375rem; bottom: -0.375rem; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.dock > .menu-wrap > .menu { top: auto; bottom: calc(100% + var(--space-2)); left: auto; right: 0; }
+
+/* The chat window (Card variant `card-chat`, AG10b): a Card fixed above the page, above the dock and at the right edge, that takes the focus and
+   is not modal (role="dialog", aria-modal="false", named by its header; Escape closes it and the page behind stays live). A
+   column: the header (the agent's person chip and the "…" Menu: Pin, Unpin, Agent settings), the .chat-summary line (what the
+   agent is on, one line, ellipsized), the body with the .thread (one .comment per message, the agent's tinted by data-actor,
+   and on each message you sent a chip-delivery: queued, delivered, answered), and .chat-compose, a form with an auto-grow Field textarea
+   and the one accent Button of the screen. Only the body scrolls. At most 24rem wide and 36rem tall, less on a small viewport. */
+.card-chat {
+  position: fixed; right: var(--space-3); bottom: calc(var(--space-4) + 3.5rem + var(--space-3)); z-index: var(--z-drawer);
+  width: var(--chat-w, min(24rem, calc(100vw - 3.375rem - 4 * var(--space-3))));
+  max-height: var(--chat-h, min(36rem, calc(100dvh - 2 * var(--space-4))));
+  display: flex; flex-direction: column;
+  box-shadow: var(--shadow-lg);
+  container: chat / inline-size;
+}
+.card-chat:focus-visible { outline: 0; box-shadow: var(--shadow-lg), var(--focus-ring); }
+.card-chat > .card-header { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); }
+.chat-summary { margin: 0; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); background: var(--surface-sunken); font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-chat > .card-body { flex: 1 1 auto; min-height: 8rem; padding: var(--space-3); overflow-y: auto; overscroll-behavior: contain; }
+.card-chat .thread { gap: var(--space-3); }
+.card-chat .comment { gap: var(--space-2); }
+.card-chat .comment-body { padding: var(--space-2) var(--space-3); }
+.chat-compose { display: flex; align-items: flex-end; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
+.chat-compose .field { flex: 1; min-width: 0; }
+@media (max-width: 899px) {
+  .dock { display: none; }
+  .card-chat { right: var(--space-4); width: calc(100vw - 2 * var(--space-4)); }
+}
+
+/* ── The chat window, grown up (CL-178, CL-179, CL-180): resize, focus mode, attachments, pictures and diagrams in a message ──────────────
+   Variants of the primitives only, drawn in the design artifact BEFORE any screen uses them.
+   (1) card-chat sized: the caller sets --chat-w and --chat-h (inline, from state; the saved size is re-clamped by the app) and `data-sized`;
+       the caps above stay the defaults, so a window nobody resized is today's. A sized window has a floor (20rem by 18rem) and takes its
+       height instead of only capping it. While the handle is dragged the Card carries data-resizing (no text selection, no transitions).
+   (2) btn-grip: the resize handle, a ghost icon Button on the Card's top-left corner (the window is anchored bottom right and grows up
+       and to the left). Rest, hover, focus-visible, data-dragging (pressed or dragged), disabled. The app does not render it on a phone (the sheet is full screen). */
+.card-chat[data-sized] { height: var(--chat-h); min-width: min(20rem, calc(100vw - 2 * var(--space-4))); min-height: 18rem; }
+.card-chat[data-resizing] { user-select: none; }
+.card-chat[data-resizing], .card-chat[data-resizing] * { transition: none; }
+.btn-grip { position: absolute; top: var(--space-1); left: var(--space-1); z-index: 1; background: transparent; border-color: transparent; color: var(--text-subtle); cursor: nwse-resize; touch-action: none; }
+.btn-grip:hover { background: var(--surface-sunken); border-color: transparent; color: var(--text); }
+.btn-grip[data-dragging] { background: var(--surface-sunken); border-color: var(--border-hover); color: var(--accent-text); }
+.card-chat:has(> .btn-grip) > .card-header { padding-left: calc(var(--control-h-sm) + var(--space-2)); }
+
+/* (3) card-chat[data-focus]: the same Card, the same node, taken over the page (a modal window: aria-modal, the page behind inert, a .scrim of its
+       own one layer below). The thread, summary and compose box keep a readable column of 52rem in the middle; the message box may grow to eight
+       lines. `.scrim[data-chat-focus]` is that scrim. A phone's sheet is already full screen: no focus mode there. */
+.scrim[data-chat-focus] { display: block; position: fixed; inset: 0; z-index: calc(var(--z-drawer) - 1); background: var(--scrim); }
+.card-chat[data-focus] { inset: var(--space-4); width: auto; height: auto; max-height: none; min-width: 0; min-height: 0; }
+.card-chat[data-focus] > .card-header, .card-chat[data-focus] > .chat-summary, .card-chat[data-focus] > .card-body, .card-chat[data-focus] > .chat-stage, .card-chat[data-focus] > .chat-compose {
+  padding-inline: max(var(--space-4), calc((100% - 52rem) / 2));
+}
+.card-chat[data-focus] .textarea-grow { max-height: calc(8lh + 2 * var(--space-2) + 2px); }
+.card-chat[data-focus] > .btn-grip { display: none; }
+
+/* (4) Chip variant chip-file (CL-179): one file staged in the compose box. A Chip with a Button inside, so it is as tall as a small control: the type
+       icon (an image shows a 1.25rem thumbnail, .chip-file-thumb), the name (ellipsized), the size or the state word (.chip-meta) and the remove Button
+       (it cancels while uploading). Every state has its own icon AND its own word, never colour alone: uploading (spinner, "Uploading"), ready (check,
+       the size), error (alert, "Failed"; the reason is a `role="alert"` .hint under the row), too-big and unsupported (tangerine, dashed: no request was made),
+       gone (a restored draft whose file was swept: struck through, "No longer available"). */
+.chip-file { height: var(--control-h-sm); max-width: 16rem; gap: var(--space-2); padding: 0 var(--space-1) 0 var(--space-2); color: var(--text); }
+.chip-file > .btn { flex: none; width: 1.5rem; height: 1.5rem; padding: 0; margin-left: calc(-1 * var(--space-1)); background: transparent; border-color: transparent; color: var(--text-subtle); }
+.chip-file > .btn:hover { background: var(--surface-sunken); color: var(--text); }
+.chip-file-thumb { flex: none; width: 1.25rem; height: 1.25rem; border-radius: var(--radius-xs); object-fit: cover; border: 1px solid var(--border); }
+.chip-file > .icon { color: var(--text-subtle); }
+.chip-file[data-state="uploading"] .chip-meta { color: var(--text-muted); }
+.chip-file[data-state="ready"] > .icon:first-child { color: var(--status-done); }
+.chip-file[data-state="error"] { background: var(--danger-soft); border-color: transparent; }
+.chip-file[data-state="error"] > .icon, .chip-file[data-state="error"] .chip-meta { color: var(--danger); }
+.chip-file[data-state="too-big"], .chip-file[data-state="unsupported"] { background: var(--warm-soft); border-color: transparent; border-style: dashed; }
+.chip-file[data-state="too-big"] > .icon, .chip-file[data-state="unsupported"] > .icon { color: var(--warm); }
+.chip-file[data-state="gone"] { border-style: dashed; border-color: var(--border-strong); background: transparent; }
+.chip-file[data-state="gone"] > span:not(.chip-meta) { text-decoration: line-through; color: var(--text-subtle); }
+@media (pointer: coarse) { .chip-file > .btn { width: var(--control-h-touch); height: var(--control-h-touch); margin-block: calc((var(--control-h-sm) - var(--control-h-touch)) / 2); } }
+/* The staging row above the message box: a list of chip-file; on a narrow window one line that scrolls sideways (the box keeps its height).
+   data-over: a file is dragged over the compose area (a dashed edge and the hint line say so, not only the colour). */
+.chat-stage { list-style: none; margin: 0; padding: var(--space-2) var(--space-3) 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.chat-stage:empty { display: none; }
+.chat-compose[data-over] { outline: 2px dashed var(--accent-strong); outline-offset: calc(-1 * var(--space-1)); border-radius: var(--radius-md); background: var(--accent-soft); }
+.chat-compose-hint { margin: 0; padding: var(--space-1) var(--space-3) 0; font-size: var(--text-xs); color: var(--text-muted); }
+@container chat (max-width: 23.5rem) { .chat-stage { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; } .chat-stage > li { flex: none; } }
+
+/* (5) Card variant card-media (CL-180): a picture in a message. A `figure.card` with no header: the <img> (only an attachment of this app is ever its src) inside
+       the plain link to the full-size file, an optional caption (the alt text). At most 20rem tall (16rem on a narrow window, 70dvh in focus mode), contained,
+       never stretched: the width and height attributes give it its ratio before it arrives, so the thread does not jump. data-state: loading (a reserved
+       box and a spinner), broken (an icon, "Image not available" and the name: never a broken-image glyph; a file the viewer may not read looks the same). */
+.card-media { position: relative; margin: var(--space-2) 0; width: fit-content; max-width: 100%; overflow: hidden; }
+.card-media > a { display: block; line-height: 0; }
+.card-media > a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.card-media img { display: block; max-width: 100%; max-height: 20rem; width: auto; height: auto; object-fit: contain; }
+.card-media figcaption { padding: var(--space-1) var(--space-3); border-top: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+.media-fallback { display: none; align-items: center; gap: var(--space-2); min-height: 6rem; padding: var(--space-3); background: var(--surface-sunken); color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.card-media[data-state="loading"], .card-media[data-state="broken"] { min-width: min(12rem, 100%); }
+.card-media[data-state="loading"] > a { display: none; }
+.card-media[data-state="loading"] .media-fallback { display: flex; justify-content: center; min-height: 8rem; }
+.card-media[data-state="broken"] > a { display: none; }
+.card-media[data-state="broken"] .media-fallback { display: flex; }
+.card-media[data-state="broken"] .media-fallback .icon { color: var(--text-subtle); }
+@container chat (max-width: 23.5rem) { .card-media img { max-height: 16rem; } }
+.card-chat[data-focus] .card-media img { max-height: 70dvh; }
+
+/* (6) Card variant modifier card-diagram-compact (CL-180): the diagram card (card-diagram, CL-122) at the chat's width: the picture at most 16rem tall
+       (28rem in focus mode), a smaller header, no outer margin to speak of. data-state="idle": not drawn yet (a thread can hold many: one is drawn when it
+       scrolls near the viewport, the rest wait behind a "Show diagram" Button); the other states are card-diagram's own. */
+.card-diagram.card-diagram-compact { margin: var(--space-2) 0; }
+.card-diagram-compact > .card-header { padding-block: var(--space-1); padding-left: var(--space-3); }
+.card-diagram-compact .card-title { font-size: var(--text-xs); }
+.card-diagram-compact > .card-body { padding: var(--space-3); gap: var(--space-2); }
+.card-diagram-compact .diagram-image { max-height: 16rem; }
+.card-diagram-compact .diagram-source { max-height: 12rem; }
+.diagram-idle { margin: 0; min-height: 4rem; display: flex; align-items: center; justify-content: center; }
+.card-chat[data-focus] .card-diagram-compact .diagram-image { max-height: 28rem; }
+
+/* (7) Hover actions of a picture and of a diagram, and the lightbox (CL-180, the owner's addition). Two small icon Buttons, Download and View large, appear on a
+       picture (`.media-actions`, over its top-right corner) and in a diagram's header (`.diagram-actions`) while the pointer is over the Card or the focus is
+       inside it (`:focus-within`, so the keyboard reaches them); where there is no hover (a phone) they are always shown. A picture that is loading or broken has
+       none. View large opens the lightbox: the Card variant `card-dialog` with the modifier `card-lightbox`, a near-full-screen modal Card (the page behind inert,
+       Escape and the close Button end it and give the focus back to the opener) whose header holds the name and the Download and Close Buttons and whose body
+       shows the picture or the diagram at fit size, centred on `surface-sunken`. The Buttons are ordinary `btn btn-icon btn-sm`; nothing here is a new component. */
+.media-actions { position: absolute; top: var(--space-2); right: var(--space-2); z-index: 1; display: flex; gap: var(--space-1); opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
+.card-media:hover .media-actions, .card-media:focus-within .media-actions { opacity: 1; }
+.card-media[data-state="loading"] .media-actions, .card-media[data-state="broken"] .media-actions { display: none; }
+.diagram-actions { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
+.card-diagram:hover .diagram-actions, .card-diagram:focus-within .diagram-actions, .card-diagram:not(.card-diagram-compact) .diagram-actions { opacity: 1; }
+.card-diagram > .card-header { justify-content: flex-start; gap: var(--space-2); }
+@media (hover: none) { .media-actions, .diagram-actions { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .media-actions, .diagram-actions { transition: none; } }
+.card-dialog.card-lightbox { width: min(calc(100vw - 2 * var(--space-4)), 80rem); }
+.card-lightbox > .card > .card-header { gap: var(--space-2); }
+.card-lightbox .card-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox-actions { display: flex; align-items: center; gap: var(--space-1); }
+/* CL-252: the lightbox of a diagram with zoom and pan. The body is a focusable, non-scrolling stage (the picture is moved with a transform, fit size = 100%), a drag moves it, the
+   level reads out in the header between the two icon Buttons (zoom out and in) and a text Button puts it back to fit. */
+.lightbox-level { min-width: 3.25rem; text-align: center; font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.lightbox-zoom { overflow: hidden; touch-action: none; cursor: grab; position: relative; }
+.lightbox-zoom[data-dragging] { cursor: grabbing; }
+.lightbox-zoom:focus-visible { outline: 0; box-shadow: inset var(--focus-ring); }
+.lightbox-zoom img { transform-origin: center; user-select: none; -webkit-user-drag: none; will-change: transform; }
+.lightbox-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: grid; place-items: center; padding: var(--space-3); background: var(--surface-sunken); border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.lightbox-body img { display: block; max-width: 100%; max-height: calc(100dvh - 9rem); width: auto; height: auto; object-fit: contain; }
+
+/* ── Kanban board ──────────────────────────────────────────────────────── */
+.filter-bar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-4); }
+.filter-bar .input { width: 14rem; }
+.filter-group { display: inline-flex; align-items: center; gap: var(--space-1); }
+.filter-group + .filter-group { padding-left: var(--space-2); border-left: 1px solid var(--border); }
+.filter-count { margin-left: auto; font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.avatar-toggle { padding: 0; border: 0; background: none; border-radius: var(--radius-pill); cursor: pointer; opacity: 0.55; transition: opacity var(--duration-fast) var(--ease); }
+.avatar-toggle .avatar-agent { border-radius: calc(var(--size) * 0.24); }
+.avatar-toggle[aria-pressed="true"] { opacity: 1; }
+.avatar-toggle[aria-pressed="true"] .avatar { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.avatar-toggle:hover { opacity: 1; }
+.avatar-toggle:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+/* Touch: a 40px hit area around the avatar (24px in the filter bar); neighbours move 12px apart so the areas do not overlap. */
+@media (pointer: coarse) {
+  .avatar-toggle { position: relative; }
+  .avatar-toggle::after { content: ""; position: absolute; left: 50%; top: 50%; width: var(--control-h-touch); height: var(--control-h-touch); transform: translate(-50%, -50%); }
+  .avatar-toggle + .avatar-toggle { margin-left: var(--space-3); }
+}
+
+.board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--col-w);
+  gap: var(--space-3);
+  overflow-x: auto;
+  padding-bottom: var(--space-4);
+  scroll-snap-type: x proximity;
+  scroll-padding: 0 var(--gutter);
+}
+.column {
+  display: flex; flex-direction: column; min-width: 0;
+  background: color-mix(in oklab, var(--surface-sunken) 70%, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  scroll-snap-align: start;
+  max-height: calc(100vh - 13rem); min-height: 12rem;
+}
+.column-header { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.column-header .badge { background: var(--surface); }
+.column-header .btn { margin-left: auto; }
+.column-cards { list-style: none; margin: 0; padding: var(--space-1) var(--space-2) var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); overflow-y: auto; flex: 1; min-height: 3rem; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.column-cards.is-over { background: var(--accent-soft); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent); }
+/* Card variant `column-collapsed` (CL-129): a board column folded to a strip. `.column.column-collapsed` is 3.25rem wide (the board's grid
+   gives it `--strip-w`), a drop target that takes the column's `is-over` fill, and holds one Button of the variant `btn-strip`. */
+.board { --strip-w: 3.25rem; --col-w: minmax(13.5rem, 1fr); }
+.column-collapsed { min-height: 12rem; }
+.column-collapsed.is-over { background: var(--accent-soft); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent); }
+/* Button variant `btn-strip` (CL-129): the whole folded column as one button. It stands the content in a column: the expand icon, the status
+   icon, the count `.badge`, a `.dot` when a ticket waits on you and the name set sideways (`.column-strip-name`, vertical). No border or
+   fill at rest; hover is the sunken fill and the focus ring is the Button's. The caller sets `aria-expanded="false"` and a name with the count. */
+.btn-strip, .btn-strip.btn-sm { flex-direction: column; justify-content: flex-start; gap: var(--space-3); position: relative; width: 100%; height: 100%; min-height: inherit; padding: var(--space-3) 0; border: 0; border-radius: inherit; background: transparent; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.btn-strip:hover { background: var(--surface-sunken); color: var(--text); }
+.btn-strip > .icon:first-child { color: var(--text-subtle); }
+.btn-strip .badge { background: var(--surface); }
+.btn-strip .dot { position: absolute; top: var(--space-2); right: var(--space-2); }
+.column-strip-name { writing-mode: vertical-rl; white-space: nowrap; }
+
+/* Card variant `card-diagram` (CL-122): a Mermaid diagram inside a description or comment. A `figure.card` with the small header (the title and
+   a ghost "Show source" Button) and a body that holds the picture: an <img> (`.diagram-image`, at its own size, inside `.diagram-scroll`: a focusable scroll box, at most 32rem tall, so a wide or tall diagram scrolls and is never shrunk) and, when asked for or when the diagram could not be drawn, the source (`.diagram-source`, the prose code look) with one error line
+   (`.diagram-error`, danger text and `role="alert"`) above it. Colours inside the picture are baked in from the tokens for the theme. */
+.card-diagram { margin: var(--space-4) 0; }
+.card-diagram > .card-header { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
+.card-diagram .card-title { margin: 0; font-size: var(--text-sm); }
+.card-diagram > .card-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.diagram-scroll { overflow: auto; border-radius: var(--radius-sm); }
+.diagram-scroll:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+/* CL-252: the WHOLE diagram is shown, fitted to the width of its place (never wider) and to a sane height, keeping its proportions; a small one stays its own size. Full screen opens it with zoom. */
+.card-diagram .diagram-image { display: block; max-width: 100%; max-height: min(36rem, 75dvh); width: auto; height: auto; object-fit: contain; border: 0; border-radius: 0; margin-inline: auto; transition: opacity var(--duration-base) var(--ease); }
+.card-diagram .diagram-image[data-stale] { opacity: 0; }
+.card-diagram .diagram-image[data-dim] { opacity: 0.45; }
+.diagram-drawing { margin: 0; min-height: 6rem; display: flex; align-items: center; justify-content: center; }
+@media (prefers-reduced-motion: reduce) { .diagram-image { transition: none; } }
+.diagram-source { margin: 0; max-height: 24rem; overflow: auto; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-sunken); font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-snug); white-space: pre; }
+.diagram-source:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.diagram-error { margin: 0; color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.kcard {
+  display: block;
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  color: var(--text); text-decoration: none;
+  cursor: grab;
+  position: relative; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+}
+.kcard:hover { border-color: var(--border-hover); }
+.kcard:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.kcard.is-dragging { opacity: 0.45; cursor: grabbing; }
+.kcard-top { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-1); }
+.kcard-id { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); }
+/* Two-line clamp. */
+.kcard-title { font-size: var(--text-base); font-weight: var(--weight-medium); line-height: var(--leading-snug); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.kcard-foot { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.kcard-foot .chip-row { flex: 1; min-width: 0; }
+.kcard-meta { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--text-subtle); }
+/* Watchdog chips stack in a row under the title, most important first (CL-27). */
+.kcard-states { margin-top: var(--space-2); }
+.chip-row > .chip-waiting { margin-top: 0; }
+/* One leading edge per card, the first that applies wins: waiting on you (coral, solid) > waiting on a person
+   (tangerine, solid) > stalled (muted, dashed). Needs attention and awaiting deploy have no edge, only their chip.
+   Attention outranks waiting-human but has no edge; they are mutually exclusive by plan §1.4 (the watchdog skips a
+   ticket that waits on a person, and its state is stalled or attention, never both).
+   Edges are non-text and at least 3:1 on --surface in both themes (--accent-strong, --warm, --status-stalled).
+   Later rules win, so the order below is the priority, lowest first. */
+.kcard[data-stalled]::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; pointer-events: none;
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+  background: repeating-linear-gradient(to bottom, var(--status-stalled) 0 6px, transparent 6px 10px);
+}
+.kcard[data-waiting-human] { box-shadow: inset 3px 0 0 var(--warm), var(--shadow-sm); }
+.kcard[data-waiting] { box-shadow: inset 3px 0 0 var(--accent-strong), var(--shadow-sm); }
+.kcard:is([data-waiting], [data-waiting-human])::before { content: none; }
+/* A solid edge keeps the focus ring. */
+.kcard[data-waiting-human]:focus-visible { box-shadow: inset 3px 0 0 var(--warm), var(--focus-ring); }
+.kcard[data-waiting]:focus-visible { box-shadow: inset 3px 0 0 var(--accent-strong), var(--focus-ring); }
+/* Questions for the signed-in person (CL-272): a calm, friendly tint (--warm-soft, the peach of the kit, never the danger or attention colour) with a thin full border on the
+   card, a tint on the List row. No leading edge: the questions chip is the marker. The board lifts every card with questions to the top of its column for everyone (a display rule,
+   never a stored position). The red dot and the edge of "waiting on you" are the card's own earlier signs; a card with questions drops the edge (the chip says it better). */
+.kcard[data-questions] { background: var(--warm-soft); border-color: var(--warm); box-shadow: var(--shadow-sm); }
+.kcard[data-questions]:focus-visible { box-shadow: var(--focus-ring); }
+tr[data-questions] > td { background: var(--warm-soft); }
+
+/* ── Milestones (CL-37) ────────────────────────────────────────────────── */
+/* State glyph: one diamond per milestone state, the shape first (outline planned, half active, filled done, struck
+   cancelled, dashed "No milestone"), the colour second. On the svg itself: `.icon.milestone-icon[data-state]`. */
+.milestone-icon { color: var(--mc, var(--text-subtle)); }
+.milestone-icon[data-state="planned"]   { --mc: var(--status-planned); }
+.milestone-icon[data-state="active"]    { --mc: var(--status-progress); }
+.milestone-icon[data-state="done"]      { --mc: var(--status-done); }
+.milestone-icon[data-state="cancelled"] { --mc: var(--text-subtle); }
+.milestone-icon[data-state="none"]      { --mc: var(--text-subtle); }
+
+/* Progress: completed of scope, "80% of 5". `.progress-meter` is the one element with role="progressbar"
+   (aria-valuenow, aria-valuemin 0, aria-valuemax 100, aria-valuetext "80% of 5"); inside it a 4px `.progress-bar` or a
+   16px `.progress-ring`, and the `.progress-text`, so the number is always written out. Both read --progress (0-100,
+   unitless, set inline by the caller). The fill is --status-progress while open and --status-done with `-done` (100 %,
+   or a done milestone), on a --border-strong track. The ring is an svg (viewBox 0 0 16 16) with two circles,
+   `.ring-track` and `.ring-fill` (cx 8, cy 8, r 6), each with pathLength="100": the dash array counts in percent. */
+.progress-meter { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.progress-bar { position: relative; display: block; flex: 1 1 4rem; min-width: 2.5rem; height: 4px; border-radius: var(--radius-pill); background: var(--border-strong); overflow: hidden; }
+.progress-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--progress, 0) * 1%); border-radius: inherit; background: var(--status-progress); }
+.progress-bar-done::before { background: var(--status-done); }
+.progress-ring { flex: none; width: 1rem; height: 1rem; transform: rotate(-90deg); }
+.progress-ring circle { fill: none; stroke-width: 2.5; }
+.progress-ring .ring-track { stroke: var(--border-strong); }
+.progress-ring .ring-fill { stroke: var(--status-progress); stroke-dasharray: var(--progress, 0) 100; }
+.progress-ring-done .ring-fill { stroke: var(--status-done); }
+.progress-text { font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.progress-text strong { color: var(--text); font-weight: var(--weight-semibold); }
+
+/* A list row with a trailing control (the milestone list): the li is the box, the rule and the hover; the `.row` link
+   fills it and the row's Menu trigger sits after the link, never inside it. */
+.row-split { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--border); }
+.list > li.row-split:last-child { border-bottom: 0; }
+.row-split > .row { border-bottom: 0; }
+.row-split:hover { background: var(--surface-sunken); }
+.row-split:hover > .row { background: transparent; }
+.row-split > .menu-wrap { padding-right: var(--space-2); }
+/* Milestone row: state glyph, key, title, target date chip, progress, owner chip. On a phone: glyph, title and the
+   progress text, the key under the title; the date and the owner (`.row-hide-sm`) are on the milestone's page. */
+.row-milestone { grid-template-columns: auto auto minmax(0, 1fr) auto minmax(8.5rem, 11rem) auto; }
+.row-milestone .progress-meter { width: 100%; }
+/* The last row, "No milestone · See tickets": quiet, on the sunken fill. */
+.row-none { grid-template-columns: auto minmax(0, 1fr) auto; background: var(--surface-sunken); color: var(--text-muted); }
+.row-none .row-meta { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+@media (max-width: 559px) {
+  .row-milestone { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .row-milestone .progress-meter { width: auto; }
+  .row-milestone .progress-bar { display: none; }
+}
+
+/* Figures: the counts card and the chart legend. A `dl`: each `dt` a label (with a `.chart-key` in the legend), each `dd`
+   the number. `.stat-lead` is the counts card's first line: the percent, large, and what it counts. */
+.stat-list { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); margin: 0; }
+.stat-list > div { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.stat-list dt { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
+.stat-list dd { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); color: var(--text); font-variant-numeric: tabular-nums; }
+.stat-lead { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.stat-big { font-size: var(--text-2xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); letter-spacing: var(--tracking-title); font-variant-numeric: tabular-nums; }
+.stat-lead + .progress-meter { display: flex; }
+
+/* Card variant `card-chart`: the burn-up. In the body: the legend (a `.stat-list` with `.chart-key` swatches), the plot
+   (an inline SVG, viewBox 0 0 100 100 stretched to the box with strokes that do not scale, role="img" with <title> and
+   <desc>), the marker strip, the axis dates and a visually hidden table of the last 14 days (all four in a `.chart`). Series: scope (thin solid
+   line), started or done (dashed line), completed (a filled area under a line, a dot on today). Only on a Card's --surface
+   (the scope line is below 3:1 on --bg); --chart-bg is the ground the dot's ring and the target diamond cut out of, and a
+   chart on another surface sets it there. */
+.card-chart .card-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.chart-key { display: inline-block; flex: none; width: 0.875rem; height: 0; border-top: 2px solid var(--chart-scope); }
+.chart-key[data-series="started"] { border-top-style: dashed; border-top-color: var(--chart-started); }
+.chart-key[data-series="completed"] { height: 0.625rem; border-top-color: var(--chart-completed); background: var(--chart-completed-fill); }
+.chart { display: flex; flex-direction: column; gap: var(--space-1); }
+.chart-plot { position: relative; height: 10rem; border-bottom: 1px solid var(--border-strong); }
+.chart-plot > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.chart-plot path, .chart-plot line { vector-effect: non-scaling-stroke; }
+.chart-gridline { stroke: var(--chart-grid); stroke-width: 1; }
+.chart-area { fill: var(--chart-completed-fill); stroke: none; }
+.chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-line[data-series="scope"] { stroke: var(--chart-scope); stroke-width: 1.5; }
+.chart-line[data-series="started"] { stroke: var(--chart-started); stroke-dasharray: 5 4; stroke-linecap: butt; }
+.chart-line[data-series="completed"] { stroke: var(--chart-completed); }
+.chart-target-line { stroke: var(--chart-target); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart-dot { position: absolute; left: calc(var(--x, 100) * 1%); top: calc((100 - var(--y, 0)) * 1%); width: 0.5rem; height: 0.5rem; margin: -0.25rem 0 0 -0.25rem; border-radius: var(--radius-pill); background: var(--chart-completed); box-shadow: 0 0 0 2px var(--chart-bg, var(--surface)); }
+.chart-markers { position: relative; height: 0.625rem; }
+.chart-marker { position: absolute; top: 0; left: calc(var(--x, 0) * 1%); width: 0.5rem; height: 0.5rem; margin-left: -0.25rem; transform: rotate(45deg); background: var(--chart-handoff); }
+.chart-marker[data-kind="target"] { background: var(--chart-bg, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--chart-target); }
+.chart-axis { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-xs); color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+.chart-marker-key { display: inline-flex; align-items: center; gap: var(--space-1); }
+.chart-marker-key .chart-marker { position: static; margin: 0 var(--space-1); }
+
+/* Breakdown: one row per assignee or per label (current scope only): who or what on the left (an `.actor`, a label
+   chip), the progress on the right, a ring and "93% of 30". A `.segmented` Assignees | Labels switch above it. */
+.breakdown-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.breakdown-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-h); }
+.breakdown-row > :first-child { min-width: 0; }
+
+/* Hand-off: the preview (in a `card-dialog`) lists what goes and what stays with its reason; the Hand-offs card lists
+   each hand-off with one delivery chip per ticket. A group is a `.handoff-list` under an `.eyebrow` heading. */
+.handoff-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.handoff-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--control-h); border-bottom: 1px solid var(--border); font-size: var(--text-sm); }
+.handoff-item:last-child { border-bottom: 0; }
+.handoff-item .row-title { font-weight: var(--weight-regular); }
+.handoff-reason { font-size: var(--text-xs); color: var(--text-muted); white-space: nowrap; }
+.handoff-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+@media (max-width: 559px) {
+  .handoff-item { grid-template-columns: auto minmax(0, 1fr); padding-block: var(--space-1); }
+  .handoff-item > :last-child { grid-column: 2; justify-self: start; }
+}
+
+/* ── Utilities ─────────────────────────────────────────────────────────── */
+/* CL-695: --gap does not inherit. A gap set on one .stack or .cluster reaches only that element, never the stacks and clusters inside it (they fall back to their own default). */
+@property --gap { syntax: "*"; inherits: false; }
+.stack { display: flex; flex-direction: column; gap: var(--gap, var(--space-4)); }
+.cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap, var(--space-2)); }
+.grow { flex: 1; min-width: 0; }
+.muted { color: var(--text-muted); }
+.subtle { color: var(--text-subtle); }
+.mono { font-family: var(--font-mono); }
+.tnum { font-variant-numeric: tabular-nums; }
+.text-sm { font-size: var(--text-sm); }
+.text-xs { font-size: var(--text-xs); }
+.kbd { font-family: var(--font-mono); font-size: var(--text-2xs); padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: var(--radius-xs); color: var(--text-muted); }
+.dot { width: 0.5rem; height: 0.5rem; border-radius: var(--radius-pill); background: var(--accent); flex: none; display: inline-block; }
+/* dot-new (CL-524 S3): a ticket with a comment newer than the signed-in person's read mark; a solid neutral dot (--primary), never the coral of "waiting on you". Said to a screen reader by its name. */
+.dot.dot-new { background: var(--primary); box-shadow: 0 0 0 2px var(--surface); }
+.row-stack-title > .dot-new { margin-right: var(--space-2); vertical-align: middle; }
+/* Spinner: the subtle "an agent is working on this" marker; a visual only, never interactive.
+   Reduced motion: a static dot instead of the turning arc. */
+.spinner { width: 0.75rem; height: 0.75rem; flex: none; display: inline-block; box-sizing: border-box; border-radius: var(--radius-pill); border: 2px solid var(--border-strong); border-top-color: var(--accent-strong); animation: spinner-turn 0.9s linear infinite; }
+@keyframes spinner-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; width: 0.5rem; height: 0.5rem; border: 0; background: var(--accent-strong); } }
+/* Property list: each label sits on the centre line of the first control in its value (a chip menu is --control-h). */
+.meta-list { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); margin: 0; align-items: start; font-size: var(--text-sm); }
+.meta-list dt { color: var(--text-subtle); min-height: var(--control-h); display: flex; align-items: center; }
+.meta-list dd { margin: 0; min-width: 0; min-height: var(--control-h); display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--space-2); }
+.meta-list dd > .chip-row:first-child { min-height: var(--control-h); }
+/* A value that is itself a chip row (the prototype's labels) keeps the row layout of .chip-row. */
+.meta-list dd.chip-row { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--space-1); }
+/* Long names: a chip menu never grows past its column; its label ellipsizes. */
+.meta-list dd > .menu-wrap { max-width: 100%; }
+.project-mark {
+  display: inline-grid; place-items: center;
+  width: 1.25rem; height: 1.25rem; flex: none;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunken); color: var(--text-muted);
+  border: 1px solid var(--border);
+  font-size: 0.5625rem; font-weight: var(--weight-bold); letter-spacing: 0.02em; text-transform: uppercase;
+}
+/* Project colour and icon (CL-26): the mark takes a tint of the project's palette colour, in its fill and its border; the letters stay
+   --text (AA), the colour never carries the meaning alone (the name is next to it). An icon fills most of the mark. */
+.project-mark[data-tone] { --pm: var(--mist); background: color-mix(in oklab, var(--pm) 28%, var(--surface)); border-color: color-mix(in oklab, var(--pm) 70%, var(--border)); color: var(--text); }
+.project-mark[data-tone="coral"] { --pm: var(--coral); }
+.project-mark[data-tone="tangerine"] { --pm: var(--tangerine); }
+.project-mark[data-tone="circle"] { --pm: var(--circle); }
+.project-mark[data-tone="mist"] { --pm: var(--mist); border-color: var(--border-hover); }
+.project-mark[data-tone="ink"] { --pm: var(--text); }
+.project-mark .icon { width: 68%; height: 68%; }
+/* An uploaded picture (CL-583): the same box, the picture fills it; no tint behind it. */
+.project-mark[data-image] { background: var(--surface); overflow: hidden; }
+.project-mark > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.nav-item[aria-current="page"] .project-mark { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+
+/* ── Onboarding variants (O4, CL-43) and the New project wizard (CL-79) ────────────────────────────────────────────────
+   Variants of the five primitives, never new components: Chip `chip-step` and `chip-check`, Field `field-code`, Card
+   `card-checklist` and `card-wizard`. Colour only through tokens; every state also has its own icon or edge, so colour is
+   never the only cue. Narrow layouts answer to the width of their own container (@container), not the window, so they hold
+   in a column, a dialog or a phone. */
+
+/* Chip variant `chip-step` (O4): one step of the wizard, in an ordered list `.chip-steps` (a chip row). data-state:
+   `pending` (a number in a ring), `current` (aria-current="step": accent edge and tint, the number filled), `done` (the check
+   in --status-done on its tint, no edge), `skipped` (a dashed --border-strong edge and a dash icon; the word "skipped" is
+   in the sr-only text). 28px tall like `chip-person`, so the 20px number ring sits inside the border. A done step may be an
+   anchor (`a.chip.chip-step`) that goes back to it. Below 34rem of list width only the current step keeps its label; the
+   others shrink to their number or icon and keep the label as sr-only text, so six steps fit one line on a phone. */
+.chip-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1); container-type: inline-size; }
+.chip-step { height: calc(var(--chip-h) + var(--space-1)); gap: var(--space-2); padding: 0 var(--space-3) 0 var(--space-1); }
+.chip-step > .icon, .chip-step-num { flex: none; width: 1.25rem; height: 1.25rem; box-sizing: border-box; }
+.chip-step > .icon { padding: 0.1875rem; border-radius: var(--radius-pill); }
+.chip-step-num { display: inline-grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); font-family: var(--font-mono); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; line-height: 1; color: var(--text-muted); }
+.chip-step[data-state="current"] { background: var(--accent-soft); border-color: var(--accent-strong); color: var(--text); }
+.chip-step[data-state="current"] .chip-step-num { background: var(--text); border-color: var(--text); color: var(--text-inverse); }
+.chip-step[data-state="done"] { background: var(--status-done-soft); border-color: transparent; color: var(--text); }
+.chip-step[data-state="done"] > .icon { color: var(--status-done); stroke-width: 2.25; }
+.chip-step[data-state="skipped"] { background: transparent; border-style: dashed; border-color: var(--border-strong); color: var(--text-muted); }
+.chip-step[data-state="skipped"] > .icon { color: var(--text-subtle); }
+@container (max-width: 34rem) {
+  .chip-step:not([data-state="current"]) { gap: 0; padding: 0 var(--space-1); }
+  .chip-step:not([data-state="current"]) > .chip-step-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+}
+
+
+/* List modifier `chip-steps-rail` of the Chip variant `chip-step` (CL-413, CL-419): the same steps as a vertical rail beside
+   a guided flow ("where you are"). Each step is a full-width chip with its label and, under it, `.chip-step-sub`: one short
+   line on where the step stands ("you are here", "boing is running", "your turn"). The four states and their cues stay
+   those of `chip-step`; in the rail a pending step has no edge and a done step no tint, so the current one stands out.
+   Every label stays visible in the rail (the 34rem rule above does not apply). Below 40rem of the flow's width the rail is
+   not used: the flow shows the plain `.chip-steps` row above its card instead. */
+.chip-steps-rail { flex-direction: column; flex-wrap: nowrap; gap: var(--space-1); }
+.chip-steps-rail .chip-step { display: flex; width: 100%; height: auto; min-height: var(--control-h-lg); align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2); border-radius: var(--radius-sm); white-space: normal; }
+.chip-steps-rail .chip-step > .icon, .chip-steps-rail .chip-step .chip-step-num { margin-top: 0.0625rem; }
+.chip-steps-rail .chip-step > .chip-step-label, .chip-steps-rail .chip-step:not([data-state="current"]) > .chip-step-label {
+  position: static; width: auto; height: auto; margin: 0; padding: 0; clip: auto; overflow: visible; white-space: normal;
+  display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text);
+}
+.chip-steps-rail .chip-step:not([data-state="current"]) { gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2); }
+.chip-steps-rail .chip-step[data-state="current"] > .chip-step-label { font-weight: var(--weight-semibold); }
+.chip-steps-rail .chip-step[data-state="pending"] { background: transparent; border-color: transparent; }
+.chip-steps-rail .chip-step[data-state="done"] { background: transparent; }
+/* List modifier `chip-steps-dense` (CL-695), on the same `<ol>` as `chip-steps-rail`: the rail's rows are one dense control tall (`--control-h-sm`, 32px), not 44px, for a narrow place (the desktop sidebar's Getting started). Nothing else changes. */
+.chip-steps-rail.chip-steps-dense .chip-step { min-height: var(--control-h-sm); }
+.chip-step-sub { font-size: var(--text-xs); font-weight: var(--weight-regular); line-height: var(--leading-snug); color: var(--text-muted); }
+/* Chip variant `chip-check` (O4): the result of one check on the machine, in a check row, a Field hint line and the wizard's
+   confirm step. data-state, each with its own icon: `ok` (check, --status-done on its tint), `missing` (x, danger tint),
+   `signin` (key, warm tint: installed but not signed in), `unknown` (a dashed edge and a question mark: not checked yet),
+   `checking` (the kit spinner, plain edge). The text stays --text (AA); a trailing `.chip-meta` carries the version or the age
+   ("2.1.4", "3 min"). Check row (a composition of the primitives, not a component): `.check-row` in a `.list`, the tool's name
+   and one line of what to do, the chip, the version and age, and a Button `btn-link` "How to fix"; below 36rem it stacks. */
+.chip-check { border-color: transparent; color: var(--text); }
+.chip-check[data-state="ok"] { background: var(--status-done-soft); }
+.chip-check[data-state="ok"] .icon { color: var(--status-done); stroke-width: 2.25; }
+.chip-check[data-state="missing"] { background: var(--danger-soft); }
+.chip-check[data-state="missing"] .icon { color: var(--danger); }
+.chip-check[data-state="signin"] { background: var(--warm-soft); }
+.chip-check[data-state="signin"] .icon { color: var(--warm); }
+.chip-check[data-state="unknown"] { background: transparent; border-style: dashed; border-color: var(--border-strong); color: var(--text-muted); }
+.chip-check[data-state="unknown"] .icon { color: var(--text-subtle); }
+.chip-check[data-state="checking"] { background: var(--surface); border-color: var(--border); color: var(--text-muted); }
+.check-list { container-type: inline-size; }
+.check-row { display: grid; grid-template-columns: minmax(0, 1fr) 9rem 10rem 5.5rem; justify-items: start; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.check-list > li:last-child > .check-row { border-bottom: 0; }
+.check-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-weight: var(--weight-medium); }
+.check-name small { font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--text-muted); }
+.check-meta { font-size: var(--text-xs); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@container (max-width: 36rem) {
+  .check-row { grid-template-columns: auto minmax(0, 1fr); }
+  .check-name { grid-column: 1 / -1; }
+  .check-row > .btn { justify-self: start; grid-column: 1 / -1; }
+  .check-row > :empty { display: none; }
+}
+
+/* Field variant `field-code` (O4): a command to copy, read-only. The Field's label, then a row of a read-only monospace
+   textarea (`.input-code`: it grows to its text with `field-sizing: content`, wraps anywhere so a long path never scrolls
+   sideways, sits on --surface-sunken, the component selects it all on click and focus, CSS cannot) and one icon Button "Copy". The copy puts the exact text on the
+   clipboard, no prompt character, no trailing newline. After the copy the hint line says "Copied" for a few seconds
+   (role="status") and the icon is the check; when the clipboard is refused the hint says so, in --danger, and the text stays
+   selected for Ctrl+C. The textarea takes the Field's focus ring; the Button keeps its own. `field-sizing` is not in every browser: the component also sets `rows` to the line count, so elsewhere the box is as tall as the text. */
+.field-code-row { display: flex; align-items: flex-start; gap: var(--space-2); }
+.input-code {
+  flex: 1 1 auto; min-width: 0; height: auto; min-height: var(--control-h); max-height: 12rem; padding: calc((var(--control-h) - 1lh) / 2 - 1px) var(--space-3);
+  resize: none; field-sizing: content; overflow-y: auto;
+  font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-snug); white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--surface-sunken); user-select: all;
+}
+.field-code .hint[data-state="copied"] { color: var(--text-muted); }
+.field-code .hint[data-state="error"] { color: var(--danger); }
+
+/* Card variant `card-accordion` (CL-115): a card that folds. A native <details class="card card-accordion"> whose first child is
+   <summary class="card-accordion-summary"> (the one toggle: a chevron that turns when open, the title, then what follows it, such
+   as a count Chip), then a .card-body. Collapsed unless `open`; the summary is a row at the control height, the focus ring is the
+   kit's. Used where a form has settings most people never touch (the New ticket page's "Advanced"). */
+.card-accordion > summary { list-style: none; }
+.card-accordion > summary::-webkit-details-marker { display: none; }
+.card-accordion-summary {
+  display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); padding: var(--space-2) var(--space-4);
+  cursor: pointer; font-weight: var(--weight-semibold); border-radius: var(--radius-md); user-select: none;
+}
+.card-accordion-summary:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.card-accordion-chevron { transition: transform var(--duration-fast, 120ms) ease; flex: none; }
+.card-accordion[open] > .card-accordion-summary .card-accordion-chevron { transform: rotate(90deg); }
+.card-accordion[open] > .card-accordion-summary { border-bottom: 1px solid var(--border); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+@media (prefers-reduced-motion: reduce) { .card-accordion-chevron { transition: none; } }
+
+/* Card variant `card-checklist` (O4): the tutorial checklist, docked bottom right on the sample project's pages. Fixed, left of
+   the dock where there is one (the same offset as `card-chat`), never wider than the viewport. A Card: a header (title, the
+   `.progress-meter` "3 of 7" and one icon Button that collapses it), then the items in `.checklist-items`. An item is a line
+   with its own icon: `done` (check), `current` (aria-current="step": the next one, semibold, with its one action as a Button
+   `btn-link`), `pending` (an empty ring), `failed` (x, danger), `busy` (the spinner). Collapsed (`data-collapsed`) it is the
+   header only. The ticks come from facts, not from clicks, so an item is never a control; its action is. While a chat window is
+   open the checklist is hidden (the chat takes that corner), and it is collapsed by default on a phone. `.checklist-items` is also the list of the
+   wizard's result step. */
+.card-checklist {
+  position: fixed; right: calc(2 * var(--space-3) + 3.375rem); bottom: var(--space-4); z-index: var(--z-drawer);
+  width: min(20rem, calc(100vw - 2 * var(--space-4)));
+  max-height: min(32rem, calc(100dvh - 2 * var(--space-4)));
+  display: flex; flex-direction: column; box-shadow: var(--shadow-lg);
+}
+@media (max-width: 899px) { .card-checklist { right: var(--space-4); } }
+body:has(.card-chat) .card-checklist { display: none; }
+.card-checklist > .card-header { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-bottom: 0; }
+.card-checklist > .card-header .card-title { font-size: var(--text-sm); }
+.card-checklist:not([data-collapsed]) > .card-header { border-bottom: 1px solid var(--border); }
+.card-checklist > .card-body { padding: var(--space-2) var(--space-3) var(--space-3); overflow-y: auto; overscroll-behavior: contain; }
+.card-checklist[data-collapsed] > .card-body { display: none; }
+.checklist-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.checklist-items > li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: var(--space-2); align-items: start; padding: var(--space-1) 0; font-size: var(--text-sm); color: var(--text-muted); }
+.checklist-items > li > .icon, .checklist-items > li > .spinner { margin-top: 0.1875rem; }
+.checklist-items .item-action { display: block; }
+.checklist-items .item-hint { display: block; font-size: var(--text-xs); color: var(--text-muted); }
+.checklist-items > li[data-state="done"] { color: var(--text); }
+.checklist-items > li[data-state="done"] > .icon { color: var(--status-done); stroke-width: 2.25; }
+.checklist-items > li[data-state="current"] { color: var(--text); font-weight: var(--weight-semibold); }
+.checklist-items > li[data-state="current"] > .icon { color: var(--accent-text); }
+.checklist-items > li[data-state="current"] .item-hint { font-weight: var(--weight-regular); }
+.checklist-items > li[data-state="pending"] > .icon { color: var(--text-subtle); }
+.checklist-items > li[data-state="failed"] { color: var(--text); }
+.checklist-items > li[data-state="failed"] > .icon { color: var(--danger); }
+
+/* Card variant `card-wizard` (CL-79, O5b): a multi-step form in one Card (CL-545: ONE column of fields, one width for every field, `--field-wide`, so every left and right edge lines up; the card is as wide as that column plus its padding; two fields share a row only as a pair that belongs together, a `.form-row`, each half of the column). The header
+   holds the title, "Step 2 of 3" and the `.chip-steps` row; the body is a grid of Fields and one-line `.wizard-lead`; the
+   footer holds Back on the left and Skip and Continue on the right (`.wizard-actions`). Back is a plain Button, Skip a
+   `btn-ghost`, Continue the one `btn-primary`; while the step is busy the form is a disabled `fieldset`, the primary Button
+   shows the spinner and says what it does ("Creating..."). Below 30rem of card width the actions stack in reading and tab order,
+   Back then Continue, each full width. `.wizard-facts` is the confirm step's summary: a term and its value per row. A step that cannot go on says why
+   in the Field hint or a `card-notice`, never only by a disabled button. */
+.card-wizard { width: 100%; max-width: calc(var(--field-wide) + 2 * var(--space-4)); container-type: inline-size; }
+.card-wizard > .card-header { flex-direction: column; align-items: stretch; gap: var(--space-3); }
+.wizard-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); margin: 0; }
+.wizard-count { font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.card-wizard fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.wizard-body { display: grid; gap: var(--space-4); padding: var(--space-4); }
+.wizard-lead { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
+.wizard-group { display: grid; gap: var(--space-2); }
+.wizard-group > .label { margin: 0; }
+.wizard-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); }
+.wizard-actions > div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.wizard-facts { display: grid; margin: 0; font-size: var(--text-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.wizard-facts > div { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr); gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.wizard-facts > div:last-child { border-bottom: 0; }
+.wizard-facts dt { color: var(--text-muted); }
+.wizard-facts dd { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.wizard-facts .mono { font-family: var(--font-mono); font-size: var(--text-xs); }
+@container (max-width: 30rem) {
+  .wizard-actions { flex-direction: column; align-items: stretch; }
+  .wizard-actions > div { flex-direction: column; }
+  .wizard-actions .btn { width: 100%; }
+  .wizard-facts > div { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+}
+
+/* ── Section tabs and the section's side menu (CL-197): variants of the Menu, no new component ─────────────────────────
+   .menu-tabs: the top-level sections as one bar, edge to edge under the top bar (search to New ticket), bottom corners
+   rounded, sticky under the top bar. Links (navigation), the open one has aria-current="page". Below 40rem of its own width
+   the row is replaced by ONE dropdown (.menu-tabs-compact: a Button and the Menu list), so it answers in any column.
+   .menu-side: the section's own groups (the .nav list, the .menu-label for a group) beside the content; below 40rem of the
+   host's width it is the same dropdown (.menu-side-compact), above the content. A section with one group has no side menu. */
+.menu-tabs {
+  container: tabs / inline-size;
+  position: sticky; top: var(--topbar-height); z-index: var(--z-sticky);
+  padding: var(--space-2) var(--gutter);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.menu-tabs-list { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--space-1); overflow-x: auto; scrollbar-width: none; }
+/* menu-tabs-wrap (CL-610.11): a bar with more tabs than fit in one line (Settings in the desktop app: eleven) wraps to a second line instead of hiding the last ones behind a
+   sideways scroll without a scroll bar. The same pills; the dropdown below 40rem is unchanged. */
+.menu-tabs-wrap .menu-tabs-list { flex-wrap: wrap; overflow-x: visible; }
+.menu-tab {
+  position: relative; display: flex; align-items: center; gap: var(--space-2);
+  min-height: var(--control-h); padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--text-muted); text-decoration: none; white-space: nowrap;
+  font-size: var(--control-text); font-weight: var(--weight-medium);
+}
+.menu-tab:hover { background: var(--surface-sunken); color: var(--text); }
+.menu-tab:focus-visible { outline-offset: -2px; }
+.menu-tab[aria-current="page"] { background: var(--surface-sunken); color: var(--text); font-weight: var(--weight-semibold); }
+.menu-tab[aria-current="page"]::after { content: ""; position: absolute; left: var(--space-3); right: var(--space-3); bottom: 3px; height: 2px; border-radius: 2px; background: var(--accent); }
+.menu-tabs-compact, .menu-side-compact { display: none; position: relative; }
+.menu-tabs-compact > .btn, .menu-side-compact > .btn { width: 100%; justify-content: flex-start; }
+.menu-tabs-compact > .btn .menu-caret, .menu-side-compact > .btn .menu-caret { margin-left: auto; }
+.menu-tabs-compact .menu, .menu-side-compact .menu { left: 0; right: 0; max-width: none; max-height: min(24rem, 60vh); overflow-y: auto; }
+.menu-item[aria-current="page"] { background: var(--surface-sunken); font-weight: var(--weight-medium); }
+.menu-item[aria-current="page"]::after { content: "✓"; margin-left: auto; color: var(--accent-strong); font-weight: var(--weight-bold); }
+@container tabs (max-width: 40rem) {
+  .menu-tabs-list { display: none; }
+  .menu-tabs-compact { display: block; }
+}
+
+/* menu-tabs-project (CL-518): the project's tab bar. The SAME bar as Settings (`menu-tabs`, same height, padding, pills and coral line), with the project's identity at the left
+   (`.menu-tabs-id`: the mark and the name; the lead is on Overview; a hairline separates it from the tabs) and NO dropdown below 40rem: the tabs stay a row and scroll sideways. A long
+   name truncates (the `title` holds it whole); under 64rem of the bar's own width the lead chip steps aside. The page that holds it uses the whole width (no fixed column)
+   and the bar sits flush under the top bar. */
+.menu-tabs-project { display: flex; align-items: center; gap: var(--space-3); margin: 0 calc(-1 * var(--gutter)) var(--space-4); }
+.menu-tabs-project .menu-tabs-list { display: flex; flex: 1 1 auto; min-width: 0; }
+.menu-tabs-project .menu-tabs-list[data-more="start"] { mask-image: linear-gradient(to right, transparent, black var(--space-8)); }
+.menu-tabs-project .menu-tabs-list[data-more="end"] { mask-image: linear-gradient(to left, transparent, black var(--space-8)); }
+.menu-tabs-project .menu-tabs-list[data-more="both"] { mask-image: linear-gradient(to right, transparent, black var(--space-8), black calc(100% - var(--space-8)), transparent); }
+.menu-tabs-id { display: flex; align-items: center; gap: var(--space-2); flex: 0 0 auto; min-width: 0; max-width: 50%; padding-right: var(--space-3); border-right: 1px solid var(--border); }
+.menu-tabs-id .project-mark { flex: none; width: var(--control-h-sm); height: var(--control-h-sm); font-size: var(--text-xs); border-radius: var(--radius-sm); }
+.menu-tabs-name { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+.menu-tabs-id .chip { flex: none; }
+.page:has(.menu-tabs-project) { max-width: none; padding-top: 0; }
+/* CL-541: Settings and New ticket are as wide as the window too (the cap of `.page` is for pages that have no side column or table to fill it). Running text keeps `--prose-max`; a single input or select stops at `--field-wide` (CL-545: one width for every field of a form), so a form is ONE column of one width (CL-545: cards of different purposes are stacked, never side by side; a pair of fields shares a row only when it belongs together). */
+.page:has(.settings-content), .page.new-ticket { max-width: none; }
+.settings-content :is(.field, .form-row) { max-width: var(--field-wide); } /* CL-545: one field width in a form; a pair (.form-row) splits it */
+.settings-content p:not(.card-state, .empty-text) { max-width: var(--prose-max); }
+/* menu-tabs-sub (CL-523): the ticket page's second row. Row 1 is the project bar exactly as on the project views (identity, tabs: they keep all their room); row 2 is a slim row
+   right under it, full width, in the same sticky header (`.menu-tabs-stack` holds both). At its left the ticket's place (`.menu-tabs-place`: the parent's key as a link when there is
+   one, then the ticket's key, mono, `text-sm`); at its right the ticket's actions (`.menu-tabs-actions`: the status chip + Menu, Mark ready, the state's `btn-sm` buttons). Below 64rem
+   of the ROW's own width a button with a `.menu-tabs-act-label` (Comment) keeps its icon and loses the label (it carries its name as title and aria-label); the place stays. */
+.menu-tabs-stack { position: sticky; top: var(--topbar-height); z-index: var(--z-sticky); margin: 0 calc(-1 * var(--gutter)) var(--space-5); border-radius: 0 0 var(--radius-lg) var(--radius-lg); background: var(--surface); }
+.menu-tabs-stack > .menu-tabs-project { position: static; margin: 0; border-radius: 0; }
+.menu-tabs-sub { container: tabs / inline-size; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: calc(var(--control-h-sm) + var(--space-3)); padding: var(--space-1) var(--gutter); background: var(--surface); border-bottom: 1px solid var(--border); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.menu-tabs-place { display: flex; align-items: center; gap: var(--space-1); flex: 0 1 auto; min-width: 0; margin: 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; }
+.menu-tabs-place a { color: inherit; text-decoration: none; }
+.menu-tabs-place a:hover { color: var(--text); text-decoration: underline; }
+.menu-tabs-place li + li::before { content: "/"; margin-right: var(--space-1); color: var(--text-subtle); }
+.menu-tabs-place [aria-current="page"] { color: var(--text); font-weight: var(--weight-semibold); }
+.menu-tabs-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: var(--space-2); flex: 0 0 auto; margin-left: auto; }
+.menu-tabs-actions .ticket-ready { margin-top: 0; }
+@container tabs (max-width: 64rem) { .menu-tabs-actions .btn:has(.menu-tabs-act-label) { width: var(--control-h-sm); padding: 0; justify-content: center; } .menu-tabs-act-label { display: none; } }
+
+.menu-side-host { container: side / inline-size; min-width: 0; }
+.menu-side-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: var(--space-8); align-items: start; }
+.menu-side-main { min-width: 0; display: grid; gap: var(--space-4); }
+.menu-side { position: sticky; top: calc(var(--topbar-height) + var(--menu-tabs-h, 3.75rem) + var(--space-4)); }
+.menu-side-group + .menu-side-group { margin-top: var(--space-2); }
+.menu-side .menu-label { padding-left: var(--space-3); }
+.menu-side .nav { gap: 2px; }
+.menu-side .nav-item { min-height: var(--control-h); padding: 0 var(--space-3); border-radius: var(--radius-md); }
+.menu-side .nav-item:focus-visible { outline-offset: -2px; }
+.menu-side .nav-item[aria-current="page"]::before { display: none; }
+@container side (max-width: 40rem) {
+  .menu-side-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .menu-side { position: static; }
+  .menu-side .menu-side-group { display: none; }
+  .menu-side-compact { display: block; }
+}
+
+/* ── CL-474 phone layer, approved by the owner, 21/10 (CL-474). Four variants of existing primitives and one layout piece: menu-bar (Menu), card-sheet (Card), segmented-scroll (Button btn-segmented), row-stack (the list row), .appbar (layout, like .topbar). To be copied into design/kit.css byte-equal by the build's first slice. ── */
+.appbar {
+  display: flex; align-items: center; gap: var(--space-1);
+  min-height: calc(var(--control-h-touch) + var(--space-4));
+  padding: var(--space-2) var(--space-2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.appbar-title { flex: 1; min-width: 0; padding-inline: var(--space-2); font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.appbar-title small { display: block; font-size: var(--text-xs); font-weight: var(--weight-regular); color: var(--text-muted); letter-spacing: 0; }
+.appbar .btn-icon { width: var(--control-h-touch); height: var(--control-h-touch); }
+
+/* menu-bar: 4 or 5 destinations, icon over a one-word label; the open one carries aria-current="page". */
+.menu-bar {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  margin: 0; padding: 0 0 env(safe-area-inset-bottom, 0px); list-style: none;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.menu-bar-item {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.125rem;
+  min-height: 3.5rem;
+  color: var(--text-muted); text-decoration: none;
+  font-size: var(--text-2xs); font-weight: var(--weight-medium);
+}
+.menu-bar-item .icon { width: 1.375rem; height: 1.375rem; }
+.menu-bar-item[aria-current="page"] { color: var(--text); font-weight: var(--weight-semibold); }
+.menu-bar-item[aria-current="page"] .icon { color: var(--accent-text); }
+.menu-bar-item[aria-current="page"]::before { content: ""; position: absolute; top: -1px; left: 30%; right: 30%; height: 2px; border-radius: 2px; background: var(--accent); }
+.menu-bar-item:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--focus); }
+/* A destination that opens a list (Projects, More) or a screen without its own route (Chat) is a <button>: it looks like the links next to it (CL-474 slice 1, PR #903). */
+button.menu-bar-item { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: var(--text-2xs); font-weight: var(--weight-medium); cursor: pointer; }
+.menu-bar-badge {
+  position: absolute; top: 0.375rem; left: calc(50% + 0.375rem);
+  min-width: 1.125rem; height: 1.125rem; padding: 0 0.3rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent); color: var(--on-accent);
+  font-size: var(--text-2xs); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums;
+}
+
+/* card-sheet: a native <dialog> on the phone, anchored to the bottom edge; the grip and the title on top,
+   the body scrolls, the footer (one or two Buttons) stays in the thumb's reach. */
+.card-sheet {
+  display: flex; flex-direction: column;
+  max-height: 85dvh; /* CL-695: not 85%: a sheet sits in a dialog of automatic height, where a percentage has nothing to refer to */
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: var(--shadow-lg);
+}
+.card-sheet-grip { width: 2.25rem; height: 0.25rem; margin: var(--space-2) auto 0; border-radius: var(--radius-pill); background: var(--border-strong); }
+.card-sheet .card-header { border-bottom: 0; padding-bottom: var(--space-1); }
+.card-sheet .menu-item { min-height: var(--control-h-touch); }
+.card-sheet .menu-item > .icon:last-child:not(:first-child) { margin-left: auto; }
+.card-sheet-footer { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); }
+
+/* segmented-scroll: the segmented Buttons in one row that scrolls sideways; each keeps its own width. */
+.segmented-scroll { display: flex; gap: var(--space-2); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; padding: var(--space-3) var(--space-4); }
+.segmented-scroll .btn-segmented { flex: none; scroll-snap-align: start; height: var(--control-h-touch); }
+.segmented-scroll .btn-segmented .n { font-variant-numeric: tabular-nums; color: var(--text-subtle); font-weight: var(--weight-medium); }
+
+/* row-stack: the phone's list row. Status icon, then the title on up to two lines, then id · project · time; a trailing chevron or avatar. */
+.row-stack {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: var(--space-3); row-gap: 0.125rem;
+  min-height: 3.5rem; padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface); color: var(--text); text-decoration: none;
+}
+.row-stack > .status-icon, .row-stack > .lead { grid-row: span 2; margin-top: 0.125rem; }
+.row-stack-title { font-weight: var(--weight-medium); line-height: var(--leading-snug); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.row-stack-meta { grid-column: 2; font-size: var(--text-xs); color: var(--text-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-stack > .trail { grid-row: 1 / span 2; grid-column: 3; align-self: center; color: var(--text-subtle); }
+.row-stack:active { background: var(--surface-sunken); }
+.row-stack:focus-visible { outline: 0; box-shadow: inset 3px 0 0 var(--focus); }
+/* A Menu's list inside a sheet: the rows are the sheet's body, not a floating popover. */
+.card-sheet .menu { position: static; min-width: 0; max-width: none; margin: 0; padding: var(--space-1) var(--space-2) var(--space-2); list-style: none; border: 0; border-radius: 0; background: none; box-shadow: none; overflow-y: auto; }
+
+/* graph-canvas (CL-496): the Automations tab as a node graph. A NEW piece, but only the canvas itself: the node is a Card variant (`card-node`) with a kind Chip,
+   the arrow's label is a Chip variant (`chip-edge`, a button), the side panel is a Card (`card-graph-panel`), the empty state is the `.empty` block, the zoom
+   buttons are Buttons. The live canvas is React Flow in the app; its handles, edge paths and minimap get these classes (`className`, `nodeClassName`), the kit
+   never names a library class. A node exists only while an automation uses it: the graph STARTS EMPTY. A node grows taller by one handle row per arrow. */
+.graph { display: flex; height: 100%; min-height: 0; background: var(--bg); }
+.graph-canvas { position: relative; flex: 1; min-width: 0; overflow: hidden; background-color: var(--bg); background-image: radial-gradient(var(--border-strong) 1px, transparent 1px); background-size: 1.25rem 1.25rem; }
+.graph-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.graph-controls { position: absolute; left: var(--space-3); bottom: var(--space-3); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.graph-controls .btn { border: 0; border-radius: 0; border-bottom: 1px solid var(--border); }
+.graph-controls .btn:last-child { border-bottom: 0; }
+.graph-minimap { position: absolute; right: var(--space-3); bottom: var(--space-3); width: 8rem; height: 5.5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.graph-minimap-node { stroke: none; fill: var(--text-subtle); }
+.graph-minimap-node[data-kind="who"] { fill: var(--primary); }
+.graph-minimap-node[data-kind="label"] { fill: var(--warm); }
+.graph-minimap-mask { fill: var(--scrim); fill-opacity: 0.12; }
+/* The empty start: nothing is drawn until an automation exists; one clear step. */
+.graph-empty { position: absolute; inset: 0; justify-content: center; pointer-events: none; }
+.graph-empty > * { pointer-events: auto; }
+
+/* The node: a Card variant. `data-kind` is moment (a thing that happens), who (an agent or person) or label (a label an automation puts on a ticket).
+   Height is set from the rows: --rows is the arrows that touch it plus one spare row (the dashed handle that starts a new arrow). */
+.card-node { --node-w: 15.625rem; --node-head: 3.5rem; --node-row: 1.875rem; --node-pad: 0.75rem; --rows: 1;
+  position: relative; width: var(--node-w); height: calc(var(--node-head) + var(--rows) * var(--node-row) + var(--node-pad)); border-color: var(--border-strong); box-shadow: var(--shadow-sm); transition: height var(--duration-fast) var(--ease); }
+.card-node:hover { border-color: var(--border-hover); }
+.card-node[data-kind="who"] { background: var(--surface-raised); }
+.card-node[data-kind="label"] { background: var(--surface-sunken); border-style: dashed; }
+.card-node[data-selected] { border-color: var(--accent-strong); box-shadow: var(--focus-ring); }
+.card-node-head { display: flex; align-items: flex-start; gap: var(--space-2); height: var(--node-head); padding: var(--space-3) var(--space-3) 0; }
+.card-node-dot { flex: none; width: 0.625rem; height: 0.625rem; margin-top: 0.35rem; border-radius: var(--radius-pill); background: var(--dot, var(--accent)); }
+.card-node[data-kind="who"] .card-node-dot { border-radius: var(--radius-xs); background: var(--primary); }
+.card-node[data-kind="label"] .card-node-dot { border-radius: var(--radius-xs); background: var(--warm); }
+.card-node-title { flex: 1; min-width: 0; font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+.card-node-hint { margin-top: 2px; font-size: var(--text-2xs); font-weight: var(--weight-regular); color: var(--text-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-node-head > .chip { flex: none; height: 1.25rem; font-size: var(--text-2xs); }
+/* A handle row: `--i` is its place from the top. `data-side` in (arrow arrives, left) or out (arrow leaves, right); `data-spare` is the dashed spare. */
+.node-row { position: absolute; left: 0; right: 0; height: 0; top: calc(var(--node-head) + var(--i, 0) * var(--node-row) + var(--node-row) / 2); font-size: var(--text-xs); color: var(--text-muted); pointer-events: none; }
+.node-row-text { position: absolute; top: 0; transform: translateY(-50%); max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-row[data-side="in"] .node-row-text { left: var(--space-3); }
+.node-row[data-side="out"] .node-row-text { right: var(--space-3); text-align: right; }
+.node-row[data-spare] .node-row-text { color: var(--text-subtle); font-style: italic; }
+.node-handle { position: absolute; top: 0; transform: translateY(-50%); width: 0.75rem; height: 0.75rem; border: 2px solid var(--surface); border-radius: var(--radius-pill); background: var(--text-muted); pointer-events: auto; }
+.node-row[data-side="in"] .node-handle { left: -0.4375rem; }
+.node-row[data-side="out"] .node-handle { right: -0.4375rem; }
+.node-handle[data-spare] { width: 0.875rem; height: 0.875rem; border: 1.5px dashed var(--text-subtle); background: var(--surface); cursor: crosshair; }
+.node-handle[data-spare]:hover, .node-handle[data-target] { border-style: solid; border-color: var(--accent-strong); background: var(--accent); }
+
+/* The arrow is an automation. The path is drawn by the library; the classes say its state and step. */
+.graph-edge { fill: none; stroke: var(--text-subtle); stroke-width: 1.75; }
+.graph-edge[data-state="off"] { stroke-dasharray: 3 5; }
+.graph-edge[data-state="draft"], .graph-edge[data-state="proposed"] { stroke: var(--warm); stroke-dasharray: 8 4; }
+.graph-edge[data-step="secondary"] { stroke-dasharray: 7 4; }
+.graph-edge[data-selected] { stroke: var(--accent-strong); stroke-width: 2.75; stroke-dasharray: none; }
+.graph-edge[data-master="off"] { opacity: 0.35; }
+.graph-arrowhead { fill: var(--text-subtle); }
+.graph-arrowhead[data-state="draft"] { fill: var(--warm); }
+.graph-arrowhead[data-selected] { fill: var(--accent-strong); }
+/* The arrow's label: a Chip variant that is a button. Name, then the state after a rule. Click opens the automation in the side panel. */
+.chip-edge { position: absolute; gap: var(--space-2); max-width: 17rem; color: var(--text); border-color: var(--border-strong); background: var(--surface); box-shadow: var(--shadow-sm); cursor: pointer; font-family: inherit; transform: translate(-50%, -50%); }
+.chip-edge:hover { border-color: var(--border-hover); background: var(--surface-sunken); }
+.chip-edge:focus-visible { outline: 0; box-shadow: var(--focus-ring); }
+.chip-edge[data-selected] { border-color: var(--accent-strong); box-shadow: var(--focus-ring); }
+.chip-edge[data-step="secondary"] { color: var(--text-muted); border-style: dashed; }
+.chip-edge[data-master="off"] { opacity: 0.5; }
+.chip-edge-state { padding-left: var(--space-2); border-left: 1px solid var(--border-strong); color: var(--text-subtle); font-weight: var(--weight-regular); }
+.state-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: var(--radius-pill); background: var(--text-subtle); }
+.state-dot[data-state="on"] { background: var(--status-done); }
+.state-dot[data-state="draft"] { background: var(--warm); }
+.state-dot[data-state="proposed"] { background: var(--surface); border: 1.5px dashed var(--warm); }
+
+/* The side panel: a Card on the canvas's right, the existing builder inside it (Fields in `fieldset.graph-panel-slot`), Delete and Save in the footer. */
+.card-graph-panel { flex: none; display: flex; flex-direction: column; width: 23rem; max-width: 45%; min-height: 0; margin: var(--space-3); max-height: calc(100% - 2 * var(--space-3)); }
+.card-graph-panel > .card-body { display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; }
+.card-graph-panel > .card-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.graph-panel-slot { min-width: 0; margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: var(--space-3); }
+.graph-panel-slot > legend { padding: 0 var(--space-1); }
+
+/* graph-toolbar (CL-519): the editor's toolbar as a bar across the top of the graph canvas, to add boxes without starting an automation. A VARIANT of `.toolbar`
+   (`toolbar-graph`), not a new piece: the same `.toolbar-btn` and `.toolbar-sep`, on a surface strip. A menu button (`toolbar-btn-menu`) is the icon plus a caret and
+   opens a `.menu`; each button's tooltip is `data-tip` (shown on hover and keyboard focus, never while its menu is open). The last group sits at the right end. */
+.toolbar-graph { position: absolute; top: var(--space-3); left: var(--space-3); right: var(--space-3); z-index: var(--z-sticky); flex-wrap: nowrap; padding: var(--space-1) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); }
+.toolbar-graph > .toolbar-end { margin-left: auto; padding-left: var(--space-2); }
+.toolbar-btn-menu { width: auto; display: inline-flex; align-items: center; gap: 0; padding: 0 var(--space-1) 0 var(--space-2); }
+.toolbar-btn-menu .menu-caret { width: 0.875rem; height: 0.875rem; }
+.toolbar-btn[data-tip] { position: relative; }
+.toolbar-btn[data-tip]::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: var(--z-menu); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); background: var(--text); color: var(--text-inverse); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity var(--duration-fast) var(--ease); }
+.toolbar-btn[data-tip]:hover::after, .toolbar-btn[data-tip]:focus-visible::after { opacity: 1; }
+.toolbar-btn[data-tip][aria-expanded="true"]::after { opacity: 0; }
+.toolbar-graph .menu-wrap { display: inline-flex; }
+.toolbar-graph .menu { min-width: 17rem; }
+.card-node-head > .btn-icon.btn-sm { flex: none; margin: -0.25rem -0.5rem 0 -0.25rem; }
+
+/* menu-minimised (CL-520): the main menu folded to a narrow column of icons and project marks. A VARIANT of the shell menu pieces (`.sidebar`, `.nav`, `.nav-item`), set by
+   `data-minimised` on `.sidebar` (and on `.app`, so its first column narrows). The owner's choice is kept in this browser; the app also sets it by itself below a window width.
+   The item under the pointer (or with keyboard focus) grows out of its icon into a rounded pill that floats over the page and shows the full row: the width and the
+   corner radius ease with a soft spring (a small overshoot, 220 ms), the label then fades in; leaving shrinks it back (180 ms, no overshoot). `prefers-reduced-motion`:
+   the same pill, no animation. Rows: `.nav > li` (a `.nav-row` when it has dots), its `.nav-item` link and, for a project, `.nav-dots` (the two status strips) after it.
+   The sidebar stops clipping so the pill can leave the column; the phone keeps its drawer. */
+.app, .sidebar { --sidebar-mini-width: 3.5rem; }
+.sidebar { --mini-item: 2.5rem; --pill-w: 15rem; --pill-r: calc(var(--mini-item) / 2); --pill-in: 220ms; --pill-out: 180ms; --pill-spring: cubic-bezier(0.34, 1.45, 0.64, 1); }
+.app[data-minimised] { grid-template-columns: var(--sidebar-mini-width) minmax(0, 1fr); }
+.sidebar[data-minimised] { overflow: visible; z-index: var(--z-drawer); }
+.sidebar[data-minimised] .sidebar-brand { justify-content: center; padding: 0; }
+.sidebar[data-minimised] .sidebar-brand-name, .sidebar[data-minimised] .sidebar-label { display: none; }
+.sidebar[data-minimised] .nav { gap: 2px; align-items: center; }
+.sidebar[data-minimised] .nav > li { position: relative; flex: none; display: block; width: var(--mini-item); height: var(--mini-item); }
+.sidebar[data-minimised] .nav > li:has(:focus-visible), .sidebar[data-minimised] .nav > li.is-pill { z-index: 1; }
+.sidebar[data-minimised] .nav-item { position: absolute; top: 0; left: 0; width: 100%; height: 100%; box-sizing: border-box; min-height: 0; gap: var(--space-2); padding: 0 0 0 calc(0.625rem - 1px); border: 1px solid transparent; border-radius: calc(var(--mini-item) / 4); white-space: nowrap;
+  transition: width var(--pill-out) var(--ease), border-radius var(--pill-out) var(--ease), background-color var(--pill-out) var(--ease), border-color var(--pill-out) var(--ease), box-shadow var(--pill-out) var(--ease); }
+.sidebar[data-minimised] .nav-item > .icon, .sidebar[data-minimised] .nav-item > .project-mark, .sidebar[data-minimised] .nav-item > .avatar { margin: 0 0.125rem; }
+.sidebar[data-minimised] .nav-item > .icon { width: 1rem; height: 1rem; }
+/* The label, the counts and the dots are there only in the pill: the label is clipped to zero width by its own flex basis; the others fade. */
+.sidebar[data-minimised] .nav-item .nav-count, .sidebar[data-minimised] .nav-item .nav-meta { position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); }
+.sidebar[data-minimised] .nav-dots { position: absolute; left: calc(var(--pill-w) - 0.5rem); top: 50%; transform: translate(-100%, -50%); }
+.sidebar[data-minimised] .nav-item .nav-text, .sidebar[data-minimised] .nav-item .nav-count, .sidebar[data-minimised] .nav-item .nav-meta, .sidebar[data-minimised] .nav-dots { opacity: 0; pointer-events: none; transition: opacity 70ms linear; }
+.sidebar[data-minimised] .nav-dots { display: flex; align-items: center; z-index: 1; }
+/* A count at rest is a small dot on the icon's corner (still said by the link's description); in the pill it is the number. */
+.nav-pip { display: none; }
+button.nav-item { appearance: none; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.sidebar[data-minimised] .nav-pip { display: block; position: absolute; top: 0.4rem; left: 1.5rem; width: 0.5rem; height: 0.5rem; border-radius: var(--radius-pill); background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; transition: opacity 70ms linear; }
+/* The pill: keyboard focus or held open (`is-pill`); the hover pill is below, for a real pointer only. */
+.sidebar[data-minimised] .nav > li:has(:focus-visible) > .nav-item, .sidebar[data-minimised] .nav > li.is-pill > .nav-item {
+  width: var(--pill-w); border-radius: var(--pill-r); background: var(--surface-raised); border-color: var(--border-strong); box-shadow: var(--shadow-md); color: var(--text);
+  transition: width var(--pill-in) var(--pill-spring), border-radius var(--pill-in) var(--pill-spring), background-color var(--pill-in) var(--ease), border-color var(--pill-in) var(--ease), box-shadow var(--pill-in) var(--ease); }
+.sidebar[data-minimised] .nav > li:has(:focus-visible) > .nav-item, .sidebar[data-minimised] .nav > li.is-focus > .nav-item { box-shadow: var(--shadow-md), var(--focus-ring); }
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-text, .sidebar[data-minimised] .nav > li.is-pill .nav-text,
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-count, .sidebar[data-minimised] .nav > li.is-pill .nav-count,
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-meta, .sidebar[data-minimised] .nav > li.is-pill .nav-meta,
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-dots, .sidebar[data-minimised] .nav > li.is-pill .nav-dots { opacity: 1; transition: opacity 140ms var(--ease) 90ms; }
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-dots, .sidebar[data-minimised] .nav > li.is-pill .nav-dots { pointer-events: auto; }
+.sidebar[data-minimised] .nav > li:has(:focus-visible) .nav-pip, .sidebar[data-minimised] .nav > li.is-pill .nav-pip { opacity: 0; }
+/* The hover pill is for a real pointer only: on a touch screen (an iPad) Safari takes the first tap as a hover when :hover changes what is shown, so one tap would only open the pill (CL-527). */
+@media (hover: hover) and (pointer: fine) {
+  .sidebar[data-minimised] .nav > li:hover { z-index: 1; }
+  .sidebar[data-minimised] .nav > li:hover > .nav-item {
+    width: var(--pill-w); border-radius: var(--pill-r); background: var(--surface-raised); border-color: var(--border-strong); box-shadow: var(--shadow-md); color: var(--text);
+    transition: width var(--pill-in) var(--pill-spring), border-radius var(--pill-in) var(--pill-spring), background-color var(--pill-in) var(--ease), border-color var(--pill-in) var(--ease), box-shadow var(--pill-in) var(--ease); }
+  .sidebar[data-minimised] .nav > li:hover .nav-text, .sidebar[data-minimised] .nav > li:hover .nav-count, .sidebar[data-minimised] .nav > li:hover .nav-meta, .sidebar[data-minimised] .nav > li:hover .nav-dots { opacity: 1; transition: opacity 140ms var(--ease) 90ms; }
+  .sidebar[data-minimised] .nav > li:hover .nav-dots { pointer-events: auto; }
+  .sidebar[data-minimised] .nav > li:hover .nav-pip { opacity: 0; }
+}
+.sidebar[data-minimised] .nav-item:focus-visible { outline: 0; }
+.sidebar[data-minimised] .sidebar-section, .sidebar[data-minimised] .sidebar-help, .sidebar[data-minimised] .sidebar-foot { padding-left: var(--space-2); padding-right: var(--space-2); }
+.sidebar[data-minimised] .sidebar-foot { flex-direction: column; align-items: stretch; }
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .sidebar[data-minimised] .nav-item, .sidebar[data-minimised] .nav-item *, .sidebar[data-minimised] .nav-dots, .sidebar[data-minimised] .nav-pip { transition: none !important; }
+}

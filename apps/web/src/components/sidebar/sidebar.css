@@ -1,0 +1,39 @@
+/* Sidebar project rows (CL-16, CL-117, CL-133): a navigation link (the drag handle), ONE ⋯ menu button and the status dots. */
+.nav-row { position: relative; list-style: none; display: flex; align-items: center; }
+.nav-row > .nav-item { flex: 1; width: auto; min-width: 0; box-sizing: border-box; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.nav-row[data-editable] > .nav-item { cursor: grab; }
+.nav-row[data-dragging] > .nav-item { cursor: grabbing; }
+/* The status dots keep the right edge, always visible and hoverable. */
+.nav-dots { order: 2; display: flex; flex: none; align-items: center; gap: 1px; margin-right: var(--space-1); }
+.nav-dot-wrap { display: inline-flex; }
+/* The ⋯ button sits between the name and the dots: it shows on hover or focus (the name ellipsizes to make room), while its menu is
+   open, and always on touch. */
+.nav-actions { display: none; flex: none; align-items: center; }
+.nav-row:hover .nav-actions, .nav-row:focus-within .nav-actions, .nav-row[data-dragging] .nav-actions, .nav-actions:has([aria-expanded="true"]) { display: flex; }
+.nav-actions .menu-wrap { display: inline-flex; }
+@media (hover: none) {
+  .nav-actions { display: flex; }
+}
+.nav-row[data-dragging] { z-index: var(--z-sticky); background: var(--surface); box-shadow: var(--shadow-md); border-radius: var(--radius-sm); }
+/* An open row menu must paint over the rows below it (each row is its own stacking context while it moves). */
+.nav-row:hover, .nav-row:focus-within { z-index: var(--z-sticky); }
+
+/* "Waiting on you" count (CL-134): the badge keeps the right edge of the row; the phone's bottom bar carries its own count. */
+.nav-item .nav-count { flex: none; margin-left: auto; }
+
+/* CL-419 slice 3: the Getting started list (the Chip rail in the sidebar's width) */
+.sidebar .getting-started { display: grid; gap: var(--space-2); padding: 0 var(--space-2); }
+
+/* CL-520: Help and the foot are lists of nav-items; the fold button sits in the foot. Icon-only items are 2rem squares in the expanded menu and
+   a full row (a pill on hover) in the folded one; the folded variant itself is the kit's `data-minimised`. */
+.sidebar-help .nav-item, .sidebar-foot .nav-item { width: 100%; box-sizing: border-box; }
+.nav-item .nav-kbd { margin-left: auto; font-size: var(--text-2xs); color: var(--text-subtle); }
+@media (pointer: coarse) { .nav-item .nav-kbd { display: none; } } /* no keyboard, no hint */
+.sidebar-foot { padding: var(--space-2); }
+.sidebar-foot .nav-bar { flex-direction: row; align-items: center; gap: var(--space-1); width: 100%; }
+.nav-bar > li { flex: none; }
+.nav-bar > li:first-child { flex: 1; min-width: 0; }
+.sidebar:not([data-minimised]) .nav-item[data-icon-only] { width: 2rem; padding: 0; justify-content: center; }
+.sidebar:not([data-minimised]) .nav-item[data-icon-only] .nav-text { display: none; }
+.sidebar[data-minimised] .nav-bar { flex-direction: column; }
+.sidebar[data-minimised] .nav-kbd, .sidebar[data-minimised] .nav-row .nav-actions { display: none; }

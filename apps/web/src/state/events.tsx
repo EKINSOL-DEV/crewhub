@@ -1,0 +1,209 @@
+/* Live updates (PLAN §9): follows /api/events/stream and invalidates the queries an event touches. While the
+   stream is not live (T7 not deployed, 404/401, network down) it polls every 30 s instead, without any toast. */
+import { useQueryClient, type InvalidateQueryFilters, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
+import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
+import { ticketKeyQuery } from "../api/ticketKeys";
+import type { Envelope } from "../api/types";
+import { goTo } from "./nav";
+import { inApp } from "./appBridge";
+import { browserEnv, chooseEnv, createCoordinator, createNotifier, desktopEnv, tabInBackground } from "./notifier";
+import { useSession } from "./session";
+
+/* Marker key: every ["ticket", ref] detail query, and nothing under it (["ticket", ref, "comments" | …]). */
+export const TICKET_DETAILS = "ticket:details";
+
+export function filterFor(key: QueryKey): InvalidateQueryFilters {
+  return key[0] === TICKET_DETAILS ? { queryKey: ticketKeys.all, predicate: (q) => q.queryKey.length === 2 } : { queryKey: key };
+}
+
+export const POLL_MS = 30_000;
+const DEBOUNCE_MS = 150;
+const RETURN_REFETCH_MS = 10_000;
+
+const AGENT_LIST_EVENTS: ReadonlySet<string> = new Set(["agent.created", "agent.updated", "agent-membership.updated", "agent-right.granted", "agent-right.revoked", "lane.updated"]);
+
+/* Query keys an event makes stale. Prefix keys: ["board", slug] also matches every filter variant. */
+export function invalidationsFor(e: Envelope): QueryKey[] {
+  /* A status change can start or stop a spinner: the boards and the ticket detail show it (not the list, comments,
+     history or progress: `flush` narrows the bare ["ticket"] to detail queries). */
+  // AG10a filters these events to participants; text is fetched through the DM API.
+  if (e.type.startsWith("dm.") || typeof e.payload.dmThreadId === "string") return [dmKeys.messagesAll, dmKeys.threads];
+  /* A host report whose content changed (CL-43 O3a): the Tools page, the wizard's environment step and the project folder checks (O7) refetch (and the facts of the
+     steps); an unchanged one emits nothing, the page polls. An onboarding write changes the steps (CL-43 O5). */
+  if (e.type === "host.reported") return [keys.tools, ["onboarding"], projectExtraKeys.foldersAll];
+  if (e.type === "onboarding.updated") return [["onboarding"]];
+  /* A terminal login asked the owner for something, or it was decided (CL-298): the approval cards refetch at once (the 5 s poll stays as the fallback). */
+  if (e.type === "owner-request.updated") return [["owner-requests", "pending"]];
+  /* A lane create moved (CL-79c): the New project wizard's result card, and the agents' actions. */
+  if (e.type === "agent-action.updated") return [agentKeys.inventory];
+  if (e.type === "team.updated") return [miscKeys.team, ["postman"], boardKeys.all, [TICKET_DETAILS], dmKeys.summaryAll];
+  /* A status line is not activity (the feed hides it): only the ticket's own Progress tab changes. */
+  if (e.type === "ticket.progress") return e.ticket ? [ticketKeys.progress(e.ticket.key), ticketKeys.progress(e.ticket.id)] : [];
+  const out: QueryKey[] = [activityKeys.all, waitingKeys.all];
+  /* Agent administration (CL-124; ADMIN_EVENT_TYPES: only an enabled human admin's stream carries these). They fall through to everything below (as they always did) and add the lists they change:
+     an agent made or changed (name, flags, lead, picture, disabled), its project membership, its rights, its lane: the agents list and the inventory of Settings > Agents; for a made or changed agent
+     also the people list (an agent is one of its principals: its name and whether it is disabled). */
+  if (AGENT_LIST_EVENTS.has(e.type)) out.push(agentKeys.all, agentKeys.inventory);
+  if (e.type === "agent.created" || e.type === "agent.updated") out.push(miscKeys.principals);
+  /* A project feature was set (the server sends it to human admins only): the project's flags (the Releases, milestones and deploy tabs, the Features card). */
+  if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug)); // the one entry: the tabs, the pages and the Features card
+  /* An installation flag was set (CL-724: `feature.updated` without a project, human admins only, the key and never the value): that flag's one entry refetches. */
+  if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
+  if (e.project) out.push(boardKeys.project(e.project.slug), ticketListKeys.all, projectKeys.all);
+  /* Milestones (CL-37, R20). Any event of a project can move the lists and their counts; a ticket event also the open
+     milestone pages (detail, progress, tickets) and the burn-up (a prefix: whatever is mounted); a ticket that moved between
+     milestones names both; `milestone.*` names its own; a hand-off shows in the deliveries. */
+  /* A deploy request moved (CL-128): the project's deploy panel; its board and tickets come with the project above. */
+  if (e.type === "deploy.updated") out.push(e.project ? ["deploys", e.project.slug] : ["deploys"]);
+  if (e.project) out.push(milestoneKeys.project(e.project.slug), milestoneKeys.progress(e.project.slug));
+  if (e.project && e.type.startsWith("ticket.")) out.push(milestoneKeys.all);
+  if (e.type === "ticket.updated") {
+    const moved = e.payload.milestone as { old?: unknown; new?: unknown } | null | undefined;
+    for (const id of [moved?.old, moved?.new]) if (typeof id === "string") out.push(milestoneKeys.one(id));
+  }
+  if (e.type.startsWith("milestone.")) {
+    const { milestoneId, key } = e.payload;
+    if (e.project) out.push(milestoneKeys.project(e.project.slug));
+    /* The page is opened by id or by key ("CL-M3"): both spellings are its query key. */
+    for (const ref of [milestoneId, key]) if (typeof ref === "string") out.push(milestoneKeys.one(ref));
+    if (typeof milestoneId === "string") out.push(milestoneKeys.handoffs(milestoneId));
+  }
+  if (e.project && (e.type === "delivery.created" || e.type === "delivery.updated")) out.push(milestoneKeys.handoffsAll);
+  /* An agent's "works on" list (desktop chat, phone Team sheet; CL-476): a ticket created, moved, assigned or closed, or a comment (it orders the list and feeds the excerpts), changes it. A prefix: the event does not name the agent. */
+  if (e.type.startsWith("ticket.") || e.type.startsWith("comment.")) out.push(dmKeys.summaryAll);
+  if (e.ticket) out.push(ticketKeys.one(e.ticket.key), ticketKeys.one(e.ticket.id), ticketKeyQuery(e.ticket.key)); // the card of a key in a text (CL-114)
+  /* Watchdog (CL-27): a stall or a resume changes cards, the ticket header and the Dashboard's Stalled card. A stale probe emits no
+     event at all; the 60 s poll below covers that. */
+  if (e.type === "ticket.stalled" || e.type === "ticket.resumed") out.push(healthKeys.watchdog, [TICKET_DETAILS]); // the boards come with the event's project above
+  /* Archive (CL-21): the Archive list and the "Archive all" preview change with every archive and unarchive. */
+  if ((e.type === "ticket.archived" || e.type === "ticket.unarchived") && e.project) out.push(archiveKeys.project(e.project.slug), archiveKeys.preview(e.project.slug));
+  /* Project administration (CL-26), each event its own keys: a project change refreshes the projects (list, page, sidebar names), a
+     repo change the repos, a label change the labels; all three refresh the project's History, and nothing else (the sidebar's own
+     preferences are not touched: a refetch could clobber a save in flight). `project.reordered` has no project of its own. */
+  const history: QueryKey = e.project ? projectExtraKeys.history(e.project.slug) : projectExtraKeys.historyAll;
+  if (e.type.startsWith("project.")) out.push(projectKeys.all, history, e.project ? projectExtraKeys.folders(e.project.slug) : projectExtraKeys.foldersAll); // its folders changed: the machine's check is void or new
+  else if (e.type.startsWith("repo.")) out.push(repoKeys.all, history);
+  else if (e.type.startsWith("label.")) out.push(e.project ? labelKeys.project(e.project.slug) : labelKeys.all, history);
+  /* The tutorial's ticks come from events on its tickets: any ticket or comment event may move one. */
+  if (e.type.startsWith("ticket.") || e.type.startsWith("comment.")) out.push(["tutorial"]);
+  /* Reports (CL-498): a report event names the project and the report's number; the list, the page and its comments follow. */
+  if (e.type.startsWith("report.")) {
+    const number = e.payload.number;
+    out.push(e.project ? reportKeys.project(e.project.slug) : reportKeys.all);
+    if (e.project && typeof number === "number") out.push(reportKeys.one(e.project.slug, number), reportKeys.comments(e.project.slug, number), reportKeys.revisions(e.project.slug, number));
+  }
+  /* Release events hang off the carrier ticket; its keys are added above. */
+  if (e.type.startsWith("release.")) {
+    const releaseId = e.payload.releaseId;
+    if (e.project) out.push(releaseKeys.project(e.project.slug));
+    if (typeof releaseId === "string") out.push(releaseKeys.one(releaseId));
+  }
+  return out;
+}
+
+const POLLED: QueryKey[] = [dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all]; // ["tools"] polls itself (useTools)
+/* The watchdog's own poll, live or not: a probe that went quiet flips `monitoring` without any event. */
+export const WATCHDOG_POLL_MS = 60_000;
+
+const LiveContext = createContext<StreamStatus>("polling");
+
+/* "live" while the stream delivers, "polling" otherwise. */
+export const useLiveStatus = () => useContext(LiveContext);
+
+export function EventsProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
+  const { status } = useSession();
+  const [live, setLive] = useState<StreamStatus>("polling");
+  const authed = status === "authed";
+
+  useEffect(() => {
+    if (!authed) return;
+    const ctl = new AbortController();
+    let current: StreamStatus = "polling";
+    const pending = new Map<string, QueryKey>();
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      flushTimer = undefined;
+      for (const queryKey of pending.values()) void qc.invalidateQueries(filterFor(queryKey));
+      pending.clear();
+    };
+    /* A replay after a reconnect can carry hundreds of events: coalesce them into one round of refetches. */
+    const queue = (keys: QueryKey[]) => {
+      for (const k of keys) pending.set(JSON.stringify(k), k);
+      flushTimer ??= setTimeout(flush, DEBOUNCE_MS);
+    };
+    /* Only people have notifications (`notify=1`); the server marks the events, the notifier decides to show one. */
+    const coordinator = createCoordinator({ focused: () => !tabInBackground() });
+    const openTicket = (key: string) => goTo(`/t/${encodeURIComponent(key)}`);
+    /* In the desktop app (it announces itself) the app posts them; in a browser the browser does. */
+    const notifier = createNotifier(chooseEnv(browserEnv(openTicket, coordinator), desktopEnv(openTicket), inApp));
+    const poll = setInterval(() => current !== "live" && !document.hidden && invalidateAll(qc), POLL_MS);
+    const watchdogPoll = setInterval(() => !document.hidden && void qc.invalidateQueries({ queryKey: healthKeys.watchdog }), WATCHDOG_POLL_MS);
+    /* Back from a background tab: catch up, but only after a real absence. Tab visibility also flickers for a
+       moment at start-up and under load, and a refetch then can land on top of a fresh mutation result. */
+    let hiddenAt = 0;
+    let stream: StreamControl | undefined;
+    /* CL-488: iOS freezes a home-screen web app in the background. The stream is dead but the idle timer was frozen too, so the
+       status says "live" for up to 45 s after the return. Whatever the status says, a real absence (or a last byte older than
+       the idle limit by the wall clock) drops the stream, reconnects from the last seq and refetches what is on the screen. */
+    const resume = (persisted: boolean) => {
+      const away = hiddenAt && Date.now() - hiddenAt >= RETURN_REFETCH_MS;
+      const stale = stream?.reconnectIfStale() ?? false;
+      if (!away && !persisted) return; // a flicker: a stale stream was reconnected above and replays what it missed, nothing is refetched
+      if (!stale) stream?.reconnect();
+      invalidateAll(qc);
+    };
+    const onVisible = () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+        return;
+      }
+      notifier.clear();
+      resume(false);
+      hiddenAt = 0;
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) resume(true); // restored from the back/forward cache: the page was frozen whole
+    };
+    window.addEventListener("pageshow", onPageShow);
+    const onFocus = () => {
+      notifier.clear();
+      coordinator.announceFocus();
+    };
+    window.addEventListener("focus", onFocus);
+    void followStream({
+      signal: ctl.signal,
+      url: `${STREAM_URL}?notify=1`,
+      onEvent: (e) => {
+        queue(invalidationsFor(e));
+        notifier.handle(e);
+      },
+      onStatus: (s) => {
+        current = s;
+        setLive(s);
+      },
+      onResync: () => invalidateAll(qc),
+      onControl: (c) => (stream = c),
+    });
+    return () => {
+      ctl.abort();
+      clearInterval(poll);
+      clearInterval(watchdogPoll);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("focus", onFocus);
+      coordinator.close();
+      notifier.clear();
+      clearTimeout(flushTimer);
+    };
+  }, [authed, qc]);
+
+  return <LiveContext.Provider value={authed ? live : "polling"}>{children}</LiveContext.Provider>;
+}
+
+function invalidateAll(qc: QueryClient) {
+  for (const queryKey of POLLED) void qc.invalidateQueries({ queryKey });
+}

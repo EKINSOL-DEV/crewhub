@@ -1,0 +1,1809 @@
+"""Deliveries: creation from routes, the state machine, notifications, queue (PLAN §1, §5).
+
+States: pending -> claimed -> forwarded | uncertain | unroutable (or back to pending for a
+retry). A claim is a CAS (single `BEGIN IMMEDIATE` writer) that sets a fresh `attempt_id` and a
+120 s lease. Every state change writes its `delivery.updated` event, the system comment and, when
+the coordinator must know, one `notifications` row (unique per delivery and code) in the same
+transaction.
+
+"Once per delivery and code" also holds across requeues: a delivery that fails again with the same
+code after an operator requeued it does not alert the coordinator a second time (the operator who
+requeues is watching it). A late receipt that turns `uncertain` into `forwarded` deletes the still
+unsent `uncertain` notification in the same transaction, so the coordinator is not told about a send
+that worked.
+"""
+
+import json
+import logging
+import sqlite3
+import time
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import comments as comments_service
+from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login
+from crewhub_loops.domain.common import Reader, clip, get_principal, has_subtasks
+from crewhub_loops.domain.coordinator import coordinator_id
+from crewhub_loops.domain.delivery_kind_base import ClaimVerdict
+from crewhub_loops.domain.delivery_text import MAX_DELIVERY_LINE, one_line
+from crewhub_loops.domain.delivery_text import (
+    WORKFLOW_SENTENCE as WORKFLOW_SENTENCE,  # noqa: PLC0414
+)
+from crewhub_loops.domain.delivery_text import with_workflow as _with_workflow  # noqa: F401
+from crewhub_loops.domain.projects import require_active_project
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.ids import PREFIXES, new_id
+
+if TYPE_CHECKING:
+    from crewhub_loops.domain.delivery_kinds import DeliveryKind
+    from crewhub_loops.domain.watchdog import WatchdogConfig
+from crewhub_loops.timeutil import iso_after, now_iso, parse_iso, to_iso, utcnow
+
+# the names other modules and tests have always taken from here (the text moved to delivery_text)
+__all__ = ["MAX_DELIVERY_LINE", "WORKFLOW_SENTENCE", "one_line"]
+
+logger = logging.getLogger(__name__)
+
+LEASE_SECONDS = 120
+RETRY_DELAY_SECONDS = 300
+MAX_ATTEMPTS = 3
+NOTIFICATION_LEASE_SECONDS = 120
+OPEN_QUEUE_STATES = ("pending", "claimed", "uncertain", "forwarded")
+
+# CL-314: the deliveries of an EXTERNAL agent (a bot on another machine, no lane) are never claimed
+# by postman: they stay `pending` until the bot reads them in its queue and acks them
+# (`mark_seen`), which settles the row as `forwarded` with this code, silently (no system comment,
+# no notification).
+PICKED_UP = "picked_up"
+# The agent's card counts the ones still waiting after this long ("3 not picked up for a day").
+EXTERNAL_COUNTER_AFTER_S = 24 * 60 * 60
+_NOT_EXTERNAL = (
+    "recipient_id NOT IN (SELECT principal_id FROM agents WHERE external = 1)"  # postman's claim
+)
+
+
+def get_delivery(reader: Reader, delivery_id: str, *, viewer_id: str | None = None) -> sqlite3.Row:
+    row = reader.query_one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+    if row is None:
+        raise ApiError("not_found", "Delivery not found")
+    if viewer_id is not None and row["reason"] == "lane":
+        # a lane wake is for its lead (and a human admin); the lists never show it (no ticket)
+        admin = reader.query_one(
+            "SELECT 1 FROM users WHERE principal_id = ? AND role = 'admin' AND disabled = 0",
+            (viewer_id,),
+        )
+        if viewer_id != row["recipient_id"] and admin is None:
+            raise ApiError("not_found", "Delivery not found")
+    elif viewer_id is not None:
+        dm.require_delivery_participant(reader, row, viewer_id)
+    return row
+
+
+def _due_sql() -> str:
+    return (
+        "((state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= :now))"
+        " OR (state = 'claimed' AND lease_until < :now AND attempt_started_at IS NULL))"
+    )
+
+
+def dm_due(reader: Reader, *, now: datetime | None = None) -> bool:
+    """Is a DM claimable now (the claim's own due rules, the same identity-migration freeze)?"""
+    if identity_migration.dispatch_paused(reader):
+        return False
+    return bool(list_deliveries(reader, due=True, limit=1, now=now, transport=True, reason="dm"))
+
+
+def list_deliveries(
+    reader: Reader,
+    *,
+    state: str | None = None,
+    due: bool = False,
+    limit: int = 20,
+    now: datetime | None = None,
+    viewer_id: str | None = None,
+    transport: bool = False,
+    reason: str | None = None,
+    skip_lane: bool = False,
+) -> list[sqlite3.Row]:
+    """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started).
+    `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
+    clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
+    params: dict[str, object] = {
+        "now": to_iso(now or utcnow()),
+        "limit": limit,
+        "viewer": viewer_id,
+    }
+    if state is not None:
+        clauses.append("state = :state")
+        params["state"] = state
+    if reason is not None:
+        clauses.append("reason = :reason")
+        params["reason"] = reason
+    if skip_lane:  # a lane wake is drained only by the held transport (`reason='lane'`)
+        clauses.append("reason != 'lane'")
+    if due or transport:
+        clauses.append(_NOT_EXTERNAL)  # CL-314: nothing for an external agent is ever claimed
+        # CL-329: an agent whose login expired takes nothing: its deliveries wait in order
+        clauses.append(needs_login.HOLD_SQL)
+    if due:
+        clauses.append(_due_sql())
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    return reader.query(
+        f"SELECT * FROM deliveries{where} ORDER BY rowid LIMIT :limit",  # noqa: S608
+        params,
+    )
+
+
+def automation_of(reader: Reader, event_seq: int) -> str | None:
+    """The name of the automation that made the event, when it did (payload `automation`)."""
+    row = reader.query_one("SELECT payload FROM events WHERE seq = ?", (event_seq,))
+    try:
+        found = json.loads(row["payload"]).get("automation") if row is not None else None
+    except (ValueError, AttributeError):
+        return None
+    name = found.get("name") if isinstance(found, dict) else None
+    if not isinstance(name, str) or not name:
+        return None
+    from crewhub_loops.domain.automations import display_name  # noqa: PLC0415 - one place for it
+
+    return display_name(name) or None
+
+
+def _kind(row: sqlite3.Row) -> "DeliveryKind":
+    """The kind of a delivery row (CL-592.4); the kinds import this module, so import it here."""
+    from crewhub_loops.domain.delivery_kinds import kind_of  # noqa: PLC0415
+
+    return kind_of(str(row["reason"]))
+
+
+def _route_message(
+    reader: Reader,
+    row: sqlite3.Row,
+    public_url: str,
+    now: datetime | None = None,
+    cfg: "WatchdogConfig | None" = None,
+) -> str:
+    """`postman: [ev N] ticket AP-12 "Title" from owner in Acme Press: <url>` (one line, sanitised).
+    The kind of the delivery's reason says how it reads (CL-592.4)."""
+    return _kind(row).line(reader, row, public_url, now, cfg)
+
+
+def _report_comment_message(reader: Reader, row: sqlite3.Row, public_url: str) -> str:
+    """`postman: [ev N] comment on report 12: run crewhub report show --project acme-press 12
+    --comments by owner (<url>#c-ID)` (CL-498), never over `MAX_DELIVERY_LINE`. Like the DM line it
+    POINTS and carries no text of anyone: not the title, the summary or the comment, only the
+    number, the project slug, the author's id and the ids, each made one line."""
+    report = reader.query_one(
+        "SELECT r.number, p.slug FROM reports r JOIN projects p ON p.id = r.project_id"
+        " WHERE r.id = ?",
+        (row["report_id"],),
+    )
+    event = reader.query_one("SELECT actor_id FROM events WHERE seq = ?", (row["event_seq"],))
+    assert report is not None and event is not None
+    slug, number = one_line(str(report["slug"])), int(report["number"])
+    comment = one_line(str(row["report_comment_id"]))
+    # The core always fits (the slug once, a number, fixed words); the author and the link are added
+    # only while the whole line stays under the client's cap (`MAX_DELIVERY_LINE`), actor clipped.
+    line = (
+        f"postman: [ev {row['event_seq']}] comment on report {number}:"
+        f" run crewhub report show --project {slug} {number} --comments"
+    )
+    by = f" by {clip(one_line(str(event['actor_id'])), 40)}"
+    url = f" ({public_url.rstrip('/')}/p/{slug}/reports/{number}#c-{comment})"
+    for extra in (by, url):
+        if len(line) + len(extra) <= MAX_DELIVERY_LINE:
+            line += extra
+    return line
+
+
+def stall_members(reader: Reader, row: sqlite3.Row) -> list[sqlite3.Row]:
+    """The tickets a `stalled` delivery speaks about (CL-76): every ticket whose open stalled
+    episode has it attached (`ticket_watch.delivery_id`), by key. One ticket unless the tick
+    nudged several tickets of the same lead together."""
+    return reader.query(
+        "SELECT t.id, t.key, w.quiet_since, w.nudges FROM ticket_watch w"
+        " JOIN tickets t ON t.id = w.ticket_id"
+        " WHERE w.delivery_id = ? AND w.state = 'stalled' ORDER BY t.key",
+        (row["id"],),
+    )
+
+
+def stall_live_members(
+    reader: Reader,
+    row: sqlite3.Row,
+    now: datetime | None = None,
+    cfg: "WatchdogConfig | None" = None,
+) -> list[sqlite3.Row]:
+    """`stall_members` that still have a reason to be named: still held by the recipient and
+    watched, with no allowlisted activity since the nudge was made. The rest of the send-time rule
+    (snapshot, switches) is `stall_send_check`'s; this part needs neither."""
+    from crewhub_loops.domain.watchdog import last_activity_many
+
+    created = parse_iso(str(row["created_at"]))
+    out = []
+    for m in stall_members(reader, row):
+        tid = str(m["id"])
+        active = last_activity_many(reader, [tid]).get(tid)
+        if stall_delivery_valid(reader, row, tid, now, cfg) and (
+            active is None or active <= created
+        ):
+            out.append(m)
+    return out
+
+
+HANDOFF_CODE = "milestone_handoff"
+HANDOFF_WITHDRAWN = "handoff_withdrawn"
+HANDOFF_STALE = "handoff_stale"
+
+
+def _handoff_payload(reader: Reader, row: sqlite3.Row) -> dict[str, object] | None:
+    """The parent event's payload when the delivery was made by a milestone hand-off (a
+    `ticket.moved` with `code = milestone_handoff`), else `None`."""
+    if row["reason"] != "planned":
+        return None
+    event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
+    payload = None if event is None else json.loads(event["payload"])
+    if not isinstance(payload, dict) or payload.get("code") != HANDOFF_CODE:
+        return None
+    return payload
+
+
+def _handoff_milestone(reader: Reader, row: sqlite3.Row) -> str | None:
+    """`milestone CL-M3 "Checkout redesign", 12 tickets` for a hand-off's delivery, else `None`.
+
+    Ids, the key, the count of the hand-off and the `one_line`, clipped, JSON-quoted title only:
+    the milestone's description never reaches the prompt."""
+    payload = _handoff_payload(reader, row)
+    if payload is None:
+        return None
+    milestone = reader.query_one(
+        "SELECT m.number, m.title, p.key AS project_key FROM milestones m"
+        " JOIN projects p ON p.id = m.project_id WHERE m.id = ?",
+        (payload.get("milestoneId"),),
+    )
+    if milestone is None:
+        return None
+    count = reader.query_one(
+        "SELECT count(*) AS n FROM milestone_handoff_tickets WHERE handoff_id = ?",
+        (payload.get("handoffId"),),
+    )
+    n = 0 if count is None else int(count["n"])
+    key = one_line(f"{milestone['project_key']}-M{milestone['number']}")
+    title = json.dumps(clip(one_line(str(milestone["title"])), 100), ensure_ascii=False)
+    return f"milestone {key} {title}, {n} ticket{'' if n == 1 else 's'}"
+
+
+REPORT_GONE = "report_gone"
+
+
+def report_comment_gone(reader: Reader, row: sqlite3.Row) -> str | None:
+    """`report_gone` when the report or the comment of a `report_comment` delivery was deleted
+    since: nothing is left to read, so it ends `obsolete` unsent."""
+    found = reader.query_one(
+        "SELECT 1 FROM reports r JOIN report_comments c ON c.report_id = r.id"
+        " WHERE r.id = ? AND c.id = ? AND r.deleted_at IS NULL AND c.deleted_at IS NULL",
+        (row["report_id"], row["report_comment_id"]),
+    )
+    return None if found is not None else REPORT_GONE
+
+
+def handoff_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
+    """Pre-send revalidation of a hand-off's delivery (PLAN-milestones §4.4), against the CURRENT
+    state: the `last_error` code that ends it as `obsolete`, or `None` when it may go out (also for
+    a delivery no hand-off made).
+
+    `handoff_withdrawn`: a person undid the hand-off. `handoff_stale`: the ticket left the
+    milestone, is no longer Planned or no longer the recipient's, the project was archived or the
+    milestones feature was switched off. The recipient's own eligibility is T50's rule
+    (`recipient_ineligible`), asked after this one. Only a not-yet-started attempt is asked.
+    The kind of the delivery says what is asked (CL-592.4): `generic_send_check` is a ticket's."""
+    return _kind(row).send_check(reader, row)
+
+
+def generic_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
+    """The send-time check of a delivery about a ticket (and of a hand-off's delivery)."""
+    from crewhub_loops.domain.features import MILESTONES, feature_enabled
+
+    if (
+        row["ticket_id"] is not None
+        and has_subtasks(reader)
+        and reader.query_one(  # CL-111 S3: held with its parent (again)
+            "SELECT 1 FROM tickets t JOIN tickets pr ON pr.id = t.parent_id"
+            " WHERE t.id = ? AND pr.held_at IS NOT NULL",
+            (row["ticket_id"],),
+        )
+    ):
+        return HANDOFF_STALE
+    if _handoff_payload(reader, row) is None:
+        return None
+    handoff = reader.query_one(
+        "SELECT h.milestone_id, h.withdrawn_at FROM milestone_handoff_tickets ht"
+        " JOIN milestone_handoffs h ON h.id = ht.handoff_id WHERE ht.delivery_id = ?",
+        (row["id"],),
+    )
+    if handoff is None:
+        return HANDOFF_STALE
+    if handoff["withdrawn_at"] is not None:
+        return HANDOFF_WITHDRAWN
+    ticket = reader.query_one(
+        "SELECT t.milestone_id, t.status, t.assignee_id, t.archived_at, t.project_id,"
+        " p.archived_at AS project_archived_at FROM tickets t"
+        " JOIN projects p ON p.id = t.project_id WHERE t.id = ?",
+        (row["ticket_id"],),
+    )
+    if (
+        ticket is None
+        or ticket["milestone_id"] != handoff["milestone_id"]
+        or ticket["status"] != "planned"
+        or ticket["archived_at"] is not None
+        or ticket["assignee_id"] != row["recipient_id"]
+        or ticket["project_archived_at"] is not None
+        or not feature_enabled(reader, str(ticket["project_id"]), MILESTONES)
+    ):
+        return HANDOFF_STALE
+    return None
+
+
+STALL_OBSOLETE = "stall_resolved"
+UNBLOCK_OBSOLETE = "blocked_again"
+RECIPIENT_INELIGIBLE = "recipient_ineligible"
+PROJECT_ARCHIVED = "project_archived"
+
+
+def stall_delivery_valid(
+    reader: Reader,
+    row: sqlite3.Row,
+    ticket_id: str | None = None,
+    now: datetime | None = None,
+    cfg: "WatchdogConfig | None" = None,
+) -> bool:
+    """Pre-send revalidation of a `stalled` delivery (PLAN-watchdog §2.4, T50-lite): its episode is
+    still open with this delivery attached, and the ticket is still In progress, watched (not
+    excluded: archived, project archived, waiting on a human, deploy or smoke label), and held by
+    the recipient, who is still an enabled lead. Anything else = nothing left to nudge about.
+
+    `ticket_id` asks about one ticket a grouped delivery carries (CL-76); default is its owner."""
+    from crewhub_loops.domain.watchdog import exclusions  # watchdog imports this module
+
+    tid = str(ticket_id or row["ticket_id"])
+    watch = reader.query_one(
+        "SELECT 1 FROM ticket_watch WHERE ticket_id = ? AND state = 'stalled' AND delivery_id = ?",
+        (tid, row["id"]),
+    )
+    ticket = reader.query_one("SELECT assignee_id FROM tickets WHERE id = ?", (tid,))
+    return (
+        watch is not None
+        and ticket is not None
+        and ticket["assignee_id"] == row["recipient_id"]
+        and exclusions(reader, [tid], now=now, cfg=cfg).get(tid, "missing") is None
+    )
+
+
+STALL_DEFER_SECONDS = 120
+
+
+def stall_send_check(
+    reader: Reader, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None" = None
+) -> Literal["ok", "obsolete", "defer"]:
+    """Revalidate a `stalled` delivery against the CURRENT state, not the tick that made it (§2.4).
+
+    - `obsolete`: the episode is gone or the ticket is no longer watched (`stall_delivery_valid`),
+      allowlisted activity happened after the nudge was decided (a new comment, a status change),
+      or a member of the lead's group attends it now.
+    - `defer`: the group cannot be told (snapshot stale or missing, a lane or session missing) or
+      it is in `attention` (nobody working, a member blocked: an idle lead with a blocked worker is
+      that): a prompt must not go into an approval dialog or on a guess. Nothing is sent now.
+    - `ok`: still unattended and still quiet.
+
+    Before all of that: nudging must still be on. The tick decided under the switches of its time; a
+    nudge queued before `CHL_WATCHDOG_MODE` left `nudge` or before the project's `watchdog_nudge`
+    flag went off is `obsolete` at claim and at `/started` (no `cfg` = fail closed)."""
+    from crewhub_loops.domain.watchdog import (
+        WatchdogConfig,
+        children_attend,
+        observe_groups,
+        open_ticket_keys,
+        verdict,
+    )
+
+    lead = str(row["recipient_id"])
+    # A grouped delivery (CL-76) carries several tickets. It goes out while at least one of them
+    # still has a reason (`ok`), waits while the rest can only be told later (`defer`) and is
+    # obsolete when none is left. For one ticket this is the old rule.
+    quiet = [
+        m
+        for m in stall_live_members(reader, row, now, cfg)
+        if nudging_allowed(reader, str(m["id"]), cfg)
+    ]
+    if not quiet:
+        return "obsolete"
+    group = observe_groups(reader, [lead], now=now, cfg=cfg or WatchdogConfig())[lead]
+    keys = open_ticket_keys(reader, [lead])[lead]
+    now_cfg = cfg or WatchdogConfig()
+    # CL-111 S3: a parent whose In-progress subtask's lane attends it now needs no wake (the tick
+    # applies the same rule; a lead resuming after the nudge was queued changes no timestamp).
+    kid_attended = children_attend(reader, [str(m["id"]) for m in quiet], now=now, cfg=now_cfg)
+    kinds = {
+        "attended" if str(m["id"]) in kid_attended else verdict(group, str(m["key"]), keys).kind
+        for m in quiet
+    }
+    if "unattended" in kinds:
+        return "ok"
+    return "defer" if kinds - {"attended"} else "obsolete"
+
+
+def nudging_allowed(reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None") -> bool:
+    """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
+    Without a config the answer is no: an unconfigured caller must never send."""
+    from crewhub_loops.domain.features import WATCHDOG_NUDGE, feature_enabled
+
+    if cfg is None or cfg.mode != "nudge":
+        return False
+    ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
+    return ticket is not None and feature_enabled(reader, str(ticket["project_id"]), WATCHDOG_NUDGE)
+
+
+WATCHDOG_ALERT_CODES = frozenset({"attention", "stalled_unanswered"})
+PLANNED_CODES = frozenset({"planned_stale", "planned_stale_late"})  # CL-102: their own claim check
+
+
+def _is_nudge_notification(row: sqlite3.Row) -> bool:
+    """A notification that exists because the watchdog nudges: its attention and escalation
+    notices, and the uncertain/unroutable alerts of a nudge's own delivery. (Unsent-input reports
+    are not: they do not depend on nudging.)"""
+    return str(row["code"]) in WATCHDOG_ALERT_CODES or (
+        str(row["code"]) in ("uncertain", "unroutable") and row["delivery_reason"] == "stalled"
+    )
+
+
+def _defer(tx: Tx, row: sqlite3.Row, now: datetime) -> None:
+    """Back to `pending`, due later, attempts untouched, no comment, no alert."""
+    tx.execute(
+        "UPDATE deliveries SET state = 'pending', attempt_id = NULL, attempt_started_at = NULL,"
+        " lease_until = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?"
+        " AND (state = 'pending' OR (state = 'claimed' AND attempt_started_at IS NULL))",
+        (iso_after(STALL_DEFER_SECONDS, base=now), to_iso(now), row["id"]),
+    )
+
+
+LANE_BUSY_SECONDS = 10  # a busy lead or recipient: look again in 10 s, no attempt used
+LANE_STALE_SECONDS = 60 * 60  # a lane wake nobody could type in an hour is over
+LANE_OBS_FRESH_SECONDS = 10  # the recipient's newest lane observation must be this fresh
+BUSY_CODES = ("lead_busy", "recipient_busy")
+LANE_RESOLVED = "lane_resolved"
+LANE_NOT_ALLOWED = (
+    "not_allowed"  # the CURRENT mode, lane allowlist or lead list no longer allows the wake
+)
+LANE_STALE = "lane_stale"
+LANE_ACKED = (
+    "lane_acked"  # a lead or an admin acknowledged the quiet episode after the wake was queued
+)
+LANE_QUIETED = "lane_quieted"  # a quiet mark runs on the lane
+
+
+# CL-467: who "every lead" is: an agent of the role `lead` in this installation's inventory,
+# switched on, not an external bot, not a builder reader, not superseded by a successor. ONE
+# fragment, used by the SQL judgements here and by `lanes.is_installation_lead`, so the two can
+# never disagree. Builders, workers, probes, routers and a stand-in under another name are never
+# "every lead".
+LEAD_AGENT_SQL = (
+    "SELECT principal_id FROM agents WHERE role = 'lead' AND disabled = 0 AND external = 0"
+    " AND is_builder_reader = 0 AND successor_id IS NULL"
+)
+
+
+def _nudge_params() -> dict[str, Any]:
+    """The CURRENT lists a lane wake is judged by, as the parameters of the SQL judgements. Read at
+    every judgement, so a changed setting or a restarted API applies to a wake that was queued
+    earlier. An EMPTY list is no limit (CL-467): `all_lanes` / `all_leads` say so, and "every lead"
+    is the agents of `lanes.LEAD_AGENT_SQL` in the query itself."""
+    from crewhub_loops.domain.lanes import nudge_lanes, nudge_leads
+
+    lanes_, leads_ = nudge_lanes(), nudge_leads()
+    return {
+        "lanes": json.dumps(sorted(lanes_)),
+        "leads": json.dumps(sorted(leads_)),
+        "all_lanes": int(not lanes_),
+        "all_leads": int(not leads_),
+    }
+
+
+def _mode_is_nudge(reader: Reader) -> bool:
+    from crewhub_loops.domain import features
+
+    state = features.get_global_feature(reader, features.LANE_WAKES)
+    return (
+        str(state.value) == "nudge"
+        and features.LANE_NUDGE_AVAILABLE
+        and not features.lane_wakes_forced_off()  # the operator's brake: the claim and send too
+    )
+
+
+def lane_allowed(reader: Reader, row: sqlite3.Row) -> bool:
+    """A lane wake may be typed only while `lane_wakes` is `nudge` AND its lane is on the allowlist
+    AND its lead is a nudge lead, by the settings of NOW (`domain/lanes.py`, `nudge_lanes`). The
+    alert opened under the rules of its day; the wake is sent under the rules of its hour."""
+    from crewhub_loops.domain.lanes import nudge_allows
+
+    alert = reader.query_one(
+        "SELECT name, lead_id FROM lane_alerts WHERE id = ?", (row["lane_alert_id"],)
+    )
+    return (
+        alert is not None
+        and _mode_is_nudge(reader)
+        and nudge_allows(
+            reader, str(alert["name"]), None if alert["lead_id"] is None else str(alert["lead_id"])
+        )
+    )
+
+
+def lane_send_check(reader: Reader, row: sqlite3.Row, now: datetime) -> str:
+    """The verdict on a pending `lane` delivery (PLAN-wake §3c): `resolved` (the alert is no longer
+    open: the episode ended), `not_allowed` (the current mode, lane allowlist or lead list does not
+    allow this wake any more), `stale` (pending for over 60 minutes), `busy` (the recipient's newest
+    lane observation is not a fresh `idle` or `done`: it is working, blocked, unseen or too old) or
+    `ok`. Only a not-yet-started attempt is asked."""
+    alert = reader.query_one("SELECT * FROM lane_alerts WHERE id = ?", (row["lane_alert_id"],))
+    if alert is None or alert["state"] != "open":
+        return "resolved"
+    marked = lane_marks.of_alert(
+        reader, alert, now
+    )  # an ack or a quiet mark set after the alert opened
+    if marked is not None:
+        return marked
+    if not lane_allowed(reader, row):
+        return "not_allowed"
+    recipient = identity_migration.resolve_alias(reader, str(row["recipient_id"])) or str(
+        row["recipient_id"]
+    )  # a wake to the old name of a renamed lead is about its successor
+    created = parse_iso(str(row["created_at"]))
+    if (now - created).total_seconds() > LANE_STALE_SECONDS:
+        return "stale"
+    seen = reader.query_one(
+        "SELECT o.host, o.session, o.status, o.received_at FROM lane_observations o"
+        " JOIN agents a ON a.herdr_session = o.session WHERE a.principal_id = ?"
+        " AND o.name = ? ORDER BY o.received_at DESC LIMIT 1",
+        (recipient, recipient),
+    )
+    if seen is None or seen["status"] not in ("idle", "done"):
+        return "busy"
+    return "ok" if _lane_seen_fresh(reader, seen, now) else "busy"
+
+
+def _lane_seen_fresh(reader: Reader, seen: sqlite3.Row, now: datetime) -> bool:
+    """The lead's state is its newest observation. The watcher posts a lane when it changes, so the
+    state is also current while the watcher keeps covering the lead's OWN session (same host and
+    session) with `ok: true`: then a quiet idle lead is still idle. The coverage entry of another
+    session, or of a session that failed to probe (`ok: false`), never refreshes it; each entry has
+    the time its own sweep was accepted (`at`)."""
+    stamps = [str(seen["received_at"])]
+    health = reader.query_one(
+        "SELECT received_at, sessions FROM lane_watch_health WHERE host = ?", (seen["host"],)
+    )
+    if health is not None:
+        try:
+            for entry in json.loads(str(health["sessions"])):
+                if isinstance(entry, dict) and entry.get("name") == seen["session"]:
+                    if entry.get("ok") is True and entry.get("at"):  # no `at`, no coverage
+                        stamps.append(str(entry["at"]))
+        except (TypeError, ValueError):
+            pass
+    try:
+        newest = max(parse_iso(stamp) for stamp in stamps)
+    except ValueError:
+        return False
+    return (now - newest).total_seconds() <= LANE_OBS_FRESH_SECONDS
+
+
+# not typed yet: pending, or claimed whose lease ran out before /started (a crashed postman)
+_UNSTARTED_SQL = (
+    "(d.state = 'pending' OR (d.state = 'claimed' AND d.lease_until < :now"
+    " AND d.attempt_started_at IS NULL))"
+)
+
+_ELIGIBLE_LANE_SQL = (
+    # One query, the whole eligibility in its WHERE: no row limit before the filter, so wakes of
+    # busy leads, however many, never hide an eligible one. A wake qualifies when it is due, its
+    # alert is open and no older than an hour, no restart of the lane is running, and the lead's
+    # newest observation says idle/done and is current: itself <= `fresh` old, or the watcher's
+    # coverage of the lead's OWN host+session (`ok: true`, entry time `at`) is.
+    "SELECT d.* FROM deliveries d"  # noqa: S608 - the fragments are constants of lane_marks
+    " JOIN lane_alerts la ON la.id = d.lane_alert_id AND la.state = 'open'"
+    " JOIN agents ra ON ra.principal_id = d.recipient_id"
+    # a wake to the old name of a renamed lead is about its successor (one hop here: the lane-due
+    # read moves nothing, so it cannot wait for the claim to retarget the row)
+    " JOIN agents a ON a.principal_id = CASE WHEN ra.disabled = 1 AND ra.successor_id IS NOT NULL"
+    "  THEN ra.successor_id ELSE ra.principal_id END"
+    " JOIN lane_observations o ON o.session = a.herdr_session AND o.name = a.principal_id"
+    " WHERE d.reason = 'lane'"
+    # CL-314: nothing for an external agent is ever claimed, a lane wake included
+    " AND ra.external = 0 AND a.external = 0"
+    # CL-329: a lead whose login expired is typed nothing, a wake included
+    " AND d.recipient_id NOT IN (SELECT agent_id FROM agent_login_state WHERE cleared_at IS NULL)"
+    " AND ((d.state = 'pending' AND (d.next_attempt_at IS NULL"
+    " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed' AND d.lease_until < :now"
+    " AND d.attempt_started_at IS NULL))"
+    " AND d.created_at >= :stale"
+    # the CURRENT rules (mode, lane allowlist, lead list): a wake they no longer allow is never due
+    " AND :nudge = 1 AND (:all_lanes = 1 OR la.name IN (SELECT value FROM json_each(:lanes)))"
+    # an ack or a quiet mark of the lane (set after the alert opened): a quiet wake is never due
+    " AND NOT (la.kind = 'quiet' AND ("
+    + lane_marks.ACKED_SQL
+    + " OR "
+    + lane_marks.QUIETED_SQL
+    + "))"
+    " AND ((:all_leads = 0 AND la.lead_id IN (SELECT value FROM json_each(:leads)))"
+    " OR (:all_leads = 1 AND la.lead_id IN (" + LEAD_AGENT_SQL + ")))"
+    " AND o.status IN ('idle', 'done')"
+    " AND o.received_at = (SELECT max(o2.received_at) FROM lane_observations o2"
+    "  WHERE o2.session = o.session AND o2.name = o.name)"
+    " AND (o.received_at >= :fresh OR EXISTS (SELECT 1 FROM lane_watch_health h,"
+    "  json_each(h.sessions) j WHERE h.host = o.host"
+    "  AND json_extract(j.value, '$.name') = o.session AND json_extract(j.value, '$.ok') = 1"
+    "  AND json_extract(j.value, '$.at') >= :fresh))"
+    " ORDER BY d.rowid LIMIT 1"
+)
+
+
+def _eligible_lane_row(reader: Reader, now: datetime) -> sqlite3.Row | None:
+    return reader.query_one(
+        _ELIGIBLE_LANE_SQL,
+        {
+            **_nudge_params(),
+            "nudge": int(_mode_is_nudge(reader)),
+            "now": to_iso(now),
+            "stale": to_iso(now - timedelta(seconds=LANE_STALE_SECONDS)),
+            "fresh": to_iso(now - timedelta(seconds=LANE_OBS_FRESH_SECONDS)),
+        },
+    )
+
+
+def lane_due(reader: Reader, *, now: datetime | None = None) -> bool:
+    """Is a `lane` wake claimable now: the claim's own query, the same migration freeze."""
+    if identity_migration.dispatch_paused(reader):
+        return False
+    return _eligible_lane_row(reader, now or utcnow()) is not None
+
+
+def _pick_lane_row(tx: Tx, moment: datetime, actor_id: str) -> sqlite3.Row | None:
+    """The oldest due lane wake that may be typed now, by one query. Dead wakes are settled first;
+    wakes of busy leads are not touched at all."""
+    settle_dead_lane_wakes(tx, moment, actor_id)
+    row = _eligible_lane_row(tx, moment)
+    return None if row is None else row
+
+
+def _defer_busy(tx: Tx, row: sqlite3.Row, now: datetime, delay: float = LANE_BUSY_SECONDS) -> None:
+    """Back to `pending` for a busy recipient: attempts untouched, no comment. `delay` 0 = due at
+    once (a busy LEAD: the wake is held by the lead's own lane state, not by a timer)."""
+    tx.execute(
+        "UPDATE deliveries SET state = 'pending', attempt_id = NULL, attempt_started_at = NULL,"
+        " lease_until = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?"
+        " AND (state = 'pending' OR (state = 'claimed' AND attempt_started_at IS NULL))",
+        (None if delay <= 0 else iso_after(delay, base=now), to_iso(now), row["id"]),
+    )
+
+
+def _alias_retarget(tx: Tx, row: sqlite3.Row) -> sqlite3.Row:
+    """A late delivery of a renamed agent goes to its successor, if no attempt started.
+
+    The old name is an alias (`identity_migration.resolve_alias`): it stands for the successor and
+    holds nothing itself. A started or uncertain delivery is never touched: no replay."""
+    if row["state"] not in ("pending", "claimed") or row["attempt_started_at"] is not None:
+        return row
+    target = identity_migration.resolve_alias(tx, str(row["recipient_id"]))
+    if target is None:
+        return row
+    tx.execute(
+        "UPDATE deliveries SET recipient_id = ?, updated_at = ? WHERE id = ? AND"
+        " attempt_started_at IS NULL AND state IN ('pending', 'claimed')",
+        (target, now_iso(), row["id"]),
+    )
+    return get_delivery(tx, str(row["id"]))
+
+
+def _scheduled_lane(reader: Reader, row: sqlite3.Row) -> str | None:
+    """CL-497 S5c: the worker lane a scheduled delivery's run goes to (None for a lead run)."""
+    from crewhub_loops.domain import scheduled_tasks
+
+    return scheduled_tasks.run_lane(reader, row["scheduled_run_id"])
+
+
+def _pointer_project(reader: Reader, row: sqlite3.Row, columns: str) -> sqlite3.Row | None:
+    """The project of a delivery that is about a ticket, a report or (CL-497) a scheduled run:
+    `columns` of `projects p`, or None when the thing is gone."""
+    if row["report_id"] is not None:
+        table, pointer = "reports", row["report_id"]
+    elif row["scheduled_run_id"] is not None:
+        table, pointer = "scheduled_task_runs", row["scheduled_run_id"]
+    else:
+        table, pointer = "tickets", row["ticket_id"]
+    return reader.query_one(
+        f"SELECT {columns} FROM {table} t JOIN projects p ON p.id = t.project_id"  # noqa: S608
+        " WHERE t.id = ?",
+        (pointer,),
+    )
+
+
+def recipient_ineligible(reader: Reader, row: sqlite3.Row) -> str | None:
+    """Pre-send revalidation of any delivery (PLAN-projects §3, T50): the `last_error` code that
+    ends it as `unroutable`, or `None` when it may go out. The recipient must still be an enabled
+    agent with the role `lead` (a lead change, a disabling or a role change since the delivery was
+    made) and the ticket's project must not be archived. Only a not-yet-started attempt is asked:
+    a receipt of a started one stays valid. The kind says which rule (CL-592.4)."""
+    return _kind(row).recipient_rule(reader, row)
+
+
+def lead_ineligible(reader: Reader, row: sqlite3.Row, *, project: bool) -> str | None:
+    """The lead rule: the recipient is an enabled lead (not a viewer) and, when `project`, the
+    project of what the delivery is about is not archived."""
+    agent = get_principal(reader, str(row["recipient_id"]))
+    if (
+        agent is None
+        or agent["kind"] != "agent"
+        or agent["agent_role"] != "lead"
+        or bool(agent["agent_disabled"])
+        or bool(agent["agent_viewer"])  # L1: a viewer cannot pick work up
+    ):
+        return RECIPIENT_INELIGIBLE
+    if not project:
+        return None
+    found = _pointer_project(reader, row, "p.archived_at")
+    if found is None or found["archived_at"] is not None:
+        return PROJECT_ARCHIVED
+    return None
+
+
+def claim(
+    db: Database,
+    bus: Bus | None,
+    *,
+    public_url: str,
+    actor_id: str,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+    reason: str | None = None,
+) -> dict[str, object] | None:
+    """Claim the oldest due delivery: new `attempt_id`, 120 s lease. `None` when nothing is due.
+    With `reason` only that kind is claimed, so a fast path for one kind skips the rest."""
+    moment = now or utcnow()
+    with write_tx(db, bus) as tx:
+        if identity_migration.dispatch_paused(tx):
+            return None  # an identity migration holds the freeze: claims answer 204
+        while True:
+            if reason == "lane":
+                picked = _pick_lane_row(tx, moment, actor_id)
+                if picked is None:
+                    return None
+                rows = [picked]
+            else:
+                rows = list_deliveries(
+                    tx,
+                    due=True,
+                    limit=1,
+                    now=moment,
+                    transport=True,
+                    reason=reason,
+                    skip_lane=reason is None,
+                )
+            if not rows:
+                return None
+            row = _alias_retarget(tx, rows[0])
+            if _is_external(tx, str(row["recipient_id"])):
+                # CL-314: never claimed, whatever picked it (the list excludes them; this is the
+                # claim's own refusal). Not now, and not by this claim again.
+                _defer(tx, row, moment)
+                continue
+            kind = _kind(row)
+            # the kind's own reason first (a deleted draft, a stall that is over, a ticket blocked
+            # again), then the send-time check every kind has (hand-off undone, comment gone)
+            verdict = kind.pre_claim(tx, row, moment, watchdog_cfg)
+            if verdict is None:
+                code = kind.send_check(tx, row)
+                if code is not None:
+                    verdict = ClaimVerdict("settle", code)
+            if verdict is not None and verdict.action == "defer":
+                _defer(tx, row, moment)  # not now: nothing is sent, the queue moves on
+                continue
+            if verdict is not None:
+                # Nothing left to send (the draft was deleted, the stall is over, the ticket is
+                # blocked again, the hand-off was undone or changed hands ...): settle it here,
+                # unsent, so it cannot starve the queue behind it.
+                claimed = tx.execute(
+                    "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
+                    f" WHERE id = :id AND {_due_sql()}",
+                    {"now": to_iso(moment), "id": row["id"]},
+                )
+                if claimed.rowcount == 1:
+                    _settle_withdrawn(tx, row, actor_id, verdict.code)
+                continue
+            ineligible = recipient_ineligible(tx, row)
+            if ineligible is not None:
+                # The recipient is no longer an enabled lead, or the project was archived since this
+                # delivery was made: never route it. Settle it here so it cannot starve the queue.
+                claimed = tx.execute(
+                    "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
+                    f" WHERE id = :id AND {_due_sql()}",
+                    {"now": to_iso(moment), "id": row["id"]},
+                )
+                if claimed.rowcount == 1:
+                    _finish(
+                        tx,
+                        row,
+                        state="unroutable",
+                        code=ineligible,
+                        actor_id=actor_id,
+                        system_code="unroutable",
+                        notify=True,
+                    )
+                continue
+            session = _session(tx, row)
+            if not session:
+                # Never hand postman a delivery without a herdr session: settle it here.
+                claimed = tx.execute(
+                    "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
+                    f" WHERE id = :id AND {_due_sql()}",
+                    {"now": to_iso(moment), "id": row["id"]},
+                )
+                if claimed.rowcount == 1:
+                    _finish(
+                        tx,
+                        row,
+                        state="unroutable",
+                        code="session_missing",
+                        actor_id=actor_id,
+                        system_code="unroutable",
+                        notify=True,
+                    )
+                continue
+            attempt_id = new_id("ax_")
+            lease_until = iso_after(LEASE_SECONDS, base=moment)
+            cur = tx.execute(
+                "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
+                f" lease_until = :lease, attempt_started_at = NULL, attempted_session = :session,"
+                f" updated_at = :now"
+                f" WHERE id = :id AND {_due_sql()}",
+                {
+                    "attempt": attempt_id,
+                    "lease": lease_until,
+                    "session": session,
+                    "now": to_iso(moment),
+                    "id": row["id"],
+                },
+            )
+            if cur.rowcount != 1:
+                return None
+            _emit_updated(tx, row, "claimed", actor_id)
+            message = _route_message(tx, row, public_url, moment, watchdog_cfg)
+            fresh = get_delivery(tx, str(row["id"]))
+            return {
+                "delivery": fresh,
+                "attempt_id": attempt_id,
+                "lease_until": lease_until,
+                "route": {
+                    "session": session,
+                    # a builder run is typed into the worker's pane, named like its lane
+                    "agent": kind.route_agent(tx, row),
+                    "message": message,
+                },
+            }
+
+
+RELEASE_WITHDRAWN = "release_deleted"
+
+
+def _release_exists(reader: Reader, row: sqlite3.Row) -> bool:
+    return (
+        reader.query_one("SELECT 1 FROM releases WHERE ticket_id = ?", (row["ticket_id"],))
+        is not None
+    )
+
+
+def settle_obsolete(tx: Tx, row: sqlite3.Row, actor_id: str, code: str) -> None:
+    """End a not-yet-sent delivery as `obsolete` with `last_error = code`, no system comment, no
+    coordinator alert (the relations module supersedes stale `unblocked` lines with this)."""
+    _settle_withdrawn(tx, row, actor_id, code)
+
+
+def _settle_withdrawn(
+    tx: Tx, row: sqlite3.Row, actor_id: str, code: str = RELEASE_WITHDRAWN
+) -> None:
+    """End a delivery that no longer has work: state `obsolete`, `last_error = code`
+    (`release_deleted`, `publish_withdrawn`). No system comment (nothing was forwarded) and no
+    coordinator alert."""
+    _finish(
+        tx,
+        row,
+        state="obsolete",
+        code=code,
+        actor_id=actor_id,
+        system_code=None,
+        notify=False,
+    )
+    _kind(row).on_withdrawn(tx, row, code)  # a scheduled run ends with its delivery (CL-497)
+
+
+def _session(tx: Tx, row: sqlite3.Row) -> str:
+    """The herdr session of the line, as the kind of the delivery says (CL-592.4)."""
+    return _kind(row).session(tx, row)
+
+
+def recipient_session(tx: Tx, row: sqlite3.Row, *, project: bool) -> str:
+    """The recipient agent's herdr session, else (when `project`) the project's session, else ''."""
+    agent = get_principal(tx, str(row["recipient_id"]))
+    if agent is not None and agent["herdr_session"]:
+        return str(agent["herdr_session"])
+    if not project:
+        return ""
+    found = _pointer_project(tx, row, "p.herdr_session")
+    return str(found["herdr_session"]) if found is not None and found["herdr_session"] else ""
+
+
+def _emit_updated(tx: Tx, row: sqlite3.Row, state: str, actor_id: str) -> None:
+    payload = {"deliveryId": str(row["id"]), "state": state}
+    payload |= _kind(row).event_extra(tx, row)  # dmThreadId of a message, laneAlertId of a wake
+    if row["report_id"] is not None:
+        payload["reportId"] = str(row["report_id"])
+    if row["scheduled_run_id"] is not None:
+        payload["scheduledRunId"] = str(row["scheduled_run_id"])
+    from crewhub_loops.domain import delegations  # noqa: PLC0415 - import cycle
+
+    grant = delegations.attribution(
+        tx, actor_id
+    )  # a delivery settled by a write made for a person (CL-152)
+    if grant is not None:
+        payload |= {"onBehalfOf": grant.user_id, "delegationId": grant.id}
+    tx.emit(
+        "delivery.updated",
+        actor_id=actor_id,
+        ticket_id=None if row["ticket_id"] is None else str(row["ticket_id"]),
+        payload=payload,
+    )
+
+
+def _current(tx: Tx, delivery_id: str, attempt_id: str) -> sqlite3.Row:
+    """The delivery if `attempt_id` is its current attempt, else 409 `stale_attempt`."""
+    row = get_delivery(tx, delivery_id)
+    if row["attempt_id"] is None or row["attempt_id"] != attempt_id:
+        raise ApiError("stale_attempt", "This attempt was superseded")
+    return row
+
+
+def _write_notice(tx: Tx, row: sqlite3.Row, code: str, reason: str | None = None) -> bool:
+    """Write the `notifications` row once per (delivery, code); True when it was new.
+    DM alerts go to the message author instead of the coordinator. For
+    `unroutable` the reason (`last_error`) is part of the key: a delivery that was requeued and is
+    refused for a different reason tells the coordinator again (the table is also unique per
+    delivery and code, so the earlier row, once the coordinator has been told, gives way to the new
+    one)."""
+    recipient_id = coordinator_id(tx) or ""
+    to_coordinator = row["reason"] != "dm"
+    if row["reason"] == "dm":
+        message = tx.query_one(
+            "SELECT author_id FROM dm_messages WHERE id = ?", (row["dm_message_id"],)
+        )
+        if message is None:
+            return False
+        recipient_id = str(message["author_id"])
+    recipient_id = identity_migration.resolve_alias(tx, recipient_id) or recipient_id
+    if not recipient_id or get_principal(tx, recipient_id) is None:
+        return False
+    now = now_iso()
+    key = f"d:{row['id']}:{code}" + (f":{reason}" if code == "unroutable" and reason else "")
+    if key != f"d:{row['id']}:{code}":
+        if tx.query_one("SELECT 1 FROM notifications WHERE dedupe_key = ?", (key,)) is not None:
+            return False
+        tx.execute(
+            "DELETE FROM notifications WHERE delivery_id = ? AND code = ?"
+            " AND (sent_at IS NOT NULL OR outcome IS NOT NULL)",
+            (row["id"], code),
+        )
+    cur = tx.execute(
+        "INSERT OR IGNORE INTO notifications"
+        " (id, delivery_id, recipient_id, code, created_at, dedupe_key, to_coordinator)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            new_id(PREFIXES["notification"]),
+            row["id"],
+            recipient_id,
+            code,
+            now,
+            key,
+            int(to_coordinator),
+        ),
+    )
+    if cur.rowcount == 1 and row["reason"] != "dm":
+        tx.execute(
+            "UPDATE deliveries SET gman_notified_at = COALESCE(gman_notified_at, ?) WHERE id = ?",
+            (now, row["id"]),
+        )
+    return cur.rowcount == 1
+
+
+def _finish(
+    tx: Tx,
+    row: sqlite3.Row,
+    *,
+    state: str,
+    code: str | None,
+    actor_id: str,
+    system_code: str | None,
+    notify: bool,
+) -> bool:
+    tx.execute(
+        "UPDATE deliveries SET state = ?, last_error = COALESCE(?, last_error), lease_until = NULL,"
+        " updated_at = ?"
+        " WHERE id = ?",
+        (state, code, now_iso(), row["id"]),
+    )
+    _emit_updated(tx, row, state, actor_id)
+    if system_code is not None and row["ticket_id"] is not None:  # a ticket's thread only
+        comments_service.add_system_comment(tx, row, system_code, code)
+    return _write_notice(tx, row, state, code or row["last_error"]) if notify else False
+
+
+def started(
+    db: Database,
+    bus: Bus | None,
+    delivery_id: str,
+    attempt_id: str,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+) -> None:
+    """Persisted by postman before the side effect; a repeat is a no-op.
+
+    After the lease expired the delivery is due again (another claim may take it): `stale_attempt`.
+    """
+    outcome = ""
+    reason: str | None = None
+    moment = now or utcnow()
+    with write_tx(db, bus) as tx:
+        row = _current(tx, delivery_id, attempt_id)
+        if row["state"] != "claimed":
+            raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        if row["attempt_started_at"] is None:
+            if row["lease_until"] is not None and str(row["lease_until"]) < to_iso(now or utcnow()):
+                raise ApiError("stale_attempt", "The lease of this attempt expired")
+            row = _alias_retarget(tx, row)
+            checks = _kind(row).start_checks(tx, row, moment, watchdog_cfg)
+            check = checks.stall
+            lane_verdict = checks.lane
+            lane_over = lane_verdict in ("resolved", "stale", "not_allowed", "acked", "quieted")
+            lane_busy = lane_verdict == "busy" or checks.busy
+            unblock_gone = checks.unblock_gone
+            stale = _kind(row).send_check(tx, row)
+            ineligible = (
+                None
+                if check == "obsolete" or unblock_gone or stale is not None or lane_over
+                else recipient_ineligible(tx, row)
+            )
+            if identity_migration.dispatch_paused(tx):
+                # Nothing is typed while an identity migration holds the freeze: back to pending.
+                _defer(tx, row, moment)
+                _emit_updated(tx, row, "pending", "system")
+                outcome = "Dispatch is paused for an identity migration"
+                reason = "dispatch_paused"
+            elif stale is not None:
+                # The hand-off was undone or its ticket changed between the claim and now: nothing
+                # is sent, and postman gets 409 with the reason.
+                _settle_withdrawn(tx, row, "system", stale)
+                outcome = (
+                    "The report comment this delivery was about is gone"
+                    if stale == REPORT_GONE
+                    else "The hand-off this delivery was about no longer stands"
+                )
+                reason = stale
+            elif lane_busy:
+                # The lead started working (or its lane went unseen) after the claim: no start is
+                # recorded, no attempt is used, and nothing may be typed. Held until it is idle.
+                _defer_busy(tx, row, moment, 0 if _kind(row).retry_at_once else LANE_BUSY_SECONDS)
+                tx.execute(
+                    "UPDATE deliveries SET last_error = 'lead_busy' WHERE id = ?", (delivery_id,)
+                )
+                _emit_updated(tx, row, "pending", "system")
+                outcome = "The lead is busy: the wake is held"
+                reason = "lead_busy"
+            elif lane_over:
+                # The episode ended (or the wake went stale) between the claim and now: nothing is
+                # sent. A `cleared` that comes AFTER this point cannot cancel the send (§3c).
+                code = {
+                    "resolved": LANE_RESOLVED,
+                    "not_allowed": LANE_NOT_ALLOWED,
+                    "acked": LANE_ACKED,
+                    "quieted": LANE_QUIETED,
+                }.get(lane_verdict, LANE_STALE)
+                _settle_withdrawn(tx, row, "system", code)
+                outcome = (
+                    "This wake is not allowed any more"
+                    if lane_verdict == "not_allowed"
+                    else "The lane alert this wake was about is over"
+                )
+                reason = code
+            elif check == "obsolete":
+                # The stall ended between the claim and now: nothing is sent, and postman gets 409.
+                # Only a not-yet-started attempt is revalidated: a started one keeps its receipt.
+                _settle_withdrawn(tx, row, "system", STALL_OBSOLETE)
+                outcome = "The stall this nudge was about is over"
+            elif unblock_gone:
+                # Blocked again (or Done, archived, held) between the claim and now: same rule.
+                _settle_withdrawn(tx, row, "system", UNBLOCK_OBSOLETE)
+                outcome = "The ticket is no longer unblocked"
+            elif ineligible is not None:
+                _finish(
+                    tx,
+                    row,
+                    state="unroutable",
+                    code=ineligible,
+                    actor_id="system",
+                    system_code="unroutable",
+                    notify=True,
+                )
+                outcome = "The recipient can no longer receive this delivery"
+                reason = ineligible
+            elif check == "defer":
+                _defer(tx, row, moment)
+                _emit_updated(tx, row, "pending", "system")
+                outcome = "The lane cannot be prompted now: try again later"
+            else:
+                tx.execute(
+                    "UPDATE deliveries SET attempt_started_at = ?, updated_at = ? WHERE id = ?",
+                    (now_iso(), now_iso(), delivery_id),
+                )
+    if outcome:  # raised after the commit: the settlement (or deferral) itself must stay
+        raise ApiError("stale_attempt", outcome, None if reason is None else {"reason": reason})
+
+
+def forwarded(
+    db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, actor_id: str
+) -> None:
+    """Finalize the current attempt from `claimed` or `uncertain` (the sweep may have run)."""
+    with write_tx(db, bus) as tx:
+        row = _current(tx, delivery_id, attempt_id)
+        if row["state"] == "forwarded":
+            return
+        if row["state"] not in ("claimed", "uncertain"):
+            raise ApiError("stale_attempt", "This attempt is no longer active")
+        if row["state"] == "uncertain":
+            # the send worked: the coordinator must not be told it was uncertain (unless already
+            # sent)
+            tx.execute(
+                "DELETE FROM notifications WHERE delivery_id = ? AND code = 'uncertain'"
+                " AND sent_at IS NULL AND claimed_at IS NULL",
+                (delivery_id,),
+            )
+        _finish(
+            tx,
+            row,
+            state="forwarded",
+            code=None,
+            actor_id=actor_id,
+            system_code="forwarded",
+            notify=False,
+        )
+        _kind(row).on_forwarded(tx, row, actor_id)
+
+
+def _lane_delivered(tx: Tx, row: sqlite3.Row, actor_id: str) -> None:
+    """The wake went out: its alert is `delivered`; when the episode ended after `/started` the line
+    still went out (it cannot be recalled), and the alert says so (`resolvedAfterSend`)."""
+    alert = tx.query_one("SELECT * FROM lane_alerts WHERE id = ?", (row["lane_alert_id"],))
+    if alert is None:
+        return
+    now = now_iso()
+    if alert["state"] == "open":
+        from crewhub_loops.domain.lanes import HELD_CATEGORY, emit_alert
+
+        if alert["category"] == HELD_CATEGORY:  # the cap summary is a one-off: typed, so it is over
+            evidence = json.loads(str(alert["evidence"]))
+            evidence["summaryEnded"] = "typed"  # `changed` is the closed set's word: this says why
+            tx.execute(
+                "UPDATE lane_alerts SET state = 'resolved', resolution = 'changed',"
+                " delivered_at = ?, resolved_at = ?, evidence = ? WHERE id = ?",
+                (now, now, json.dumps(evidence), alert["id"]),
+            )
+        else:
+            tx.execute(
+                "UPDATE lane_alerts SET state = 'delivered', delivered_at = ? WHERE id = ?",
+                (now, alert["id"]),
+            )
+        emit_alert(tx, str(alert["id"]), actor_id)
+        return
+    evidence = json.loads(str(alert["evidence"]))
+    evidence["resolvedAfterSend"] = True
+    tx.execute(
+        "UPDATE lane_alerts SET evidence = ?, delivered_at = COALESCE(delivered_at, ?)"
+        " WHERE id = ?",
+        (json.dumps(evidence), now, alert["id"]),
+    )
+
+
+def retry_later(
+    db: Database,
+    bus: Bus | None,
+    delivery_id: str,
+    attempt_id: str,
+    code: str,
+    actor_id: str,
+    now: datetime | None = None,
+) -> tuple[str, bool]:
+    """`pending` again in 300 s, attempts+1; the third attempt becomes `unroutable`."""
+    moment = now or utcnow()
+    with write_tx(db, bus) as tx:
+        row = _current(tx, delivery_id, attempt_id)
+        if row["state"] != "claimed":
+            raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        if code in BUSY_CODES:
+            if row["attempt_started_at"] is not None:
+                raise ApiError(
+                    "stale_attempt", "This attempt already started: it cannot be deferred"
+                )
+            # A busy lead (`lead_busy`, lane wakes only) or a recipient another process is typing
+            # to (`recipient_busy`) is a deferral, not a failed attempt: attempts stay as they are.
+            kind = _kind(row)
+            if code == "lead_busy" and not kind.lead_busy_allowed:
+                raise ApiError(
+                    "validation_error",
+                    "lead_busy is for lane wakes and scheduled runs",
+                    {"field": "code"},
+                )
+            # a busy lead is held by its own lane state; a lane wake behind another typer's lock is
+            # due at once too (the lock lasts one send); other kinds look again in 10 s
+            _defer_busy(tx, row, moment, 0 if kind.retry_at_once else LANE_BUSY_SECONDS)
+            tx.execute("UPDATE deliveries SET last_error = ? WHERE id = ?", (code, delivery_id))
+            _emit_updated(tx, row, "pending", actor_id)
+            return "pending", False
+        attempts = int(row["attempts"]) + 1
+        if attempts >= MAX_ATTEMPTS:
+            tx.execute("UPDATE deliveries SET attempts = ? WHERE id = ?", (attempts, delivery_id))
+            notify = _finish(
+                tx,
+                row,
+                state="unroutable",
+                code=code,
+                actor_id=actor_id,
+                system_code="unroutable",
+                notify=True,
+            )
+            return "unroutable", notify
+        tx.execute(
+            "UPDATE deliveries SET state = 'pending', attempts = ?, attempt_id = NULL,"
+            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = ?, last_error = ?,"
+            " updated_at = ? WHERE id = ?",
+            (
+                attempts,
+                iso_after(RETRY_DELAY_SECONDS, base=moment),
+                code,
+                to_iso(moment),
+                delivery_id,
+            ),
+        )
+        _emit_updated(tx, row, "pending", actor_id)
+        if row["ticket_id"] is not None:
+            comments_service.add_system_comment(tx, row, "retrying", code)
+        return "pending", False
+
+
+def uncertain(
+    db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
+) -> bool:
+    """Ambiguous send: never auto-resent. Repeat (or after the sweep) is a no-op -> False."""
+    with write_tx(db, bus) as tx:
+        row = _current(tx, delivery_id, attempt_id)
+        if row["state"] == "uncertain":
+            return False
+        if row["state"] != "claimed":
+            raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        return _finish(
+            tx,
+            row,
+            state="uncertain",
+            code=code,
+            actor_id=actor_id,
+            system_code="uncertain",
+            notify=True,
+        )
+
+
+def unroutable(
+    db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
+) -> bool:
+    with write_tx(db, bus) as tx:
+        row = _current(tx, delivery_id, attempt_id)
+        if row["state"] == "unroutable":
+            return False
+        if row["state"] != "claimed":
+            raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        return _finish(
+            tx,
+            row,
+            state="unroutable",
+            code=code,
+            actor_id=actor_id,
+            system_code="unroutable",
+            notify=True,
+        )
+
+
+def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> None:
+    """A pending lane wake whose alert is over, or that has waited an hour, ends `obsolete` here
+    too, not only when a claim finds it: while the lead is busy nothing claims, and a dead row must
+    neither pile up nor outlive its hour. A wake to the old name of a renamed lead moves to its
+    successor first. Both by a WHERE, never by a scan of the first N rows."""
+    for row in tx.query(
+        "SELECT d.* FROM deliveries d JOIN agents a ON a.principal_id = d.recipient_id"  # noqa: S608
+        " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND a.disabled = 1"
+        " AND a.successor_id IS NOT NULL ORDER BY d.rowid LIMIT 200",
+        {"now": to_iso(now)},
+    ):
+        _alias_retarget(tx, row)
+    cutoff = to_iso(now - timedelta(seconds=LANE_STALE_SECONDS))
+    for row in tx.query(
+        "SELECT d.*, la.state AS alert_state FROM deliveries d"  # noqa: S608
+        " LEFT JOIN lane_alerts la ON la.id = d.lane_alert_id"
+        " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + ""
+        " AND (la.id IS NULL OR la.state != 'open' OR d.created_at < :cutoff)"
+        " ORDER BY d.rowid LIMIT 200",
+        {"now": to_iso(now), "cutoff": cutoff},
+    ):
+        gone = row["alert_state"] != "open"
+        _settle_withdrawn(tx, row, actor_id, LANE_RESOLVED if gone else LANE_STALE)
+    for code, mark_sql in (
+        (LANE_ACKED, lane_marks.ACKED_SQL),
+        (LANE_QUIETED, lane_marks.QUIETED_SQL),
+    ):
+        for row in tx.query(
+            "SELECT d.* FROM deliveries d JOIN lane_alerts la ON la.id = d.lane_alert_id"  # noqa: S608
+            " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND la.kind = 'quiet'"
+            " AND la.state = 'open' AND " + mark_sql + " ORDER BY d.rowid LIMIT 200",
+            {"now": to_iso(now)},
+        ):
+            _settle_withdrawn(tx, row, actor_id, code)
+    # a wake the CURRENT mode, lane allowlist or lead list no longer allows ends here too, so it is
+    # never claimed, never typed and never keeps `lane-due` true
+    # Only the disallowed rows are selected (the filter is in the WHERE, before the LIMIT), so a
+    # revoked wake can never hide behind 200 allowed ones; batches repeat until none is left.
+    disallowed = (
+        "SELECT d.* FROM deliveries d LEFT JOIN lane_alerts la ON la.id = d.lane_alert_id"  # noqa: S608
+        " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND (:nudge = 0 OR la.id IS NULL"
+        " OR (:all_lanes = 0 AND la.name NOT IN (SELECT value FROM json_each(:lanes)))"
+        " OR la.lead_id IS NULL"
+        " OR (:all_leads = 0 AND la.lead_id NOT IN (SELECT value FROM json_each(:leads)))"
+        " OR (:all_leads = 1 AND la.lead_id NOT IN (" + LEAD_AGENT_SQL + ")))"
+        " ORDER BY d.rowid LIMIT 200"
+    )
+    params = {
+        "now": to_iso(now),
+        "nudge": int(_mode_is_nudge(tx)),
+        **_nudge_params(),
+    }
+    for _ in range(50):  # at most 10,000 per call: the next claim or sweep continues
+        batch = tx.query(disallowed, params)
+        if not batch:
+            break
+        for row in batch:
+            _settle_withdrawn(tx, row, actor_id, LANE_NOT_ALLOWED)
+
+
+# CL-314 (the coordinator, 10/10): an external agent's delivery nobody picked up ends as `obsolete`
+# after this long, silently. The counter on the agent's card stays visible until then. ONE constant:
+# remove this block, its call in `sweep` and the constant to take the sweep away; nothing else uses
+# it.
+EXTERNAL_SWEEP_AFTER_S = 14 * 24 * 60 * 60
+NOT_PICKED_UP = "not_picked_up"
+
+
+def settle_unpicked_external(tx: Tx, moment: datetime) -> int:
+    cutoff = to_iso(moment - timedelta(seconds=EXTERNAL_SWEEP_AFTER_S))
+    rows = tx.query(
+        "SELECT d.* FROM deliveries d JOIN agents a ON a.principal_id = d.recipient_id"
+        " WHERE a.external = 1 AND d.state = 'pending' AND d.seen_at IS NULL AND d.created_at <= ?",
+        (cutoff,),
+    )
+    for row in rows:
+        _settle_withdrawn(tx, row, "system", NOT_PICKED_UP)
+    return len(rows)
+
+
+def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[str]:
+    """`claimed` + expired lease + started -> `uncertain` (the send may have happened)."""
+    moment = now or utcnow()
+    swept: list[str] = []
+    with write_tx(db, bus) as tx:
+        settle_dead_lane_wakes(tx, moment)
+        settle_unpicked_external(tx, moment)
+        rows = tx.query(
+            "SELECT * FROM deliveries WHERE state = 'claimed' AND lease_until < ?"
+            " AND attempt_started_at IS NOT NULL ORDER BY rowid",
+            (to_iso(moment),),
+        )
+        for row in rows:
+            _finish(
+                tx,
+                row,
+                state="uncertain",
+                code="timeout",
+                actor_id="system",
+                system_code="uncertain",
+                notify=True,
+            )
+            swept.append(str(row["id"]))
+        # a claimed notification whose `/sent` never came: it may have been sent, never resend
+        # (a Planned notice that was not surely said forgets its tickets: they are reported again)
+        tx.execute(
+            "DELETE FROM planned_notice WHERE notification_id IN (SELECT id FROM notifications"
+            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?"
+            " AND code IN (?, ?))",
+            (iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment), *sorted(PLANNED_CODES)),
+        )
+        tx.execute(
+            "UPDATE notifications SET sent_at = ?, outcome = 'uncertain'"
+            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?",
+            (to_iso(moment), iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment)),
+        )
+    return swept
+
+
+def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> None:
+    """Operator action: `uncertain`/`unroutable` -> `pending`, attempts 0, old receipts go stale.
+    Refused with 409 `project_archived` on an archived project (a restore replays nothing either:
+    the operator requeues after it)."""
+    with write_tx(db, bus) as tx:
+        row = get_delivery(tx, delivery_id, viewer_id=actor_id)
+        if row["state"] not in ("uncertain", "unroutable"):
+            raise ApiError("conflict", "Only uncertain or unroutable deliveries can be requeued")
+        if row["reason"] == "lane":
+            alert = tx.query_one(
+                "SELECT state FROM lane_alerts WHERE id = ?", (row["lane_alert_id"],)
+            )
+            if alert is None or alert["state"] not in ("open", "delivered"):
+                raise ApiError("conflict", "The lane alert is over: there is nothing to send")
+        ticket = tx.query_one("SELECT project_id FROM tickets WHERE id = ?", (row["ticket_id"],))
+        if ticket is not None:  # 409 `project_archived`: an archived project sends nothing
+            require_active_project(tx, str(ticket["project_id"]))
+        report = tx.query_one("SELECT project_id FROM reports WHERE id = ?", (row["report_id"],))
+        if report is not None:
+            require_active_project(tx, str(report["project_id"]))
+        sched = tx.query_one(
+            "SELECT project_id FROM scheduled_task_runs WHERE id = ?", (row["scheduled_run_id"],)
+        )
+        if sched is not None:
+            require_active_project(tx, str(sched["project_id"]))
+        tx.execute(
+            "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
+            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = NULL,"
+            " last_error = NULL, updated_at = ? WHERE id = ?",
+            (now_iso(), delivery_id),
+        )
+        _emit_updated(tx, row, "pending", actor_id)
+
+
+def notify(
+    tx: Tx,
+    *,
+    recipient_id: str,
+    code: str,
+    dedupe_key: str,
+    ticket_id: str | None = None,
+    subject: str | None = None,
+    delivery_id: str | None = None,
+    to_coordinator: bool = False,
+) -> str | None:
+    """Write a `notifications` row once per `dedupe_key`; the new id, or None when it existed (or
+    the recipient is not a principal). A row needs a delivery, a ticket or a subject (a table
+    CHECK). For rows without a delivery (the watchdog's); `_write_notice` is the delivery form."""
+    recipient_id = identity_migration.resolve_alias(tx, recipient_id) or recipient_id
+    if get_principal(tx, recipient_id) is None:
+        return None
+    notification_id = new_id(PREFIXES["notification"])
+    cur = tx.execute(
+        "INSERT OR IGNORE INTO notifications"
+        " (id, delivery_id, recipient_id, code, created_at, ticket_id, subject, dedupe_key,"
+        " to_coordinator) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            notification_id,
+            delivery_id,
+            recipient_id,
+            code,
+            now_iso(),
+            ticket_id,
+            subject,
+            dedupe_key,
+            int(to_coordinator),
+        ),
+    )
+    return notification_id if cur.rowcount == 1 else None
+
+
+def notify_coordinator(
+    tx: Tx,
+    *,
+    code: str,
+    dedupe_key: str,
+    ticket_id: str | None = None,
+    subject: str | None = None,
+    delivery_id: str | None = None,
+) -> str | None:
+    """`notify` to the coordinator (a role, `domain/coordinator.py`); None when there is none."""
+    recipient_id = coordinator_id(tx)
+    if recipient_id is None:
+        return None
+    return notify(
+        tx,
+        recipient_id=recipient_id,
+        code=code,
+        dedupe_key=dedupe_key,
+        ticket_id=ticket_id,
+        subject=subject,
+        delivery_id=delivery_id,
+        to_coordinator=True,
+    )
+
+
+_NO_COORDINATOR_LOGGED = [0.0]  # monotonic time of the last "pending, no coordinator" line
+
+
+def _note_pending_without_coordinator(reader: Reader) -> None:
+    """The journal line (once in ten minutes) for notices waiting for a coordinator."""
+    waiting = reader.query_one(
+        "SELECT count(*) AS n FROM notifications WHERE to_coordinator = 1 AND sent_at IS NULL"
+        " AND outcome IS NULL AND claimed_at IS NULL"
+    )
+    now = time.monotonic()
+    if waiting is not None and waiting["n"] and now - _NO_COORDINATOR_LOGGED[0] > 600:
+        _NO_COORDINATOR_LOGGED[0] = now
+        logger.warning("%d notice(s) wait for a coordinator: no agent holds the role", waiting["n"])
+
+
+def list_notifications(
+    reader: Reader, *, due: bool = True, limit: int = 50, kinds: str = "deliveries"
+) -> list[dict[str, Any]]:
+    """Notifications plus what the CLI needs for its line without further calls: `ticket_key`,
+    the delivery `state` and `last_error` (the reason code, kept after `forwarded`) and the
+    delivery's recipient. Due = unsent and not claimed by a drain.
+
+    `kinds='deliveries'` (the default, what today's client understands) returns only rows that
+    have a delivery: it would close a delivery-less row as `uncertain`. `kinds='all'` adds the
+    watchdog's rows (ticket or subject only), with `state` NULL.
+
+    A notice addressed to the coordinator (`to_coordinator`) is resolved here, at drain time, to the
+    CURRENT coordinator: `recipient_id` of the row returned is that agent. With no coordinator the
+    notice stays pending and unlisted (never closed), and the journal says so."""
+    coordinator = coordinator_id(reader)
+    where = ["n.delivery_id IS NOT NULL"] if kinds != "all" else []
+    if due:
+        where.append("n.sent_at IS NULL AND n.outcome IS NULL AND n.claimed_at IS NULL")
+        where.append(  # a row addressed to an alias is never due (it can never be claimed)
+            "NOT EXISTS (SELECT 1 FROM agents a WHERE a.principal_id = n.recipient_id"
+            " AND a.disabled = 1 AND a.successor_id IS NOT NULL AND n.to_coordinator = 0)"
+        )
+        if coordinator is None:
+            where.append("n.to_coordinator = 0")
+            _note_pending_without_coordinator(reader)
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    rows = reader.query(
+        "SELECT n.*, t.key AS ticket_key, d.state AS state, d.last_error AS last_error,"  # noqa: S608
+        " d.recipient_id AS delivery_recipient_id, d.reason AS delivery_reason, d.dm_message_id,"
+        " d.lane_alert_id"
+        " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id"
+        f" LEFT JOIN tickets t ON t.id = COALESCE(d.ticket_id, n.ticket_id){clause}"
+        " ORDER BY n.rowid LIMIT ?",
+        (limit,),
+    )
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        if r["to_coordinator"] and coordinator is not None:
+            item["recipient_id"] = coordinator
+        out.append(item)
+    return out
+
+
+def _planned_still_due(tx: Tx, row: sqlite3.Row, cfg: "WatchdogConfig | None") -> bool:
+    """CL-102, at the claim: may this Planned notice still be said? Nudging off withdraws it whole,
+    and its records with it. Otherwise every ticket is judged again (`planned_members`: every
+    exclusion, the switch of ITS project, who holds it); a ticket that no longer qualifies drops out
+    of the notice and loses its record, so it is reported again if it qualifies later. False when
+    none is left."""
+    from crewhub_loops.domain.watchdog import prune_planned_members  # watchdog imports this module
+
+    if cfg is None or cfg.mode != "nudge":
+        tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (row["id"],))
+        return False
+    left = prune_planned_members(tx, str(row["id"]), str(row["recipient_id"]))
+    return left > 0
+
+
+def _lane_blocked_still_due(reader: Reader, row: sqlite3.Row) -> bool:
+    """CL-772: a queued `lane_blocked` notice is judged again at its claim (`lanes`)."""
+    from crewhub_loops.domain.lanes import reminder_still_due  # noqa: PLC0415 - import cycle
+
+    return reminder_still_due(reader, str(row["subject"]))
+
+
+def claim_notification(
+    db: Database, notification_id: str, watchdog_cfg: "WatchdogConfig | None" = None
+) -> str:
+    """CAS: the one drain that wins gets a `claim_id` and may prompt the coordinator; the others get
+    409.
+
+    A notification that only exists because the watchdog nudges is checked again here: when the
+    mode is no longer `nudge` or the project's `watchdog_nudge` flag is off, the unsent row is
+    deleted and the claim is refused (409), so the drain prompts nobody."""
+    # ONE write transaction (BEGIN IMMEDIATE): the flag/mode check and the claim cannot be split
+    # by an admin switching the flag off: they see it on and claim, or off and withdraw.
+    outcome = ""
+    claim_id = new_id("nc_")
+    with write_tx(db) as tx:
+        row = tx.query_one(
+            "SELECT n.*, d.reason AS delivery_reason, COALESCE(n.ticket_id, d.ticket_id) AS tid"
+            " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id WHERE n.id = ?",
+            (notification_id,),
+        )
+        if row is None:
+            outcome = "not_found"
+        elif identity_migration.dispatch_paused(tx):
+            outcome = "paused"  # an identity migration holds the freeze: nothing is prompted
+        elif row["to_coordinator"] and coordinator_id(tx) is None:
+            outcome = "no_coordinator"  # stays pending until somebody holds the role
+        elif not row["to_coordinator"] and tx.query_one(
+            "SELECT 1 FROM agents WHERE principal_id = ? AND disabled = 1"
+            " AND successor_id IS NOT NULL",
+            (row["recipient_id"],),
+        ):
+            outcome = "alias"  # addressed to the old name of a renamed agent: never claimable
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and _is_nudge_notification(row)
+            and not (row["tid"] and nudging_allowed(tx, str(row["tid"]), watchdog_cfg))
+        ):
+            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            outcome = "withdrawn"
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and str(row["code"]) in PLANNED_CODES
+            and not _planned_still_due(tx, row, watchdog_cfg)
+        ):
+            # CL-102: nothing the notice says is true any more (see `_planned_still_due`)
+            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            outcome = "withdrawn"
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and str(row["code"]) == "lane_blocked"
+            and not _lane_blocked_still_due(tx, row)
+        ):
+            # CL-772: the brake, `off`, the coordinator's own lane, or the stretch is over
+            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            outcome = "lane_withdrawn"
+        else:
+            cur = tx.execute(
+                "UPDATE notifications SET claimed_at = ?, claim_id = ?,"
+                " recipient_id = CASE WHEN to_coordinator = 1 THEN ? ELSE recipient_id END"
+                " WHERE id = ? AND sent_at IS NULL AND claimed_at IS NULL",
+                (now_iso(), claim_id, coordinator_id(tx) or row["recipient_id"], notification_id),
+            )
+            outcome = "claimed" if cur.rowcount == 1 else "taken"
+    if outcome == "claimed":
+        return claim_id
+    if outcome == "not_found":
+        raise ApiError("not_found", "Notification not found")
+    if outcome == "paused":
+        raise ApiError("conflict", "Dispatch is paused for an identity migration")
+    if outcome == "no_coordinator":
+        raise ApiError("conflict", "No agent holds the coordinator role: the notice stays pending")
+    if outcome == "alias":
+        raise ApiError(
+            "agent_renamed", "This notification is addressed to a renamed agent", status=409
+        )
+    if outcome == "withdrawn":  # raised after the commit: the deletion must stay
+        raise ApiError("conflict", "Nudging is off for this project: notification withdrawn")
+    if outcome == "lane_withdrawn":  # the same: after the commit
+        raise ApiError("conflict", "The lane no longer waits, or lane wakes are off: withdrawn")
+    raise ApiError("conflict", "Notification already claimed or sent")
+
+
+def mark_notification_sent(
+    db: Database, notification_id: str, outcome: str, claim_id: str | None = None
+) -> None:
+    """Close a claimed notification; the first outcome wins, a repeat is a no-op.
+
+    With `claim_id` (the API always passes it) only the claimant may close it: 409 otherwise.
+    """
+    with write_tx(db) as tx:
+        row = tx.query_one("SELECT * FROM notifications WHERE id = ?", (notification_id,))
+        if row is None:
+            raise ApiError("not_found", "Notification not found")
+        if claim_id is not None and row["claim_id"] != claim_id:
+            raise ApiError("conflict", "Not the claim of this notification")
+        cur = tx.execute(
+            "UPDATE notifications SET sent_at = ?, outcome = ? WHERE id = ? AND sent_at IS NULL",
+            (now_iso(), outcome, notification_id),
+        )
+        if cur.rowcount == 1 and outcome != "sent" and str(row["code"]) in PLANNED_CODES:
+            # CL-102: not surely said: its tickets are not reported, so they can be reported again
+            tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (notification_id,))
+
+
+def queue(reader: Reader, agent_id: str) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+    """`GET /api/agents/me/queue`: unseen live deliveries and the open tickets assigned to it,
+    archived projects left out."""
+    states = ", ".join(f"'{s}'" for s in OPEN_QUEUE_STATES)
+    active = "SELECT id FROM projects WHERE archived_at IS NULL"
+    deliveries = reader.query(
+        f"SELECT * FROM deliveries WHERE recipient_id = ? AND state IN ({states})"  # noqa: S608
+        " AND seen_at IS NULL"
+        " AND (reason = 'dm' OR ticket_id IN"
+        f" (SELECT id FROM tickets WHERE project_id IN ({active}))"
+        f" OR report_id IN (SELECT id FROM reports WHERE project_id IN ({active})))"
+        " ORDER BY rowid",
+        (agent_id,),
+    )
+    tickets = reader.query(
+        "SELECT * FROM tickets WHERE assignee_id = ? AND status != 'done' AND archived_at IS NULL"  # noqa: S608
+        f" AND project_id IN ({active}) ORDER BY updated_at DESC, id",
+        (agent_id,),
+    )
+    return deliveries, tickets
+
+
+def mark_seen(db: Database, delivery_id: str, agent_id: str, bus: Bus | None = None) -> None:
+    with write_tx(db, bus) as tx:
+        row = get_delivery(tx, delivery_id)
+        if row["recipient_id"] != agent_id:
+            raise ApiError("forbidden", "Not your delivery")
+        if row["seen_at"] is None:
+            tx.execute("UPDATE deliveries SET seen_at = ? WHERE id = ?", (now_iso(), delivery_id))
+            if row["state"] == "pending" and _is_external(tx, agent_id):
+                # CL-314: the ack of an external agent IS its pick-up: settled here, silently
+                _finish(
+                    tx,
+                    row,
+                    state="forwarded",
+                    code=PICKED_UP,
+                    actor_id=agent_id,
+                    system_code=None,
+                    notify=False,
+                )
+
+
+AGENT_DISABLED = "agent_disabled"
+
+
+def settle_pending_of_external(tx: Tx, agent_id: str) -> int:
+    """CL-314: an external agent switched OFF has nothing waiting: its unacked deliveries end
+    `obsolete`, silently. This is what makes a rollback below schema 64 safe once every external
+    agent is disabled: the previous build, which does not know `external`, then finds no pending
+    row of theirs to claim (it would end it `unroutable` with a coordinator notification)."""
+    if not _is_external(tx, agent_id):
+        return 0
+    rows = tx.query(
+        "SELECT * FROM deliveries WHERE recipient_id = ? AND state IN ('pending', 'claimed')",
+        (agent_id,),
+    )
+    for row in rows:
+        _settle_withdrawn(tx, row, "system", AGENT_DISABLED)
+    return len(rows)
+
+
+def _is_external(reader: Reader, agent_id: str) -> bool:
+    found = reader.query_one("SELECT external FROM agents WHERE principal_id = ?", (agent_id,))
+    return found is not None and bool(found["external"])
+
+
+def not_picked_up(reader: Reader, now: datetime | None = None) -> dict[str, int]:
+    """CL-314: per external agent, its `pending` deliveries older than `EXTERNAL_COUNTER_AFTER_S`
+    that it has not acked: the counter on the agent's card (a number, never an alert)."""
+    cutoff = to_iso((now or utcnow()) - timedelta(seconds=EXTERNAL_COUNTER_AFTER_S))
+    rows = reader.query(
+        "SELECT d.recipient_id AS agent, count(*) AS n FROM deliveries d"
+        " JOIN agents a ON a.principal_id = d.recipient_id AND a.external = 1"
+        " WHERE d.state = 'pending' AND d.seen_at IS NULL AND d.created_at <= ?"
+        " GROUP BY d.recipient_id",
+        (cutoff,),
+    )
+    return {str(r["agent"]): int(r["n"]) for r in rows}

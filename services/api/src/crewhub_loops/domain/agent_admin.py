@@ -1,0 +1,397 @@
+"""The agent writes of the admin and the crewhub lead: create an agent, patch it, set its project
+lead, set its flags. CL-233 3.1a: moved out of `actions.py`, which goes with the old road."""
+
+from typing import Any, Literal
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import audit, delegations
+from crewhub_loops.domain.agent_access import require_owner
+from crewhub_loops.domain.agent_validation import (
+    validate_lane_name,
+    validate_new_name,
+)
+from crewhub_loops.domain.planned import is_planned
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.ids import OWNER_UNSET
+from crewhub_loops.timeutil import now_iso
+
+# CL-314: the herdr session stored for an external bot. `agents.herdr_session` must be a valid
+# identifier (every reader treats it as "where this agent's lane runs"); an external agent has no
+# lane, so it holds this fixed word. It names no herdr session (a colon is not in a herdr session
+# name), every reader of the session that matters is behind the `external` mark (postman never
+# claims, the watchdog skips it, a lane row is refused), and `setup_lead` rewrites only an exact
+# match of a real session name.
+EXTERNAL_SESSION = "external:none"
+
+
+def _write_guard(
+    tx: Tx,
+    actor_id: str,
+    owner_user_id: str,
+    authorization: Any,
+    *,
+    reduce_only: bool = False,
+) -> None:
+    """Who may write. Everything that grants access or changes an identity is the OWNER's (and an
+    agent's only through a verified delegation). `reduce_only`: a write that only takes access
+    away (disabling an agent): any enabled human admin may do it, owner or not, so an emergency
+    never waits for the owner (CL-70)."""
+    from crewhub_loops.domain.agent_access import require_human_admin
+    from crewhub_loops.domain.features import require_owner_ready
+
+    is_agent = isinstance(authorization, delegations.PreparedWrite) or tx.query_one(
+        "SELECT 1 FROM agents WHERE principal_id = ?", (actor_id,)
+    )
+    if reduce_only and not is_agent:
+        require_human_admin(tx, actor_id)
+        return
+    require_owner_ready(tx, owner_user_id)
+    if is_agent:
+        if reduce_only:
+            delegations.authorize_mutation(tx, authorization, actor_id)
+        else:
+            delegations.authorize_grant(tx, authorization, actor_id, owner_user_id)
+    else:
+        require_owner(tx, actor_id, owner_user_id)
+
+
+@delegations.delegated_write("agents.create", "name")
+def create_agent(
+    db: Database,
+    bus: Bus | None,
+    *,
+    actor_id: str,
+    owner_user_id: str,
+    name: str,
+    display_name: str,
+    herdr_session: str,
+    authorization: Any = None,
+    role: str = "lead",
+    external: bool = False,
+    reader: bool = False,
+    viewer: bool = False,
+) -> None:
+    from crewhub_loops.domain.agent_validation import validate_ident
+
+    if role not in ("lead", "probe"):  # the route's model says so too; a caller in code too
+        raise ApiError("validation_error", "Invalid role", {"field": "role"})
+    if reader and not external:
+        # CL-313: a reader is a bot's agent: no lane, no pane, a key the owner makes in the web
+        raise ApiError(
+            "validation_error", "A read-only agent is an external bot", {"field": "reader"}
+        )
+    if viewer and not external:
+        # L1: a viewer is a page's agent, made the same way
+        raise ApiError("validation_error", "A viewer is an external bot", {"field": "viewer"})
+    if viewer and reader:
+        # one key, one table: the reader's is the member projects' tickets, the viewer's is the
+        # whole installation's reads (the database refuses the pair too)
+        raise ApiError(
+            "validation_error", "A bot is read-only or a viewer, not both", {"field": "viewer"}
+        )
+    if external:
+        # CL-314: the owner's own doing, in a human session, at creation only (never patched)
+        if not (isinstance(authorization, Principal) and authorization.is_human):
+            raise ApiError(
+                "forbidden", "An external bot is made by the owner in the web", status=403
+            )
+        if role != "lead":
+            raise ApiError("validation_error", "An external bot has the role lead")
+        herdr_session = EXTERNAL_SESSION
+    validate_lane_name(name)
+    validate_ident(herdr_session, "herdrSession")
+    if not display_name.strip() or len(display_name) > 100:
+        raise ApiError("validation_error", "Invalid display name")
+    delegations.payload_hash({"displayName": display_name})
+    with write_tx(db, bus) as tx:
+        _write_guard(tx, actor_id, owner_user_id, authorization)
+        create_agent_rows(
+            tx,
+            actor_id=actor_id,
+            name=name,
+            display_name=display_name,
+            herdr_session=herdr_session,
+            role=role,
+            external=external,
+            reader=reader,
+            viewer=viewer,
+        )
+
+
+def create_agent_rows(
+    tx: Tx,
+    *,
+    actor_id: str,
+    name: str,
+    display_name: str,
+    herdr_session: str,
+    role: str = "lead",
+    external: bool = False,
+    reader: bool = False,
+    viewer: bool = False,
+) -> None:
+    """The principal and the agent row, audited, in the caller's transaction and with no guard of
+    its own: the caller decides who may (the owner's `create_agent`; the New project wizard, whose
+    agent has no key until the owner confirms the action that makes one)."""
+    if tx.query_one("SELECT 1 FROM principals WHERE id = ?", (name,)):
+        raise ApiError("exists", "Agent already exists", {"field": "name"})
+    tx.execute(
+        "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, 'agent', ?, ?)",
+        (name, display_name.strip(), now_iso()),
+    )
+    tx.execute(
+        "INSERT INTO agents (principal_id, role, herdr_session, external, reader, viewer)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (name, role, herdr_session, int(external), int(reader), int(viewer)),
+    )
+    validate_new_name(
+        name
+    )  # CL-681: where the audit below refuses it today, with the kind sentence
+    audit.record(
+        tx,
+        actor_id=actor_id,
+        action="agents.create",
+        target_id=name,
+        evidence={
+            "changed": [
+                "displayName",
+                "herdrSession",
+                *(["role"] if role != "lead" else []),
+                *(["external"] if external else []),
+                *(["reader"] if reader else []),
+                *(["viewer"] if viewer else []),
+            ]
+        },
+        outcome="created",
+    )
+    delegations.emit(tx, "agent.created", actor_id=actor_id, payload={"agentId": name})
+    if (
+        name == OWNER_UNSET
+    ):  # CL-752: LAST, after every refusal of this function (the tx rolls back)
+        raise ApiError(
+            "validation_error", "This name is reserved", {"field": "name", "reason": "reserved"}
+        )
+
+
+@delegations.delegated_write("agents.patch", "name")
+def patch_agent(
+    db: Database,
+    bus: Bus | None,
+    *,
+    actor_id: str,
+    owner_user_id: str,
+    name: str,
+    revision: int,
+    changes: dict[str, Any],
+    authorization: Any = None,
+) -> None:
+    from crewhub_loops.domain.agent_validation import validate_ident
+
+    if not changes or set(changes) - {"display_name", "disabled", "herdr_session"}:
+        raise ApiError("validation_error", "Unknown or empty agent edit")
+    if "herdr_session" in changes:
+        validate_ident(changes["herdr_session"], "herdrSession")
+    if "display_name" in changes and (
+        not isinstance(changes["display_name"], str)
+        or not changes["display_name"].strip()
+        or len(changes["display_name"]) > 100
+    ):
+        raise ApiError("validation_error", "Invalid display name")
+    if "disabled" in changes and type(changes["disabled"]) is not bool:
+        raise ApiError("validation_error", "Disabled is boolean")
+    delegations.payload_hash(changes)
+    # Turning an agent off only takes access away: any enabled admin may, without the owner.
+    reduce_only = set(changes) == {"disabled"} and changes["disabled"] is True
+    with write_tx(db, bus) as tx:
+        _write_guard(tx, actor_id, owner_user_id, authorization, reduce_only=reduce_only)
+        row = tx.query_one("SELECT * FROM agents WHERE principal_id = ?", (name,))
+        if row is None:
+            raise ApiError("not_found", "Agent not found")
+        if row["revision"] != revision:
+            raise ApiError("version_conflict", "Agent revision changed", status=409)
+        if row["external"] and "herdr_session" in changes:
+            raise ApiError(
+                "conflict", "an external bot has no herdr session: there is nothing to change"
+            )
+        if changes.get("disabled") is False and row["successor_id"] is not None:
+            raise ApiError(
+                "agent_renamed", f"{name} was renamed and cannot be enabled again", status=409
+            )
+        if changes.get("disabled") is False and any(
+            is_planned(lane)
+            for lane in tx.query("SELECT * FROM agent_lanes WHERE agent_id = ?", (name,))
+        ):
+            # An agent whose lane is only planned is enabled by the owner moving its create into
+            # `requested`, nowhere else, not even by the owner's PATCH (CL-79b).
+            raise ApiError(
+                "pending_create", f"{name} has a lead create that is not confirmed", status=409
+            )
+        if "display_name" in changes:
+            tx.execute(
+                "UPDATE principals SET display_name = ? WHERE id = ?",
+                (changes["display_name"].strip(), name),
+            )
+        if changes.get("disabled") is True:
+            from crewhub_loops.domain.deliveries import settle_pending_of_external
+
+            settle_pending_of_external(tx, name)  # CL-314: nothing waits for a switched-off bot
+        if "disabled" in changes:
+            tx.execute(
+                "UPDATE agents SET disabled = ? WHERE principal_id = ?",
+                (int(changes["disabled"]), name),
+            )
+        if "herdr_session" in changes:
+            if tx.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (name,)):
+                tx.execute(
+                    "UPDATE agent_lanes SET session = ?, host_id = NULL,"
+                    " revision = revision + 1 WHERE agent_id = ?",
+                    (changes["herdr_session"], name),
+                )
+            tx.execute(
+                "UPDATE agents SET herdr_session = ? WHERE principal_id = ?",
+                (changes["herdr_session"], name),
+            )
+        tx.execute("UPDATE agents SET revision = revision + 1 WHERE principal_id = ?", (name,))
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action="agents.patch",
+            target_id=name,
+            evidence={"changed": sorted(changes), "revision": revision + 1},
+            outcome="changed",
+        )
+        delegations.emit(tx, "agent.updated", actor_id=actor_id, payload={"agentId": name})
+
+
+def _refuse_external(row: Any) -> None:
+    """CL-314: an external bot holds no role (crewhub lead, coordinator, operator)."""
+    if row is not None and row["external"]:
+        raise ApiError(
+            "conflict", "an external bot holds no role: it has no lane, nothing runs for it"
+        )
+
+
+def set_lead(
+    db: Database,
+    bus: Bus | None,
+    principal: Principal,
+    owner_user_id: str,
+    *,
+    name: str,
+    revision: int,
+) -> None:
+    from crewhub_loops.domain.features import require_owner_ready
+
+    with write_tx(db, bus) as tx:
+        require_owner_ready(tx, owner_user_id)
+        require_owner(tx, principal.id, owner_user_id)
+        row = tx.query_one(
+            "SELECT revision, disabled, role, external FROM agents WHERE principal_id = ?", (name,)
+        )
+        if row is None or row["disabled"]:
+            raise ApiError("validation_error", "An enabled agent is required")
+        _refuse_external(row)
+        if row["role"] != "lead":
+            # the schema allows the flag on a lead only; a 4xx here, never a constraint error
+            raise ApiError(
+                "validation_error", "Only an agent with the lead role can be crewhub lead"
+            )
+        if row["revision"] != revision:
+            raise ApiError("version_conflict", "Agent revision changed", status=409)
+        tx.execute(
+            "UPDATE agents SET is_crewhub_lead = 0, revision = revision + 1 WHERE"
+            " is_crewhub_lead = 1 AND principal_id != ?",
+            (name,),
+        )
+        tx.execute(
+            "UPDATE agents SET is_crewhub_lead = 1, revision = revision + 1 WHERE principal_id = ?",
+            (name,),
+        )
+        audit.record(
+            tx,
+            actor_id=principal.id,
+            action="agents.lead",
+            target_id=name,
+            evidence={"revision": revision + 1},
+            outcome="appointed",
+        )
+        delegations.emit(tx, "agent.updated", actor_id=principal.id, payload={"agentId": name})
+
+
+_SET_FLAG = {
+    "is_coordinator": "UPDATE agents SET is_coordinator = ?, revision = revision + 1"
+    " WHERE principal_id = ?",
+    "is_operator": "UPDATE agents SET is_operator = ?, revision = revision + 1"
+    " WHERE principal_id = ?",
+    # CL-491.2 PR-2c: a protected agent's delegated writes need the owner's ticket and click
+    "protected": "UPDATE agents SET protected = ?, revision = revision + 1 WHERE principal_id = ?",
+}
+
+
+def set_agent_flag(
+    db: Database,
+    bus: Bus | None,
+    principal: Principal,
+    owner_user_id: str,
+    *,
+    name: str,
+    flag: Literal["is_coordinator", "is_operator", "protected"],
+    value: bool,
+    revision: int,
+) -> None:
+    """Owner only (like `set_lead`): an operator may not grant operator, or the coordinator role,
+    to itself or anybody else. The coordinator is unique: setting it clears the previous holder."""
+    from crewhub_loops.domain.features import require_owner_ready
+
+    with write_tx(db, bus) as tx:
+        require_owner_ready(tx, owner_user_id)
+        require_owner(tx, principal.id, owner_user_id)
+        row = tx.query_one(
+            "SELECT revision, disabled, successor_id, role, is_crewhub_lead, external FROM agents"
+            " WHERE principal_id = ?",
+            (name,),
+        )
+        if value:
+            _refuse_external(row)
+        if row is None or row["successor_id"] is not None or (value and row["disabled"]):
+            raise ApiError(
+                "validation_error", "An enabled agent is required"
+            )  # revoking is always allowed
+        if row["revision"] != revision:
+            raise ApiError("version_conflict", "Agent revision changed", status=409)
+        if flag == "is_coordinator" and value:
+            for old in tx.query(
+                "SELECT principal_id FROM agents WHERE is_coordinator = 1 AND principal_id != ?",
+                (name,),
+            ):
+                tx.execute(
+                    "UPDATE agents SET is_coordinator = 0, revision = revision + 1"
+                    " WHERE principal_id = ?",
+                    (old["principal_id"],),
+                )
+                delegations.emit(
+                    tx,
+                    "agent.updated",
+                    actor_id=principal.id,
+                    payload={"agentId": old["principal_id"]},
+                )
+        tx.execute(
+            _SET_FLAG[flag],
+            (int(value), name),
+        )
+        audit.record(
+            tx,
+            actor_id=principal.id,
+            action={
+                "is_coordinator": "agents.coordinator",
+                "is_operator": "agents.operator",
+                "protected": "agents.protected",
+            }[flag],
+            target_id=name,
+            evidence={"revision": revision + 1},
+            outcome="granted" if value else "revoked",
+        )
+        delegations.emit(tx, "agent.updated", actor_id=principal.id, payload={"agentId": name})

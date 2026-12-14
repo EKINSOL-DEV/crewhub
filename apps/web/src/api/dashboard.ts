@@ -1,0 +1,65 @@
+/* The dashboard's api module: the four small routers the dashboard and the Waiting page read and write (`/api/me/waiting` and `/api/me/activity-seen`, `/api/watchdog`, `/api/activity`,
+   `/api/quick-ask`). Keys ["waiting"], ["watchdog"] and ["activity", …] are invalidated by state/events.tsx. */
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, request } from "./client";
+import { keys, waitingKeys, activityKeys, healthKeys } from "./keys";
+import { projectKeys } from "./projects";
+import { useAuthed } from "./session";
+import type { WatchdogResponse, ActivityFeed, ActivitySeenRequest, ActivitySeenResponse, MeResponse, QuickAskRequest, TicketContextResponse, TicketResponse, WaitingResponse } from "./types";
+import { activityQuery, type ActivityFilters } from "../components/dashboard/filters";
+
+/* How many open tickets wait on me (CL-134): the badge on "Waiting on you" and on the phone's menu button. Same query as the list. */
+export const useWaitingCount = (): number => useWaiting().data?.tickets.length ?? 0;
+export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n));
+
+export const useWaiting = () => useQuery({ queryKey: waitingKeys.all, queryFn: () => api.get<WaitingResponse>("/api/me/waiting"), enabled: useAuthed() });
+
+/* The watchdog's open states and health (admins and agents; a member would get 403, so it is not asked). Key ["watchdog"] is
+   invalidated by ticket.stalled / ticket.resumed and polled every 60 s (state/events.tsx). */
+export const useWatchdog = (enabled: boolean) =>
+  useQuery({ queryKey: healthKeys.watchdog, queryFn: () => api.get<WatchdogResponse>("/api/watchdog"), enabled: useAuthed() && enabled });
+
+/* Last comment and who has been waiting since when, for the tickets shown: one batched call. */
+export function useTicketContext(ids: string[]) {
+  const key = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return useQuery({
+    queryKey: waitingKeys.context(key),
+    queryFn: () => api.get<TicketContextResponse>(`/api/activity/context?${key.map((id) => `ticket=${encodeURIComponent(id)}`).join("&")}`),
+    enabled: useAuthed() && key.length > 0,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/* Recent activity, newest first, filtered on the server and paged by cursor ("Load more"). */
+export function useActivityFeed(filters: ActivityFilters, ready = true) {
+  return useInfiniteQuery({
+    queryKey: activityKeys.feed(filters),
+    queryFn: ({ pageParam }) => api.get<ActivityFeed>(`/api/activity?${activityQuery(filters, pageParam)}`),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    enabled: useAuthed() && ready,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useQuickAsk() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: QuickAskRequest) => api.post<TicketResponse>("/api/quick-ask", body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: activityKeys.all });
+      void qc.invalidateQueries({ queryKey: projectKeys.all });
+    },
+  });
+}
+
+/* Marks the feed as seen up to `seq` (never automatic); the answer is the stored marker, which only moves forward. */
+export function useMarkActivitySeen() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ActivitySeenRequest) => request<ActivitySeenResponse>("PUT", "/api/me/activity-seen", body),
+    onSuccess: ({ seq }) => {
+      qc.setQueryData<MeResponse | null>(keys.me, (me) => (me ? { ...me, principal: { ...me.principal, activitySeenSeq: seq } } : me));
+    },
+  });
+}

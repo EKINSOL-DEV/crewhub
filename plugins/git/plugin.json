@@ -1,0 +1,13 @@
+{
+  "id": "git",
+  "version": "0.1.0",
+  "title": "Git",
+  "sdk": 1,
+  "contributes": {
+    "projectTabs": ["git"],
+    "ticketCards": ["git"]
+  },
+  "secrets": [],
+  "hosts": [],
+  "hostTasks": ["git.gh.commits", "git.gh.prs", "git.gh.issues", "git.gh.rate", "git.gh.search"]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "bitbucket",
+  "version": "0.1.0",
+  "title": "Bitbucket",
+  "sdk": 1,
+  "contributes": {
+    "projectTabs": ["pull-requests"]
+  },
+  "secrets": [],
+  "hosts": [],
+  "hostTasks": ["twg.bitbucket.prs"]
+}

@@ -1,0 +1,7 @@
+/* Danger zone of the project page and the archived banner's action (CL-26 T47b). Layout only, tokens only. */
+.danger-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); flex-wrap: wrap; }
+.danger-text { margin: 0; flex: 1 1 16rem; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
+.danger-busy { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.danger-busy p { margin: 0; }
+.danger-busy-title { font-weight: var(--weight-semibold); }
+.danger-busy .notice-facts > div { align-items: baseline; }

@@ -1,0 +1,11 @@
+# crewhub-service: written by `crewhub service install` (CL-536). The daily backup of this install, 02:30; Persistent=true runs a missed one at the next start.
+[Unit]
+Description=crewhub daily backup, 02:30 (this install)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

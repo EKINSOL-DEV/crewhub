@@ -1,0 +1,11 @@
+# crewhub-service: written by `crewhub service install` (CL-536). The team probe of this install, every 30 s.
+[Unit]
+Description=crewhub team probe, every 30 s (this install)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

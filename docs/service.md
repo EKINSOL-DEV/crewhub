@@ -1,0 +1,309 @@
+# The crewhub service (Linux and WSL with systemd, and macOS with launchd)
+
+This guide covers running crewhub as a user service. It serves the API and built web app on `127.0.0.1` and manages a local database.
+Linux and WSL use systemd user units. macOS uses launchd.
+
+A service install requires a signed release archive. Verify and extract it before running `crewhub service install`.
+This guide does not cover how releases are made. To run a checkout locally, see [Build from source](build-from-source.md).
+
+## Commands
+
+```
+crewhub service install [--release-dir DIR] [--port N] [--uploads-backup on|off]   # from the verified, extracted signed archive
+crewhub service start | stop | restart | status | logs [-f]
+crewhub service setup-code                              # a new one-time setup code for the browser's first-run page (on a terminal only)
+crewhub service backup [--uploads-backup on|off]                                    # make the daily backup now / set the uploads flag
+crewhub service backup --list-names                                              # list the uploads file names a backup refuses (own terminal only, escaped)
+crewhub service update crewhub-loops-<tag>.tar.gz      # to a newer release, from a SIGNED tarball (SHA256SUMS and SHA256SUMS.minisig beside it)
+crewhub service update                                  # (no argument) finish an update that was interrupted
+crewhub service restore <snapshot folder | crewhub-backup-*.tar | uploads-*.tar>   # put a backup back; what it replaces is moved aside
+crewhub service uninstall [--purge-data]               # a dry run unless you are at a terminal and type the install id; see "Uninstall and purge"
+crewhub service purge-my-data [--all]                 # list your data (uploads, backups, adopt.log, the database) with sizes; at a terminal, delete it; see "Purge my data"
+crewhub migrate --adopt                                                             # the owner marks an existing state folder (explicit, logged)
+crewhub service owner <id>                              # name the FIRST owner of an install that has none (see "An install with no owner")
+```
+
+`status` shows what runs, the release and install id, the ports (main 8420, sharing 8421), the data folder, who owns the database, the last backup and its age,
+and `uploads: no daily copy` when the uploads copy is off. It exits 1 and prints `RED:` lines when something is wrong.
+It also has one `team probe:` line (CL-736) after the two watch jobs. The line never guesses: `ran well, last run at <time>` needs a successful run with a real time (a Mac has no run time and says the last exit and the number of runs),
+`never ran yet` needs the manager to report no run (an empty or `n/a` time on Linux; a loaded agent with 0 runs on a Mac), `FAILED at <time>, exit 1 (it could not read herdr or the API refused: run crewhub service logs)` needs a failed run
+that the manager reported with its exit status (exit 2: its configuration is bad), and `running now` a run in progress. Anything else is `unknown (<a short reason>)`: the manager did not answer or raised an error, a field was missing or not
+recognised (an absent time property is not an empty one; a Mac agent whose state launchd did not print is not "not running"), or the time was not a time. A Mac agent that is not loaded says `not loaded`. `NOT INSTALLED` is an install made before the probe existed (`crewhub service update` rewrites the unit files an install has and does not place a
+missing one). The line is never a `RED:` line and never changes the exit code, also when reading it fails: one run fails at every restart of the API. If the Team page stays empty, read that line, then `crewhub service logs`
+(on a Mac the probe's log file is included once it exists).
+When the service's key task finds a key file the jobs need (the host key, `builder`, `postman`, `team-probe`) that this install's database does not know, it writes the file NAMES (never a key) to
+`run/keys-attention` and removes that file as soon as the jobs have their keys (CL-762). `status` then prints one line, `keys: ATTENTION: <names> in <the secrets folder> are not known to this install's database, so the host watch and
+the postman do not start. ...`. Keys left by an earlier install whose data was purged (`uninstall --purge-data`, then a new install): move those files out of the secrets folder, and the service makes new
+ones within seconds. After a restore: stop and ask first (see "After a restore into a NEW service install" below). Since the second half of CL-762 the line comes with
+`RED: the host watch and the postman wait for their keys (see the keys: line)`, and `status` exits 1: the two jobs never start until a person acts.
+
+**An install with no owner (CL-491).** An install whose setup was closed by `system` (a database that had a person before the browser setup:
+an adopted or restored older database, or an account made by a command) and whose owner id names no enabled admin has NO owner: restarting,
+renaming and confirming agents are off. It says so in one line at every start, and `status` prints one `owner: NONE` line, red (`status` then
+exits 1). `crewhub service owner <id>` names the first owner, ONCE:
+- run it on the install's own computer, as the person who owns its data folder, at a terminal, with the service STOPPED (`crewhub service stop`);
+- `<id>` must be an existing, enabled admin, who types their password at the prompt (three tries at most); one sentence answers every failed proof;
+- it writes one entry in the database and one row in the audit log, then says to start the service again.
+
+**Release 1 (CL-752): the built-in owner id names no one.** An install whose owner came only from the built-in owner id (a database adopted,
+restored or made by a command, where nobody named an owner) has NO owner after this update: restarting, renaming and confirming agents are off,
+and `crewhub service status` says `owner: NONE`. Name the owner once on that computer with `crewhub service owner <id>` (the id of an enabled
+admin, who types their password), then start the service again. An install that named a user with the exact id `owner-unset` as its owner
+does not exist as far as we can count; if one did, it becomes "no owner" after this update, said loudly at the start and by `status`.
+
+When no enabled admin has a password, it says how to set one first (`CHL_STATE_DIR=<data folder>/state CHL_CONFIG_DIR=<release>/config/generic
+<release>/.venv/bin/crewhub-users set-password <id>`, where `<release>` is `~/.local/share/crewhub-loops/current`; the command prints the exact line). When the owner named this way is later disabled or demoted, the install has no owner again, and this command does not name
+another: enable that person again with the same host command (`... crewhub-users enable <id>`, or `... set-role <id> admin`), with the service
+stopped. The web cannot do that for an owner.
+
+**What its password proof is, and is not:** the password proof of this command protects against an HONEST MISTAKE
+(naming someone else, the only user becoming the owner by itself); it is NOT a boundary against whoever owns the data folder, because the host
+tool `crewhub-users` sets roles without a password.
+
+The daily backup (02:30, `crewhub-backup.timer`) writes `~/.local/state/crewhub-loops/backup/state-<date>-<time>-daily/` with `crewhub.db` and a `SHA256SUMS`,
+the same shape as the manual snapshots of the production machine, and keeps the newest 7. With `--uploads-backup on` it also writes
+`uploads-<date>-<time>.tar` (not when the uploads folder is unchanged; never below twice the space; the newest 3 kept).
+A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
+
+## macOS (launchd), CL-536 slice 7
+
+On a Mac the same commands run the same service under **launchd**: `crewhub service install|start|stop|restart|status|logs|update|restore|backup|uninstall`, from an extracted, verified release, as your own user (no root, no sudo, no Docker anywhere on this road).
+The launcher, the run profile, the folders (`~/.local/share/crewhub-loops`, `~/.config/crewhub-loops`, `~/.local/state/crewhub-loops`), the ports (8420/8421) and the database interlock are exactly the Linux ones. What differs:
+
+- **Five launch agents** in `~/Library/LaunchAgents`, each written from `infra/service/launchd/` with absolute paths: `dev.crewhub.service` (the API and the web), `dev.crewhub.host-watch`, `dev.crewhub.postman-watch`, `dev.crewhub.team-probe` (one agent that runs every 30 s: `StartInterval`) and
+  `dev.crewhub.backup` (the daily backup at 02:30: `StartCalendarInterval`; a run missed while the Mac slept is made at wake, one missed while it was off is not). Each plist carries the line `crewhub-service:` in its comment: a file without it is never replaced, started, stopped or removed.
+- **launchctl, not systemctl.** `install` and `start` do `launchctl bootstrap gui/<uid> <plist>` (or `kickstart` for an agent that is loaded), `stop` and `uninstall` do `launchctl bootout gui/<uid>/<label>`, `status` reads `launchctl print`. It needs a login session of the desktop (a launch agent has none without it): over plain SSH the install refuses with that sentence.
+  There is no lingering on a Mac: the agents run from your login on. `KeepAlive` with a 30 s throttle restarts a crash; launchd cannot tell a refusal (exit 2 or 6) from a crash, so such a refusal is tried again every 30 s and `crewhub service status` says why. `stop` lasts until your next login (the plists stay).
+- **Logs** go to `~/.local/state/crewhub-loops/logs/<label>.log` (a 0700 folder). The server's output passes the launcher's scrubber; the three jobs run behind the same scrubber (`service_jobs.py scrub-run`, the active release's own), and a job whose scrubber cannot be loaded is not run.
+- **Only its own agents are touched.** Before `kickstart` or `bootout` of a LOADED agent, the plist path `launchctl print` reports must be exactly this install's own marked plist under this HOME; otherwise the command refuses with one sentence and starts or stops nothing (another HOME's lab run with the same suffix, or somebody's agent of the same name). `crewhub service logs [-f]` tails them.
+- **A lab run** sets `CREWHUB_LAB_SUFFIX=<word>` (letters, digits, dots and single dashes, never `--`; read on a Mac only; in every command of that run, with the lab's own throwaway `HOME`): every label and plist file becomes `dev.crewhub.<job>.<word>`, so a lab run never touches the real agents. The suffix is recorded in the manifest.
+- **Uninstall and purge** are the Linux ones (below), on these paths: the plan names the five plists, `bootout` stops only the agents this install wrote, and `~/Library/LaunchAgents` itself is never removed.
+- **Before installing on macOS**, make sure `minisign` is available. You can install it with `brew install minisign`. The installer uses the built-in `shasum` to verify checksums.
+- **Not yet verified on macOS:** the per-release virtual environment and the launcher on macOS, and the order of the agents' start.
+
+**The machine's host key and the host watch (macOS).** The service makes the machine's key itself, a few seconds after it first starts, as `host-<label>.key` in `~/.config/crewhub-loops/secrets`; the label is the host name made plain (lower case, letters, digits and `-`: `EXAMPLEMAC-1.local` is `examplemac-1`), and the host watch reads the one `host-<label>.key` that is there (it derives no name of its own). launchd starts the watch at once, before the key exists, so its first line in the log can say `no host key ... yet`: it is tried again every 30 s, and on a service install the line names the commands, `crewhub service status`, then `crewhub service restart` if the key is still missing a minute later.
+
+**The nightly backup (macOS).** The check of a daily folder wants exactly `crewhub.db` and `SHA256SUMS`. On macOS only, a `.DS_Store` or a `._<name>` file (what macOS adds) is ignored; any other extra or missing file fails the run, and the failure line now names it (`extra: ...`, `missing: ...`).
+
+## The first run (Linux and WSL)
+
+`crewhub service install` ends by printing the address and the **one-time setup code** on your terminal:
+
+```
+open http://127.0.0.1:8420 in a browser and type this setup code there (valid for ten minutes, single use):
+    chs_...
+```
+
+1. **The code is shown on a terminal only.** It is asked of the running service over its own unix socket (`~/.local/state/crewhub-loops/run/api.sock`, in a
+   folder only you can enter) and written to your screen: never to a file, a pipe or a log. If you run the install in a script, or with the output redirected, the
+   code is not even asked for; run `crewhub service setup-code` in a terminal for a new one. Every start of the service drops a code that was shown before.
+2. **In the browser:** `/setup` takes the code and makes **your** account (that account is the owner). Then the page walks the five steps: your account, your
+   assistant, trust, the first project lead, the first task.
+3. **The keys make themselves, and the jobs wait for them.** The service itself (not the browser, not a second program) makes the key files it and its three jobs need in
+   `~/.config/crewhub-loops/secrets/` within seconds: this machine's host key, the keys of `builder`, `postman` and `team-probe`, and, once you have an account and
+   the crewhub lead exists, the lead's own key and its admin key. They are written with mode 0400, never replaced and never printed. The launcher and the service both drop `run/keys-ready` when a run starts, so a file of an earlier run never admits a job; the service writes it when the machine's and the agents' keys exist; the host watch and the postman wait for that file (at most 90 s per start) and, if a key is still missing or not yet accepted, they exit and systemd starts them again with a growing pause (up to 5 minutes, no start limit): a missing key is a retry, never a permanent stop. A key file without a
+   registration is reported as `attention` in the service's log and left alone: look at it before you remove it.
+4. **What you do yourself** (the page lists each as a checklist with the exact line to copy): install **herdr** and start a session, install **Claude Code** or
+   Codex and **sign in with your own terminal**. Nothing logs in for you. The folder-trust question of Claude Code is answered by you in your own terminal: the
+   page shows the one line to copy (`cd ~/crewhub-assistant && claude`) because there is no button for it on Linux and WSL.
+5. **The assistant** is started by the page's button: the service runs one fixed program, the active release's own `crewhub setup`, with an environment built from
+   scratch (your home, a fixed `PATH`, the service's socket, the folder of the keys, the lead's name and its herdr session): it presents the lead's admin key, not
+   your browser's session.
+
+### What the web page can do on a service, and from where
+
+The routes of the desktop app that make sense on a service are kept, each with its own check; the rest is absent. A request that arrives on the **sharing** port is
+told apart by the port it came in on, never by its `Host` header.
+
+| Route | On a service | From the sharing port |
+|---|---|---|
+| `GET /api/desktop/jobs` | the three jobs' state in fixed words (the launcher refreshes `run/jobs-status.json` from systemd every 10 s) | yes (read only) |
+| `GET /api/desktop/command`, `POST .../command/replace` | the `crewhub` command in `~/.local/bin`; the owner may replace a **dead** wrapper | no (404) |
+| `GET /api/desktop/assistant`, `POST .../assistant/setup` | the assistant's start (above) | no (404) |
+| `GET/POST /api/desktop/trust-terminal`, `.../claude-install[/retry]` | **macOS only**; on Linux and WSL they answer 404 `not_supported` | no (404) |
+| `POST /api/desktop/lead/plan`, `/lead` | the first project lead from the page | no (404) |
+| `GET/PUT /api/desktop/sharing` | the one `*.ts.net` name; switching it on first meets the ports guard (409 with the reason) | no (404) |
+| `/api/desktop/proof`, any other `/api/desktop/*` | not on a service (404) | no (404) |
+
+The `crewhub` command (`~/.local/bin/crewhub`) points the CLI at this install's own socket, `~/.local/state/crewhub-loops/run/api.sock`, unless `CREWHUB_SOCKET` is already set (CL-536); `crewhub service update` gives an install made earlier the new command. The same command names this install's keys folder, `~/.config/crewhub-loops/secrets`, in `CREWHUB_SECRETS_DIR` (unless you set it). Until that update an older command reads as `foreign` in `GET /api/desktop/command`.
+
+Every route that is not read-only needs your signed-in **owner** session and an `Origin`; an agent key, an admin key and a terminal login are never accepted.
+
+### Sharing to your other devices (Tailscale Serve)
+
+Run `tailscale serve` yourself and point it at the **sharing port only** (`8421` when the service is on `8420`, always the main port + 1), never at the main port.
+Then paste your machine's `<machine>.<tailnet>.ts.net` name on the page. The sharing port is open only while that name is stored and your account exists. After a
+change of the port or of the name, `crewhub service restart` is the restart step; there is no Docker command.
+
+## Windows through WSL (CL-536 slice 8)
+
+Windows runs the service inside **WSL with systemd** and nothing native. `crewhub service install` checks BOTH that `/etc/wsl.conf` has `[boot]` with `systemd=true` and that a systemd
+user manager answers (`systemctl --user show-environment`). If either is missing it refuses with one sentence, `this WSL has no systemd: enable it in /etc/wsl.conf, then run wsl --shutdown`,
+and installs nothing. With both, everything above applies unchanged (API, jobs, backup, restarts, lingering).
+
+**Keeping the distro up.** A WSL distro stops when nothing uses it. The install therefore writes `~/.config/crewhub-loops/wsl-keepalive.xml` (UTF-16, the distro's name filled in, from
+`infra/windows/crewhub-wsl-keepalive.xml`) and PRINTS the Windows commands for you to run; the install inside WSL never runs a Windows command itself:
+
+```
+schtasks /Create /TN "crewhub-wsl-keepalive" /XML "\\wsl.localhost\<distro>\home\<you>\.config\crewhub-loops\wsl-keepalive.xml"
+schtasks /Run /TN "crewhub-wsl-keepalive"
+```
+
+The task runs `wsl.exe -d <distro> --exec /usr/bin/sleep infinity` from your Windows logon and starts it again if it ends. **Nothing starts before you log on to Windows.**
+Stop it with `schtasks /End /TN "crewhub-wsl-keepalive"`, then `wsl --terminate <distro>`; remove it with `schtasks /Delete /TN "crewhub-wsl-keepalive" /F`.
+`crewhub service status` on WSL adds one line, `WSL keep-alive: seen | not seen | unknown` (read-only, best effort; it never turns the status red).
+
+**Lingering stays on.** The idle process is started with `--exec`, which opens no login session, so without `loginctl enable-linger` the systemd user manager (and the service)
+would stop with the last terminal. Lingering is harmless on WSL, and the install turns it on as on Linux. UNPROVEN until the lab run: whether the distro and the jobs survive a closed
+terminal for 15 minutes on a real Windows machine.
+
+## Updating, and what happens if it is interrupted
+
+`crewhub service update crewhub-loops-v2.tar.gz` requires a signed release archive with `SHA256SUMS` and `SHA256SUMS.minisig` beside it.
+The command accepts an archive file only. It copies all three files into a private folder, verifies `SHA256SUMS` with `minisign` against the **key pinned at install**,
+checks the tarball's digest against the signed list, runs the release member check (no links, no unexpected
+top-level names, the required members, the size limits) and extracts it itself into a new folder beside the old release. Then, in this order: it **stops** the service (both ports
+must refuse connections), takes the owner lock, makes a **verified backup** of the database and the uploads and makes it durable (no verified backup: nothing changed and the old
+release starts again), migrates the database with the new release in the launcher's candidate mode (it never listens; the migrated database must pass SQLite's integrity check and
+have the new schema), flips the one pointer `~/.local/share/crewhub-loops/current` by an atomic rename and an fsync of its folder, installs the new release's changed support files (the launcher and its siblings in `~/.local/share/crewhub-loops/bin`, and our unit files; each replaced durably, only where it differs, systemd told to re-read, always, before any unit starts; a failed re-read is red and starts nothing) and starts the new release. The recovery of a cut update fsyncs every support file it finds already in place. A release whose support files are missing or whose unit files are not in the expected form is refused before anything is stopped. Every phase is a line in
+`~/.local/state/crewhub-loops/update/journal`, and while the update runs `update/IN-PROGRESS` makes every ordinary start refuse (it names `crewhub service update` as the way out).
+Every change the update makes is fsynced together with its folder (the freshly built release too: its environment and proof files), so a power cut cannot lose a step that was already taken. Relative paths on the command line are taken from the current folder. A backup that fails puts the old release back and changes nothing.
+
+**The assistant's setup on a Mac (CL-536).** `Start my assistant` runs the release's own `crewhub setup` with an environment built from scratch; on macOS ONLY it also carries `USER` and `LOGNAME` (from the password database, for the service's own user), the service's own `TMPDIR` (launchd gives a user agent its own) and `/opt/homebrew/bin` after the system folders, so the agent software finds its login (Claude Code keeps it in the Keychain) as in your own shell; no shell rc file is read, and Linux and WSL are unchanged. The answer of the run is shown on the page (`What happened`: the step, and `The last start ended with "<word>": <sentence>`) and written to the service log as `assistant setup: finished, answer <word>: <sentence>`.
+
+**What the update claims, it has proved (CL-536).** After the stop the update waits (at most 30 s, polling) for the service's own job (launchd: not running or not loaded; systemd: inactive) AND its own main process to be gone, and only then checks that the ports are free: a service that is still closing is not a foreign program. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled up to 60 s); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
+
+**`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
+The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh
+the install's own `crewhub` wrapper and its inventory record without restarting the service or changing units or plists. It leaves unfamiliar wrappers alone.
+For a newer release it downloads the archive, checksums and signature into a private folder under the service's `update/` directory,
+with size limits and at most three HTTPS redirects. It then runs the same verification and update steps described above.
+A download failure removes the temporary files and leaves the installation unchanged. On macOS the command also looks for `minisign` in
+`/opt/homebrew/bin` after the system directories. Linux and WSL search only `/usr/bin` and `/usr/local/bin`.
+
+If it is interrupted (a crash, a reboot, a power cut), run **`crewhub service update` with no argument** (`crewhub service start` does the same check first). It reads the pointer as the
+disk has it:
+
+- the pointer still names the **old** release: the new one never started. If the migration had been reached, the snapshot is put back (what it replaces is moved aside into
+  `backup/replaced-<time>/`) and the old release starts; before the migration your data was never touched;
+- the pointer names the **new** release: writes may exist, so nothing is ever restored over it; the pointer is made durable first, the release's environment proof is checked (missing: it refuses and starts nothing), then the update is finished forward (manifest, start);
+- the update had finished but the service was not started yet, or systemd refused the start: it is started now; while the start keeps failing, the command says `RED`, exits non-zero and keeps the journal open (an update is only `done` when the units are running);
+- anything else (an unreadable journal, a snapshot that does not verify): it refuses and starts nothing; look at `update/` by hand.
+
+Every step of the recovery can itself be interrupted and the command run again. After the pointer moved there is no automatic rollback (people may have written): if the new release does
+not come up, `crewhub service status` is red and the choices are to fix forward or to `restore` the update's snapshot (see below).
+
+## Restoring
+
+`crewhub service restore <file>` accepts the daily snapshot folder (`state-<date>-<time>-daily`, or one of the production machine's manual snapshots), the pre-update archive
+(`crewhub-backup-<version>-<time>.tar`, database and uploads) or an uploads archive. **Stop the service first** (`crewhub service stop`): restore refuses while the service runs or
+anyone holds the owner lock; it never stops anything itself. It checks the file (every component of the path without a link, digests, a database newer than the installed release is
+refused), asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
+`crewhub.db`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
+a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or `uploads.restoring` is moved aside, never trusted). The service stays stopped; `crewhub service start`
+starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
+many audit rows were written since the commit, and starts that previous release.
+
+**After a restore into a NEW service install (a backup of another install, for example the old container install's; CL-725).** The service made its keys at install, against the empty
+database it had then, and the restore put another database in its place. Those keys are not known to the restored database and no step fixes that yet. **Stop and ask** before you start
+the service when you see it in one of three places (`crewhub service status` shows its `keys: ATTENTION` line once the service ran, and is red): a warning near the end of the restore's output (a second `keys:` line can follow it), `keys: the restored database does not know these key files of
+this computer: ...` (file names only; it compares the keys the replaced database knew with the restored one, and never opens a key file); a provision line with `attention` in
+`crewhub service logs` (the host key says `attention` after such a restore); or `crewhub-host-watch` and `crewhub-postman-watch` waiting (`run/keys-ready` is not written while a key is
+`attention`). An agent name the restored database holds with another key (the Mac docker road registered the lead, `builder`, `postman` and `team-probe`) stays silent in `crewhub service logs` (the
+provision log never prints `kept`): the restore's warning is the place that names it. A database put back some other way than `crewhub service restore` gets no such line. Remove nothing.
+
+## Uninstall and purge (CL-548)
+
+```
+crewhub service uninstall                 # the plan (a dry run), and, at a terminal, the delete after you type the install id
+crewhub service uninstall --purge-data    # the same, and also the data and identity the install named
+```
+
+**The dry run comes first and is the default.** The command prints the plan (what it would delete, and what stays and why) and deletes nothing, unless your stdin AND stdout are
+a terminal and you type the **full install id** (shown in the plan prompt and by `crewhub service status`). There is no flag that stands in for the typing. Run it once in a pipe or
+with the output redirected to read the plan without any risk.
+
+**It deletes exactly the plan.** Right before each entry goes, the entry is looked at again in the same open folder (its type, its inode and, for a file, its sha256; for a link its
+target); a file that appeared or changed since the plan, or that has a second hard link, is **left in place and named** (the database is hashed again once the service is stopped and the lock is held, and checked again right before it goes), and a folder is removed only when it is empty (never a tree). Nothing is matched by a
+pattern and no folder is "owned" because the install made its parent: only what the install's inventory names is deleted.
+
+- `uninstall`: the units this install wrote (only those are stopped and disabled), the launcher files, the `crewhub` wrapper, the release pointer and every release the install staged
+  (accepted only when its files and its environment are still exactly what was staged), and the folders that are then empty. The **data stays**: the database, uploads, backups, the
+  key, the manifest and the inventory (a later `install` brings the same install back with its data).
+- `uninstall --purge-data` also deletes the database files the install named (`crewhub.db`, `-wal`, `-shm`, in a state folder the install made), the owner-lock marker, the key the install
+  made, the manifest and the inventory. **`--purge-data` never touches your uploads, your backups or `adopt.log`** (nor `run/`, `update/` or anything else the install did not record):
+  they are not in the inventory, so they stay. After the plan and again after the delete, the output lists them under the heading **`your data is NOT gone:`**, one path per line.
+  The same goes for `host.toml`, `lane.toml`, `claude/permissions.json` and any key the install did not make (those are named as left in place). Remove those by hand when you are sure.
+  The keys the running service made (its host key, `host.id`, the agents' keys and the lead's two) are not in the inventory: the service records each one itself when it makes
+  it, in its database (`service_key_files`: the bare file name, the sha256 of the bytes it wrote and this install's id; CL-762), before it registers the key. A
+  purge reads that record once the service is stopped and the owner lock is held (read-only, from the database it is about to remove; a database that was not
+  closed cleanly is not read and every key stays), so a key made while the prompt waits is in it. It plans each recorded file of the secrets folder like the
+  install's own key: removed only when the row names THIS install (a database restored from another install names that install, and its keys stay) and the file
+  is still exactly the recorded one (a plain file, one link, the recorded sha256), checked again right before the delete. A record row that names anything but a bare key file name of that folder is named and never followed,
+  and a secrets folder that is a link plans nothing. A key a person or another install made, or one made before the record existed, is never in it, so it stays: the result
+  then says so in one sentence, `the keys the running service made stay in <the secrets folder> (<names>): they belong to the database that was just removed. Move them away
+  before you install crewhub here again.` A new install that finds such a file cannot use it: `crewhub service status` says `keys: ATTENTION`, is red, and the host watch and
+  the postman do not start until it is moved away.
+  Removing the data is final: take a copy of the database first if you may need it.
+
+**It proves the service is stopped before it deletes.** The units are disabled and stopped (that must succeed), then the owner lock is **taken** (flock) through the folder chain
+from your home with no link on any component. A lock file that is missing, is a link or is held by a server refuses, and nothing is removed (if the lock file is missing, start the service once
+with `crewhub service start` so that it exists, then run uninstall again). It also refuses an inventory that is missing, was changed, or does not match the manifest's install id and hash.
+The lock taken must be the very file the plan recorded (device and inode), and it is held until the last delete. A process of your own user that renames or replaces files while the command runs is outside what it can promise; it only narrows that window (open without following links, check the open file, delete through the folder, check afterwards). The result lists what was removed, says "only PARTLY removed" when anything was left, and a purge lists every path left in the data folder under `your data is NOT gone:`.
+Lingering (`loginctl enable-linger`) was turned on by the install and is left on; `loginctl disable-linger` turns it off.
+
+An install made before this command existed has no environment hash in its inventory: its release is left and named (remove it by hand, `chmod -R u+w` first, it is read-only).
+
+## Purge my data (CL-568)
+
+```
+crewhub service purge-my-data          # the list of your data, with each file's size (a dry run)
+crewhub service purge-my-data --all    # the same, every file on its own line
+```
+
+`uninstall --purge-data` never touches your uploads, your backups or `adopt.log`. `purge-my-data` is the separate, explicit way to remove that data **and the database**,
+and only that: the install itself stays, stopped, so you can start again with an empty database (`crewhub service start`) or go on to `crewhub service uninstall --purge-data`.
+
+**First the list.** The command prints, in four groups, every file of your data with its size, and the totals:
+
+- **uploads**: every file under `~/.local/state/crewhub-loops/uploads`;
+- **backups**: every file under `~/.local/state/crewhub-loops/backup` (the daily snapshots, the snapshots an update took, what a restore moved aside, the uploads archives and their check files);
+- **adopt.log**: `~/.local/state/crewhub-loops/adopt.log`;
+- **database**: `crewhub.db` and the write-boundary record `write-boundary.db` in `~/.local/state/crewhub-loops/state`, each with its `-wal` and `-shm`.
+
+Each group shows its first files and counts the rest (`--all` prints every one); the totals always count every file. Only a plain file that is yours, with one hard link, is
+listed. Anything else is **left and named** with the reason (`stays:`): a symbolic link (never followed, never deleted), a socket or other special file, a file with a second hard
+link, a file or folder that is not yours, a folder nested too deeply. If a symbolic link stands in the way of one of these folders, or the data folder holds an unreasonable number
+of entries, the command refuses and lists nothing. Under **`your data is NOT gone:`** it lists what the purge leaves in the data folder (`run/`, `update/`, the owner lock
+and its marker, and everything left above). It never prints the content of a file, a key or a hash. It needs the install's manifest and inventory: no identity, no list.
+
+**Not at a terminal, it stops there** (a dry run, exit 0): with stdin or stdout redirected, nothing is asked, stopped or deleted. No option and no environment variable stands in for a terminal.
+
+**The delete, at a terminal.** It refuses at once, before it asks anything, while an update is in progress (`update/IN-PROGRESS`) or a restore was cut short
+(`state/crewhub.db.restoring`, `uploads.restoring`, `uploads.tar.restoring`). Then:
+
+1. you type the **full install id** (exactly: no spaces around it), then **`DELETE MY DATA`** (exactly: capitals and spaces). The second question names the number of files and their size, and says that your
+   backups go too, so `crewhub service restore` will have nothing to restore. Any other answer stops: nothing is stopped or removed (exit 6);
+2. it refuses when a container or volume of the local Docker daemon covers the data folder (as `migrate --adopt` does);
+3. it **stops** every unit of this install: the server, the host watch, the postman watch, the team probe and the backup (their timers and their services; on a Mac the five
+   agents). It **disables nothing**. It then waits (at most 30 s) until the server's own process is gone, and takes the owner lock (the very lock file the list saw) and holds it to
+   the end, and looks again for an update or a cut restore that started meanwhile. On Linux it also refuses while any process of yours still has one of the listed files open (a stuck backup, for example). A Mac has no such list of open files: there the
+   server's own process being gone and the lock are the proof;
+4. it walks the folders again: a file that appeared after the list is **never** added (it is left and named); a listed file that is gone is noted;
+5. **the keys the running service made for this install** in `~/.config/crewhub-loops/secrets` (the host key, `host.id`, the agents' keys) go with the database, but only as the
+   service's own record in that database names them (read after step 6, and only while the database is still the very file of the list), for this install id, each with the sha256 it recorded: the same rule as `uninstall --purge-data`. A key the record does not
+   name stays, and so does everything else of the host watch: its unit, its program, `host.toml`, `lane.toml`, `claude/permissions.json`, the manifest, the inventory and
+   `plugin-secrets.key`. A key that stays is named after the delete;
+6. every listed file is looked at again (the same file, yours, one link, the same size and the same modification time) and **hashed**, with progress (one line every two
+   seconds, and one line before a file over 256 MB). A file that changed after the list, even one written again with the same size, is **left and named**. The database's
+   files are the one exception to size and time (the service writes them until it is stopped, and you confirmed the database by name): they must still be the same files. Every other file is looked at again right after its hash and right before it is deleted: one touched or written again meanwhile stays and is named;
+7. it **deletes**, one file at a time, each only if it is still that file with that hash (checked right before it goes), in this order: the database (its `-wal` and `-shm`
+   first, then the write-boundary record), the service's keys, `adopt.log`, the uploads, the backups. The database goes first, so a run that is cut short leaves a service that
+   starts empty, never a database that names uploads that are gone; run it again to remove the rest. Then the folders under `uploads` and `backup` go, deepest first, each
+   only when empty; `uploads`, `backup` and `state` themselves stay;
+8. it reports what was removed per group, what was left and why (`left in place:`), and anything of the list still there under `your data is NOT gone:`. A run that left
+   something, a file or a key, says `only PARTLY removed` and exits 1.
+
+**After it, the service stays stopped.** Start it yourself with `crewhub service start` (it now also starts the team probe's and the backup's timers): it runs with an empty
+database, you set up the owner account again as on a fresh install, and it makes new keys within seconds. The units stay enabled, so **a reboot before that starts it too**, with an
+empty database. `crewhub service uninstall --purge-data` removes the install as well.

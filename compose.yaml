@@ -1,0 +1,89 @@
+# Base stack: api + web. The API has no host port; the web container is the only entry
+# (127.0.0.1 only). Overlays: compose.dev.yaml (local), compose.omarchy.yaml (deploy, T10b).
+name: crewhub-loops
+services:
+  api:
+    build:
+      context: .
+      dockerfile: infra/api.Dockerfile
+      # CL-543: no provenance attestation. It makes every build a new image id (a new manifest) although all layers
+      # are cached, so a web-only deploy recreated the api. Without it the same inputs give the same id.
+      provenance: false
+    user: "1000:1000"
+    # Only what differs from the settings defaults (services/api/.../settings.py, T0b): the state,
+    # state and uploads dirs default to /state and /data/uploads (the volumes below); the socket path
+    # is set explicitly because it belongs to the bind mount. CHL_HOST_SOCKET_DIR is the host side only.
+    # Lists are comma-separated.
+    environment:
+      CHL_SOCKET_PATH: /run/crewhub-loops/api.sock   # inside the bind below
+      CHL_DEFAULT_THEME: ${CHL_DEFAULT_THEME:-system}
+      CHL_WATCHDOG_MODE: ${CHL_WATCHDOG_MODE:-observe}   # off | observe | nudge (nudge also needs the per-project switch)
+      CHL_WATCHDOG_RESTART_GRACE_S: ${CHL_WATCHDOG_RESTART_GRACE_S:-300}   # a restart within this gap keeps the stall clocks (W9); 0 = never
+      CHL_LANE_NUDGE_LANES: ${CHL_LANE_NUDGE_LANES:-}   # CSV of lane names that LIMIT the wakes; EMPTY = every lane (docs/lane-wakes.md); the only off is the switch
+      CHL_LANE_NUDGE_LEADS: ${CHL_LANE_NUDGE_LEADS:-}   # CSV of leads that LIMIT the wakes; EMPTY = every lead of the installation (role lead only)
+      # THE OPERATOR'S EMERGENCY BRAKE (brake #1, docs/lane-wakes.md): 1 stops ALL lane wakes whatever the owner's switch says (the switch is kept); empty = off. Needs an api recreate.
+      CHL_LANE_WAKES_FORCE_OFF: ${CHL_LANE_WAKES_FORCE_OFF:-}
+      CHL_SCHEDULED_TASKS_FORCE_OFF: ${CHL_SCHEDULED_TASKS_FORCE_OFF:-}
+      CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
+      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091}
+      CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:8091}  # CL-491: the links' base when compose.yaml runs alone or with compose.dev.yaml (which inherits it), its own origin above (the code default names nothing); compose.local.yaml and the production overlay set their own
+      CHL_WORLD_ORIGIN: ${CHL_WORLD_ORIGIN:-}  # CL-494 step 4: empty = off; one loopback origin for CrewHub World's chat reads
+      TZ: ${CHL_TZ:-}  # CL-716: the install's time zone (Scheduled, the report archive); empty = the image's clock file (UTC). An install sets CHL_TZ, e.g. Europe/Brussels (docs/install.md)
+    volumes:
+      - chl-state:/state          # owned by uid 1000 in the image (SQLite WAL needs write)
+      - chl-uploads:/data/uploads
+      - type: bind
+        source: ${CHL_HOST_SOCKET_DIR:-./run}
+        target: /run/crewhub-loops
+        bind: { create_host_path: false }
+    # Hardening: the image is immutable at runtime; the only writable places are the mounts
+    # above and the tmpfs below.
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "crewhub_loops.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+      start_interval: 1s   # CL-274: inside start_period compose looks every second, so "healthy" shows within a second of being true (Docker Engine >= 25; docs/deploy.md)
+    # The api ends its open streams at the stop signal and waits at most 3 s for the rest (serve.py): 5 s never kills a clean exit.
+    stop_grace_period: 5s
+    restart: unless-stopped
+    # no host port
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/web.Dockerfile
+      # CL-608: no provenance attestation, as the api (CL-543): with it every web build was a new image id although no web
+      # input changed, so a deploy of only scripts/, docs/ or api tests recreated the web. Without it the same inputs give the same id.
+      provenance: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777,noexec,nosuid,nodev   # nginx cache, pid
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:${CHL_HTTP_PORT:-8091}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    # nginx's fast stop (SIGTERM) instead of the image's graceful SIGQUIT, which waits for the proxied streams (proxy_read_timeout 3600s) until the stop wait kills it: the browser retries what a
+    # stop cuts. A download in flight is cut at a deploy (CL-274).
+    stop_signal: SIGTERM
+    stop_grace_period: 2s
+    restart: unless-stopped
+
+volumes:
+  chl-state:
+  chl-uploads:

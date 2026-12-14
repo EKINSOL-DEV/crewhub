@@ -1,0 +1,57 @@
+[package]
+name = "crewhub-desktop"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+edition = "2021"
+default-run = "crewhub-desktop"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+# S9c: the updater is called from Rust only (no capability, no withGlobalTauri: its global API script is then never injected); the question is a
+# native dialog from rfd, NOT tauri-plugin-dialog (its init() injects a script into every window that replaces alert and confirm). Both ONLY with the
+# feature `updater` (TASK-4 step A: the app without updates holds neither; nothing outside the updater needs a native dialog).
+tauri-plugin-updater = { version = "2", optional = true }
+rfd = { version = "0.16", optional = true }
+serde_json = "1"
+libc = "0.2"
+
+# CL-321: the engine's proof (HMAC-SHA256 with a per-start secret). FIXED versions: sha2 and getrandom are the ones already in Cargo.lock; hmac 0.12 is the
+# RustCrypto release that matches sha2 0.10.
+hmac = "=0.12.1"
+sha2 = "=0.10.9"
+getrandom = "=0.3.4"
+
+# CL-453 step 2b (the coordinator, 16/10): native macOS notifications through UNUserNotificationCenter, called from Rust only. NOT tauri-plugin-notification: on desktop that plugin answers "granted" without asking macOS and injects a
+# script into every window (the same reason as the dialog plugin above). Pinned EXACTLY; macOS only (the shell is Mac-only today and no other target needs it); MIT OR Apache-2.0; neither it nor its one new dependency
+# (futures-timer 3.0.4, MIT/Apache-2.0) has a build script (`build = false` in both manifests), so nothing is fetched or generated at build time.
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = "=0.3.1"
+
+[features]
+# what `tauri build` turns on: the loading and error pages come from the embedded assets, not from a dev server
+custom-protocol = ["tauri/custom-protocol"]
+
+# The updater (TASK-4): OFF in the app without updates (product pull request 1); step B hardens it before it is turned on.
+updater = ["dep:tauri-plugin-updater", "dep:rfd"]
+
+# The lab binary exists ONLY behind the feature `lab`, which no release turns on (it is not in `default`, and `custom-protocol` does not imply it).
+lab = []
+
+# Both binaries are declared, on the same source. Declaring ANY [[bin]] on src/main.rs removes the binary Cargo would infer from it, so the real one must be
+# declared too, or `default-run` names nothing (the manifest then does not parse). Cargo warns that src/main.rs is in two build targets: expected.
+[[bin]]
+name = "crewhub-desktop"
+path = "src/main.rs"
+
+# The lab builds the same source with another identifier (TAURI_CONFIG) into its own target folder and another executable name, so WebKit and the caches of
+# the real app (named after the real executable and identifier) are never used by a lab run. `required-features`: without `--features lab` this target is
+# skipped by `cargo build` and refused by `--bin crewhub-desktop-lab`
+# (https://doc.rust-lang.org/cargo/reference/cargo-targets.html#the-required-features-field).
+[[bin]]
+name = "crewhub-desktop-lab"
+path = "src/main.rs"
+required-features = ["lab"]

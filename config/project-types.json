@@ -1,0 +1,27 @@
+{
+ "format": 1,
+ "note": "The closed list of project types (CL-294). A type is a reviewed commit, not data an admin edits. Every skill must be a folder of skills/; a type whose skill is missing is left out with one log line. `ticketTemplate` is only the FIRST assignment: the seed (CL-369 part 2) copies it into the database once (the default and every kind that template fits); afterwards the assignments are data an owner or an admin edits, and this field is ignored.",
+ "types": [
+  {
+   "id": "development",
+   "label": "Development",
+   "explainer": "For software work: tickets, branches, reviews and releases. A new ticket starts with the sections the team agreed on for building and checking a change.",
+   "skills": ["crewhub-lead"],
+   "ticketTemplate": "feature"
+  },
+  {
+   "id": "marketing",
+   "label": "Marketing",
+   "explainer": "For campaigns and content: who you want to reach, what you want to say and where. A new ticket starts with a goal, an audience, a message, channels and a measure of success.",
+   "skills": ["crewhub-lead"],
+   "ticketTemplate": "marketing"
+  },
+  {
+   "id": "personal",
+   "label": "Personal",
+   "explainer": "For your own tasks and plans. A new ticket stays light: what you want, why, and the next step.",
+   "skills": ["crewhub-lead"],
+   "ticketTemplate": "personal"
+  }
+ ]
+}

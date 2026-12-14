@@ -1,0 +1,237 @@
+{
+  "format": 1,
+  "note": "The STARTER SET of ticket templates (CL-293, CL-369). Since CL-369 part 2 the templates are data in the database (an owner or an admin edits them in Settings): this file is read ONCE, on the first start after migration 068 (the seed), and by 'Add starter templates', which only adds the names that are missing and never overwrites an edit. It is never read at request time. A template is a list of sections: an id, a short title and one hint line (placeholder text, never stored in a ticket). `kinds` are the ticket kinds a template fits (the Templates menu lists those first); `label` is the name shown.",
+  "templates": [
+    {
+      "name": "feature",
+      "label": "Feature",
+      "kinds": [
+        "task",
+        "feature"
+      ],
+      "sections": [
+        {
+          "id": "context",
+          "title": "Context",
+          "hint": "The why: background, research, dependencies."
+        },
+        {
+          "id": "acceptance",
+          "title": "Acceptance criteria",
+          "hint": "Objective requirements for done, one checkable line each."
+        },
+        {
+          "id": "technical",
+          "title": "Technical notes",
+          "hint": "Architecture, endpoints, database changes, code paths."
+        },
+        {
+          "id": "design",
+          "title": "Design and assets",
+          "hint": "Links, wireframes, copy."
+        },
+        {
+          "id": "testing",
+          "title": "Testing",
+          "hint": "How to verify, edge cases."
+        }
+      ]
+    },
+    {
+      "name": "bug",
+      "label": "Bug",
+      "kinds": [
+        "bug"
+      ],
+      "sections": [
+        {
+          "id": "steps",
+          "title": "Steps to reproduce",
+          "hint": "Numbered, from a clean start."
+        },
+        {
+          "id": "expected",
+          "title": "Expected",
+          "hint": "What should happen."
+        },
+        {
+          "id": "actual",
+          "title": "Actual",
+          "hint": "What happens instead, with the error text."
+        },
+        {
+          "id": "environment",
+          "title": "Environment",
+          "hint": "Version, machine, browser, account."
+        },
+        {
+          "id": "impact",
+          "title": "Impact",
+          "hint": "Who it hurts and how often."
+        }
+      ]
+    },
+    {
+      "name": "task",
+      "label": "Task",
+      "kinds": [
+        "task"
+      ],
+      "sections": [
+        {
+          "id": "what",
+          "title": "What",
+          "hint": "The thing to do, in one or two lines."
+        },
+        {
+          "id": "done",
+          "title": "Done when",
+          "hint": "The checkable result."
+        }
+      ]
+    },
+    {
+      "name": "spike",
+      "label": "Spike / research",
+      "kinds": [
+        "task",
+        "feature"
+      ],
+      "sections": [
+        {
+          "id": "question",
+          "title": "Question",
+          "hint": "What we need to know."
+        },
+        {
+          "id": "find",
+          "title": "What to find out",
+          "hint": "The things to look at, one line each."
+        },
+        {
+          "id": "timebox",
+          "title": "Time box",
+          "hint": "How long, then stop."
+        },
+        {
+          "id": "outcome",
+          "title": "Outcome",
+          "hint": "What was learned and what follows."
+        }
+      ]
+    },
+    {
+      "name": "refactor",
+      "label": "Refactor",
+      "kinds": [
+        "task"
+      ],
+      "sections": [
+        {
+          "id": "why",
+          "title": "Why now",
+          "hint": "What hurts today."
+        },
+        {
+          "id": "scope",
+          "title": "Scope",
+          "hint": "What changes and what does not."
+        },
+        {
+          "id": "risk",
+          "title": "Risk",
+          "hint": "What could break."
+        },
+        {
+          "id": "verify",
+          "title": "How to verify",
+          "hint": "How we know behaviour is the same."
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "label": "Release / deploy",
+      "kinds": [
+        "task"
+      ],
+      "sections": [
+        {
+          "id": "out",
+          "title": "What goes out",
+          "hint": "The changes and their tickets."
+        },
+        {
+          "id": "checks",
+          "title": "Checks",
+          "hint": "What is checked before and after."
+        },
+        {
+          "id": "rollback",
+          "title": "Rollback",
+          "hint": "How to go back if it goes wrong."
+        }
+      ]
+    },
+    {
+      "name": "marketing",
+      "label": "Marketing",
+      "kinds": [
+        "task",
+        "feature"
+      ],
+      "sections": [
+        {
+          "id": "goal",
+          "title": "Goal",
+          "hint": "What this should achieve, in one line."
+        },
+        {
+          "id": "audience",
+          "title": "Audience",
+          "hint": "Who you want to reach."
+        },
+        {
+          "id": "message",
+          "title": "Message",
+          "hint": "What you want them to hear or do."
+        },
+        {
+          "id": "channels",
+          "title": "Channels",
+          "hint": "Where it goes: mail, social, site, print."
+        },
+        {
+          "id": "success",
+          "title": "Success",
+          "hint": "How you will know it worked."
+        }
+      ]
+    },
+    {
+      "name": "personal",
+      "label": "Personal",
+      "kinds": [
+        "task",
+        "feature"
+      ],
+      "sections": [
+        {
+          "id": "what",
+          "title": "What",
+          "hint": "The thing you want done."
+        },
+        {
+          "id": "why",
+          "title": "Why",
+          "hint": "Why it matters to you."
+        },
+        {
+          "id": "next",
+          "title": "Next step",
+          "hint": "The first small thing to do."
+        }
+      ]
+    }
+  ]
+}

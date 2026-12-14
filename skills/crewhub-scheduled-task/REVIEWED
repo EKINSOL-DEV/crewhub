@@ -1,0 +1,6 @@
+# The reviewed skill text. test_skills.py fails while this pin and the served files disagree.
+# Update it only deliberately, in the same PR as the text change, after the text was read again.
+version: 3
+skill_md_sha256: bda687bb3ee0846dea5b3741d1e2ae164319af57363aa7517be34ed241e1e951
+served_sha256: bcd7e6cc52cd06279baeb8927e5e44bde5bb8811a26cf5c6ee587a1282d0951c
+reviewed_by: the lead, read in the CL-772 PR 1 (the shared paragraph "Asking a person")

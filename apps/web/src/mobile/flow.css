@@ -1,0 +1,32 @@
+/* CL-474 slice 10: the phone's step flow (mobile/flow.tsx). Layout only, on tokens. */
+@import "./shell-phone.css";
+.phone-stepbar { display: flex; gap: var(--space-1); list-style: none; margin: 0; padding: var(--space-3) var(--space-4) 0; }
+.phone-stepbar > li { flex: 1; height: 0.25rem; border-radius: var(--radius-pill); background: var(--border); }
+.phone-stepbar > li[data-state="done"], .phone-stepbar > li[data-state="skipped"] { background: var(--text-subtle); }
+.phone-stepbar > li[data-state="current"] { background: var(--accent); }
+
+/* A page outside the shell: the app bar sticks to the top, the one action to the bottom. */
+.phone-screen-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
+.phone-actions, .phone-flow-actions {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2);
+  padding: var(--space-3) var(--space-4); background: var(--surface); border-top: 1px solid var(--border);
+}
+.phone-actions { position: sticky; bottom: 0; padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); z-index: var(--z-sticky); }
+/* FormActions with a hint: the hint over the full width, then the buttons in the same two columns; an empty hint takes no height. */
+.phone-flow-hinted { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); }
+.phone-flow-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); }
+.phone-flow-hint:empty { display: none; }
+
+/* Inside the shell (the onboarding): the action stands right above the menu-bar. */
+main.page.phone-flow { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 0 0; min-height: calc(100dvh - 3.5rem - 1px - var(--control-h-touch) - var(--space-4)); }
+.phone-flow > :not(.phone-stepbar):not(.phone-flow-actions) { padding-inline: var(--space-4); }
+.phone-flow-actions { position: sticky; bottom: calc(3.5rem + 1px + env(safe-area-inset-bottom, 0px)); z-index: var(--z-sticky); margin-top: auto; }
+.phone-flow-title { margin: 0; font-size: var(--text-xl); }
+.phone-flow .wizard-group { display: flex; flex-direction: column; gap: var(--space-3); }
+
+/* The road's cards in the phone screen: full width, their main action stays in reach at the bottom of the screen. */
+.phone-screen .guided-card { max-width: none; }
+.phone-screen .card-feature .card-body { padding: var(--space-4); }
+.phone-screen .guided-card .guided-actions { position: sticky; bottom: 0; margin-inline: calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); background: var(--surface); border-top: 1px solid var(--border); z-index: var(--z-sticky); }
+.phone-screen .guided-card .guided-actions .btn { flex: 1; }
+.phone-screen .guided-choice { grid-template-columns: minmax(0, 1fr); }

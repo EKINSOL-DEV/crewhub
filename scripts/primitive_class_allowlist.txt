@@ -1,0 +1,38 @@
+# The allowlist of scripts/check_primitive_classes.py (CL-664 step 7): the places where a class string a primitive owns is still written by hand, each with its reason.
+# One entry per line: `string @ file  # reason` (that one file only: a new site elsewhere fails) or `string  # reason` (any file). The reason is required.
+# An entry that matches nothing in the tree is refused (remove it when its site is converted). Add an entry only with the coordinator's word.
+
+# The login screen: converted only with the coordinator's word.
+card @ apps/web/src/pages/Login.tsx  # login screen: converted only with the coordinator's word
+card-body @ apps/web/src/pages/Login.tsx  # login screen: converted only with the coordinator's word
+btn @ apps/web/src/pages/Login.tsx  # login screen: converted only with the coordinator's word
+btn-primary @ apps/web/src/pages/Login.tsx  # login screen: converted only with the coordinator's word
+
+# The first-run setup form writes its id before its class; Card.Body writes the class first, so the markup would not be byte-equal.
+card-body @ apps/web/src/pages/Setup.tsx  # the setup form: id before class, Card.Body as="form" would not render byte-equal
+
+# A hand-built chip the primitive cannot render (named by the CL-664 ticket).
+chip @ apps/web/src/components/ticket/TicketParts.tsx  # a span.chip.chip-priority around a bare priority: Chip.Priority renders different markup
+chip-priority @ apps/web/src/components/ticket/TicketParts.tsx  # a span.chip.chip-priority around a bare priority: Chip.Priority renders different markup
+chip @ apps/web/src/components/richtext/FileAttachmentNode.tsx  # an icon, a name span and a size span as siblings: Chip wraps its children in ONE span and adds a title
+chip @ apps/web/src/links/LinkChip.tsx  # the hand-built link chip: a fetch-error attribute, a title-or-error and an sr-only type label; Chip.Link has a different body
+chip-link @ apps/web/src/links/LinkChip.tsx  # the hand-built link chip: Chip.Link has a different body (aria-hidden type, no fetch-error attribute)
+chip @ apps/web/src/mobile/pages/NewTicketPhone.tsx  # a button.chip.chip-menu that opens a bottom sheet (aria-haspopup=dialog): Menu's chip trigger opens a menu
+chip-menu @ apps/web/src/mobile/pages/NewTicketPhone.tsx  # the same phone chip button: Menu's chip trigger opens a menu, not a dialog sheet
+
+# The shell pieces: Menu variants of the shell (design/README.md line 34, "Section tabs and the section's side menu (CL-197): Menu variants `menu-tabs` and `menu-side`, no new component"; design/kit.css
+# "variants of the Menu, no new component"): the compact dropdown is a disclosure of LINKS (`aria-current="page"`), which the Menu popup cannot draw.
+menu-caret @ apps/web/src/components/nav/CompactMenu.tsx  # the chevron of the shell's compact dropdown (a Button, not a Menu trigger): README line 34, `.menu-tabs-compact` / `.menu-side-compact`
+menu @ apps/web/src/components/nav/CompactMenu.tsx  # the list of links of the compact dropdown, "a disclosure of links, not role=menu": README line 34, kit.css "variants of the Menu"
+menu-item @ apps/web/src/components/nav/SectionTabs.tsx  # a NavLink row of the compact `menu-tabs` dropdown: README line 34
+menu-label @ apps/web/src/components/nav/SideMenu.tsx  # a group heading of the `menu-side` list and its compact dropdown: README line 34 ("under a `.menu-label`")
+menu-group-wrap @ apps/web/src/components/nav/SideMenu.tsx  # a group of the `menu-side` compact dropdown: README line 34
+menu-group @ apps/web/src/components/nav/SideMenu.tsx  # a group of the `menu-side` compact dropdown: README line 34
+menu-group-rows @ apps/web/src/components/nav/SideMenu.tsx  # the rows of a group of the `menu-side` compact dropdown: README line 34
+menu-item @ apps/web/src/components/nav/SideMenu.tsx  # a NavLink row of the `menu-side` compact dropdown: README line 34
+
+# The hand-built phone chip that opens a bottom sheet (already allowlisted as `chip` and `chip-menu` above): its chevron.
+menu-caret @ apps/web/src/mobile/pages/NewTicketPhone.tsx  # the caret of the hand-built `button.chip.chip-menu` that opens a sheet (aria-haspopup=dialog), not a Menu trigger
+
+# The login screen: its two fields (converted only with the coordinator's word, as its other entries).
+field @ apps/web/src/pages/Login.tsx  # login screen: `div.field > label + input`, what <Field> draws; converted only with the coordinator's word

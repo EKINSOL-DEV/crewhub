@@ -1,0 +1,54 @@
+/* Editor surface (T9b). Builds on the kit's .editor / .toolbar / .prose / .upload-pill; tokens only. */
+.rich-editor { border: 1px solid var(--border-input); border-radius: var(--radius-md); background: var(--surface); transition: border-color var(--duration-fast) var(--ease); min-width: 0; }
+.rich-editor:focus-within { border-color: var(--text); box-shadow: 0 0 0 3px color-mix(in oklab, var(--text) 14%, transparent); }
+/* The wrappers around the editor (.editor in the composer) already draw the frame: no double border there. */
+.editor .rich-editor { border: 0; box-shadow: none; border-radius: 0; background: none; }
+.rich-editor .toolbar { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); row-gap: var(--space-1); }
+.rich-editor .toolbar-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+.rich-editor .tool-glyph { font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: 1; }
+.rich-editor .link-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2); border-bottom: 1px solid var(--border); background: var(--surface-sunken); }
+.rich-editor .link-bar .link-field { flex: 1 1 10rem; min-width: 0; }
+.rich-editor .link-error { flex: 1 0 100%; font-size: var(--text-xs); color: var(--danger); }
+.rich-editor .tool-slot { display: inline-flex; }
+.rich-editor .tool-glyph.is-bold { font-weight: var(--weight-bold); }
+.rich-editor .tool-glyph.is-italic { font-style: italic; }
+.rich-editor .tool-glyph.is-strike { text-decoration: line-through; }
+.editor-content:has(> .rich-editor) { padding: 0; min-height: 0; }
+
+.rich-editor .ProseMirror { min-height: 6rem; max-width: none; padding: var(--space-3) var(--space-4); outline: 0; }
+.rich-editor .ProseMirror:focus-visible { outline: 0; }
+.rich-editor .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; pointer-events: none; color: var(--text-subtle); }
+.rich-editor .ProseMirror a { color: var(--accent-text); text-decoration: underline; }
+.rich-editor .ProseMirror img { display: block; max-width: 100%; height: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+.rich-editor .ProseMirror img.ProseMirror-selectednode, .rich-editor .ProseMirror .ProseMirror-selectednode > .chip { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rich-editor .ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: var(--space-1); }
+.rich-editor .ProseMirror ul[data-type="taskList"] > li { display: flex; gap: var(--space-2); align-items: flex-start; }
+.rich-editor .ProseMirror ul[data-type="taskList"] > li > label { flex: none; margin-top: 0.15em; }
+.rich-editor .ProseMirror ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
+.rich-editor .ProseMirror ul[data-type="taskList"] input { accent-color: var(--accent-strong); width: 1rem; height: 1rem; }
+.rich-editor .ProseMirror li[data-checked="true"] > div { color: var(--text-subtle); text-decoration: line-through; }
+
+.rich-editor .upload-pill { max-width: 100%; vertical-align: middle; }
+.rich-editor .upload-preview { width: 3rem; height: 3rem; object-fit: cover; border-radius: var(--radius-xs); border: 0 !important; }
+.rich-editor .file-node { margin: var(--space-2) 0; }
+.rich-editor .file-node .file-size { color: var(--text-subtle); }
+
+@media (max-width: 480px) {
+  .rich-editor .toolbar { padding: var(--space-1); gap: 0; }
+  .rich-editor .ProseMirror { padding: var(--space-3); }
+}
+
+/* The diagram preview (CL-122 M2): the Card variant `diagram` under the editable area, in normal flow, at most 16rem of picture (the viewer allows 32rem). */
+.rich-editor > .card-diagram { margin: var(--space-3) var(--space-4) var(--space-4); }
+.rich-editor > .card-diagram .diagram-scroll { max-height: 16rem; }
+
+/* Tables in the editor (CL-234): the same look as the rendered text (kit.css `.prose table`); they scroll sideways inside the editor when wide. */
+.rich-editor .ProseMirror table { display: block; overflow-x: auto; max-width: 100%; border-collapse: collapse; margin: var(--space-2) 0; font-size: var(--text-sm); }
+.rich-editor .ProseMirror th, .rich-editor .ProseMirror td { min-width: 4rem; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.rich-editor .ProseMirror th { background: var(--surface-sunken); font-weight: var(--weight-semibold); }
+.rich-editor .ProseMirror th p, .rich-editor .ProseMirror td p { margin: 0; }
+.rich-editor .ProseMirror [data-align="center"] { text-align: center; }
+.rich-editor .ProseMirror [data-align="right"] { text-align: right; }
+.rich-editor .ProseMirror .selectedCell { background: color-mix(in oklab, var(--focus) 14%, transparent); }
+/* CL-293: a template's hint, drawn in the empty first bullet under its heading (a decoration, never text of the document). */
+.rich-editor .ProseMirror p[data-hint]:has(> br.ProseMirror-trailingBreak:only-child)::before { content: attr(data-hint); float: left; height: 0; pointer-events: none; color: var(--text-subtle); }

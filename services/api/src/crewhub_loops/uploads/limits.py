@@ -1,0 +1,50 @@
+"""Upload limits (PLAN §0 Q12, §2a). Constants, so a test can monkeypatch one place."""
+
+from crewhub_loops.uploads.decode_worker import (
+    DECODE_RLIMIT_AS,
+    DECODE_TIMEOUT,
+    MAX_FRAMES,
+    MAX_PIXELS,
+)
+
+MIB = 1 << 20
+MAX_FILE_BYTES = 20 * MIB  # one file
+MAX_REQUEST_BYTES = 21 * MIB  # the whole multipart body (file + boundaries + fields)
+MAX_IMAGE_BYTES = (
+    MIB  # CL-583/584: the picture an owner uploads as a project's icon or an agent's image
+)
+MAX_IMAGE_REQUEST_BYTES = MIB + 16 * 1024  # its whole multipart body
+IMAGE_SIZE = 128  # the stored picture is a square of this many pixels
+MAX_CONCURRENT = 2  # uploads in flight
+MAX_IN_FLIGHT_BYTES = 42 * MIB  # reserved bytes of all uploads in flight
+MAX_FIELDS = 4  # non-file parts
+MAX_FIELD_BYTES = 1024
+MIN_FREE_BYTES = 1 << 30  # below this: 507 disk_low
+RATE_PER_HOUR = 200  # uploads per principal
+UNBOUND_TTL_SECONDS = 24 * 3600  # janitor: unbound drafts older than this are deleted
+STALE_TMP_SECONDS = 3600  # janitor: `.tmp` files older than this are removed
+JANITOR_INTERVAL_SECONDS = 3600
+RETRY_AFTER_SECONDS = 5
+
+__all__ = [
+    "DECODE_RLIMIT_AS",
+    "DECODE_TIMEOUT",
+    "JANITOR_INTERVAL_SECONDS",
+    "MAX_CONCURRENT",
+    "IMAGE_SIZE",
+    "MAX_FIELDS",
+    "MAX_FIELD_BYTES",
+    "MAX_FILE_BYTES",
+    "MAX_FRAMES",
+    "MAX_IMAGE_BYTES",
+    "MAX_IMAGE_REQUEST_BYTES",
+    "MAX_IN_FLIGHT_BYTES",
+    "MAX_PIXELS",
+    "MAX_REQUEST_BYTES",
+    "MIB",
+    "MIN_FREE_BYTES",
+    "RATE_PER_HOUR",
+    "RETRY_AFTER_SECONDS",
+    "STALE_TMP_SECONDS",
+    "UNBOUND_TTL_SECONDS",
+]

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  crewhub-service: written by `crewhub service install` (CL-536 slice 7, macOS). The lane watch of this install (CL-776): it sweeps herdr's lanes (read only) and PUTs their states to the API as the agent `lane-watch` with its own key, so the lane alerts exist on a service install. Retried every 30 s, never a permanent stop.
+  A file of this name without this line is never replaced, started, stopped or removed by crewhub. launchd expands no ~ and no variable: the installer put the paths in and checked the result with plistlib.
+  CL-776 (hardening against mistakes, as the systemd twin): python runs with -I (no PYTHON* variable, no user site, no script folder on sys.path) and the system folders
+  come first on the PATH, so a wrong herdr or python in ~/.local/bin or a mise shim cannot shadow the installed one.
+  Logs: the logs folder of the data folder, one file per label (stdout and stderr; a 0700 folder; the output passes the log scrubber before it is written).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-I</string>
+    <string>-B</string>
+    <string>@XD@/bin/service_jobs.py</string>
+    <string>scrub-run</string>
+    <string>--</string>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-I</string>
+    <string>-B</string>
+    <string>@XD@/current/scripts/lane-watch</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin:@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin</string>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>CREWHUB_LAB_SUFFIX</key>
+    <string>@SUFFIX@</string>
+    <key>CREWHUB_SOCKET</key>
+    <string>@XS@/run/api.sock</string>
+    <key>CREWHUB_NO_AUTOSTART</key>
+    <string>1</string>
+    <key>CREWHUB_SECRETS_DIR</key>
+    <string>@XC@/secrets</string>
+    <key>CREWHUB_AGENT</key>
+    <string>lane-watch</string>
+    <key>CHL_LANE_SESSIONS</key>
+    <string>default</string>
+    <key>CHL_LANE_FOLLOW</key>
+    <string>server</string>
+    <key>CHL_LANE_SPOOL</key>
+    <string>@XS@/lane-watch/spool.jsonl</string>
+    <key>CHL_LANE_WATCH_GATE</key>
+    <string>none</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>@XD@/current</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOGS@/@LABEL@.log</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

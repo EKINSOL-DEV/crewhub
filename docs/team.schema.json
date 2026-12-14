@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "AgentIn": {
+      "additionalProperties": false,
+      "description": "Every key is required; the nullable ones may be `null`. An agent is identified by\n`session.name` + `name`.",
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "working",
+            "idle",
+            "done",
+            "blocked",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "paneId": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Paneid"
+        },
+        "workspaceId": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Workspaceid"
+        },
+        "contextLine": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Contextline"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "paneId",
+        "workspaceId",
+        "contextLine"
+      ],
+      "title": "AgentIn",
+      "type": "object"
+    },
+    "SessionIn": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentIn"
+          },
+          "maxItems": 512,
+          "title": "Agents",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "agents"
+      ],
+      "title": "SessionIn",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": 1,
+      "default": 1,
+      "title": "V",
+      "type": "integer"
+    },
+    "ts": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Ts",
+      "type": "string"
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/SessionIn"
+      },
+      "maxItems": 64,
+      "title": "Sessions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "ts",
+    "sessions"
+  ],
+  "title": "TeamSnapshot",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

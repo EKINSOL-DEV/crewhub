@@ -1,0 +1,7 @@
+# CL-752: the TESTS' seed users (the repository's root config/ holds no users.yaml, CL-491.2 PR-2d). `conftest.py` makes the seed read THIS file whenever
+# it is asked for the repository's root config folder; every other seed file (agents, projects, links, the seed/ folder, models, project types,
+# ticket templates) is still the product's own, read from config/. The owner is `owner_id.OWNER_ID`; the members are named by role.
+users:
+  - { id: test-owner, displayName: Owner, role: admin }
+  - { id: member-a, displayName: Member A, role: member }
+  - { id: member-b, displayName: Member B, role: member }

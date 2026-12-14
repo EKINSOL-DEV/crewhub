@@ -1,0 +1,54 @@
+{
+ "format": 1,
+ "note": "CL-312 step 7: the DRAFT rules per project type, and the known rules that are not automations. An owner installs the drafts ('Add the draft rules'); they are saved in state 'draft' and the project's automations switch is OFF until a person turns it on: nothing fires from this file. A draft is a reviewed commit: its body goes through the one validator like any automation.",
+ "types": {
+  "development": {
+   "drafts": [
+    {
+     "name": "New ticket, mark to-decide",
+     "when": {"type": "created"},
+     "filters": {},
+     "actions": [{"type": "add_label", "label": "to-decide"}],
+     "why": "Rule 1, the label part: a new ticket waits for a decision. Asking the owner needs the action 'ask a person'."
+    },
+    {
+     "name": "Builder assigned, ask the lead",
+     "when": {"type": "assigned"},
+     "filters": {"to": {"role": "probe"}, "by": {"kind": "user"}},
+     "actions": [{"type": "ask", "agent": "@lead", "instruction": "A builder was given this ticket by a person: check that it is clear enough to start."}],
+     "why": "Rule 6 (CL-120): a person hands a ticket to a builder."
+    },
+    {
+     "name": "Bug goes to the lead, marked triage",
+     "when": {"type": "created"},
+     "filters": {"kind": "bug"},
+     "actions": [{"type": "add_label", "label": "triage"}, {"type": "send_to", "agent": "@lead"}],
+     "why": "Rule 8: a bug goes to the lead, marked for triage."
+    },
+    {
+     "name": "Back from Review, lead picks up",
+     "when": {"type": "moved", "from": "review", "to": "in_progress"},
+     "filters": {},
+     "actions": [{"type": "ask", "agent": "@lead", "instruction": "A reply came in: pick it up on the ticket."}],
+     "why": "Rule 9: back from Review after a reply."
+    },
+    {
+     "name": "Archived, close what is open",
+     "when": {"type": "archived"},
+     "filters": {},
+     "actions": [{"type": "ask", "agent": "@lead", "instruction": "Close what is still open for this ticket (worktree, branch)."}],
+     "why": "Rule 10: nothing left open for the lead after an archive."
+    }
+   ],
+   "applies": [
+    {"n": 1, "rule": "A new ticket in Backlog: ask the owner 'start it?'", "source": "automation", "state": "later", "needs": "the action 'ask a person' (the label part is a draft above)"},
+    {"n": 2, "rule": "In progress without a comment within X: ask the assignee", "source": "postman", "state": "later", "needs": "a time trigger; until then the postman flags a ticket quiet for 30 minutes"},
+    {"n": 3, "rule": "Moved to Review: it waits on the person who asked", "source": "lead skill", "state": "later", "needs": "the action 'ask a person'; until then the lead does it with 'crewhub ticket done'"},
+    {"n": 4, "rule": "A PR ticket without the outside-review label: ask the lead", "source": "lead skill", "state": "later", "needs": "a filter 'without label X'"},
+    {"n": 5, "rule": "Done only by a person", "source": "server", "state": "applies", "needs": null},
+    {"n": 6, "rule": "A builder as assignee: ask the lead", "source": "automation", "state": "draft", "needs": null},
+    {"n": 7, "rule": "Planned > 2 h and not started: ask", "source": "postman", "state": "later", "needs": "a time trigger; until then the postman does it at 30 minutes"}
+   ]
+  }
+ }
+}

@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""done-lanes: the done-lane round as one read-only look over `herdr agent list` (CL-578.2, herdr item B of CL-578).
+
+A lead runs it by hand. One look:
+
+    1. `herdr --session S agent list` once for each session (`--session S`, repeatable; default `$HERDR_SESSION`);
+    2. ONE table of every agent herdr lists: name, agent status, state_change_seq, revision, and whether the lane
+       moved since the last look (yes/no), with herdr's context status line (`tokens.context`) when it gives one;
+    3. `herdr --session S agent read NAME --source visible` (no `--lines`: the whole viewport) only for a lane that
+       MOVED and whose status is done, blocked or unknown; its last 5 non-empty lines are printed under the table;
+    4. the counters of this look are written to the memo (`--memo PATH`, default
+       ~/.local/state/crewhub/done-lanes.json, mode 0600, its folder 0700), which the next look compares with.
+
+"Moved" means: the lane was not in the memo, or its state_change_seq, its revision or its name changed (the memo
+is keyed by session and pane id). A lane whose read failed keeps its old counters in the memo, so the next look
+reads it again. A session whose listing failed keeps its old memo part. The memo is never in the repository: a
+`--memo` inside this checkout is refused.
+
+WHAT THIS SCRIPT NEVER DOES. It runs two herdr verbs, `agent list` and `agent read` (read-only), and nothing else:
+it never prompts, types, starts, focuses, renames, waits or closes. It holds no key and makes no server call. Screen
+text is printed to this terminal only; the memo holds names, statuses and counters, never screen text.
+
+Exit codes: 0 ok; 2 a usage error (a bad session name, a bad --memo); 1 herdr did not answer (not on the PATH,
+a listing or a read that failed or timed out), or the memo could not be written. The table is printed before an
+exit 1 for whatever did answer.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parent.parent
+CLIENTS = REPO / "clients"
+if str(CLIENTS) not in sys.path:
+    sys.path.insert(0, str(CLIENTS))
+
+import hostpath  # noqa: E402
+import lane_sweep  # noqa: E402
+
+DEFAULT_MEMO = "~/.local/state/crewhub/done-lanes.json"
+MEMO_VERSION = 1
+MEMO_BYTES = 1024 * 1024
+LIST_TIMEOUT = 5.0
+READ_TIMEOUT = 5.0
+LIST_BYTES = 4 * 1024 * 1024
+READ_BYTES = 256 * 1024
+READ_STATUSES = ("done", "blocked", "unknown")
+STATUSES = ("idle", "working", "blocked", "done", "unknown")
+TAIL_LINES = 5
+MAX_SESSIONS = 8
+TEXT_CAP = 160
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def say(message: str) -> None:
+    print(f"done-lanes: {message}", file=sys.stderr, flush=True)
+
+
+def clean(text: str, cap: int = TEXT_CAP) -> str:
+    """One printable line: escape sequences and control characters out, at most `cap` characters."""
+    text = CONTROL.sub("", ANSI.sub("", text)).strip()
+    return text if len(text) <= cap else text[: cap - 1] + "…"
+
+
+@dataclass(frozen=True)
+class Lane:
+    session: str
+    pane: str
+    name: str  # "" when herdr gives no name
+    status: str
+    seq: int
+    revision: int
+    context: str
+
+    def counters(self) -> dict[str, Any]:
+        return {"name": self.name, "seq": self.seq, "revision": self.revision, "status": self.status}
+
+
+def _count(value: Any) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
+def parse_list(session: str, text: str) -> list[Lane] | None:
+    """`herdr agent list` output -> lanes; None when it is not the expected JSON."""
+    try:
+        agents = json.loads(text)["result"]["agents"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if not isinstance(agents, list):
+        return None
+    lanes = []
+    for raw in agents:
+        if not isinstance(raw, dict) or not isinstance(raw.get("pane_id"), str):
+            continue
+        raw_name = raw.get("name")
+        name = raw_name if isinstance(raw_name, str) else ""
+        status = raw.get("agent_status")
+        tokens = raw.get("tokens")
+        context = tokens.get("context") if isinstance(tokens, dict) else None
+        lanes.append(
+            Lane(
+                session=session,
+                pane=clean(raw["pane_id"], 32),
+                name=clean(name, 32),
+                status=status if status in STATUSES else "unknown",
+                seq=_count(raw.get("state_change_seq")),
+                revision=_count(raw.get("revision")),
+                context=clean(context) if isinstance(context, str) else "",
+            )
+        )
+    return lanes
+
+
+def last_lines(screen: str, count: int = TAIL_LINES) -> list[str]:
+    lines = [clean(line) for line in screen.splitlines()]
+    return [line for line in lines if line][-count:]
+
+
+class Herdr:
+    """The only external calls of this script, by argv with a timeout: herdr's `agent list` and `agent read`."""
+
+    def __init__(self, binary: str) -> None:
+        self.binary = binary
+
+    def _run(self, argv: list[str], timeout: float, limit: int) -> str | None:
+        try:
+            done = subprocess.run(  # noqa: S603 - argv list, no shell
+                [self.binary, *argv], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode != 0 or len(done.stdout) > limit:
+            return None
+        return done.stdout.decode("utf-8", "replace")
+
+    def list(self, session: str) -> list[Lane] | None:
+        out = self._run(["--session", session, "agent", "list"], LIST_TIMEOUT, LIST_BYTES)
+        return None if out is None else parse_list(session, out)
+
+    def read(self, session: str, target: str) -> str | None:
+        return self._run(["--session", session, "agent", "read", target, "--source", "visible"], READ_TIMEOUT, READ_BYTES)
+
+
+# -- the memo ----------------------------------------------------------------------------------------
+
+
+def memo_path(given: str | None) -> Path:
+    """The memo's path; a usage error (ValueError) when it lies inside this checkout."""
+    path = Path(os.path.abspath(Path(given or DEFAULT_MEMO).expanduser()))
+    real = Path(os.path.realpath(path))
+    for candidate in (path, real):
+        if candidate == REPO or REPO in candidate.parents:
+            raise ValueError("--memo must not be inside the repository")
+    if path.is_dir():
+        raise ValueError("--memo names a folder")
+    return path
+
+
+def load_memo(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """The memo's sessions part; empty when there is no memo yet or it cannot be read (said on stderr)."""
+    try:
+        with path.open("rb") as handle:
+            data = json.loads(handle.read(MEMO_BYTES + 1))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        say(f"the memo could not be read ({type(exc).__name__}): every lane counts as moved")
+        return {}
+    sessions = data.get("sessions") if isinstance(data, dict) and data.get("version") == MEMO_VERSION else None
+    if not isinstance(sessions, dict):
+        say("the memo has an unknown shape: every lane counts as moved")
+        return {}
+    return {s: v for s, v in sessions.items() if isinstance(s, str) and isinstance(v, dict)}
+
+
+def save_memo(path: Path, sessions: dict[str, dict[str, dict[str, Any]]]) -> None:
+    """Atomically: a 0600 file in a 0700 folder, then rename over the old memo."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".done-lanes.", dir=path.parent)  # mkstemp makes it 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"version": MEMO_VERSION, "sessions": sessions}, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+def moved(lane: Lane, before: dict[str, Any] | None) -> bool:
+    if not isinstance(before, dict):
+        return True
+    return (before.get("name"), before.get("seq"), before.get("revision")) != (lane.name, lane.seq, lane.revision)
+
+
+# -- the look ----------------------------------------------------------------------------------------
+
+
+def table(rows: list[tuple[Lane, bool]], with_session: bool) -> list[str]:
+    head = (["session"] if with_session else []) + ["name", "status", "seq", "revision", "moved", "context"]
+    body = [
+        ([lane.session] if with_session else [])
+        + [lane.name or f"({lane.pane})", lane.status, str(lane.seq), str(lane.revision), "yes" if was_moved else "no", lane.context]
+        for lane, was_moved in rows
+    ]
+    widths = [max(len(r[i]) for r in [head, *body]) for i in range(len(head) - 1)]
+    return ["  ".join([*(cell.ljust(w) for cell, w in zip(r[:-1], widths, strict=True)), r[-1]]).rstrip() for r in [head, *body]]
+
+
+def sessions_from(given: list[str] | None) -> list[str]:
+    sessions = given or ([os.environ["HERDR_SESSION"]] if os.environ.get("HERDR_SESSION") else [])
+    if not sessions:
+        raise ValueError("name a herdr session with --session (no $HERDR_SESSION here)")
+    for session in sessions:
+        if not lane_sweep.SESSION_RE.fullmatch(session):
+            raise ValueError(
+                f"{session[:40]!r} is not a session name: lower case, starts with a letter, then lower case letters, digits, "
+                "underscore or hyphen, at most 32 characters"
+            )
+    if len(sessions) > MAX_SESSIONS:
+        raise ValueError(f"at most {MAX_SESSIONS} sessions")
+    if len(set(sessions)) != len(sessions):
+        raise ValueError("a session is named twice")
+    return sessions
+
+
+def resolve_herdr() -> str | None:
+    found = shutil.which("herdr", path=os.environ.get("PATH") or os.defpath)
+    if not found:
+        say("herdr is not on the PATH")
+        return None
+    try:
+        return str(hostpath.check_program(found))
+    except hostpath.Refused as exc:
+        say(f"herdr is not run: {exc}")
+        return None
+
+
+def look(herdr: Herdr, sessions: list[str], memo: dict[str, dict[str, dict[str, Any]]]) -> tuple[list[str], dict[str, dict[str, dict[str, Any]]], bool]:
+    """(printed lines, the new memo, every herdr call answered)."""
+    ok = True
+    rows: list[tuple[Lane, bool]] = []
+    new_memo = dict(memo)
+    listed: list[str] = []
+    for session in sessions:
+        lanes = herdr.list(session)
+        if lanes is None:
+            say(f"herdr did not answer `agent list` for session {session}: its lanes are not shown")
+            ok = False
+            continue
+        listed.append(session)
+        before = memo.get(session, {})
+        rows.extend((lane, moved(lane, before.get(lane.pane))) for lane in lanes)
+        new_memo[session] = {lane.pane: lane.counters() for lane in lanes}
+    out = table(rows, len(sessions) > 1)
+    if listed and not rows:
+        out.append("(no agents listed)")
+    for lane, was_moved in rows:
+        if not was_moved or lane.status not in READ_STATUSES:
+            continue
+        label = f"{lane.session}/{lane.name or lane.pane}"
+        screen = herdr.read(lane.session, lane.name or lane.pane)
+        out.append("")
+        if screen is None:
+            out.append(f"-- {label} ({lane.status}): could not be read")
+            ok = False
+            old = memo.get(lane.session, {}).get(lane.pane)
+            if isinstance(old, dict):
+                new_memo[lane.session][lane.pane] = old
+            else:
+                del new_memo[lane.session][lane.pane]
+            continue
+        out.append(f"-- {label} ({lane.status}), last {TAIL_LINES} non-empty lines:")
+        out.extend(f"   {line}" for line in last_lines(screen) or ["(an empty screen)"])
+    return out, new_memo, ok
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="done-lanes", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--session", action="append", metavar="S", help="a herdr session to list (repeatable; default $HERDR_SESSION)")
+    parser.add_argument("--memo", metavar="PATH", help=f"the memo file (default {DEFAULT_MEMO}); never inside the repository")
+    args = parser.parse_args(argv)
+    try:
+        sessions = sessions_from(args.session)
+        path = memo_path(args.memo)
+    except ValueError as exc:
+        say(str(exc))
+        return 2
+    binary = resolve_herdr()
+    if binary is None:
+        return 1
+    lines, new_memo, ok = look(Herdr(binary), sessions, load_memo(path))
+    print("\n".join(lines), flush=True)
+    try:
+        save_memo(path, new_memo)
+    except OSError as exc:
+        say(f"the memo could not be written ({type(exc).__name__}): the next look compares with the old one")
+        return 1
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

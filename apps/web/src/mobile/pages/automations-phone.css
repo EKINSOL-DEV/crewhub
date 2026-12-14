@@ -1,0 +1,23 @@
+/* CL-474 slice 9c: Automations and the automation builder on a phone. Rows are the kit's row-stack; the switch stands right of its row. Layout only, tokens only. */
+@import "./rule-list-phone.css";
+.phone-automations .phone-group-head small { color: var(--text-subtle); font-size: var(--text-xs); }
+
+/* The builder: one step per screen, the steps' panes all stay mounted (hidden) so nothing typed or asked is lost between steps. */
+.phone-builder { gap: var(--space-4); }
+.phone-builder [hidden] { display: none; }
+.phone-builder .builder-slots { gap: var(--space-4); }
+.phone-builder .builder-slot { border: 0; padding: 0; }
+.phone-builder .builder-slot > legend { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.phone-builder-pane { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.phone-builder .phone-flow-title:focus { outline: 0; }
+.phone-builder .hint { margin: 0; }
+/* The preview's table as stacked entries: ticket, what would happen, result. */
+.phone-builder .preview-table, .phone-builder .preview-table tbody, .phone-builder .preview-table tr, .phone-builder .preview-table td { display: block; }
+.phone-builder .preview-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.phone-builder .preview-table tr { padding-block: var(--space-3); border-bottom: 1px solid var(--border); }
+.phone-builder .preview-table td { padding: 0 0 var(--space-1); border: 0; }
+/* The archived-project banner keeps the page's gutter. */
+.phone-builder [data-testid="archived-banner"] { padding-inline: 0; }
+/* CL-487: the rule template of the project's type (its button card, or the one plain line). */
+.phone-automations .phone-template { padding: var(--space-3) var(--space-4); }
+.phone-automations .phone-template:empty { display: none; }

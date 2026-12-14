@@ -1,0 +1,360 @@
+"""Entrypoint: one app, one uvicorn server, two prebound listeners (PLAN §3).
+
+A Unix socket at `CHL_SOCKET_PATH` (0600) and TCP on `CHL_HOST`:`CHL_PORT` are bound here and
+handed to `uvicorn.Server.run(sockets=[...])`, so both share one lifespan, one bus and one
+database connection. (`--uds` plus `--port` would not give both: with `uds` set, uvicorn ignores
+host and port; uvicorn's own `--uds` path also creates the socket 0666.)
+"""
+
+import logging
+import os
+import socket
+import sqlite3
+import stat
+import sys
+from pathlib import Path
+from types import FrameType
+
+import uvicorn
+from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
+
+from crewhub_loops import backup_gate, desktop_proof, owner_lock
+from crewhub_loops.api.bus import close_all
+from crewhub_loops.api.stream import ABORT_KEY
+from crewhub_loops.db.connection import Database
+from crewhub_loops.db.migrate import (
+    MIGRATIONS_DIR,
+    SchemaNewer,
+    discover,
+    guard_schema,
+    newer_allowed,
+)
+from crewhub_loops.domain import schedule
+from crewhub_loops.settings import Settings
+
+# Windows only (CL-457): Windows has no fcntl (no flock). Only the Unix socket's lock
+# (`_take_lock`) uses it, and the sidecar binds no Unix socket on Windows (it serves TCP only).
+if sys.platform != "win32":
+    import fcntl
+
+log = logging.getLogger("crewhub_loops.serve")
+
+
+class SocketPathError(RuntimeError):
+    """The socket path is unusable; the server refuses to start."""
+
+
+Identity = tuple[int, int]  # (st_dev, st_ino) of the socket file we inspected or created
+
+
+def _identity(path: Path) -> Identity | None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def unlink_if_same(path: Path, identity: Identity) -> bool:
+    """Remove `path` only while it still is the file identified by `identity`.
+
+    (A tiny window between the check and the unlink remains; the lifecycle lock closes it against
+    every other instance of this server, and the shared uid is the trust boundary anyway.)
+    """
+    if _identity(path) != identity:
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def prepare_parent(directory: Path) -> None:
+    """The socket directory must be a real directory owned by us and closed to group and world;
+    a missing one is created 0700."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(directory)
+    if not stat.S_ISDIR(st.st_mode):  # a symlink to a directory is refused too (lstat)
+        raise SocketPathError(f"{directory} is not a real directory; refusing to start")
+    if st.st_uid != os.getuid():
+        raise SocketPathError(f"{directory} is not owned by this user; refusing to start")
+    if st.st_mode & 0o022:
+        raise SocketPathError(f"{directory} is writable by group or others; refusing to start")
+
+
+def prepare_socket_path(path: Path) -> None:
+    """Make `path` free for `bind`, or raise `SocketPathError` (call with the lock held).
+
+    - missing: fine;
+    - not a socket (file, directory, symlink): refuse, never delete it;
+    - a socket that accepts a connection: another server owns it, refuse;
+    - a socket nobody listens on: stale, unlink (only if it is still the inspected inode).
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(st.st_mode):
+        raise SocketPathError(f"{path} exists and is not a socket; refusing to start")
+    inspected = (st.st_dev, st.st_ino)
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(2.0)
+        probe.connect(str(path))
+    except ConnectionRefusedError:
+        if not unlink_if_same(path, inspected):  # stale: nobody listens on the inspected file
+            raise SocketPathError(f"{path} changed while it was inspected; refusing") from None
+        return
+    except OSError as exc:  # timeout, permission, …: not provably stale
+        raise SocketPathError(
+            f"cannot tell whether {path} is in use ({type(exc).__name__}); refusing"
+        ) from exc
+    finally:
+        probe.close()
+    raise SocketPathError(f"{path} is a live socket (another server is running); refusing to start")
+
+
+class UnixListener:
+    """The bound socket plus what keeps it ours: the lifecycle lock and the file's identity."""
+
+    def __init__(self, sock: socket.socket, path: Path, lock_fd: int, identity: Identity) -> None:
+        self.sock = sock
+        self.path = path
+        self._lock_fd: int | None = lock_fd
+        self.identity = identity
+
+    def close(self) -> None:
+        """Close, remove the socket file only if it is still ours, release the lock."""
+        self.sock.close()
+        unlink_if_same(self.path, self.identity)
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)  # closing drops the flock
+            self._lock_fd = None
+
+
+def _take_lock(path: Path) -> int:
+    """`flock` on `<socket>.lock` in the same directory: one starting or running server per path.
+    The lock file itself is never removed (removing it would reopen the race)."""
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise SocketPathError(
+            f"{lock_path} is locked: another server is starting or running on {path}"
+        ) from None
+    return fd
+
+
+def bind_unix(path: Path) -> UnixListener:
+    """Lock, validate, clear a stale socket, bind. The file is born 0600 (umask 0177 while binding;
+    no pathname chmod afterwards, so nothing can be redirected by swapping the path)."""
+    prepare_parent(path.parent)
+    lock_fd = _take_lock(path)
+    sock: socket.socket | None = None
+    try:
+        prepare_socket_path(path)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_umask = os.umask(0o177)
+        try:
+            sock.bind(str(path))
+        finally:
+            os.umask(old_umask)
+        identity = _identity(path)
+        if identity is None:
+            raise SocketPathError(f"{path} vanished right after bind")
+        sock.setblocking(False)
+    except BaseException:
+        if sock is not None:
+            sock.close()
+        os.close(lock_fd)
+        raise
+    return UnixListener(sock, path, lock_fd, identity)
+
+
+def bind_tcp(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+    except BaseException:
+        sock.close()
+        raise
+    sock.setblocking(False)
+    return sock
+
+
+# Bounded admission: uvicorn answers 503 beyond this many connections/tasks. At the stop signal
+# the open event streams end at once (`Server.shutdown` below), so what shutdown waits for is the
+# ordinary requests in flight: this long, then they are cancelled. compose's `stop_grace_period`
+# for the api is 5 s, above this (CL-274).
+LIMIT_CONCURRENCY = 256
+GRACEFUL_SHUTDOWN_S = 3
+
+
+class AbortingHttpProtocol(HttpToolsProtocol):
+    """uvicorn's httptools protocol, plus `scope[ABORT_KEY]`: the connection's `transport.abort`.
+
+    ASGI has no way to drop a connection immediately (uvicorn only ever `close()`s, which waits for
+    buffered output); the stream code uses this to cut off a client that stopped reading.
+    """
+
+    def on_message_begin(self) -> None:
+        super().on_message_begin()
+        self.scope[ABORT_KEY] = self.transport.abort  # type: ignore[literal-required]
+
+
+class Server(uvicorn.Server):
+    """uvicorn's server, plus: when it starts to shut down, every open event stream is ended first.
+
+    uvicorn stops accepting at once and then WAITS for open requests, and an event stream never
+    ends by itself, so without this the api refused every new call for the whole graceful time
+    (CL-274). The lifespan shutdown is too late (it runs after the connections are gone) and
+    `handle_exit` is a signal handler (it could land while the loop thread holds the bus lock),
+    so the hook is `shutdown`, which runs in the loop."""
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        # CL-321: the engine stops signing the moment it is told to stop
+        # (a signal handler: synchronous, before anything else)
+        desktop_proof.clear_material()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        # CL-321: FIRST, synchronously, before the listeners are released: a request
+        # still open (its body withheld) can no longer be signed, so a program that takes
+        # the freed port cannot relay a fresh challenge to it.
+        desktop_proof.clear_material()
+        from crewhub_loops import sharing_port  # CL-347: the sharing port is closed first, at once
+
+        await sharing_port.close_all()
+        close_all()
+        await super().shutdown(sockets)
+
+
+def make_config(settings: Settings) -> uvicorn.Config:
+    """`proxy_headers=False`: nginx is the only TCP client and forwarded headers are never
+    trusted; the socket has no proxy at all."""
+    return uvicorn.Config(
+        "crewhub_loops.api.main:create_app",
+        factory=True,
+        http=AbortingHttpProtocol,
+        host=settings.host,
+        port=settings.port,
+        proxy_headers=False,
+        server_header=False,
+        lifespan="on",
+        access_log=False,
+        limit_concurrency=LIMIT_CONCURRENCY,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
+    )
+
+
+def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -> None:
+    """Run `server` on the two listeners; on the way out remove the socket file if it is ours."""
+    try:
+        server.run(sockets=[unix.sock, tcp_sock])
+    finally:
+        tcp_sock.close()
+        unix.close()
+
+
+def refuse_newer_database(settings: Settings) -> int | None:
+    """CL-292: look at the database file READ-ONLY (`mode=ro`: never created, no statement that
+    writes) and stop with ONE sentence and exit code 3 when it is newer than this program, before
+    anything is bound. What is true of the files: the look never changes the database's content,
+    but on a WAL database SQLite may create or update the `-shm` side file even for a reader (the
+    docs say so); `Database()` repeats the check before its first write."""
+    path = settings.db_path
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            have = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        # A look that FAILS (the file briefly locked, unreadable) must not turn a healthy start into
+        # a refusal, and must not pass in silence either: it is logged, and the start goes on to
+        # `Database()`, which checks the same number BEFORE its first write (`check_opened`) and
+        # refuses there. So skipping this look can never let a write through.
+        log.warning(
+            "could not look at the database before starting (%s): the schema is checked again"
+            " before the first write",
+            type(exc).__name__,
+        )
+        return None
+    try:
+        guard_schema(have, len(discover()), allowed=newer_allowed(settings.allow_newer_schema))
+    except SchemaNewer as exc:
+        log.error("%s", exc)
+        sys.exit(3)
+    return have
+
+
+EXIT_REFUSED = 6  # another owner holds the database, or a migration has no backup proof
+
+
+def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
+    """`--migrate-only` (CL-536): run the pending migrations behind the same gate and return. It
+    binds NO socket and NO port; the lock is already held by `main`. For the updater, between the
+    backup and the switch of the release."""
+    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    try:
+        return backup_gate.migrate(db.conn, settings, directory)
+    finally:
+        db.close()
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    if args not in ([], ["--migrate-only"]):
+        print("usage: python -m crewhub_loops.serve [--migrate-only]", file=sys.stderr)
+        sys.exit(2)
+    settings = Settings()
+    try:
+        # before anything reads or migrates the database; held until this process ends
+        lock = owner_lock.take_for(settings)
+    except owner_lock.OwnerLockError as exc:
+        log.error("%s", exc)
+        sys.exit(EXIT_REFUSED)
+    try:
+        have = refuse_newer_database(settings)
+        try:
+            if have is not None:
+                backup_gate.check(settings, have, len(discover()))  # say why BEFORE anything binds
+            if args:
+                migrate_only(settings)
+                return
+        except backup_gate.BackupGateRefused as exc:
+            log.error("%s", exc)
+            sys.exit(EXIT_REFUSED)
+        try:
+            unix = bind_unix(settings.socket_path)
+        except SocketPathError as exc:
+            log.error("%s", exc)
+            sys.exit(1)
+        try:
+            tcp_sock = bind_tcp(settings.host, settings.port)
+        except OSError:
+            unix.close()
+            raise
+        zone, source = schedule.install_zone_and_source()
+        # CL-716: the zone Scheduled and the report archive count their days in, said once at start
+        log.info(
+            "the install's time zone: %s (%s); Scheduled and the report archive count days in it",
+            zone,
+            source,
+        )
+        serve(Server(make_config(settings)), unix, tcp_sock)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()

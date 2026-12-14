@@ -1,0 +1,34 @@
+/* Releases (CL-21): the Make release form, the Releases table and the release page. Tokens only. */
+.make-release { margin-bottom: var(--space-3); }
+.column .make-release { margin: 0 0 var(--space-2); }
+.make-release-fields { display: grid; gap: var(--space-3); margin-bottom: var(--space-3); }
+.make-release-list { border: 0; margin: 0 0 var(--space-2); padding: 0; min-width: 0; }
+.make-release-list ul { list-style: none; margin: 0 0 var(--space-2); padding: 0; max-height: 18rem; overflow-y: auto; display: grid; gap: var(--space-1); }
+.make-release-ticket { overflow-wrap: anywhere; }
+.make-release .card-footer { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.release-error { color: var(--danger); font-size: var(--text-sm); margin: var(--space-2) 0 0; }
+
+.releases-toolbar { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; margin-bottom: var(--space-4); }
+.releases-table .list-title { min-width: 10rem; }
+.releases-table td.release-nowrap { white-space: nowrap; color: var(--text-muted); font-size: var(--text-sm); }
+
+.release-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.release-grid { display: grid; gap: var(--space-4); }
+.release-actions .confirm-row { flex-wrap: wrap; }
+.release-notice { margin: 0; }
+
+.checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.checklist li { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.checklist .icon { flex: none; color: var(--text-subtle); }
+.checklist li[data-state="done"] .icon { color: var(--status-done); }
+.checklist li[data-state="n/a"] { color: var(--text-subtle); }
+
+.release-notes-view :where(p:empty) { display: none; }
+.release-notes-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.release-details { display: grid; gap: var(--space-3); max-width: 28rem; }
+
+/* On a phone the tables keep their key columns (release/key, title, state/status); the rest is on the release page. */
+@media (max-width: 559px) {
+  .release-secondary { display: none; }
+}
+.release-notice-card p { margin: 0; }

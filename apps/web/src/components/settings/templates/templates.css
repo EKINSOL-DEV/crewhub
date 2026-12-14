@@ -1,0 +1,25 @@
+/* Settings → Projects → Types and Templates (CL-369 part 2). Tokens only. */
+.templates-page { display: flex; flex-direction: column; gap: var(--space-5); }
+.templates-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.templates-toolbar-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.template-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.template-row[data-archived="true"] { opacity: 0.6; }
+.template-row-main { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.template-row-name { font-weight: var(--weight-medium); }
+.template-row-facts { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; color: var(--text-muted); font-size: var(--text-sm); }
+.template-kinds { display: flex; gap: var(--space-2) var(--space-4); flex-wrap: wrap; border: 0; padding: 0; margin: 0; min-width: 0; } /* CL-610.11: no browser frame around the group (as .scheduled-fieldset) */
+.template-kinds > legend { padding: 0; margin-bottom: var(--space-2); }
+.template-hints { display: flex; flex-direction: column; gap: var(--space-3); }
+.template-notice { margin: 0; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.type-skills { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.type-assign { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: var(--space-3); }
+.type-title { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-bold); }
+.type-actions { justify-content: flex-end; }
+.type-skill-list { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.types-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); text-align: center; padding: var(--space-4) 0; }
+.types-empty-title { margin: 0; font-size: var(--text-md); font-weight: var(--weight-medium); }
+.type-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; }
+.type-row + .type-row { border-top: 1px solid var(--border); }
+.type-row[data-archived="true"] { opacity: 0.7; }
+.type-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+@media (max-width: 40rem) { .type-row { grid-template-columns: minmax(0, 1fr); } }

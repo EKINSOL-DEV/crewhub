@@ -1,0 +1,18 @@
+/* The automation builder (CL-312 S3). Tokens only. */
+.builder-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.builder-head h1 { margin: 0; font-size: var(--text-lg); }
+.builder-head-note { margin-left: auto; }
+.builder-body { display: grid; grid-template-columns: minmax(0, 46rem); gap: var(--space-5); align-items: start; }
+.builder-right { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.builder-settings { display: flex; flex-direction: column; gap: var(--space-3); }
+.builder-slot { display: flex; flex-direction: column; gap: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-4); margin: 0; min-width: 0; }
+.builder-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.builder-action { display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border); }
+.sentence-lg { margin: 0; font-size: var(--text-md); line-height: 1.7; overflow-wrap: anywhere; }
+.err-line { margin: 0; color: var(--danger); font-size: var(--text-sm); }
+.builder-foot { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.builder-foot .grow { flex: 1; }
+.preview-actions { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.preview-actions-list { margin: 0; padding-left: var(--space-4); }
+.preview-actions-list li[data-verdict="skipped"] { color: var(--text-muted); }
+@media (max-width: 52rem) { .builder-body { grid-template-columns: minmax(0, 1fr); } .builder-pair { grid-template-columns: minmax(0, 1fr); } }

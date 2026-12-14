@@ -1,0 +1,13 @@
+# Generic profile (O1a), BOOTSTRAP ONLY: read once on a fresh database. No keys here.
+# crewhub-lead leads Inbox and the first project; postman forwards deliveries; team-probe is the team snapshot.
+agents:
+  # `crewhub_lead: true`: the ONE lead a fresh database names after CHL_LEAD_NAME (default crewhub-lead), puts in CHL_LEAD_SESSION (default `default`) and flags as the crewhub lead
+  # (the Inbox project below follows the name): see seed/config_loader.py `with_chosen_lead`.
+  - { name: crewhub-lead, session: default, role: lead, coordinator: true, operator: true, crewhub_lead: true }
+  - { name: postman, session: default, role: router }
+  # a timer, not a herdr lane: the session is only a placeholder for the NOT NULL column
+  - { name: team-probe, session: default, role: probe }
+  # the shared READ-ONLY key of the builders and of `crewhub agent start --worker` (CL-120): a probe with no other authority.
+  # The row is here; the KEY and the membership are still the operator's: `crewhub-agents register builder --digest-stdin` (or gen-agent-key.sh builder)
+  # makes the key, and the builder joins the projects of the lead that starts workers (PUT /api/agents/builder/projects/<slug>).
+  - { name: builder, session: default, role: probe, builder_read: true }

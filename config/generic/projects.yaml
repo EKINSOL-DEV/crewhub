@@ -1,0 +1,3 @@
+# Generic profile (O1a): the Inbox project only. No Linear keys, no release settings, no feature seed.
+projects:
+  - { slug: inbox, key: IN, name: Inbox, lead: crewhub-lead, session: default }

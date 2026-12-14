@@ -1,0 +1,27 @@
+/* The project Overview (CL-35). Tokens only. */
+.overview-grid { display: grid; gap: var(--space-6); }
+.overview-h { font-size: var(--text-lg); margin: 0 0 var(--space-3); display: flex; align-items: center; gap: var(--space-2); }
+.overview-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.overview-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.overview-title { text-decoration: none; color: var(--text); font-weight: var(--weight-medium); overflow-wrap: anywhere; min-width: 0; }
+.overview-title:hover { text-decoration: underline; }
+.overview-since { font-size: var(--text-sm); white-space: nowrap; }
+.overview-meta { margin-top: var(--space-2); }
+.overview-activity { display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-2) 0 0; font-size: var(--text-sm); min-width: 0; }
+.overview-activity .spinner { align-self: center; }
+.overview-agent { color: var(--text-muted); flex: none; }
+.overview-line { min-width: 0; overflow-wrap: anywhere; }
+
+.overview-releases { list-style: none; margin: 0; padding: 0; }
+.overview-releases li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-4); padding: var(--space-3) var(--space-4); }
+.overview-releases li + li { border-top: 1px solid var(--border); }
+.overview-release-name { font-weight: var(--weight-medium); }
+.overview-release-title { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+
+/* CL-546: the Links block under Lead. */
+.overview-links { list-style: none; margin: 0; padding: 0; }
+.overview-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); padding: var(--space-3) var(--space-4); }
+.overview-links li + li { border-top: 1px solid var(--border); }
+.overview-link { font-weight: var(--weight-medium); overflow-wrap: anywhere; min-width: 0; }
+.overview-link-host { font-size: var(--text-sm); overflow-wrap: anywhere; min-width: 0; flex: 1 1 8rem; }
+.overview-link-form { display: grid; gap: var(--space-3); width: 100%; max-width: var(--field-wide); } /* CL-545: a form is one column of one width, not the full card */

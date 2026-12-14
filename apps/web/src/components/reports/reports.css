@@ -1,0 +1,35 @@
+/* Reports (CL-498): the list, the report page and the form. Tokens only; the cards, chips, fields and the comment thread are the kit's. */
+.reports-toolbar { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: end; margin-bottom: var(--space-4); }
+.reports-toolbar-end { justify-content: flex-end; margin-bottom: var(--space-2); }
+
+.report-list { display: grid; gap: var(--space-3); }
+.report-card { display: grid; gap: var(--space-2); padding: var(--space-4); }
+.report-card-title { margin: 0; font-size: var(--text-lg); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.report-card-title a { color: inherit; text-decoration: none; }
+.report-card-title a:hover { text-decoration: underline; }
+.report-summary { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.report-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); font-size: var(--text-sm); }
+
+.report-page { display: grid; gap: var(--space-5); max-width: var(--prose-max); }
+.report-head { display: grid; gap: var(--space-2); }
+.report-title { overflow-wrap: anywhere; }
+.report-lede { margin: var(--space-2) 0 0; font-size: var(--text-lg); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.report-body { min-width: 0; }
+.report-comments { display: grid; gap: var(--space-3); }
+.report-foot { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.report-history .report-revisions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.report-revision { display: grid; gap: var(--space-1); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border); }
+.report-revision:last-child { border-bottom: 0; padding-bottom: 0; }
+.report-revision-title { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
+
+.report-form { display: grid; gap: var(--space-4); max-width: var(--prose-max); padding: var(--space-4); }
+.report-form-body { display: grid; gap: var(--space-1); }
+.report-form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
+/* On a phone the bottom bar (mobile/flow.css) runs across the card, as the wizard's footer does: the form's padding is taken back for it. */
+.report-form > .phone-flow-actions { margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); }
+
+/* On a phone the page is one column under the app bar and the actions stack. */
+@media (max-width: 559px) {
+  .report-form-actions { flex-direction: column-reverse; }
+  .report-form-actions .btn { width: 100%; }
+}

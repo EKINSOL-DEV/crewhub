@@ -1,0 +1,4 @@
+/* Settings tables: a column that gives way below 560px (the one that is only nice to have). Shared by Settings -> Projects and Settings -> Setup. */
+@media (max-width: 559px) {
+  .table .col-hide-narrow { display: none; }
+}

@@ -1,0 +1,94 @@
+# An agent for an external bot (CL-314)
+
+A bot that runs on another machine (for example the owner's own Grok bot on the tailnet) uses crewhub as an agent that may write.
+Nothing is started on any machine: the agent has no lane and no pane.
+
+## Making it (the owner, in the web)
+
+Settings > Agents > **New external bot**: a name and the projects it is a member of ("All projects" ticks the projects that exist now; a
+project made later is not added by itself). The key is made **in the browser** (`chl_` + 43 base64url characters of 32 random bytes) and
+only its sha256 digest is sent, so the server never sees it; it is shown once, with a copy button, and cannot be shown again.
+**New key** on the agent's page makes another one; the old keys work until they are revoked under **API keys**.
+
+## What the bot calls
+
+HTTPS, the header `Authorization: Bearer <key>`, and **no Origin header** (a script or curl sends none; a browser page does and is refused).
+
+1. `GET /api/agents/me/queue` — what is waiting: the deliveries made for it and the tickets assigned to it.
+2. Read the ticket (`GET /api/tickets/<key>`) or the message (`GET /api/dm/messages/<id>`).
+3. Act with the ordinary routes (comment, move, create). It may do what an ordinary lead agent may.
+4. `POST /api/deliveries/<id>/seen` — acknowledge, so it leaves the queue.
+
+Messages from a person: list `GET /api/dm/threads/<bot>/messages`, read `GET /api/dm/messages/<id>`, reply
+`POST /api/dm/messages/<id>/reply` with `{"bodyMarkdown": "…", "clientId": "…"}`. The bot answers a message of a person; it cannot
+start a thread.
+
+## A viewer: a page that only looks (L1)
+
+The third kind of external bot, next to the writing bot and the read-only bot (CL-313), is the **viewer**: the key of a page that watches the
+installation, such as CrewHub World. Made the same way (Settings > Agents > **New external bot**, the box **Viewer**; `"viewer": true` in the
+body of `POST /api/agents`; set at creation only, never together with **Read only**, never on an agent with a role: the database refuses all
+three). Its key opens an exact table of reads of the **whole installation** and nothing else (`viewer_read_routes()` in `auth/builder.py`, joined from the routers' `ACCESS["viewer_read"]`): `GET
+/api/auth/me`, `/api/projects`, `/api/projects/<slug>` with `/features`, `/milestones` and `/releases`, `/api/board/<slug>`, `/api/team`,
+`/api/agents`, `/api/principals` (ids, kinds and display names only), `/api/watchdog`, `/api/tickets` (list and `/lookup`), a ticket with
+`/comments`, `/history`, `/progress`, `/rules` and `/body-revisions`, `/api/events` and `/api/events/stream` (the list CrewHub World's host reads), and
+the chat the owner sees: `/api/dm/threads`, `/api/dm/threads/<agent>/messages` and `/api/dm/messages/<id>`. Every other route and
+method is 403 before the route runs, so the key **never writes**: no ticket, no comment, no message, no acknowledgement, not even the link refresh
+a ticket read starts for everyone else. It is not scoped by member projects (a page shows every project; the owner decides which installation
+it gets a key of). What it does not get: a person's grill answers (`/grill` is closed and the comments and history leave them out, as for the
+read-only bot), the attachment bytes, a person's account (`/api/users`), an agent's keys and reads, deliveries, lanes, hosts, deploys. On the stream it sees
+what a plain lead agent sees minus `lane-watch.updated` (the lane watch is for working leads), plus the `dm.*` events of the chat.
+
+**The chat, read only, and only the maker's.** A thread in loops is one agent's conversation with ALL admins, so a viewer key reads only the chat where **the
+person who made the key takes part** (the admin whose session registered it; recorded on the key as `agent_keys.made_by`, migration 091): the messages that
+person wrote and the agent's answers to them (`reply_to`), the threads they wrote in, their unread count on each, and `dm.created` / `dm.answered` of
+those messages on the stream. Another admin's messages in the same thread, and what the agent answered them, are 404 and absent from the list and the stream.
+A key with no maker, or whose maker is no longer an enabled admin, reads no chat at all. It never speaks: a send, a reply, a mark-read,
+the pinned chat heads (`/api/me/bubbles`) and an agent's summary are 403, and the chat's deliveries stay the agent's. Mind what that means before
+you hand the key out: it reads the words of the people who chat with the agents of this installation. The owner switches it off by disabling the
+agent or revoking the key; the chat feature switch (`bubbles`) off makes the three routes 409 `feature_off` for everyone, the viewer too. It is paced and logged exactly like the read-only
+bot, with its own setting: `CHL_VIEWER_REQUESTS_PER_MIN` per key (default 600: a page's snapshot is a handful of reads plus a few per project), every request a row of `reader_reads` (route template and status, never a query or a body), shown on
+the agent's page. The owner switches it off by disabling the agent or revoking the key.
+
+**Two reads that save the world a detour.** `GET /api/events?ticket=<ref>` (and the stream) lists one ticket's events only (404 for a ref that names no ticket),
+so "did anything happen on this ticket after seq N" is one read with `limit=1`; and `GET /api/projects?includeArchived=true` answers 200 for a viewer key (a plain
+agent key and a reader keep 403): the archived projects come from the list instead of from paging the whole event log. Both only read what the viewer could already read.
+
+**A viewer is never given work.** It cannot pick anything up (its queue, acknowledge and send routes are 403), so routing refuses it: a ticket cannot be
+assigned to it, it cannot be a project's lead, a milestone's owner or a handoff recipient, an `@mention` of it reaches nobody, and a chat message to it is refused, each with the
+sentence "A viewer only looks and cannot be given work" (or "cannot be sent a message").
+
+**Rolling the server back below schema 91 (any rollback to code from before the maker column) disables every viewer first** (`UPDATE agents SET disabled = 1 WHERE viewer = 1;`, written out in `docs/deploy.md`,
+"A rollback below schema 91"): code from before 090 treats an enabled viewer's key as a writing key, and the code of 090 lets it read every admin's chat.
+
+**The log is aggregated.** A viewer's requests are one `reader_reads` row per (key, route, status, minute) with a `hits` count, not a row per call, counted in memory and written in ONE transaction at most once a minute (a batch waits at most about a minute, also with the watchdog off; it is also written when the API stops), so a polling page makes no write per
+request; the owner's page may lag a minute and a crash loses the minute still in memory. The pace setting `CHL_VIEWER_REQUESTS_PER_MIN` has a ceiling of 600.
+
+**A key is made only for the agent the dialog showed.** Every key request for an external bot carries `expectViewer` (true for a viewer's dialog, false
+otherwise; the server refuses a request without it), and the server compares it with the stored flag, by the agent's id, in the write itself (a viewer must
+also be enabled). A bot that was changed or removed and made again since the dialog loaded gets no key (409, a plain sentence) and the card reloads.
+
+**Connect CrewHub World** (Settings > Agents, its own card) is the one-button road to that key, so nobody has to find the fields of
+"New external bot": it makes the external bot `crewhub-world` (display name "CrewHub World") as a viewer with no project (a viewer is not
+scoped by member projects), registers one access key made in the browser (only the digest leaves, as always) and shows the key once, in the same
+code field with its Copy button as every other key dialog, with where to paste it: the world's Connect screen, with a link to the world's address.
+That address is a setting of the web build, `VITE_CREWHUB_WORLD_URL` (an https address, or an http one on this computer only), and by default
+`http://127.0.0.1:5180/`, the world's host on this computer; it is never derived from the network or the page's own address. When a bot of that
+name exists and is a viewer, the card offers **New access key** for it instead (the road of the agent's page) and never makes a second bot; when that bot is not
+a viewer (made before the viewer existed), the card hands out **no key**: it says what the bot is and links to the bot's page. A disabled bot gets
+no key either: the card sends the owner to its page.
+
+## What membership does and does not do
+
+Member projects decide **what is routed to the bot** and what it is shown as a member of. They are **not a write boundary**: an agent key
+can write tickets and comments in any project, as every agent can today (inherited; not changed by CL-314).
+
+## What is different from a lane agent
+
+- `agents.external = 1` is set at creation only, by the owner's human session; nothing changes it afterwards (a trigger refuses).
+- Deliveries are made as for any agent but **postman never claims them**; they are never `unroutable` and raise no notification. The ack
+  settles the row (`forwarded`, `picked_up`). Not acked for 24 hours: a counter on the agent's card (`EXTERNAL_COUNTER_AFTER_S`); not
+  acked for 14 days: the row ends `obsolete`, silently (`EXTERNAL_SWEEP_AFTER_S`).
+- It is never a project's lead (a member only), holds no role (crewhub lead, coordinator, operator) and has no lane row; the
+  crewhub lead cannot give it a key, a lane or remove it, and no delegated write reaches it.
+- `herdr_session` holds the fixed word `external:none`: it names no herdr session; every reader that matters is behind the mark.

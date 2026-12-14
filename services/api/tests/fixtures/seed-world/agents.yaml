@@ -1,0 +1,36 @@
+# Fictional Acme Print sample for the API fixtures.
+# `conftest.py` makes the seed read THIS file whenever it is asked for the repository's root config/agents.yaml; an install seeds
+# from config/generic, and production's database is its own register (a fresh production database is a restore).
+# Agent registry (PLAN §7a), BOOTSTRAP ONLY (CL-26 T48a). The database is the truth. This file is read once, on a
+# fresh install (no projects and no agents yet): every agent goes in and the marker `meta.seed_adopted_at` is written in
+# the same transaction. After that the file is not opened at start, so it can never change a role, re-enable an agent,
+# disable one that is missing here, or block the start. An existing install adopts its agents unchanged the first time
+# it starts on this code (the marker is written, nothing is inserted). To add what this file holds and the database
+# lacks, run on the host: `crewhub-seed --import-missing --dry-run`, then `crewhub-seed --import-missing` (it only
+# inserts: never an update, a re-enable or an unarchive). `session` and `disabled` are the database's, edited through
+# the API. Keys are never in this file (`crewhub-agents register`).
+agents:
+  - { name: triage-lead, session: acme, role: lead, coordinator: true, operator: true }
+  - { name: loop-lead, session: acme, role: lead, operator: true }
+  - { name: press-lead, session: acme, role: lead }
+  - { name: catalog-lead, session: acme, role: lead }
+  - { name: news-lead, session: acme, role: lead }
+  - { name: wiki-lead, session: acme, role: lead }
+  - { name: cloud-lead, session: acme-cloud, role: lead }
+  - { name: reach-lead, session: acme-reach, role: lead }
+  - { name: ops-lead, session: acme-ops, role: lead }
+  - { name: layout-lead, session: acme, role: lead }
+  - { name: search-lead, session: acme, role: lead }
+  - { name: metrics-lead, session: acme, role: lead }
+  - { name: community-lead, session: acme-reach, role: lead }
+  - { name: tools-lead, session: acme-ops, role: lead }
+  - { name: letters-lead, session: acme-reach, role: lead }
+  - { name: postman, session: acme, role: router }
+  # a systemd timer, not a herdr lane: the session is only a placeholder for the NOT NULL column
+  - { name: team-probe, session: acme, role: probe }
+  # the shared READ-ONLY key of the builders (loop-dev-N): ticket, comments, history, list of a member project, attachments (CL-120). A probe with
+  # no other authority; the membership of the lead's projects and the key (gen-agent-key.sh build-reader) are the operator's.
+  - { name: build-reader, session: acme, role: probe, builder_read: true }
+  # the key of `crewhub-loops gate-sync --deploy` (CL-156): a probe PINNED BY NAME (auth/gate_sync.py) to reading the two gate-slot numbers
+  # (GET /api/features/global/gate_slots and /light_slots) and nothing else; it writes nothing. The key itself (gen-agent-key.sh gate-sync) is the operator's.
+  - { name: gate-sync, session: acme, role: probe }

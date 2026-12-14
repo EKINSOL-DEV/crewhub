@@ -1,0 +1,61 @@
+import { addAgentToProjectWrite, patchAgentWrite, removeAgentFromProjectWrite } from "../../api/agents";
+import { useId, useState, type ReactNode } from "react";
+import { useAgentWrite } from "../../api/agents";
+import { useProjects } from "../../api/projects";
+import type { AgentDetailOut } from "../../api/types";
+import { projectsOf } from "./AgentFacts";
+import { Rights } from "./Rights";
+import { Keys } from "./Keys";
+import { NewKeyDialog } from "./ExternalBot";
+import { useT } from "../../i18n";
+import { Button, Card, Field, useCardDialog } from "../primitives";
+
+/** Composition of the existing card-dialog variant; no new primitive. */
+export function AgentDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const { t } = useT();
+  const id = useId();
+  const dialog = useCardDialog({ onClose });
+  return <dialog {...dialog} className="card-dialog agent-control-dialog" aria-labelledby={id}><Card><Card.Header title={title} titleId={id} action={<Button onClick={onClose}>{t("agents.controls.close")}</Button>} /><Card.Body>{children}</Card.Body></Card></dialog>;
+}
+
+export function ControlError({ error }: { error: unknown }) {
+  const { t } = useT();
+  return error ? <p role="alert">{t("agents.controls.error")}</p> : null;
+}
+
+export function AgentProjectsDialog({ agent, onClose }: { agent: AgentDetailOut; onClose: () => void }) {
+  const { t } = useT();
+  const projects = useProjects();
+  const [changed, setChanged] = useState<Record<string, boolean>>({});
+  const control = useAgentWrite();
+  return <AgentDialog title={t("agents.controls.projects")} onClose={onClose}>
+    {(projects.data?.projects ?? []).map((project) => {
+      const member = changed[project.slug] ?? projectsOf(agent).member.some((p) => p.slug === project.slug);
+      return <Field key={project.id} control="checkbox" label={project.name} checked={member} disabled={control.isPending} onChange={() => control.mutate(member ? removeAgentFromProjectWrite(agent.id, project.slug) : addAgentToProjectWrite(agent.id, project.slug), { onSuccess: () => setChanged({ ...changed, [project.slug]: !member }) })} />;
+    })}<ControlError error={projects.error || control.error} />
+  </AgentDialog>;
+}
+
+export function DisableDialog({ agent, onClose }: { agent: AgentDetailOut; onClose: () => void }) {
+  const { t } = useT();
+  const control = useAgentWrite();
+  // An admin confirms this target and intent (any admin may disable, only the owner enables); refetches cannot reinterpret a retry.
+  const [bound] = useState(() => ({ id: agent.id, name: agent.displayName, revision: agent.revision, disabled: !agent.disabled }));
+  return <AgentDialog title={t(bound.disabled ? "users.disable" : "users.enable")} onClose={onClose}><p>{t("agents.controls.disableConfirm", { name: bound.name })}</p><ControlError error={control.error} />
+    <Button disabled={control.isPending || control.isSuccess || bound.revision == null} onClick={() => control.mutate(patchAgentWrite(bound.id, { revision: bound.revision, disabled: bound.disabled }))}>{t("agents.controls.confirm")}</Button>{control.isSuccess ? <p role="status">{t("agents.controls.updated")}</p> : null}
+  </AgentDialog>;
+}
+
+/** What the agent page has open: one of the dialogs of the agent's own administration (rights, projects, keys, disable). */
+export type OpenDialog = { kind: "rights" | "projects" | "keys" | "disable" | "newkey" };
+
+export function AgentDialogs({ dialog, agent, onClose }: { dialog: OpenDialog | null; agent?: AgentDetailOut; onClose: () => void }) {
+  if (!dialog || !agent) return null;
+  switch (dialog.kind) {
+    case "rights": return <Rights agent={agent} onClose={onClose} />;
+    case "projects": return <AgentProjectsDialog agent={agent} onClose={onClose} />;
+    case "keys": return <Keys agent={agent} onClose={onClose} />;
+    case "disable": return <DisableDialog agent={agent} onClose={onClose} />;
+    case "newkey": return <NewKeyDialog agent={agent} onClose={onClose} />;
+  }
+}

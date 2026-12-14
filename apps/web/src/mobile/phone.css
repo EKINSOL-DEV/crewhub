@@ -1,0 +1,18 @@
+/* CL-474 slice 2: the layout of the phone views (Home, Waiting) and the sheet's place on the screen. Tokens only; the looks are the kit's. */
+.phone-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding-block: var(--space-4) var(--space-6); }
+/* the dashboard cards name grid areas of the desktop layout; here they are plain rows */
+.phone-page > :is(.feed-card, .dash-side, .dash-ask) { grid-area: auto; }
+.phone-page > header, .phone-ask, .phone-page > .notice { padding-inline: var(--space-4); }
+.phone-page > header > * { margin: 0; }
+.phone-page .page-title { font-size: var(--text-xl); }
+.phone-ask { display: flex; gap: var(--space-2); align-items: center; }
+.phone-ask .field { flex: 1; min-width: 0; }
+.phone-section-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-1) var(--space-4); }
+.phone-section-head h2 { margin: 0; font-size: var(--text-xs); letter-spacing: var(--tracking-meta); text-transform: uppercase; color: var(--text-muted); }
+.phone-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.phone-list > li { display: block; }
+.phone-empty { margin: 0; padding: var(--space-4); color: var(--text-muted); }
+.phone-trail-text { font-size: var(--text-sm); color: var(--text-muted); }
+/* an index list (settings): rows with one line sit in the middle of the row */
+.phone-list-index .row-stack { align-items: center; }
+.phone-list-index .row-stack:not(:has(.row-stack-meta)) .row-stack-title { grid-column: 2; grid-row: 1 / span 2; }

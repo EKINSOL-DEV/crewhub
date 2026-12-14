@@ -1,0 +1,35 @@
+/* Milestones (CL-37 M4a): page layout and the few rules the kit does not have. The row, the glyphs, the progress bar and the
+   figures are design/kit.css's (.row-split, .row-milestone, .milestone-icon, .progress-meter, .stat-list); tokens only. */
+.milestones-grid, .milestone-grid { display: grid; gap: var(--space-4); }
+
+/* New milestone: title, date, button in a row that wraps. */
+.milestone-new { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+.milestone-new .milestone-new-title { flex: 1 1 16rem; }
+
+/* Header: the title over the chip row, the hand-off slot (M7) on the right. */
+.milestone-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-bottom: var(--space-2); }
+.milestone-head-main { display: grid; gap: var(--space-2); min-width: 0; flex: 1 1 20rem; }
+.milestone-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin: 0; overflow-wrap: anywhere; }
+.milestone-title .row-id { font-size: var(--text-sm); }
+.milestone-rename { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
+.milestone-rename .field { flex: 1 1 16rem; }
+.milestone-header .chip-row { gap: var(--space-2); }
+
+.milestone-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.milestone-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.milestone-actions .confirm-row { flex-wrap: wrap; }
+.milestone-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--danger); font-size: var(--text-sm); margin-top: var(--space-2); }
+.milestone-error { color: var(--danger); font-size: var(--text-sm); margin: var(--space-2) 0 0; }
+
+/* Tickets: the two ways in (new, attach) side by side, then the groups by status. */
+.milestone-tickets-body { display: grid; gap: var(--space-4); }
+.milestone-add { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-4) var(--space-6); }
+.milestone-new-ticket, .milestone-attach { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); flex: 1 1 18rem; min-width: 0; }
+.milestone-new-ticket .field, .milestone-attach .menu-combobox { flex: 1 1 12rem; }
+/* The picker has its label above the field: the button stands next to the field. */
+.milestone-attach { align-items: flex-end; }
+.milestone-group { display: grid; gap: var(--space-1); }
+.milestone-group .eyebrow { margin: 0; }
+.milestone-detach { padding: var(--space-3) var(--space-4); background: var(--surface-sunken); border-bottom: 1px solid var(--border); }
+.milestone-detach form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
+.milestone-detach .field { flex: 1 1 16rem; }

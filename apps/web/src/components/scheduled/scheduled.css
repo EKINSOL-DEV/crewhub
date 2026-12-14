@@ -1,0 +1,24 @@
+/* The project's Scheduled tab (CL-497 S6). Cards, chips and fields only; tokens only. One column on a phone. */
+@import "../automations/rule-list.css";
+.scheduled-switch { display: grid; gap: var(--space-1); min-width: 0; }
+.scheduled-hint, .scheduled-meta { color: var(--text-muted); font-size: var(--text-sm); margin: 0; overflow-wrap: anywhere; }
+.scheduled-notice { margin: 0; }
+.scheduled-name { margin: 0; font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.scheduled-words { margin: var(--space-1) 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.scheduled-chips { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin: var(--space-1) 0 0; }
+.scheduled-controls { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; justify-content: flex-end; }
+/* the kit spaces a card that follows a card (.card + .card); in a grid or a list with a gap that would push every card but the first down */
+.scheduled-list > .card, .scheduled-group > .card, .scheduled-templates > .card, .scheduled-page > .card { margin-top: 0; }
+.scheduled-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-3); }
+.scheduled-template { display: flex; flex-direction: column; gap: var(--space-2); justify-content: space-between; height: 100%; }
+.scheduled-form { display: flex; flex-direction: column; gap: var(--space-4); max-width: 46rem; }
+.scheduled-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--space-3); }
+.scheduled-fieldset { display: flex; flex-direction: column; gap: var(--space-3); border: 0; padding: 0; margin: 0; min-width: 0; }
+.scheduled-produce { display: flex; gap: var(--space-4); flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
+.scheduled-foot { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.scheduled-instruction { margin: var(--space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.scheduled-run { display: grid; gap: var(--space-1); }
+.scheduled-run p { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .scheduled-controls { justify-content: flex-start; }
+}

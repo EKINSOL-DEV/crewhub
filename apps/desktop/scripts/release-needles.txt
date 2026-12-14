@@ -1,0 +1,61 @@
+# The release search's needles (TASK-4 step A2 M5): ONE list for apps/desktop/scripts/build-app.sh and mac-lab/phase1/m10b-bundle.sh.
+# "lab<TAB>name": the lab's names (searched in the release). "updater<TAB>name": what exists only in updater code (searched in the release AND in the lab
+# bundle without the feature). The builder's HOME and the checkout's path are added by each script. Not here: the note's file name (the app without
+# updates names it to leave a leftover note alone, TASK-4 section 6 point 4). A cargo test (updater.rs) keeps the update sentences equal to updater::WORDS.
+lab	crewhub-desktop-lab
+lab	be.ekinsol.crewhub.lab
+lab	Crewhub Lab
+lab	LAB REFUSES TO START
+lab	crewhub-mac-lab-scratch
+lab	CHL_APP_EXIT_AFTER_S
+lab	CHL_TEST_RESTART_AFTER_S
+lab	CHL_TEST_HOLD_BEFORE_SETUP_S
+lab	CHL_TEST_PROVISION_HOLD_S
+lab	CHL_TEST_BIND_DELAY_S
+lab	CHL_TEST_HELPER_HANG
+lab	CHL_TEST_HELPER_DEADLINE_S
+lab	CHL_TEST_QUIT_DURING_HELPER
+lab	CHL_TEST_PAUSE_BEFORE_SPAWN
+lab	CHL_TEST_PROOF_PORT
+lab	CHL_TEST_OTHER_PORT_AFTER_S
+lab	CHL_TEST_PROOF_RECHECK_AFTER_S
+lab	CHL_TEST_TRUST_PROGRAM
+lab	trust-program
+lab	CHL_TRUST_PROGRAM
+lab	CHL_TEST_LINKS
+lab	CHL_TEST_NATIVE_NOTIFY
+lab	CHL_TEST_CLAUDE_RELEASE_BASE
+lab	CHL_TEST_CLAUDE_RELEASE_KEY
+lab	CHL_TEST_CLAUDE_RELEASE_TEAM_ID
+lab	CHL_TEST_CLAUDE_RELEASE_CODESIGN
+lab	claude-release-base
+lab	claude-release-key
+lab	claude-release-team-id
+lab	claude-release-codesign
+updater	CHL_UPDATE_ANSWER
+updater	CHL_UPDATE_FIRST_CHECK_S
+updater	CHL_UPDATE_TEST_MENU_AT
+updater	CHL_UPDATE_DOWNLOAD_TIMEOUT_S
+updater	CHL_UPDATE_PERIOD_S
+updater	CHL_UPDATE_TEST_RACE
+updater	CHL_UPDATE_TEST_PANIC_AT
+updater	CHL_UPDATE_TEST_EXIT_AT
+updater	updatecopyresume
+updater	updatekeepfailed
+updater	updateinstallfailed
+updater	updatefolder
+updater	updatenotdone
+updater	updatecopyfailed
+updater	updatefailed
+updater	tauri-plugin-updater
+updater	Check for updates
+updater	Crewhub is updating and restarts by itself.
+updater	Crewhub is updating: copying your data first.
+updater	Crewhub was updated.
+updater	Crewhub is finishing the copy of your data that an interrupted update started.
+updater	Crewhub could not update and keeps the version you have.
+updater	Crewhub did not update because the copy of your data could not be made (often there is not enough free disk space), so nothing was installed and the version you have starts again.
+updater	Crewhub could not install the new version and starts the version you have again; if it does not come back, install Crewhub from its disk image (your data is untouched, and a copy of it is in the backup folder of Crewhub's data folder).
+updater	The last update did not happen, so Crewhub still runs the version you had and offers the update again.
+updater	Crewhub did not update because there was no room to keep a copy of this version; free some space and try again.
+updater	Crewhub cannot update itself here: it is in a folder you cannot change, so install the new version from the disk image.

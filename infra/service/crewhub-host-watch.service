@@ -1,0 +1,30 @@
+# crewhub-service: written by `crewhub service install` (CL-536). The host watch of this install: answers the owner's "start this lead" button with
+# this machine's host key. Runs the ACTIVE release's CLI in its own venv. A missing or not yet accepted key is a retry (the job exits and systemd starts it again with a growing pause), never a permanent stop:
+# the running service makes the keys within seconds of its start, and says so in run/keys-ready, which this unit waits for.
+[Unit]
+Description=crewhub host watch (this install)
+After=crewhub.service
+# never a permanent stop: a missing key is a retry with a growing pause (the start limit is off)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=PATH=@HOME@/.local/bin:@HOME@/.local/share/mise/shims:@HOME@/.cargo/bin:@HOME@/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CREWHUB_SOCKET=@XS@/run/api.sock
+Environment=CREWHUB_NO_AUTOSTART=1
+Environment=CREWHUB_SECRETS_DIR=@XC@/secrets
+EnvironmentFile=-@XC@/jobs.env
+# the API says when the machine's and the agents' keys exist (it makes them within seconds of its first start); bounded, and a miss is a failed start that Restart= retries
+ExecStartPre=@XD@/bin/crewhub-wait-ready @XS@/run/keys-ready 90
+ExecStart=@XD@/current/.venv/bin/python -B @XD@/current/clients/crewhub.py host watch
+# CL-544 (CL-771): a stop or restart waits for a lead start in flight: the watch finishes it, answers, then ends by itself. Above the runner's longest
+# deadline (900 s), so the manager never kills a start half way. `crewhub service stop` and the update wait longer still (service_cmd.STOP_CALL_S).
+TimeoutStopSec=960
+Restart=on-failure
+RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=300
+UMask=0077
+
+[Install]
+WantedBy=default.target

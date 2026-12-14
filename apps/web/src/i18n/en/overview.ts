@@ -1,0 +1,43 @@
+/* The project Overview tab (CL-35): what is in progress, in the order it was started, and the recent releases. */
+const overview: Record<string, string> = {
+  "board.tab.overview": "Overview",
+
+  "overview.lead": "Lead",
+  "overview.lead.gone": "Not running",
+  "overview.links": "Links",
+  "overview.links.list": "Links of this project",
+  "overview.links.empty": "No links yet.",
+  "overview.links.opens": "(opens in a new tab)",
+  "overview.links.add": "Add a link",
+  "overview.links.full": "Up to {n} links",
+  "overview.links.edit": "Edit",
+  "overview.links.editOf": "Edit the link {name}",
+  "overview.links.remove": "Remove",
+  "overview.links.removeOf": "Remove the link {name}",
+  "overview.links.removeAsk": "Remove {name}?",
+  "overview.links.label": "Name",
+  "overview.links.url": "Address",
+  "overview.links.urlHint": "Starts with http:// or https://. A local address or a Tailscale name is fine.",
+  "overview.links.urlBad": "Use an address that starts with http:// or https://",
+  "overview.inProgress": "In progress",
+  "overview.inProgress.empty": "Nothing is in progress right now.",
+  "overview.inProgress.list": "Tickets in progress, oldest start first",
+  "overview.loadError": "The overview could not be loaded.",
+  "overview.unassigned": "No agent yet",
+  "overview.working": "{name} is working",
+  "overview.activity.none": "No status line yet.",
+  "overview.activity.by": "{name}:",
+  "overview.activity.label": "Latest status line",
+  "overview.started": "started {when}",
+  "overview.waitingOn": "Waiting on {name}",
+  "overview.stalled": "No recent activity",
+  "overview.attention": "Needs attention",
+
+  "overview.releases": "Recent releases",
+  "overview.releases.list": "The last published releases",
+  "overview.releases.empty": "No release has been published yet.",
+  "overview.releases.all": "All releases",
+  "overview.releases.published": "published {when}",
+};
+
+export default overview;

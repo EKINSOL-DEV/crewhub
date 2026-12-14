@@ -1,0 +1,43 @@
+# systemd user unit: the lane watch (CL-97 K3a; PLAN-crewhub-loops-wake 5.1). This is a FILE only: it is installed
+# and started on the host in K4, never by a builder.
+# Install: cp infra/crewhub-lane-watch.service ~/.config/systemd/user/ &&
+#          systemctl --user daemon-reload && systemctl --user enable --now crewhub-lane-watch
+# The environment comes from ~/.config/crewhub/lane-watch.env (optional, one KEY=value per line):
+#   CREWHUB_SOCKET=/run/crewhub-loops/api.sock   (on this host the socket is ~/Work/crewhub-loops-data/run/api.sock)
+#   CREWHUB_SECRETS_DIR=/path/to/the/secrets/folder   (only the path, when the key is not in the default ~/.config/crewhub-loops/secrets; the key agent-lane-watch.key stays in its file)
+#   CHL_INSTANCE=crewhub   (names the installation, default crewhub)
+#   CHL_LANE_SESSIONS=crewhub,codex   (overrides the herdr sessions to watch)
+#   CHL_LANE_WATCH_HOST=your-host-name      (the name the server binds the key to, fixed after its first batch: a HOSTNAME, e.g. what `hostname` prints, never an
+#                                      agent name such as deploy-lead; default: the hostname)
+#   CHL_LANE_SPOOL=%h/.local/state/crewhub/lane-spool.jsonl
+# The deploy checkout (WorkingDirectory and ExecStart below point at ~/Work/crewhub-loops) is not edited here: put it in
+# a drop-in, `systemctl --user edit crewhub-lane-watch`, e.g.
+#   [Service]
+#   WorkingDirectory=/path/to/the/deploy/checkout
+#   ExecStart=
+#   ExecStart=/usr/bin/python3 -I -B /path/to/the/deploy/checkout/scripts/lane-watch
+[Unit]
+Description=crewhub-loops lane watcher
+After=network.target
+
+[Service]
+Type=simple
+Environment=CREWHUB_AGENT=lane-watch
+Environment=CREWHUB_SOCKET=/run/crewhub-loops/api.sock
+Environment=CHL_LANE_SPOOL=%h/.local/state/crewhub/lane-spool.jsonl
+# CL-610.15: an explicit PATH, the system folders first (the user manager's own PATH starts with the mise shims); ~/.local/bin only after them, for the tools that live there. A `PATH=` line in lane-watch.env REPLACES it (the deploy lead's own file already starts with /usr/local/bin:/usr/bin).
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin
+EnvironmentFile=-%h/.config/crewhub/lane-watch.env
+WorkingDirectory=%h/Work/crewhub-loops
+# -I: Python ignores PYTHONPATH and every other PYTHON* variable and the user's site folder, and does not put the script's folder on sys.path, so an
+# inherited environment cannot run code before this program reads its key (CL-610.13). -B: no bytecode is written into the checkout.
+ExecStart=/usr/bin/python3 -I -B %h/Work/crewhub-loops/scripts/lane-watch
+Restart=always
+RestartSec=5
+# exit 3 = auth or configuration: restarting cannot fix it
+RestartPreventExitStatus=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

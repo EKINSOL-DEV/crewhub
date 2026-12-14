@@ -1,0 +1,20 @@
+/* Archive (CL-21): the Done column menu and confirmation, the Archive table, the archived-ticket notice. Tokens only. */
+.column-header .menu-wrap { margin-left: auto; }
+/* CL-610.11: the column's two icon buttons (its menu and +) sit side by side without the header's gap between them (it was `margin-left: 0`, so the gap stayed). That gives
+   the name the room it lacked: "In progress" was 5px short at 1440 px with five columns and wrapped to two lines, which made that header taller than the others. */
+.column-header .menu-wrap + .btn { margin-left: calc(-1 * var(--space-2)); }
+.column-header .confirm-row { justify-content: flex-start; flex: 1; min-width: 0; }
+.column-header .confirm-row .btn { margin-left: 0; }
+
+.archive-table .list-title { min-width: 10rem; }
+.archive-table .archive-date { white-space: nowrap; color: var(--text-muted); font-size: var(--text-sm); }
+.archive-table .archive-actions { text-align: right; white-space: nowrap; }
+
+.archive-notice .card-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.archive-notice .archive-notice-text { flex: 1 1 16rem; margin: 0; }
+.archive-notice .archive-notice-title { display: block; }
+.column-header { position: relative; } /* the hidden heading of the confirmation sits inside the header, not at the end of the row */
+
+/* On a phone the table scrolls sideways inside its card: Unarchive stays in view at the right edge. */
+.archive-table td.archive-actions, .archive-table th:last-child { position: sticky; right: 0; background: var(--surface); }
+.archive-table tbody tr:hover td.archive-actions { background: var(--surface-sunken); }

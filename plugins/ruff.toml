@@ -1,0 +1,6 @@
+# The plugins' Python (plugin.py) is linted and formatted like the API (check.sh, CL-273): the API's rules, plus the camelCase of an API body (a plugin's
+# route answers the same JSON shapes as the core's).
+extend = "../services/api/pyproject.toml"
+
+[lint.per-file-ignores]
+"**/plugin.py" = ["N815", "N803"]

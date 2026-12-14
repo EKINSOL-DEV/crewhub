@@ -1,0 +1,3 @@
+/* CL-474 slice 2: the search that takes over the app bar on Home. */
+.appbar-search { display: flex; align-items: center; gap: var(--space-1); flex: 1; min-width: 0; }
+.appbar-search .menu-search { flex: 1; min-width: 0; }

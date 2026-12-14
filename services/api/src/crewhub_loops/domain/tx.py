@@ -1,0 +1,362 @@
+"""The write transaction (PLAN §1 "Transaction rule", frozen contract).
+
+Every mutation runs in one `BEGIN IMMEDIATE` and writes: the row change, its `ticket_history`
+rows (`add_history`), one domain `events` row (`emit`), the derived `deliveries` and one
+`delivery.created` event per delivery (`add_delivery`). Any exception rolls the whole thing back.
+After commit the bus is notified with the highest seq written.
+
+    with write_tx(state.db, state.bus) as tx:
+        tx.execute("UPDATE tickets SET ...")
+        tx.add_history(ticket_id, actor_id, "status", "backlog", "planned")
+        seq = tx.emit("ticket.moved", actor_id=actor_id, ticket_id=ticket_id, payload={...})
+        tx.add_delivery(seq, recipient_id, ticket_id, "assigned")
+"""
+
+import json
+import logging
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.contracts.common import HistoryField
+from crewhub_loops.db.connection import Database
+from crewhub_loops.ids import PREFIXES, new_id
+from crewhub_loops.timeutil import now_iso
+
+logger = logging.getLogger(__name__)
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+DISPATCH_KEY = "dispatch_enabled"
+# The events automations react to (CL-312 S4); `release.published` on the carrier ticket is what
+# publishing a release emits (`release.created` is the DRAFT, CL-498 S4): the SAME mapping as the
+# preview. Publishing is idempotent, so the moment fires once per release.
+AUTOMATION_EVENTS = frozenset(
+    {"ticket.created", "ticket.moved", "ticket.archived", "release.published", "ticket.quiet"}
+)
+
+
+class Tx:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.max_seq = 0
+        # CL-312 S4: the events of this transaction that automations may react to (the one hook:
+        # `write_tx` runs them after the body, before COMMIT). Filled by `emit`.
+        self.automation_candidates: list[dict[str, Any]] = []
+        self.in_automation = (
+            False  # True while automations run: what they emit is never a candidate
+        )
+        # CL-424: the quiet job's deadline (time.monotonic): the hook starts no event after it; an
+        # event it did not reach is offered again by the job next tick
+        self.automation_deadline: float | None = None
+
+    def execute(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Cursor:
+        return self.conn.execute(sql, params)
+
+    def query(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[sqlite3.Row]:
+        return self.conn.execute(sql, params).fetchall()
+
+    def query_one(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.conn.execute(sql, params).fetchone()
+        return row
+
+    def add_history(
+        self, ticket_id: str, actor_id: str, field: HistoryField, old: Any = None, new: Any = None
+    ) -> int:
+        """Insert one `ticket_history` row; `old`/`new` are stored as JSON (None = SQL NULL).
+        `field` is one of the closed list `HistoryField` (CL-649: checked when the code is
+        type-checked; the database's CHECK refuses anything else at write time, as before)."""
+        cur = self.conn.execute(
+            "INSERT INTO ticket_history (ticket_id, actor_id, field, old, new, ts)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                ticket_id,
+                actor_id,
+                field,
+                None if old is None else dumps(old),
+                None if new is None else dumps(new),
+                now_iso(),
+            ),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def assert_not_frozen(self, actor_id: str) -> None:
+        """409 `identity_frozen` when `actor_id` is one of the two principals of a running identity
+        migration (AG8a): the freeze row is read in the same transaction as the write."""
+        row = self.query_one("SELECT value FROM meta WHERE key = 'identity_freeze'")
+        if row is not None and actor_id in json.loads(row["value"]).get("ids", []):
+            from crewhub_loops.api.errors import ApiError
+
+            raise ApiError("identity_frozen", "This identity is being migrated", status=409)
+
+    def emit(
+        self,
+        type_: str,
+        *,
+        actor_id: str,
+        payload: dict[str, Any] | None = None,
+        ticket_id: str | None = None,
+        project_id: str | None = None,
+    ) -> int:
+        """Insert one `events` row and return its seq. `project_id` defaults to the ticket's.
+
+        Every mutation emits, so this is where an identity migration's write freeze is enforced,
+        inside the transaction of the write (a check before it would race the freeze)."""
+        self.assert_not_frozen(actor_id)
+        if project_id is None and ticket_id is not None:
+            row = self.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
+            project_id = None if row is None else str(row["project_id"])
+        cur = self.conn.execute(
+            "INSERT INTO events (ts, type, project_id, ticket_id, actor_id, payload)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (now_iso(), type_, project_id, ticket_id, actor_id, dumps(payload or {})),
+        )
+        assert cur.lastrowid is not None
+        self.max_seq = max(self.max_seq, cur.lastrowid)
+        if type_ == "ticket.updated" and not self.in_automation:
+            if _assigned_to(payload or {}) is not None:
+                # CL-312 7c: an assignment (payload `assignee.new`): "a ticket is assigned"
+                self.automation_candidates.append(
+                    {
+                        "seq": cur.lastrowid,
+                        "type": "ticket.assigned",
+                        "ticket_id": ticket_id,
+                        "project_id": project_id,
+                        "payload": payload or {},
+                        "actor_id": actor_id,
+                    }
+                )
+        if (
+            type_ in AUTOMATION_EVENTS
+            and not self.in_automation
+            and "automation" not in (payload or {})
+        ):
+            # a reorder inside a column (from == to) is not a move
+            if not (
+                type_ == "ticket.moved" and (payload or {}).get("from") == (payload or {}).get("to")
+            ):
+                self.automation_candidates.append(
+                    {
+                        "seq": cur.lastrowid,
+                        "type": type_,
+                        "ticket_id": ticket_id,
+                        "project_id": project_id,
+                        "payload": payload or {},
+                    }
+                )
+        return cur.lastrowid
+
+    def dispatch_open(self) -> bool:
+        """`meta.dispatch_enabled` is not `0` (O1a). A missing row is open: only the generic
+        profile's fresh bootstrap writes `0`, and the owner opens it again (O6c)."""
+        row = self.query_one("SELECT value FROM meta WHERE key = ?", (DISPATCH_KEY,))
+        return row is None or str(row["value"]) != "0"
+
+    def add_delivery(
+        self,
+        event_seq: int,
+        recipient_id: str,
+        ticket_id: str,
+        reason: str,
+        comment_id: str | None = None,
+    ) -> str | None:
+        """Insert a `pending` delivery for `event_seq` and emit its `delivery.created` event.
+
+        The `delivery.created` event carries the actor of the parent event. While dispatch is
+        gated (`dispatch_open`), or for a ticket of a tutorial project (the
+        `trg_tutorial_no_delivery` trigger ignores the row), nothing is written and the result
+        is None. The two other places that insert a delivery (a DM, a lane alert) check
+        `dispatch_open` themselves.
+        """
+        if not self.dispatch_open():
+            return None
+        from crewhub_loops.domain.identity_migration import resolve_alias
+
+        recipient_id = (
+            resolve_alias(self, recipient_id) or recipient_id
+        )  # an alias is its successor
+        parent = self.query_one(
+            "SELECT actor_id, project_id, payload FROM events WHERE seq = ?", (event_seq,)
+        )
+        if parent is None:
+            raise ValueError(f"unknown event seq {event_seq}")
+        delivery_id = new_id(PREFIXES["delivery"])
+        now = now_iso()
+        inserted = self.conn.execute(
+            "INSERT INTO deliveries (id, event_seq, recipient_id, ticket_id, comment_id, reason,"
+            " state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            (delivery_id, event_seq, recipient_id, ticket_id, comment_id, reason, now, now),
+        )
+        if inserted.rowcount == 0:  # a ticket of a tutorial project: the trigger ignored the row
+            return None
+        self.emit(
+            "delivery.created",
+            actor_id=str(parent["actor_id"]),
+            ticket_id=ticket_id,
+            project_id=None if parent["project_id"] is None else str(parent["project_id"]),
+            payload={
+                "deliveryId": delivery_id,
+                "recipientId": recipient_id,
+                "reason": reason,
+                **_attribution_of(parent["payload"]),
+            },
+        )
+        return delivery_id
+
+    def add_report_delivery(
+        self, event_seq: int, recipient_id: str, report_id: str, report_comment_id: str
+    ) -> str | None:
+        """CL-498: a `pending` delivery of reason `report_comment` for the event `event_seq`, with
+        the report and comment pointers (no ticket), and its `delivery.created` event. Gated
+        dispatch writes nothing (None), and neither does a report of a tutorial project."""
+        if not self.dispatch_open():
+            return None
+        from crewhub_loops.domain.identity_migration import resolve_alias
+
+        recipient_id = resolve_alias(self, recipient_id) or recipient_id
+        parent = self.query_one(
+            "SELECT actor_id, project_id, payload FROM events WHERE seq = ?", (event_seq,)
+        )
+        if parent is None:
+            raise ValueError(f"unknown event seq {event_seq}")
+        project = self.query_one(
+            "SELECT p.tutorial_run_id FROM reports r JOIN projects p ON p.id = r.project_id"
+            " WHERE r.id = ?",
+            (report_id,),
+        )
+        if project is None or project["tutorial_run_id"] is not None:
+            return None
+        delivery_id = new_id(PREFIXES["delivery"])
+        now = now_iso()
+        self.conn.execute(
+            "INSERT INTO deliveries (id, event_seq, recipient_id, report_id, report_comment_id,"
+            " reason, state, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'report_comment', 'pending', ?, ?)",
+            (delivery_id, event_seq, recipient_id, report_id, report_comment_id, now, now),
+        )
+        self.emit(
+            "delivery.created",
+            actor_id=str(parent["actor_id"]),
+            project_id=None if parent["project_id"] is None else str(parent["project_id"]),
+            payload={
+                "deliveryId": delivery_id,
+                "recipientId": recipient_id,
+                "reason": "report_comment",
+                "reportId": report_id,
+                **_attribution_of(parent["payload"]),
+            },
+        )
+        return delivery_id
+
+    def add_scheduled_delivery(
+        self, event_seq: int, recipient_id: str, run_id: str, project_id: str
+    ) -> str | None:
+        """CL-497 S4: a `pending` delivery of reason `scheduled` for the event `event_seq`, with the
+        run pointer (no ticket), and its `delivery.created` event. Gated dispatch writes nothing
+        (None), and neither does a project of a tutorial."""
+        if not self.dispatch_open():
+            return None
+        from crewhub_loops.domain.identity_migration import resolve_alias
+
+        recipient_id = resolve_alias(self, recipient_id) or recipient_id
+        project = self.query_one("SELECT tutorial_run_id FROM projects WHERE id = ?", (project_id,))
+        if project is None or project["tutorial_run_id"] is not None:
+            return None
+        delivery_id = new_id(PREFIXES["delivery"])
+        now = now_iso()
+        self.conn.execute(
+            "INSERT INTO deliveries (id, event_seq, recipient_id, scheduled_run_id, reason, state,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, 'scheduled', 'pending', ?, ?)",
+            (delivery_id, event_seq, recipient_id, run_id, now, now),
+        )
+        self.emit(
+            "delivery.created",
+            actor_id="system",
+            project_id=project_id,
+            payload={
+                "deliveryId": delivery_id,
+                "recipientId": recipient_id,
+                "reason": "scheduled",
+                "scheduledRunId": run_id,
+            },
+        )
+        return delivery_id
+
+
+def _assigned_to(payload: dict[str, Any]) -> str | None:
+    """Who a `ticket.updated` payload says the ticket was assigned TO, or None (not an assignment,
+    or made by an automation). The same reading as `domain/automations.assigned_new`, kept here
+    so this module imports nothing of it."""
+    changed, found = payload.get("changed"), payload.get("assignee")
+    if (
+        not isinstance(changed, list)
+        or "assignee" not in changed
+        or not isinstance(found, dict)
+        or payload.get("automation")
+    ):
+        return None
+    new = found.get("new")
+    return new if isinstance(new, str) and new else None
+
+
+def _attribution_of(payload: str | None) -> dict[str, Any]:
+    """The delegation a parent event was written under (`onBehalfOf`, `delegationId`), so the
+    delivery it makes says the same: nothing an agent writes for a person goes without it."""
+    try:
+        parent = json.loads(payload or "{}")
+    except ValueError:
+        return {}
+    return {
+        k: parent[k]
+        for k in ("onBehalfOf", "delegationId")
+        if isinstance(parent, dict) and k in parent
+    }
+
+
+@contextmanager
+def write_tx(
+    db: Database, bus: Bus | None = None, *, after_commit: Callable[[], None] | None = None
+) -> Iterator[Tx]:
+    """One `BEGIN IMMEDIATE` transaction; commit, then `after_commit`, then notify the bus. Rolls
+    back on any error.
+
+    `after_commit` runs only once the transaction has committed and before any client hears about
+    it, so it can bring an in-memory copy of the committed data up to date (the ticket-link
+    prefixes follow the project keys this way). The change is committed by then: a failing hook is
+    logged and swallowed, never turned into an error for a request that succeeded, and the streams
+    are woken all the same."""
+    outcome: dict[str, bool] = {}
+    with db.write(outcome) as conn:
+        tx = Tx(conn)
+        yield tx
+        if (
+            tx.automation_candidates
+        ):  # CL-312 S4: the ONE hook: after the body, before COMMIT, same transaction
+            from crewhub_loops.domain import (
+                automation_run,  # noqa: PLC0415 - only when an event qualified
+            )
+
+            automation_run.run(tx)
+    if outcome.get("dropped"):
+        return  # rolled back by a commit guard: no after_commit, no bus notification
+    # Committed (the block above raised nothing).
+    if after_commit is not None:
+        try:
+            after_commit()
+        except Exception:
+            logger.exception("after_commit hook failed; the change is committed")
+    # Wake the streams.
+    if bus is not None and tx.max_seq:
+        bus.notify(tx.max_seq)

@@ -1,0 +1,19 @@
+/* The Waiting on you page: one table, last comment under the title. Tokens only, no hex. */
+.page.page-waiting { max-width: none; }
+.waiting-table td { vertical-align: top; }
+.waiting-priority { width: 2rem; }
+.waiting-ticket { min-width: 0; width: 100%; }
+/* The kit's name link; the key stays plain, only the title underlines. */
+.waiting-link { display: block; }
+.waiting-table .waiting-link:is(:hover, :focus-visible) { text-decoration: none; }
+.waiting-link:is(:hover, :focus-visible) .waiting-title { text-decoration: underline; }
+.waiting-comment { display: block; margin-top: var(--space-1); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* The question asked of me (CL-142): the text colour, not the muted one, at most two lines (the full line is the title). */
+.waiting-question { color: var(--text); }
+.waiting-project, .waiting-since { white-space: nowrap; }
+.waiting-who { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
+@media (max-width: 559px) {
+  .waiting-table th.waiting-project, .waiting-table td.waiting-project { display: none; }
+  .waiting-table td, .waiting-table th { padding-inline: var(--space-2); }
+  .waiting-who .actor-name { display: none; }
+}

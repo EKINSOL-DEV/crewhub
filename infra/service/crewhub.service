@@ -1,0 +1,19 @@
+# crewhub-service: written by `crewhub service install` (CL-536). The SERVICE: the API, SQLite and the built web on 127.0.0.1, started by the
+# launcher of the install (outside every release). No shell, no flags: the launcher reads the install's manifest and the release pointer itself.
+# Exit 2 (usage) and 6 (a refusal: another owner holds the database, a port is busy, an update is in progress, a release that does not check out)
+# are not restarted: restarting cannot fix them and `crewhub service status` says why. A crash or a kill is restarted after 5 s.
+[Unit]
+Description=crewhub (the service: API + web on 127.0.0.1)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@XD@/bin/crewhub-launch
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2 6
+TimeoutStopSec=20
+UMask=0077
+
+[Install]
+WantedBy=default.target

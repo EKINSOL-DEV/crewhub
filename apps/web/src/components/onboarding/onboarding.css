@@ -1,0 +1,8 @@
+/* The wizard's own layout rules (its look is the kit's `card-wizard` and `card-notice`). */
+/* CL-610.11: the three columns of the Tailscale step (what it gives, what it costs, you decide) start at the same height; the notice card centres its parts by default. */
+.card-notice .card-body.tsd-facts { align-items: flex-start; }
+/* CL-610.11: in the wizard's card the kit's check row gives the state chip a fixed 9rem, so "Sign in needed" and its version were cut to "Sign in n…" and "0.1…" although the
+   row has room. The chip's column takes the chip's own width (never less than 9rem); the stacked layout of a narrow card (<= 36rem) is the kit's and is left as it is. */
+@container (min-width: 36.01rem) {
+  .wizard-body .check-row { grid-template-columns: minmax(0, 1fr) minmax(9rem, max-content) 10rem 5.5rem; }
+}

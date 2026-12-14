@@ -1,0 +1,58 @@
+# CL-491 road 1: what a release tarball holds, an ALLOW-LIST. scripts/make-release-assets.sh packs ONLY these paths of the tagged
+# commit (plus RELEASE, WEB-BUILT and the built web apps/web/dist/, which it adds itself); a path that no line covers is OUT, so a
+# new top-level folder stays out until it is added here. The whole tree of a release stays in git: RELEASE names its commit.
+#
+# Format: one path per line, from the repository's root; a folder ends with "/". A line starting with "!" EXCLUDES (a path, a
+# folder ending with "/", or a pattern with "*" for one name) and MUST end with "# kind: <kind>": tests, fixtures, pytest-config
+# or host-seed (a closed list of paths: scripts/check_release_members.py EXCLUDE_KINDS); every file it drops must be of that kind, so an exclude that would drop a file
+# the code needs (a module, a config file) turns check.sh red until a person has looked. Every line, include or exclude, must match
+# at least one tracked file. "#" starts a comment; blank lines are ignored.
+# scripts/check_release_members.py --set (check.sh) refuses this file when a REQUIRED member of install.sh is not inside it, when
+# a top-level name is not in install.sh's ALLOWED_ROOTS, when a line covers no tracked file, or when a path the clients name in
+# an installed release (release / "...", source / "...", stage / "...", RELEASE_ROOT / "...") is not inside it.
+
+# the installer and the lists every reader takes from a tarball (old clients read install.sh's helper, new ones the json)
+install.sh
+scripts/release-members.json
+# the license (GNU AGPL-3.0): every copy of the program carries it (CL-767)
+LICENSE
+
+# the service: its source and its lock. .python-version is NOT read by an install (clients/service_release.py build_venv passes the
+# version itself); it ships as the release's record of it, harmless. .gitignore IS needed: the build of the service's wheel (hatchling)
+# looks for the first .gitignore from services/api upward and stops at a .git; an installed release has no .git, so without this one
+# the search would go on into the install folders and the person's home (check_release_members.py BUILD_NEEDS)
+services/api/
+!services/api/tests/    # kind: tests
+.python-version
+.gitignore
+
+# the host programs (the install steps, the launcher, the CLI), not their tests
+clients/
+!clients/test_*.py      # kind: tests
+!clients/pytest.ini     # kind: pytest-config
+!clients/fixtures/      # kind: fixtures
+
+# what the service and the host programs read after an install. NOT this host's own seed files (CL-491.2 PR-0, PR-0b): an install
+# seeds from config/generic (the launcher, the desktop app and the host tool all name it), and these two are read only from the
+# seed folder; they stay in git as the tests' and the design's sample data. The registers (users, agents, projects) left the root
+# config/ (CL-491.2 PR-2d: the tests' world is under services/api/tests/fixtures/, which no release holds)
+config/
+!config/links.yaml      # kind: host-seed
+!config/seed/features.yaml  # kind: host-seed
+skills/
+plugins/
+apps/web/package-lock.json
+infra/service/
+infra/windows/
+scripts/wrappers/
+# what the installed units RUN under the release (infra/service/crewhub-postman-watch.service and its plist; the team-probe unit and
+# its plist; CL-776: the lane-watch unit and its plist): each loads clients/ beside it (check_release_members.py RUN_PATH reads every
+# @XD@/current/<path>); the lane watch also reads config/lane-signals.yaml
+scripts/postman-watch
+scripts/team-probe.py
+scripts/lane-watch
+signing/
+
+# REQUIRED by install.sh's helper (the container install that used them is retired, CL-672; the lists still name them)
+compose.yaml
+compose.local.yaml

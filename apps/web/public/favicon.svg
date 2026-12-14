@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- The .brand-mark of kit.css: a circle filled with linear-gradient(150deg, tangerine, coral). Hex lives only here. -->
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10.14" y1="-5.86" x2="53.86" y2="69.86">
+      <stop offset="0" stop-color="#fd8f52"/>
+      <stop offset="1" stop-color="#fe676e"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="29" fill="url(#g)"/>
+</svg>

@@ -1,0 +1,33 @@
+/* The desktop app offers to install Claude Code (CL-248 Q2), in the words of CL-456's copy guide. The question is the one the owner approved;
+   every outcome is a problem plus the next step, and nothing says more than what happened. */
+const claudeinstall: Record<string, string> = {
+  "onboarding.claude.title": "Claude Code is not installed on this Mac",
+  "onboarding.claude.text": "Your assistant needs an agent program, and none was found on this Mac. The app can install Claude Code for you. It downloads it from Anthropic's own site (downloads.claude.ai), checks Anthropic's signature on the release before it runs anything, installs it only for your user account (in the .local folder of your home folder), and asks for no password. The download is a few hundred MB. It does not sign you in: you do that yourself afterwards. Install Claude Code now?",
+  "onboarding.claude.yes": "Yes, install Claude Code",
+  "onboarding.claude.no": "No, I will do it myself",
+  "onboarding.claude.how": "What exactly happens",
+  "onboarding.claude.how.1": "The app reads the newest release number from downloads.claude.ai.",
+  "onboarding.claude.how.2": "It downloads the release list and Anthropic's signature, and checks the signature against Anthropic's published release key.",
+  "onboarding.claude.how.3": "Only then it downloads Claude Code and checks that the file is exactly the one the signed list names.",
+  "onboarding.claude.how.4": "It checks that macOS sees the file as signed by Anthropic. Until then the file cannot be run.",
+  "onboarding.claude.how.5": "It runs Claude Code's own setup once. That puts the claude command in the .local folder of your home folder.",
+  "onboarding.claude.how.6": "It removes its download. Nothing about this leaves your Mac except the downloads from Anthropic.",
+  "onboarding.claude.declined": "Nothing was installed. When you are ready, install Claude Code yourself from Anthropic's page (code.claude.com/docs/en/setup), then press Check again.",
+  "onboarding.claude.running": "Installing Claude Code… This can take a few minutes.",
+  "onboarding.claude.tryAgain": "Try again",
+  "onboarding.claude.answer.ok": "Claude Code is installed for your user account. Next: sign in yourself. Open Terminal, type claude and follow the browser steps.",
+  "onboarding.claude.answer.already_present": "Claude Code is already on this Mac. Nothing was installed.",
+  "onboarding.claude.answer.no_network": "The app could not reach Anthropic's download site. Nothing was installed. Check your connection and try again.",
+  "onboarding.claude.answer.bad_signature": "The release did not pass Anthropic's signature check, so the app did not use it. Nothing was installed or run. Do not try again right now: install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.bad_release": "The release information from Anthropic could not be read. Nothing was installed. Try again later, or install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.bad_checksum": "The downloaded file did not match what Anthropic published, so it was thrown away. Nothing was installed or run. You can try once more.",
+  "onboarding.claude.answer.bad_codesign": "macOS does not see the downloaded file as signed by Anthropic, so it was not run. Nothing was installed. Install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.install_failed": "Claude Code's own setup stopped before it finished. The app removed its download. Try again, or install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.timeout": "This took too long and was stopped. Try again, or install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.cleanup_failed": "The app could not remove its temporary download folder. The file in it cannot be run. You can delete the folder claude-install in the app's data folder.",
+  "onboarding.claude.answer.timeout_vendor_may_run": "The last install did not finish: the vendor's installer may still be running. Wait a few minutes. The app will not start another install until you choose Try again. You can also install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.unknown": "The install stopped for a reason the app does not know. Try again, or install Claude Code yourself from Anthropic's page.",
+  "onboarding.claude.answer.unsupported": "The app cannot install Claude Code on this computer. Install it yourself from Anthropic's page.",
+  "onboarding.claude.answer.not_ready": "The app cannot install Claude Code yet. Install it yourself from Anthropic's page.",
+};
+export default claudeinstall;

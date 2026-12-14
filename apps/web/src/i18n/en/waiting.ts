@@ -1,0 +1,25 @@
+/* The Waiting on you page (/waiting). */
+const waiting: Record<string, string> = {
+  "waitingPage.title": "Waiting on you",
+  "waitingPage.subtitle": "Open tickets that need an answer or a decision from you.",
+  "waitingPage.filters": "Filter the waiting tickets",
+  "waitingPage.filter.project": "Project",
+  "waitingPage.filter.priority": "Priority",
+  "waitingPage.count.one": "{n} ticket",
+  "waitingPage.count.other": "{n} tickets",
+  "waitingPage.empty": "Nothing is waiting on you.",
+  "waitingPage.emptyFiltered": "No waiting ticket matches the filter.",
+  "waitingPage.loading": "Loading…",
+  "waitingPage.loadError": "Your waiting list could not be loaded.",
+  "waitingPage.table": "Tickets waiting on you",
+  "waitingPage.col.priority": "Priority",
+  "waitingPage.col.ticket": "Ticket",
+  "waitingPage.col.project": "Project",
+  "waitingPage.col.waiting": "Waiting",
+  "waitingPage.col.since": "Since",
+  "waitingPage.lastComment": "{author}: {excerpt}",
+  "waitingPage.asks": "{author} asks: {text}",
+  "waitingPage.noComments": "No comments yet",
+  "waitingPage.someone": "Someone",
+};
+export default waiting;

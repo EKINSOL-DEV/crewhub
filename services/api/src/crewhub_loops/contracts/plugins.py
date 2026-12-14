@@ -1,0 +1,101 @@
+"""CL-259 plugins: the manifest of a plugin folder (`plugins/<id>/plugin.json`) and what the API
+says about
+installed plugins and their per-project switch.
+
+A plugin is TRUSTED code: it runs inside the API with the server's rights and is read like any
+pull request
+before it is installed. The manifest says what it adds and what it needs; the limits (its own
+tables, named
+secrets, declared hosts) are rules the loader checks, not a wall."""
+
+import re
+from typing import Annotated, Literal
+
+from pydantic import Field, SecretStr, StringConstraints
+
+from crewhub_loops.contracts.common import Request, Response
+
+SDK_VERSION = 1  # the one SDK version this server speaks
+PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
+
+Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{2,24}$")]
+ContributionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,24}$")]
+SecretName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,40}$")]
+Host = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
+HostTaskName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")]
+
+
+class Contributes(Request):
+    """The places a plugin adds to (ids; the web part names each one in its own `web/index.tsx`)."""
+
+    project_tabs: list[ContributionId] = Field(default_factory=list)
+    ticket_cards: list[ContributionId] = Field(default_factory=list)
+
+
+class PluginManifest(Request):
+    """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
+    know."""
+
+    id: Id
+    version: Annotated[str, StringConstraints(pattern=r"^\d+\.\d+\.\d+$")]
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    sdk: int
+    contributes: Contributes = Field(default_factory=Contributes)
+    secrets: list[SecretName] = Field(
+        default_factory=list
+    )  # names only; the values are the Settings screen's (step 3)
+    hosts: list[Host] = Field(
+        default_factory=list
+    )  # the outside hosts it may call (none for hello)
+    # CL-259 step 5: the tasks it may ask a MACHINE for, by name; each must be on the core's own
+    # closed list (plugins/host_tasks.py), else the start stops
+    host_tasks: list[HostTaskName] = Field(default_factory=list, max_length=8)
+    # CL-273: a route whose path names neither a project (`{slug}`) nor a ticket (`{ref}`) is not
+    # held to the project switch, so the loader refuses it unless the manifest declares it here, by
+    # its path inside the plugin (`/status`, not `/api/plugins/<id>/status`): an explicit,
+    # reviewed "installation-wide"
+    installation_wide: list[
+        Annotated[str, StringConstraints(pattern=r"^/[A-Za-z0-9/_{}.-]{0,100}$")]
+    ] = Field(default_factory=list, max_length=16)
+
+
+SecretState = Literal["present", "missing", "unreadable"]
+SecretsKeyState = Literal["ready", "missing", "unusable"]
+
+
+class SecretOut(Response):
+    """One declared secret: whether it is there, never what it is (no value, length or digest)."""
+
+    name: str
+    state: SecretState  # `unreadable`: a row exists but the current key cannot open it
+    updated_at: str | None = None
+    updated_by: str | None = None
+
+
+class PluginSecretRequest(Request):
+    # a SecretStr: its repr() and str() are fixed (`**********`), so no log, debugger line or
+    # dump of this model prints the value; the one call into the store takes it out
+    value: SecretStr = Field(min_length=1, max_length=4096)
+
+
+class PluginOut(Response):
+    id: str
+    title: str
+    version: str
+    contributes: Contributes
+    enabled: bool | None = None  # only with `?project=<slug>`
+    revision: int | None = (
+        None  # the switch's revision (0 = never set), only with `?project=<slug>`
+    )
+    secrets: list[SecretOut] = Field(default_factory=list)  # the names it declares, with state
+
+
+class PluginsResponse(Response):
+    plugins: list[PluginOut]
+    # whether the operator's key file for the plugin secrets is usable here (`missing`: not placed)
+    secrets_key: SecretsKeyState = "missing"
+
+
+class PluginSwitchRequest(Request):
+    enabled: bool
+    revision: int = Field(ge=0)  # what the caller saw (0 = never set): compare-and-swap

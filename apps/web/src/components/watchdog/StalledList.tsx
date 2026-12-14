@@ -1,0 +1,76 @@
+/* Dashboard "Stalled" card (admins): stalled and needs-attention tickets from GET /api/watchdog, and one line when the watchdog
+   cannot see (probe quiet, stopped, off, last tick failed). Each row is a navigation link to the ticket. */
+import { Link } from "react-router-dom";
+import { useT } from "../../i18n";
+import { Avatar } from "../Avatar";
+import { useProjectsAuthed } from "../board/queries";
+import { useWatchdog } from "../../api/dashboard";
+import { Card, Chip } from "../primitives";
+import { quietMinutes, useMinuteNow } from "./format";
+import { formatDuration } from "../../lib/time";
+
+export type MonitoringProblem = "off" | "stopped" | "unavailable" | "partial" | "error";
+
+/* `monitoring` is `ok`, `unavailable:<reason>` (no usable snapshot) or `partial:<n>/<m>` (n of m candidates nobody could look at). */
+export function monitoringProblem(w: { monitoring: string; stopped: boolean; mode: string; lastError: string | null }): MonitoringProblem | null {
+  if (w.mode === "off") return "off";
+  if (w.stopped) return "stopped";
+  if (w.monitoring.startsWith("partial:")) return "partial";
+  if (w.monitoring !== "ok") return "unavailable";
+  if (w.lastError) return "error";
+  return null;
+}
+
+export function StalledList({ enabled }: { enabled: boolean }) {
+  const { t } = useT();
+  const q = useWatchdog(enabled);
+  const projects = useProjectsAuthed().data?.projects ?? [];
+  const now = useMinuteNow();
+  if (!enabled) return null;
+  const w = q.data;
+  const problem = w ? monitoringProblem(w) : null;
+  const reasonKey = w?.monitoring.startsWith("unavailable:") ? w.monitoring.slice("unavailable:".length) : "";
+  const reason = t(["snapshot_missing", "snapshot_stale", "off"].includes(reasonKey) ? `watchdog.reason.${reasonKey}` : "watchdog.reason.other");
+  const partial = /^partial:(\d+)\/(\d+)$/.exec(w?.monitoring ?? "")?.slice(1) ?? ["?", "?"];
+  const open = w?.open ?? [];
+  return (
+    <Card as="section" id="stalled" aria-labelledby="stalled-title" data-testid="stalled-card">
+      <Card.Header
+        title={<>{t("watchdog.card.title")} {open.length ? <span className="badge badge-accent" data-testid="stalled-count">{open.length}</span> : null}</>}
+        titleId="stalled-title"
+      />
+      {q.isError ? <Card.State role="alert">{t("watchdog.card.loadError")}</Card.State> : null}
+      {problem ? (
+        <Card.State role="status" data-testid="watchdog-unavailable" data-problem={problem}>
+          {problem === "off" ? t("watchdog.card.off") : null}
+          {problem === "stopped" ? t("watchdog.card.stopped") : null}
+          {problem === "unavailable" ? (reasonKey === "snapshot_missing" ? t("watchdog.card.noProbe") : t("watchdog.card.unavailable", { reason })) : null}
+          {problem === "partial" ? t("watchdog.card.partial", { n: partial[0], m: partial[1] }) : null}
+          {problem === "error" ? t("watchdog.card.error", { error: w?.lastError ?? "" }) : null}
+        </Card.State>
+      ) : null}
+      {q.isSuccess && open.length === 0 ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
+      <ul className="list" data-testid="stalled-list">
+        {open.map(({ ticket: k, stall }) => (
+          <li key={k.id}>
+            <Link className="row" to={`/t/${k.key}`} data-state={stall.state}>
+              {stall.state === "attention" ? (
+                <Chip.Attention>{t("watchdog.chip.attention")}</Chip.Attention>
+              ) : (
+                <Chip.Stalled>{t("watchdog.chip.stalled", { duration: formatDuration(t, quietMinutes(stall.quietSince, now)) })}</Chip.Stalled>
+              )}
+              <span className="row-title">
+                {k.title}
+                <span className="row-sub">{k.key} · {projects.find((p) => p.slug === k.project.slug)?.name ?? k.project.key}</span>
+              </span>
+              <span className="row-hide-sm">{k.assignee ? <Avatar kind={k.assignee.kind} name={k.assignee.displayName} /> : null}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {(w?.parked ?? 0) > 0 ? (
+        <Card.State data-testid="stalled-parked">{t(w!.parked === 1 ? "watchdog.card.parkedOne" : "watchdog.card.parkedMany", { n: String(w!.parked) })}</Card.State>
+      ) : null}
+    </Card>
+  );
+}

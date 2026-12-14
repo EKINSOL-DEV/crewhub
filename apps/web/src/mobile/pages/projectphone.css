@@ -1,0 +1,16 @@
+/* CL-474 slice 6: the board's and the list's phone layout. Rows are the kit's row-stack, the status row its segmented-scroll; only the placement is here. Tokens only. */
+.phone-project { padding-block: 0 var(--space-6); gap: 0; }
+.phone-project .segmented-scroll { padding-block: var(--space-2); background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: var(--z-sticky); }
+/* A row with its own more button beside the link (a button cannot sit inside the link). */
+.phone-list > .phone-row { display: flex; align-items: center; background: var(--surface); border-bottom: 1px solid var(--border); }
+.phone-row > .row-stack { flex: 1; min-width: 0; border-bottom: 0; }
+.phone-row > .btn { flex: none; margin-inline: var(--space-1) var(--space-2); }
+.phone-project .phone-list { border-top: 0; }
+.phone-project .ticket-check-line, .phone-project .ticket-check { margin: var(--space-4); }
+.phone-more { display: flex; justify-content: center; padding: var(--space-4); }
+/* The filter sheet: the groups scroll together under the title, one heading per group. */
+.phone-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-4) var(--space-2); display: flex; flex-direction: column; gap: var(--space-3); }
+.phone-sheet-body .menu { flex: none; overflow: visible; padding-inline: 0; }
+.phone-filter-head { margin: 0; font-size: var(--text-xs); letter-spacing: var(--tracking-meta); text-transform: uppercase; color: var(--text-muted); }
+/* The second line of the app bar lines up with the dropdown button's text. */
+.appbar-title .menu-wrap + small { padding-inline: var(--space-3); }

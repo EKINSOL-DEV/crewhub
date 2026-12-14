@@ -1,0 +1,92 @@
+.agents-inventory { display: grid; gap: var(--space-4); min-width: 0; }
+.agents-inventory .card { min-width: 0; }
+
+/* The list (CL-233: read only) is one compact row per lane: name, program and model pills, projects, lead, last seen. The row answers to the CARD's own
+   width (a container query), not the viewport's: beside the Settings side menu the card is a third narrower than the window. Two layouts:
+   - under 44rem: stacked: name + last seen / pills / projects + lead;
+   - from 44rem: five columns, the pills wrap onto a second line when they do not fit.
+   Nothing in a column is wider than the column: the pills wrap, a long lead name breaks. One quiet header row names the columns from 44rem. */
+.agents-inventory .card { container: agent-card / inline-size; }
+.agent-list { list-style: none; margin: 0; padding: 0; }
+.agent-head { display: none; }
+.agent-row {
+  display: grid; align-items: center; gap: var(--space-1) var(--space-3);
+  min-height: var(--row-height); padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name seen" "pills pills" "projects lead";
+}
+.agent-list > .agent-row:last-child { border-bottom: 0; }
+.agent-row-name { grid-area: name; min-width: 0; color: inherit; text-decoration: none; }
+a.agent-row-name:focus-visible { outline: 0; box-shadow: var(--focus-ring); border-radius: var(--radius-xs); }
+.agent-row-pills { grid-area: pills; }
+.agent-row-projects { grid-area: projects; }
+.agent-row-lead { grid-area: lead; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-sm); }
+.agent-row-seen { grid-area: seen; font-size: var(--text-sm); color: var(--text-subtle); white-space: nowrap; }
+.agent-row-label { font-size: var(--text-xs); color: var(--text-subtle); margin-right: var(--space-1); }
+.agent-row-pills, .agent-row-projects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.agent-row-pills:empty, .agent-row-projects:empty, .agent-row-lead:empty { display: none; }
+.agent-row .chip { flex-shrink: 0; white-space: nowrap; }
+.agent-row .chip-link { max-width: none; }
+.agent-where { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); overflow-wrap: anywhere; }
+/* The pills are one family; the model is the one a little stronger. */
+.agent-pill-model { font-weight: var(--weight-medium); }
+.agent-pill-model[data-unknown] { font-weight: var(--weight-regular); color: var(--text-subtle); border-style: dashed; border-color: var(--border-strong); }
+.agent-pill-kind { font-family: var(--font-mono); font-size: var(--text-xs); }
+@container agent-card (min-width: 44rem) {
+  .agent-head, .agent-row { grid-template-columns: 7rem minmax(10rem, 16rem) 6rem minmax(6rem, 1fr) 6rem; }
+  .agent-row { grid-template-areas: "name pills projects lead seen"; }
+  .agent-row-pills:empty, .agent-row-projects:empty, .agent-row-lead:empty { display: block; }
+  .agent-row-label { display: none; }
+  .agent-head { display: grid; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-subtle); }
+}
+
+/* The leads that are not running (CL-233): one block per lead, its name over the command. */
+.agent-gone { display: grid; gap: var(--space-1); margin-top: var(--space-3); min-width: 0; }
+.agent-gone-name { font-weight: var(--weight-medium); }
+
+/* CL-59: the card dialog of the agent's own administration (rights, projects, keys, disable). */
+.agent-control-dialog .field { margin-block: var(--space-3); }
+
+/* T75: the owner's feature switches, a Card of Field checkboxes (switch role) with their explanation below. */
+.feature-switches { margin-bottom: var(--space-4); min-width: 0; }
+.feature-switches .card-body { display: grid; gap: var(--space-4); }
+.feature-switch { display: grid; gap: var(--space-1); min-width: 0; }
+.feature-switch-label { font-weight: var(--weight-medium); }
+.feature-switch .hint { max-width: 72ch; }
+
+/* CL-88: the agent-limit editor, a number Field with its Save and Apply buttons (stacks below 560px), the live Chip and the notes. */
+.limit-editor { display: grid; gap: var(--space-2); min-width: 0; }
+.limit-editor-row { display: grid; gap: var(--space-3); align-items: end; min-width: 0; }
+.limit-editor-row .field { min-width: 0; }
+.limit-editor-actions, .limit-editor-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.limit-editor p { margin: 0; max-width: 72ch; }
+@media (min-width: 560px) {
+  .limit-editor-row { grid-template-columns: minmax(10rem, 16rem) auto; }
+}
+
+/* T80 (CL-69): the agent page. Cards of label/value rows; the pills are chips, or chip menus where the owner may change them. */
+.agent-page { display: grid; gap: var(--space-4); min-width: 0; }
+.agent-page .card { min-width: 0; }
+.agent-page-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.agent-page-title { margin: 0; font-size: var(--text-lg); }
+.agent-facts-list { display: grid; gap: var(--space-3); margin: 0; }
+.agent-fact { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); align-items: center; min-width: 0; }
+.agent-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.agent-pills, .agent-observed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.agent-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-4); }
+@media (min-width: 560px) {
+  /* CL-575: a tall value (a pill row with a confirm under it) keeps its label at the TOP of the row, level with the value's first line (the small top padding sits the 12px label on the first line's middle). */
+  .agent-fact { grid-template-columns: 10rem minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+  .agent-fact dt { padding-top: var(--space-1); }
+}
+/* CL-313: the read log of a read-only bot fits a phone: the route wraps instead of pushing the answer out of view. */
+.reader-reads-table td, .reader-reads-table th { padding-inline: var(--space-2); }
+.reader-reads-table td.cell-mono { white-space: normal; overflow-wrap: anywhere; font-size: var(--text-xs); }
+.agent-facts-list + .picture-control { margin-top: var(--space-4); } /* CL-584: the agent card's Image control, under the facts */
+/* CL-604: the Change model form inside the lane card's Model row */
+.lane-model-form { flex-basis: 100%; display: grid; gap: var(--space-3); max-width: 26rem; margin-top: var(--space-2); }
+/* CL-605: a role with two variants (claude and codex) in one card: a line between the variants' facts */
+.agents-roles .agent-facts-list + .agent-facts-list { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+/* CL-610.11: "Start the lead again": the button row, its sentences and the command field ("Command") keep a small gap; the label sat against the line above it. */
+.lead-start-again { display: grid; gap: var(--space-2); }
