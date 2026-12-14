@@ -26,6 +26,9 @@ $(DEV_TARGETS): export CHL_API_PORT ?= $(if $(CHL_PORT),$(CHL_PORT),8000)
 $(DEV_TARGETS): export CHL_WEB_PORT ?= 5173
 $(DEV_TARGETS): export CHL_PUBLIC_URL ?= http://127.0.0.1:$(CHL_WEB_PORT)
 $(DEV_TARGETS): export CHL_ALLOWED_ORIGINS ?= http://127.0.0.1:$(CHL_WEB_PORT)
+# macOS refuses the image worker's OS memory limit. Use its existing RSS watchdog
+# so images can be uploaded safely, as in the desktop and service launchers.
+$(DEV_TARGETS): export CHL_DECODE_WATCHDOG ?= $(if $(filter Darwin,$(shell uname -s)),1,0)
 
 $(DEV_TARGETS): dev-owner
 dev-owner:

@@ -6,6 +6,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { ArchivedBanner, ProjectLookupError, useProjectState } from "../../components/board/ArchivedProject";
 import { useTicketFilters } from "../../components/board/filters";
 import { useTicketList } from "../../api/tickets";
+import { TicketListState } from "../../components/board/TicketListState";
 import { parseSort } from "../../components/table/sort";
 import { Button } from "../../components/primitives";
 import { ProjectNotFound } from "../../components/ProjectNotFound";
@@ -63,7 +64,7 @@ export default function ListPhone() {
     <main data-testid="page-list">
       <div className="phone-page phone-project">
         {project.archived ? <ArchivedBanner project={project.archived} /> : null}
-        {list.isPending ? <p className="phone-empty" role="status">{t("common.loading")}</p> : null}
+        <TicketListState list={list} className="phone-empty" />
         {list.isSuccess && tickets.length === 0 ? <p className="phone-empty">{t("list.empty")}</p> : null}
         {tickets.length > 0 ? (
           <ul className="phone-list" aria-label={t("list.table")} data-testid="list-rows">
@@ -72,7 +73,7 @@ export default function ListPhone() {
             ))}
           </ul>
         ) : null}
-        {list.hasNextPage ? (
+        {list.hasNextPage && !list.isFetchNextPageError ? (
           <div className="phone-more">
             <Button disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>{t("list.more")}</Button>
           </div>

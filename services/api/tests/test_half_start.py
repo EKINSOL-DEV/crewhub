@@ -3,6 +3,7 @@ instead of answering `name_taken`; a pane of another request, or with no marker,
 server sends is the one the runner puts into the pane and reads back."""
 
 import argparse
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,7 +190,7 @@ def orphan(
     env: Any = "mine",
     foreground: list[int] | None = None,
     agent: str | None = None,
-    uid: int = 1000,
+    uid: int | None = None,
 ) -> None:
     """A pane an earlier try of the request left: listed, its shell's own pid and what it runs, the shell's START environment."""
     run.panes.append({"pane_id": pane, **({"agent": agent} if agent else {})})
@@ -199,7 +200,9 @@ def orphan(
     }
     pairs = [("CREWHUB_START_REQUEST", REQUEST)] if env == "mine" else env
     run.shells[shell] = (
-        None if pairs is None else {"uid": uid, "start": "0123abcd:777", "env": pairs}
+        None
+        if pairs is None
+        else {"uid": os.getuid() if uid is None else uid, "start": "0123abcd:777", "env": pairs}
     )
 
 
@@ -207,7 +210,9 @@ def test_a_bare_shell_pane_of_this_request_is_named_in_a_true_sentence_and_nothi
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CL-544: the cleanup of such a pane is its own ticket (CL-553): the retry only says where it is."""
-    monkeypatch.setattr("os.getuid", lambda: 1000)
+    # The harness creates real folders: match their owner in the fake process facts,
+    # rather than changing the OS identity used by the real folder safety checks.
+    uid = os.getuid()
     run = Run(tmp_path / "o", monkeypatch)
     orphan(run)
     word, detail, facts = run.begin(trust=trust_step(run))
@@ -231,8 +236,8 @@ def test_a_bare_shell_pane_of_this_request_is_named_in_a_true_sentence_and_nothi
     )  # the shell is read twice: a process that is not the same one (another start time) is not named
     orphan(changed)
     changed.shells[700] = [
-        {"uid": 1000, "start": "0123abcd:777", "env": [("CREWHUB_START_REQUEST", REQUEST)]},
-        {"uid": 1000, "start": "0123abcd:999", "env": [("CREWHUB_START_REQUEST", REQUEST)]},
+        {"uid": uid, "start": "0123abcd:777", "env": [("CREWHUB_START_REQUEST", REQUEST)]},
+        {"uid": uid, "start": "0123abcd:999", "env": [("CREWHUB_START_REQUEST", REQUEST)]},
     ]
     assert "left open" not in changed.begin(trust=trust_step(changed))[1]
     # nothing else is named, and a start with no such pane goes on as before (a fresh pane is made); never anything closed: another request's marker, no marker, a program running in the pane (the resume road), an agent registered there, another user's process, an unreadable shell, no request id
@@ -241,7 +246,7 @@ def test_a_bare_shell_pane_of_this_request_is_named_in_a_true_sentence_and_nothi
         ("no marker", {"env": [("HOME", "/h")]}, REQUEST),
         ("a program runs", {"foreground": [701]}, REQUEST),
         ("an agent is there", {"agent": "claude"}, REQUEST),
-        ("another user", {"uid": 0}, REQUEST),
+        ("another user", {"uid": uid + 1}, REQUEST),
         ("unreadable", {"env": None}, REQUEST),
         ("no request id", {}, None),
     ):

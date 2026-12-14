@@ -8,8 +8,10 @@ services:
     environment:
       # CL-491.2 PR-2d: the dev stack seeds from the generic seed (the root config/ holds no register any more); the code's default too
       CHL_CONFIG_DIR: ${CHL_CONFIG_DIR:-/app/config/generic}
+      CHL_OWNER_USER_ID: ${CHL_OWNER_USER_ID:?set CHL_OWNER_USER_ID to the first admin account ID in .env or your environment}
       CHL_AGENT_HOME: ${CHL_AGENT_HOME:?set CHL_AGENT_HOME (your own home folder; make up does it for you)}
-      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091,http://127.0.0.1:5173,http://localhost:5173}
+      CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:${CHL_HTTP_PORT:-8091},http://localhost:${CHL_HTTP_PORT:-8091},http://127.0.0.1:5173,http://localhost:5173}
+      CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:${CHL_HTTP_PORT:-8091}}
     # dev only: the API is also reachable directly on the host for debugging (the base file has
     # no API host port)
     ports:

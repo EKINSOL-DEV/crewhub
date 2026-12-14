@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { Avatar } from "../components/Avatar";
 import { ArchivedBanner, ProjectLookupError, useProjectState } from "../components/board/ArchivedProject";
 import { FilterBar } from "../components/board/FilterBar";
+import { TicketListState } from "../components/board/TicketListState";
 import { useTicketFilters } from "../components/board/filters";
 import { useTicketList } from "../api/tickets";
 import { askedMe } from "../components/board/questions";
@@ -80,7 +81,7 @@ function DesktopList() {
           <>
             <ProjectTabs slug={slug} search={search} current="list" archived={project.archived} />
             {project.archived ? <ArchivedBanner project={project.archived} /> : null}
-            <FilterBar slug={slug} filters={filters} onChange={setFilters} count={tickets.length} more={list.hasNextPage} />
+            <FilterBar slug={slug} filters={filters} onChange={setFilters} count={list.data ? tickets.length : null} more={list.hasNextPage} />
             <Card className="table-wrap">
               <table className="table" aria-label={t("list.table")} data-readonly={readOnly ? "" : undefined}>
                 <thead>
@@ -100,9 +101,10 @@ function DesktopList() {
                   ))}
                 </tbody>
               </table>
+              <TicketListState list={list} />
               {list.isSuccess && tickets.length === 0 ? <Card.State>{t("list.empty")}</Card.State> : null}
             </Card>
-            {list.hasNextPage ? (
+            {list.hasNextPage && !list.isFetchNextPageError ? (
               <div className="list-more">
                 <Button size="sm" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
                   {t("list.more")}

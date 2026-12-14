@@ -45,6 +45,7 @@
     "signing/minisign.pub"
   ],
   "ALLOWED_ROOTS": [
+    ".github",
     ".dockerignore",
     ".env.example",
     ".env.local.example",

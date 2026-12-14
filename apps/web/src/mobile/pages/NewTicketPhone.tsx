@@ -186,7 +186,7 @@ export function NewTicketPhone({ titleRef, ...p }: NewTicketPhoneProps) {
         </div>
         <FormActions label={t("ticket.new.title")} hint={<MissingHint checks={ticketChecks(p.title, p.uploading)} />}>
           <Button onClick={p.cancel}>{t("ticket.new.cancel")}</Button>
-          <Button variant="primary" type="submit" disabled={p.pending || p.uploading || !p.title.trim() || !!p.overrideBlockedText}>
+          <Button variant="primary" type="submit" disabled={p.pending || p.uploading || !p.title.trim() || !p.projects.some((project) => project.slug === p.project) || !!p.overrideBlockedText}>
             {t(p.pending ? "ticket.new.creating" : "ticket.new.create")}
           </Button>
         </FormActions>
