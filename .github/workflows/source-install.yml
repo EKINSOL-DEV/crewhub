@@ -1,0 +1,82 @@
+name: Source installation and repository gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fresh-install:
+    # The installer clones this public repository. Fork branches are not present
+    # there; their code still runs through the separate repository gate below.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      SOURCE_REF: ${{ github.head_ref || github.ref_name }}
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Install from the public PR branch with fresh tool caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=$(mktemp -d /tmp/chl-ci.XXXXXX)
+          printf 'INSTALL_PARENT=%s\nINSTALL_ROOT=%s/install\n' "$parent" "$parent" >> "$GITHUB_ENV"
+          # Exclude preinstalled Homebrew, hosted-toolcache and user uv/Node.
+          # Any system Node still has to satisfy the installer's version check.
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/install-source.sh \
+            --dir "$parent/install" --ref "$SOURCE_REF" --owner smoke-admin --port 18765 --no-start
+          test "$(git -C "$parent/install/source" rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Exercise the installed HTTP server and persisted account
+        shell: bash
+        run: '"$INSTALL_ROOT/source/services/api/.venv/bin/python" scripts/smoke_source_install.py --root "$INSTALL_ROOT"'
+      - name: Remove the disposable installation
+        if: always()
+        shell: bash
+        run: |
+          if [[ ${INSTALL_PARENT:-} == /tmp/chl-ci.* ]]; then
+            rm -rf -- "$INSTALL_PARENT"
+          fi
+
+  repository-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.21.0
+      - name: Install uv without changing the shell profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
+            https://astral.sh/uv/0.12.16/install.sh -o "$RUNNER_TEMP/uv-install.sh"
+          UV_UNMANAGED_INSTALL="$RUNNER_TEMP/crewhub-uv" sh "$RUNNER_TEMP/uv-install.sh"
+          printf '%s\n' "$RUNNER_TEMP/crewhub-uv" >> "$GITHUB_PATH"
+      - name: Run installer regressions and the entire repository gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --locked --project services/api --extra dev python -m unittest discover -s scripts -p test_source_install.py
+          uv run --locked --project services/api --extra dev bash scripts/check.sh

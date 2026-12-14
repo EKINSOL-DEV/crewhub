@@ -52,7 +52,7 @@ class RuntimeTests(unittest.TestCase):
             "PATH": "/usr/bin:/bin",
             "TERM": "xterm",
             "CHL_DB_PATH": "/another/database",
-            "CHL_OWNER_FROM_SETUP": "1",
+            "CHL_OWNER_USER_ID": "different-owner",
             "CHL_SERVICE_PROFILE": "1",
             "CHL_HOST": "0.0.0.0",
             "CHL_COOKIE_SECURE": "true",
@@ -61,7 +61,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, inherited, clear=True):
             env = runtime.environment(self.root, "alice", 18765)
         self.assertNotIn("CHL_DB_PATH", env)
-        self.assertNotIn("CHL_OWNER_FROM_SETUP", env)
+        self.assertEqual(env["CHL_OWNER_USER_ID"], "alice")
         self.assertNotIn("CHL_SERVICE_PROFILE", env)
         self.assertEqual(env["CHL_STATE_DIR"], str(self.root / "data/state"))
         self.assertEqual(env["CHL_HOST"], "127.0.0.1")
