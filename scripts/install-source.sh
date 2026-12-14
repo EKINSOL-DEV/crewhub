@@ -45,6 +45,15 @@ case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) 
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
 [[ $install_dir = /* ]] || install_dir=$PWD/$install_dir
+while [[ $install_dir = */ ]]; do install_dir=${install_dir%/}; done
+[ -n "$install_dir" ] || fail 'cannot install into /'
+# Resolve only existing ancestors so the install directory itself stays visible to -L.
+parent=${install_dir%/*}
+while [ -n "$parent" ] && [ ! -d "$parent" ]; do parent=${parent%/*}; done
+tail=${install_dir#"$parent"}
+parent=$(cd -P "${parent:-/}" && pwd -P)
+install_dir=${parent%/}$tail
+
 check_path() {
   [ ! -L "$1" ] || fail "refusing symbolic link: $1"
   [ ! -e "$1" ] || [ -O "$1" ] || fail "path is not owned by the current user: $1"
@@ -74,7 +83,6 @@ if [ -e "$install_dir" ] && [ ! -f "$install_dir/.crewhub-source-install" ]; the
 fi
 mkdir -p "$install_dir"
 check_install_dir
-install_dir=$(cd "$install_dir" && pwd -P)
 # Unix sockets have a smaller limit on macOS; reject before downloading anything.
 [ "$(LC_ALL=C printf '%s' "$install_dir/run/api" | wc -c | tr -d ' ')" -lt 104 ] || fail 'installation path is too long for the agent socket; choose a shorter --dir'
 for path in .downloads tools tools/{uv,node,node/bin,uv-cache,python,npm-cache} \

@@ -504,6 +504,26 @@ else:
                     self.assertNotIn("npm", [call[0] for call in self.calls()])
                 self.assertFalse((self.install / ".install-lock").exists())
 
+    def test_symlinked_parent_is_supported(self):
+        via = self.root / "via"
+        with tempfile.TemporaryDirectory(prefix="ci-") as real:
+            via.symlink_to(real, target_is_directory=True)
+            self.install = via / "install"
+            result = self.run_install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((Path(real) / "install/crewhub").is_file())
+
+    def test_symlinked_install_directory_is_refused(self):
+        target = self.root / "target"
+        target.mkdir()
+        self.install.symlink_to(target, target_is_directory=True)
+        for suffix in ("", "///"):
+            with self.subTest(suffix=suffix):
+                result = self.run_install("--dir", str(self.install) + suffix)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing symbolic link", result.stderr)
+                self.assertEqual(list(target.iterdir()), [])
+
     def test_existing_unowned_directory_is_untouched(self):
         self.install.mkdir()
         sentinel = self.install / "keep"
