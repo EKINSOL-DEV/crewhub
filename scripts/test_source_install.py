@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -143,6 +144,53 @@ class RuntimeTests(unittest.TestCase):
             ):
                 self.call("start")
             run.assert_not_called()
+
+    def real_listener(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.settimeout(2)
+        try:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+        except PermissionError:
+            self.skipTest("this executor prohibits loopback listeners")
+        port = listener.getsockname()[1]
+        (self.root / "config.json").write_text(
+            json.dumps({"owner": "alice", "port": port})
+        )
+        return listener, port
+
+    def test_real_active_listener_still_prevents_setup_code_rotation(self):
+        self.built_web()
+        self.real_listener()
+        with (
+            patch.object(runtime.subprocess, "run") as run,
+            self.assertRaisesRegex(runtime.Refused, "already in use"),
+        ):
+            self.call("start")
+        run.assert_not_called()
+
+    def test_immediate_restart_accepts_time_wait_connections(self):
+        self.built_web()
+        listener, port = self.real_listener()
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+            connection, _ = listener.accept()
+            with connection:
+                # The server closes first, leaving its accepted connection in TIME_WAIT.
+                connection.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(1), b"")
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(connection.recv(1), b"")
+        listener.close()
+        done = subprocess.CompletedProcess([], 3, "", "")
+        with (
+            patch.object(runtime.subprocess, "run", return_value=done),
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(ReplacedProcess),
+        ):
+            self.call("start")
 
     def test_missing_build_does_not_rotate_setup_code(self):
         with (
@@ -301,6 +349,7 @@ elif tool == 'curl':
         for name in (
             "uname",
             "tar",
+            "gzip",
             "shasum",
             "sha256sum",
             "mkdir",

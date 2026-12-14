@@ -128,6 +128,9 @@ def main(argv: list[str] | None = None) -> int:
         # Fail before rotating the setup code or opening the database.
         try:
             with socket.socket() as probe:
+                # Match serve.bind_tcp: completed requests in TIME_WAIT must not
+                # prevent an immediate restart after the previous server stopped.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind(("127.0.0.1", port))
         except OSError as exc:
             if exc.errno == errno.EADDRINUSE:
