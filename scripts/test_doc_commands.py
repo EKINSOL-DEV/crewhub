@@ -1,0 +1,79 @@
+"""The zsh check of copyable curl commands (CL-821), without network or a real installer.
+
+Run with: python3 -m unittest discover -s scripts -p test_doc_commands.py
+"""
+
+import contextlib
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "check_doc_commands", REPO / "scripts/check_doc_commands.py"
+)
+checker = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = checker  # its dataclass looks its module up
+SPEC.loader.exec_module(checker)
+
+UNQUOTED = "curl -q -fsS --proto =https https://dl.example.invalid/install | sh -s -- --verify-only"
+QUOTED = 'curl -q -fsS --proto "=https" https://dl.example.invalid/install | sh -s -- --verify-only'
+
+
+class DocCommandTests(unittest.TestCase):
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = checker.main(list(args))
+        return rc, out.getvalue()
+
+    def notes(self, *lines):
+        temp = tempfile.TemporaryDirectory(prefix="chl-doc-test-")
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "notes.md"
+        path.write_text("# Notes\n\n```sh\n" + "\n".join(lines) + "\n```\n", encoding="utf-8")
+        return path
+
+    def test_quoted_line_passes_and_the_arguments_reach_the_script(self):
+        rc, out = self.run_main(str(self.notes(QUOTED)))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 command(s) checked under zsh, 0 failed", out)
+
+    def test_unquoted_equals_fails_with_the_zsh_message_and_its_line(self):
+        rc, out = self.run_main(str(self.notes("text before", UNQUOTED)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("notes.md:5:", out)
+        self.assertIn("zsh said: zsh:1: https not found", out)
+
+    def test_arguments_after_dash_dash_must_reach_the_script(self):
+        cmd = checker.Command(Path("x.md"), 1, QUOTED)
+        self.assertEqual(checker.piped_script_args(QUOTED), ["--verify-only"])
+        self.assertEqual(checker.check(cmd, checker.shutil.which("zsh")), [])
+        # The same line where the script would get no arguments is caught.
+        with patch.object(checker, "piped_script_args", return_value=["--other"]):
+            self.assertTrue(checker.check(cmd, checker.shutil.which("zsh")))
+
+    def test_the_repository_docs_pass(self):
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(" 0 command(s)", out)
+
+    def test_missing_zsh_fails_loudly(self):
+        with patch.object(checker.shutil, "which", return_value=None):
+            rc, out = self.run_main()
+        self.assertEqual(rc, 1)
+        self.assertIn("zsh is required for this check", out)
+
+    def test_default_set_without_commands_fails(self):
+        with patch.object(checker, "default_files", return_value=[]):
+            rc, out = self.run_main()
+        self.assertEqual(rc, 1)
+        self.assertIn("the extractor is broken", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
