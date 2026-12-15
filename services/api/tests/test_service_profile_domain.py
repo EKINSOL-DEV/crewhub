@@ -4,6 +4,7 @@ setup code dropped at every start, and the guard that a sharing switch-on meets 
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 from pathlib import Path
@@ -61,6 +62,16 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     wrapper.write_text("#!/bin/sh\necho somebody else's crewhub\n")
     foreign = service_command.view(home, xd)
     assert foreign.state == "foreign" and foreign.fingerprint is None, "never offered for replacing"
+    assert foreign.line is not None
+    assert shlex.split(foreign.line) == [
+        "CREWHUB_LOOPBACK_PORT=",
+        f"CREWHUB_SOCKET={home}/.local/state/crewhub-loops/run/api.sock",
+        f"CREWHUB_SECRETS_DIR={home}/.config/crewhub-loops/secrets",
+        f"{xd}/current/.venv/bin/python",
+        f"{xd}/current/clients/crewhub.py",
+        "doctor",
+        "--report",
+    ]
     elsewhere = tmp_path / "other-install"
     (elsewhere / "current/.venv/bin").mkdir(parents=True)
     (elsewhere / "current/.venv/bin/python").write_text("x")
@@ -73,6 +84,7 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     seen = service_command.view(home, xd)
     assert (
         seen.state == "dead_wrapper"
+        and seen.line == foreign.line
         and seen.target == f"{tmp_path}/gone/current/.venv/bin/python"
         and seen.fingerprint
     )
@@ -90,13 +102,16 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     wrapper.unlink()
     wrapper.symlink_to("/bin/true")
     assert service_command.view(home, xd).state == "foreign", "a link is never followed or replaced"
+    assert service_command.view(home, xd).line == foreign.line
+    for unsafe in (Path("relative"), xd / "../other", xd / 'a"b', xd / "x$(id)", xd / "a\nb"):
+        assert service_command.view(home, unsafe).line is None
     # a home the shell would read as code is never written into the command (CL-536 outside review r1)
     odd = tmp_path / "a b$(id)"
     odd_wrapper = service_command.wrapper_path(odd)
     odd_wrapper.parent.mkdir(parents=True)
     odd_wrapper.write_text(dead)
     shown = service_command.view(odd, xd)
-    assert shown.state == "dead_wrapper"
+    assert shown.state == "dead_wrapper" and shown.line is None
     refused = service_command.replace_dead_wrapper(odd, xd, shown.fingerprint)
     assert refused.message == service_command.UNSAFE and odd_wrapper.read_text() == dead
     with pytest.raises(ValueError):

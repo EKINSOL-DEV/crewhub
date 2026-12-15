@@ -1490,10 +1490,15 @@ def first_run(deps: Deps, lay: Layout, manifest: dict, *, wait: bool) -> int:
     """CL-536 slice 6 (design note 6b step 1): print the URL and the ONE-TIME setup code on the TERMINAL only, never a file, a pipe or a log. The code is asked of the
     running service over its unix socket (the service is the only writer of the database) and written by `Deps.terminal`, and only when stdin AND stdout are a
     terminal; anywhere else the code is not even asked for. Nothing logs in for the person: the browser's /setup takes the code and the owner's account."""
+    import service_update
+
+    # A successful install can also have left another program's wrapper in place.
+    # This applies to every code hint, including renewal in an interactive terminal.
+    command = "crewhub" if service_update._wrapper_is_ours(sys.modules[__name__], deps, lay) else f"{lay.xd}/current/.venv/bin/python {lay.xd}/current/clients/crewhub.py"
     url = f"http://127.0.0.1:{manifest['port']}"
     if wait and not _wait_for_service(deps, manifest):
-        deps.out("the service does not answer yet: when `crewhub service status` is green, run this in a terminal:")
-        _lines(deps.out, "crewhub service setup-code")
+        deps.out(f"the service does not answer yet: when `{command} service status` is green, run this in a terminal:")
+        _lines(deps.out, f"{command} service setup-code")
         deps.out("then open this address in a browser:")
         _lines(deps.out, url)
         return EXIT_RED
@@ -1501,7 +1506,7 @@ def first_run(deps: Deps, lay: Layout, manifest: dict, *, wait: bool) -> int:
         deps.out("open this address in a browser:")
         _lines(deps.out, url)
         deps.out("The one-time setup code is shown on a terminal only: run this in one:")
-        _lines(deps.out, "crewhub service setup-code")
+        _lines(deps.out, f"{command} service setup-code")
         return EXIT_OK
     got = deps.setup_code(lay.xs / "run" / "api.sock")
     if got == "closed":
@@ -1509,8 +1514,8 @@ def first_run(deps: Deps, lay: Layout, manifest: dict, *, wait: bool) -> int:
         _lines(deps.out, url)
         return EXIT_OK
     if not isinstance(got, tuple):
-        deps.out("the service did not give a setup code: look at `crewhub service status` and `crewhub service logs`, then run this:")
-        _lines(deps.out, "crewhub service setup-code")
+        deps.out(f"the service did not give a setup code: look at `{command} service status` and `{command} service logs`, then run this:")
+        _lines(deps.out, f"{command} service setup-code")
         return EXIT_RED
     code, _expires = got
     deps.terminal("open this address in a browser:")
@@ -1518,7 +1523,7 @@ def first_run(deps: Deps, lay: Layout, manifest: dict, *, wait: bool) -> int:
     deps.terminal(f"and type this setup code there ({SETUP_CODE_TTL_WORDS}):")
     _lines(deps.terminal, code)  # the ONE place the code is written, on its own line
     deps.terminal("It is shown here only; it is not saved anywhere. A new one:")
-    _lines(deps.terminal, "crewhub service setup-code")
+    _lines(deps.terminal, f"{command} service setup-code")
     deps.out("then make your account in the browser; the assistant and your first project follow on the page")
     return EXIT_OK
 

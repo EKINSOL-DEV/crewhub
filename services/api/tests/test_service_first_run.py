@@ -176,6 +176,20 @@ def test_mac_recovery_never_directs_the_user_to_a_foreign_wrapper(tmp_path: Path
         )
 
 
+@pytest.mark.parametrize("tty", [True, False])
+def test_setup_code_hints_leave_an_unrelated_command_alone(tmp_path: Path, tty: bool) -> None:
+    screen = Screen()
+    code, home, _run, deps = installed(
+        tmp_path, screen, tty=tty, system="darwin", foreign_wrapper=True
+    )
+    assert code == 0
+    current = service_cmd.layout(deps).xd / "current"
+    direct = f"    {current}/.venv/bin/python {current}/clients/crewhub.py service setup-code"
+    assert direct in (screen.terminal if tty else screen.out)
+    assert "    crewhub service setup-code" not in screen.terminal + screen.out
+    assert (home / ".local/bin/crewhub").read_text() == "someone else's command"
+
+
 def test_the_setup_code_command_needs_a_terminal_and_says_when_setup_is_done_or_the_service_is_silent(
     tmp_path: Path,
 ) -> None:

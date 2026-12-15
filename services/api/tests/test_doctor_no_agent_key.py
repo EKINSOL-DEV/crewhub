@@ -2,6 +2,7 @@
 never reads an old installer's host.toml (CL-768). In memory, tmp dirs only; no request leaves, no real tool runs."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -62,13 +63,70 @@ def test_the_doctor_never_opens_or_presents_a_key(tmp_path, monkeypatch) -> None
     )
     monkeypatch.setattr(crewhub, "_look_api", lambda: crewhub.Check("api", "ok", ""))
     names = [c.name for c in crewhub.run_doctor(key=False)]
-    assert "key" not in names
-    assert "key" in [c.name for c in crewhub.run_doctor()]
+    assert "key" not in names and "crewhub command" not in names
+    assert [c.name for c in crewhub.run_doctor()][-3:] == ["crewhub command", "api", "key"]
     assert requests == []  # not a single request with any key
     assert key_path not in opened  # and the key file was never opened
     # a person's shell (no agent name): ok, nothing looked at
     monkeypatch.delenv("CREWHUB_AGENT")
     assert crewhub._look_key().answer == "ok"
+
+
+def test_host_report_never_runs_the_path_command_but_agent_setup_still_checks_it(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    crewhub = cli()
+    foreign = tmp_path / "crewhub"
+    foreign.write_text("#!/bin/sh\nexit 1\n")
+    foreign.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CREWHUB_AGENT", raising=False)
+    find = crewhub.find_program
+    assert find("crewhub") == str(foreign)
+    monkeypatch.setattr(
+        crewhub, "find_program", lambda name: find(name) if name == "crewhub" else None
+    )
+    monkeypatch.setattr(crewhub, "find_twg", lambda: None)
+    calls = []
+    sent = []
+    monkeypatch.setattr(crewhub, "_probe", lambda argv: calls.append(argv) or (1, "", ""))
+    monkeypatch.setattr(crewhub, "_look_herdr", lambda *a, **k: crewhub.Check("herdr", "ok", ""))
+    monkeypatch.setattr(crewhub, "_look_program", lambda k: crewhub.Check(k, "ok", ""))
+    monkeypatch.setattr(crewhub, "_look_login", lambda k, *a: crewhub.Check(f"{k} login", "ok", ""))
+    monkeypatch.setattr(crewhub, "_look_api", lambda: crewhub.Check("api", "ok", ""))
+    for name in ("_look_homebrew", "_look_program_dirs", "_look_tailscale"):
+        monkeypatch.setattr(crewhub, name, lambda: None)
+    monkeypatch.setattr(crewhub, "_look_herdr_integrations", lambda kinds: [])
+    monkeypatch.setattr(crewhub, "refuse_foreign_host_key", lambda: None)
+    monkeypatch.setattr(crewhub, "host_key_file", lambda: (tmp_path / "k", "mac"))
+    monkeypatch.setattr(crewhub, "next_report_seq", lambda: 1)
+    monkeypatch.setattr(crewhub, "fetch_folders", lambda: None)
+    monkeypatch.setattr(crewhub, "send_host_report", sent.append)
+
+    args = crewhub.build_parser().parse_args(["doctor", "--report", "--json"])
+    assert crewhub.cmd_doctor(None, args) == crewhub.EXIT_OK
+    shown = json.loads(capsys.readouterr().out)
+    assert not calls and len(sent) == 1
+    assert [t["tool"] for t in sent[0]["tools"]] == list(crewhub.KINDS)
+    checks = [c["name"] for c in shown["checks"]]
+    assert "api" in checks and "crewhub command" not in checks
+    assert [(n["name"], n["answer"]) for n in shown["notes"]] == [("crewhub command", "unknown")]
+    assert "chmod" not in str(shown) and "~/.local/bin/crewhub" not in str(shown)
+
+    args.report = False
+    assert crewhub.cmd_doctor(None, args) == crewhub.EXIT_ERROR
+    assert json.loads(capsys.readouterr().out)["answer"] == "no_program"
+    assert calls == [[str(foreign), "--help"]]
+    monkeypatch.setattr(crewhub, "validate_login_first", lambda: None)
+    monkeypatch.setattr(crewhub, "_setup_saved_homes_judged", lambda *a: True)
+    monkeypatch.setattr(crewhub, "person_mode", lambda: False)
+    setup = crewhub.build_parser().parse_args(["setup", "--session", "work", "--kind", "claude"])
+    steps = crewhub.run_setup(setup)
+    assert [(s["step"], s["answer"]) for s in steps] == [("doctor: crewhub command", "no_program")]
+    assert calls == [[str(foreign), "--help"]] * 2
+    assert len(sent) == 1
 
 
 def test_the_admin_name_and_the_admin_key_file_only(tmp_path, monkeypatch) -> None:

@@ -52,7 +52,10 @@ def folders(home: Path) -> tuple[Path, Path]:
 
 
 def paths_safe(home: Path, xd: Path) -> bool:
-    return all(SAFE_PATH.fullmatch(str(p)) and str(p).startswith("/") for p in (xd, *folders(home)))
+    return all(
+        p.is_absolute() and ".." not in p.parts and SAFE_PATH.fullmatch(str(p))
+        for p in (xd, *folders(home))
+    )
 
 
 def wrapper_body(xd: Path, xs: Path, xc: Path) -> str:
@@ -71,8 +74,14 @@ def wrapper_body(xd: Path, xs: Path, xc: Path) -> str:
     )
 
 
-def _line(xd: Path) -> str:
-    return f'"{xd}/current/.venv/bin/python" "{xd}/current/clients/crewhub.py" doctor --report'
+def _line(xd: Path, xs: Path, xc: Path) -> str:
+    """Target this service even in a shell configured for a different install.
+    An empty loopback port makes the CLI use the socket on both macOS and Linux."""
+    return (
+        f'CREWHUB_LOOPBACK_PORT= CREWHUB_SOCKET="{xs}/run/api.sock" '
+        f'CREWHUB_SECRETS_DIR="{xc}/secrets" '
+        f'"{xd}/current/.venv/bin/python" "{xd}/current/clients/crewhub.py" doctor --report'
+    )
 
 
 def _fingerprint(raw: bytes, info: os.stat_result) -> str:
@@ -104,14 +113,14 @@ def _read(path: Path) -> tuple[bytes, os.stat_result] | str:
 def view(home: Path, xd: Path) -> CommandOut:
     path = wrapper_path(home)
     safe = paths_safe(home, xd)
+    line = _line(xd, *folders(home)) if safe else None
     found = _read(path)
     if isinstance(found, str):
         if found == "missing":
             return CommandOut(file="missing")
         if found == "unreadable":
             return CommandOut(file="unreadable")
-        return CommandOut(file="ok", state="foreign", path=str(path), line=_line(xd))
-    line = _line(xd)
+        return CommandOut(file="ok", state="foreign", path=str(path), line=line)
     raw, info = found
     text = raw.decode("utf-8", "replace")
     if safe and text == wrapper_body(xd, *folders(home)):

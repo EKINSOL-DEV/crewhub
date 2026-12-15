@@ -234,6 +234,34 @@ def check(response, expected: tuple[int | None, str | None], where: str) -> None
         assert response.json()["error"]["code"] == code, (where, response.text[:200])
 
 
+def test_only_the_local_owner_gets_the_service_doctor_command(
+    app_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "command-home"
+    wrapper = home / ".local/bin/crewhub"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("foreign command")
+    monkeypatch.setenv("HOME", str(home))
+    for key in ("CREWHUB_LOOPBACK_PORT", "CREWHUB_SOCKET", "CREWHUB_SECRETS_DIR"):
+        monkeypatch.setenv(key, "unrelated-setting")
+    xd = app_client.app.state.chl.settings.service_dir  # type: ignore[attr-defined]
+    as_caller(app_client, OWNER)
+    result = app_client.get("/api/desktop/command")
+    assert result.status_code == 200 and result.json()["state"] == "foreign"
+    line = result.json()["line"]
+    assert "unrelated-setting" not in line and "CREWHUB_LOOPBACK_PORT=" in line
+    assert f"{home}/.local/state/crewhub-loops/run/api.sock" in line
+    assert f"{home}/.config/crewhub-loops/secrets" in line
+    assert f"{xd}/current/clients/crewhub.py" in line and line.endswith("doctor --report")
+    remote = sharing_listener(app_client).get("/api/desktop/command", headers={"host": NAME})
+    as_caller(app_client, OTHER)
+    other = app_client.get("/api/desktop/command")
+    as_caller(app_client, None)
+    assert (remote.status_code, other.status_code) == (404, 403)
+    for denied in (remote, other):
+        assert str(home) not in denied.text and str(xd) not in denied.text
+
+
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize(("row", "method"), CASES, ids=IDS)
 def test_the_main_listener_follows_the_table_for_every_kind_of_caller(

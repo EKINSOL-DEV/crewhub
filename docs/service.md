@@ -112,6 +112,9 @@ open http://127.0.0.1:8420 in a browser and type this setup code there (valid fo
 2. **In the browser:** `/setup` takes the code and makes **your** account (that account is the owner). Choose **Continue setup** on the dashboard. The wizard covers the computer,
    your assistant, optional Tailscale sharing, a first project, the tutorial and Inbox. Open **Settings → Setup** to return to a skipped step.
    Run the doctor command shown in the wizard to report available tools and check project folders.
+   If another program owns `~/.local/bin/crewhub`, leave it in place. Copy the full line shown by the wizard.
+   It uses the installed Python and connects to this service's socket. Sending the report skips the check
+   of the `crewhub` command on PATH. Agent setup checks that command separately.
    For an empty project, select an existing folder or create the suggested folder before checking it again.
    You can use the board and tutorial before setting up agents. Until herdr is installed, background jobs that depend on it can show as failed.
    The desktop app can also open a shorter guided flow by passing its code directly.
