@@ -795,6 +795,23 @@ def test_the_set_becomes_these_git_pathspecs() -> None:
     ]
 
 
+def test_the_release_set_never_ships_the_ci_workflows() -> None:
+    def github_includes(text: str) -> list[str]:
+        includes, _, problems = CHECK.parse_set(text)  # type: ignore[attr-defined]
+        assert problems == []
+        return [
+            f"release-set.txt:{number}: {path}"
+            for number, path in includes
+            if path.partition("/")[0] == ".github"
+        ]
+
+    text = (ROOT / "scripts" / "release-set.txt").read_text()
+    assert github_includes(text) == []
+    assert github_includes("clients/\n.github/workflows/\n") == [
+        "release-set.txt:2: .github/workflows/"
+    ]
+
+
 def test_the_two_test_fakes_are_not_in_the_shipped_list() -> None:
     """CL-760: clients/fixtures/fake_docker.py and fake_herdr.py are test material; the REAL set (scripts/release-set.txt, read here, judged in
     memory) leaves both out, while a product file beside them ships. They are where the tests find them, and not where they were before."""
