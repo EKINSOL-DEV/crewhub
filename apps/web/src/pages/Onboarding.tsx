@@ -139,7 +139,10 @@ export function useWizard() {
       setSaveError(true);
     }
   }
-  const refusedHere = refused && refused.step === current && step && !step.facts.ready ? refused.codes : [];
+  /* A fresh host report can replace no_report with a different unmet requirement. An old refusal
+     must never cover the new facts just because the step is still pending. */
+  const refusedHere = refused && refused.step === current && step && !step.facts.ready
+    && refused.codes.every((code) => step.facts.missing.includes(code)) ? refused.codes : [];
   const shown = refusedHere.length > 0 ? refusedHere : step && step.state === "pending" ? step.facts.missing : [];
 
   return { t, onboarding, put, steps, current, index, next, step, Body, go, move, skipOpen, refusedHere, shown, openSteps, saveError, assistantNamed, tutorialRunning, frame };

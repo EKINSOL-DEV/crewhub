@@ -23,6 +23,12 @@ crewhub migrate --adopt                                                         
 crewhub service owner <id>                              # name the FIRST owner of an install that has none (see "An install with no owner")
 ```
 
+On macOS, `stop` waits for the old LaunchAgents and database owner to exit.
+When the system returns no socket list, `start` and `restart` can take about a minute while macOS releases old connections.
+CrewHub checks both ports and refuses to share them with an existing listener.
+A failed start leaves the installation in place. Check `~/.local/bin/crewhub service status` and
+`~/.local/bin/crewhub service logs` before retrying.
+
 `status` shows what runs, the release and install id, the ports (main 8420, sharing 8421), the data folder, who owns the database, the last backup and its age,
 and `uploads: no daily copy` when the uploads copy is off. It exits 1 and prints `RED:` lines when something is wrong.
 It also has one `team probe:` line (CL-736) after the two watch jobs. The line never guesses: `ran well, last run at <time>` needs a successful run with a real time (a Mac has no run time and says the last exit and the number of runs),
@@ -97,8 +103,12 @@ open http://127.0.0.1:8420 in a browser and type this setup code there (valid fo
 1. **The code is shown on a terminal only.** It is asked of the running service over its own unix socket (`~/.local/state/crewhub-loops/run/api.sock`, in a
    folder only you can enter) and written to your screen: never to a file, a pipe or a log. If you run the install in a script, or with the output redirected, the
    code is not even asked for; run `crewhub service setup-code` in a terminal for a new one. Every start of the service drops a code that was shown before.
-2. **In the browser:** `/setup` takes the code and makes **your** account (that account is the owner). Then the page walks the five steps: your account, your
-   assistant, trust, the first project lead, the first task.
+2. **In the browser:** `/setup` takes the code and makes **your** account (that account is the owner). Choose **Continue setup** on the dashboard. The wizard covers the computer,
+   your assistant, optional Tailscale sharing, a first project, the tutorial and Inbox. Open **Settings → Setup** to return to a skipped step.
+   Run `~/.local/bin/crewhub doctor --report` in your terminal to report available tools and check project folders.
+   For an empty project, select an existing folder or create the suggested folder before checking it again.
+   You can use the board and tutorial before setting up agents. Until herdr is installed, background jobs that depend on it can show as failed.
+   The desktop app can also open a shorter guided flow by passing its code directly.
 3. **The keys make themselves, and the jobs wait for them.** The service itself (not the browser, not a second program) makes the key files it and its three jobs need in
    `~/.config/crewhub-loops/secrets/` within seconds: this machine's host key, the keys of `builder`, `postman` and `team-probe`, and, once you have an account and
    the crewhub lead exists, the lead's own key and its admin key. They are written with mode 0400, never replaced and never printed. The launcher and the service both drop `run/keys-ready` when a run starts, so a file of an earlier run never admits a job; the service writes it when the machine's and the agents' keys exist; the host watch and the postman wait for that file (at most 90 s per start) and, if a key is still missing or not yet accepted, they exit and systemd starts them again with a growing pause (up to 5 minutes, no start limit): a missing key is a retry, never a permanent stop. A key file without a

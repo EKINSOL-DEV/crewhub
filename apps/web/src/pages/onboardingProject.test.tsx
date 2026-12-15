@@ -1,0 +1,112 @@
+/* CL-822: navigate with the real wizard, project form and query cache. Only the HTTP replies are fixtures. */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, expect, it, vi } from "vitest";
+import { api, ApiError } from "../api/client";
+import { keys } from "../api/keys";
+import OnboardingPage from "./Onboarding";
+import SettingsProjectNewPage from "./SettingsProjectNew";
+
+vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: true, isOwner: true, isDesktop: true }) }));
+vi.mock("../api/session", () => ({ useAuthed: () => true }));
+
+const lead = { id: "lead", displayName: "Lead", role: "lead", disabled: false, herdrSession: "default" };
+const root = "/Users/owner/Work/mac-proof";
+const project = { slug: "mac-proof", name: "Mac Proof", lead, rootFolder: root };
+const command = "~/.local/bin/crewhub doctor --report";
+
+function page(path: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const state = { created: false, folder: "unchecked", reported: false };
+  const get = vi.spyOn(api, "get").mockImplementation(async (url) => {
+    switch (url) {
+      case "/api/desktop/command": return { file: "absent" };
+      case "/api/setup/status": return { needsSetup: false, leadChosen: true };
+      case "/api/onboarding": return { steps: [
+        { step: "tools", state: "pending", facts: { ready: false, missing: [state.reported ? "herdr_missing" : "no_report"] } },
+        { step: "project", state: "pending", facts: { ready: state.created, missing: state.created ? [] : ["no_project"] } },
+      ] };
+      case "/api/tools": return { machine: state.reported ? { id: "lab", receivedAt: new Date().toISOString(), tools: [] } : null };
+      case "/api/projects": return { projects: state.created ? [project] : [] };
+      case "/api/agents": return { agents: [lead], agentHome: "/Users/owner" };
+      case "/api/projects/key-check?key=MAC": return { valid: true, reserved: false, taken: false };
+      case "/api/project-types": return { types: [] };
+      case "/api/features/global/bubbles": return { feature: { value: false } };
+      case "/api/projects/mac-proof/start": return { start: null };
+      case "/api/projects/mac-proof/folders": return {
+        folders: [{ role: "root", path: root, state: state.folder, problem: state.folder === "problem" ? "missing" : null, observedAt: null }],
+      };
+      default: throw new Error(`Unexpected GET ${url}`);
+    }
+  });
+  const post = vi.spyOn(api, "post").mockImplementation(async () => {
+    state.created = true;
+    return { project };
+  });
+  const put = vi.spyOn(api, "put").mockRejectedValue(new ApiError(409, "step_not_ready", "No report", { missing: ["no_report"] }));
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/onboarding" element={<OnboardingPage />} />
+          <Route path="/settings/projects/new" element={<SettingsProjectNewPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { client, get, post, put, state };
+}
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+async function create() {
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: project.name } });
+  fireEvent.change(screen.getByLabelText("Project code"), { target: { value: "MAC" } });
+  await waitFor(() => expect(screen.getByLabelText("Root folder")).toHaveValue(root));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.change(await screen.findByLabelText("Agent"), { target: { value: lead.id } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+  await screen.findByText("Mac Proof was created");
+}
+
+it("returns to the first-project step immediately, with folder guidance and a fresh report on demand", async () => {
+  const { state, post, put } = page("/onboarding?step=project");
+  fireEvent.click(await screen.findByRole("link", { name: "Create the first project" }));
+  await create();
+  expect(post).toHaveBeenCalledWith("/api/projects", { name: "Mac Proof", key: "MAC", slug: "mac-proof", rootFolder: root, leadId: "lead" });
+  expect(await screen.findByDisplayValue(command)).toBeInTheDocument();
+  const back = screen.getByRole("link", { name: "Back to setup" });
+  expect(back).toHaveAttribute("href", "/onboarding?step=project");
+  fireEvent.click(back);
+  expect(await screen.findByText(/Mac Proof is ready for tickets/)).toBeInTheDocument();
+  expect(screen.getByText("Not checked yet")).toBeInTheDocument();
+  state.folder = "problem";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh report" }));
+  expect(await screen.findByText(/In Finder or your file manager/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Edit project folders" })).toHaveAttribute("href", "/settings/projects/mac-proof");
+  expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  state.folder = "ok";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh report" }));
+  expect(await screen.findByText("Fine on the computer")).toBeInTheDocument();
+  expect(screen.queryByText(/In Finder or your file manager/)).toBeNull();
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("keeps the normal project actions when creation started outside setup", async () => {
+  page("/settings/projects/new");
+  await create();
+  expect(screen.queryByRole("link", { name: "Back to setup" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Open the board" })).toBeEnabled();
+});
+
+it("replaces a refused Continue reason when the computer reports a different missing requirement", async () => {
+  const { client, state } = page("/onboarding?step=tools");
+  expect(await screen.findByDisplayValue(command)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByTestId("step-refused")).toHaveTextContent("has not reported yet");
+  state.reported = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: keys.tools }); });
+  await waitFor(() => expect(screen.getByTestId("step-not-ready")).toHaveTextContent(/herdr/));
+  expect(screen.queryByText(/has not reported yet/)).toBeNull();
+});

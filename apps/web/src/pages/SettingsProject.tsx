@@ -2,11 +2,11 @@
    Repos, Features, Rules, Labels, History, Danger zone. An archived project is shown read-only. The layout loads the project through
    GET /api/projects/{slug}, which resolves archived ones, and hands it to the item pages. */
 import { useMemo } from "react";
-import { useOutletContext, useParams } from "react-router-dom";
+import { useLocation, useOutletContext, useParams } from "react-router-dom";
 import { ApiError } from "../api/client";
 import type { ProjectOut } from "../api/types";
 import { Crumbs } from "../components/Crumbs";
-import { Card } from "../components/primitives";
+import { Button, Card } from "../components/primitives";
 import AdminOnly from "../components/settings/AdminOnly";
 import { projectCrumbs } from "../components/settings/settingsCrumbs";
 import { DangerZone } from "../components/settings/projects/DangerZone";
@@ -76,7 +76,14 @@ export default function SettingsProjectPage() {
 
 export function ProjectGeneralPage() {
   const { project, readOnly } = useProjectCtx();
-  return <General project={project} readOnly={readOnly} />;
+  const { t } = useT();
+  const fromSetup = useLocation().state?.fromProjectSetup === true;
+  return (
+    <>
+      {fromSetup ? <div><Button to="/onboarding?step=project" state={{ setupProject: project.slug }}>{t("onboarding.project.back")}</Button></div> : null}
+      <General project={project} readOnly={readOnly} />
+    </>
+  );
 }
 export function ProjectLeadPage() {
   const { project, readOnly } = useProjectCtx();

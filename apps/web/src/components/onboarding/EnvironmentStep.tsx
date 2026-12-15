@@ -22,8 +22,6 @@ import { useOwnActionVariant } from "./ownAction";
 import type { StepBodyProps } from "./steps";
 import { formatAgo, formatMoment } from "../../lib/time";
 
-const DOCTOR = "crewhub doctor --report";
-
 /* CL-332 (desktop app): the `crewhub` command at ~/.local/bin/crewhub is not the app's own. A dead wrapper (its program is gone) is offered for replacing, by the owner's click; another
    command that works is left alone and named, with the one line that runs the app's doctor. */
 function CommandNotice({ command }: { command: CommandResponse }) {
@@ -53,7 +51,8 @@ function CommandNotice({ command }: { command: CommandResponse }) {
 
 function DoctorCommand({ id, hint }: { id: string; hint: string }) {
   const { t } = useT();
-  return <><CommandOnly><Field control="code" id={id} label={t("onboarding.env.run")} value={DOCTOR} hint={hint} /></CommandOnly><CommandsOnComputer /></>;
+  const { isDesktop } = useSession();
+  return <><CommandOnly><Field control="code" id={id} label={t("onboarding.env.run")} value={isDesktop ? "~/.local/bin/crewhub doctor --report" : "crewhub doctor --report"} hint={hint} /></CommandOnly><CommandsOnComputer /></>;
 }
 
 function HostRows({ host, now }: { host: MachineToolsOut; now: number }) {

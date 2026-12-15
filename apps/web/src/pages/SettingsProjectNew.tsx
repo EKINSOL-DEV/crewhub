@@ -4,7 +4,7 @@
    Continue; the key is checked live as it is typed.
    Only primitives and their variants: Card (wizard, notice), Chip (Step, Check, Person), Field, Button (primary). */
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAgents } from "../api/agents";
 import { isLiveLead, type AgentOut, type ProjectDraftsOut, type ProjectOut } from "../api/types";
 import { useBubblesFeature } from "../api/dm";
@@ -23,6 +23,7 @@ import { useProjectTypes } from "../api/projectTypes";
 import { useCreateProject, useKeyCheck } from "../api/projects";
 import { outsideHome, rootValue, usualPlace } from "../components/settings/projects/folders";
 import { StartStatus } from "../components/settings/projects/StartStatus";
+import { FolderChecks } from "../components/settings/projects/FolderChecks";
 import { continueIsPrimary, createFailure, slugFromName, startRepoOf, stepOneOk, stepOneProblems, type CreateFailure, type StartKind, type Step } from "../components/settings/projects/wizard";
 import { useT } from "../i18n";
 import { usePageLayout } from "../mobile/layout";
@@ -39,6 +40,7 @@ const STEPS: { n: Step; label: string }[] = [
 
 export default function SettingsProjectNewPage() {
   const { t } = useT();
+  const fromSetup = useLocation().state?.fromProjectSetup === true;
   const phone = usePageLayout(); // CL-474: on a phone the app bar names the page (src/mobile/pages/ProjectNew.tsx)
   const [phase, setPhase] = useState<Phase>(1);
   const [name, setName] = useState("");
@@ -413,12 +415,17 @@ export default function SettingsProjectNewPage() {
                 {(outcome.drafts?.skipped ?? []).map((s) => <li key={s.name} data-state="failed" data-testid="rule-refused"><Icon name="alert" /><span>{t("wizard.done.rulesRefused", { name: s.name, reason: s.reason })}</span></li>)}
               </ul>
               <StartStatus slug={outcome.project.slug} />
-              <Field control="code" id="assign-lead-command" label={t("wizard.done.assign")} hint={t("wizard.done.assignHint")} value={`crewhub project assign-lead ${outcome.project.slug} <lead>`} />
+              {fromSetup ? (
+                outcome.project.rootFolder ? <FolderChecks slug={outcome.project.slug} id="new-project-folders" setup /> : <p className="hint">{t("onboarding.project.noRoot")}</p>
+              ) : (
+                <Field control="code" id="assign-lead-command" label={t("wizard.done.assign")} hint={t("wizard.done.assignHint")} value={`crewhub project assign-lead ${outcome.project.slug} <lead>`} />
+              )}
             </div>
           ) : null}
 
           <WizardFooter
             phone={phone}
+            fromSetup={fromSetup}
             phase={phase}
             busy={busy}
             hasLead={!!lead}
@@ -438,6 +445,7 @@ export default function SettingsProjectNewPage() {
 
 type WizardFooterProps = Readonly<{
   phone: boolean;
+  fromSetup: boolean;
   phase: Phase;
   busy: boolean;
   hasLead: boolean;
@@ -451,14 +459,14 @@ type WizardFooterProps = Readonly<{
 }>;
 
 /* The wizard's foot: the way out or back, and the way on. A phone puts them in the shared bottom bar (CL-610.10: Cancel/Back left, Continue/Create right); a desktop draws them in the card's two groups, unchanged. */
-function WizardFooter({ phone, phase, busy, hasLead, web, hasWebChoice, noLeads, plan, openSlug, onBack, onAnother }: WizardFooterProps) {
+function WizardFooter({ phone, fromSetup, phase, busy, hasLead, web, hasWebChoice, noLeads, plan, openSlug, onBack, onAnother }: WizardFooterProps) {
   const { t } = useT();
   const navigate = useNavigate();
   const createBlocked = web ? !plan || plan.problems.length > 0 : !hasLead;
   const cancelVariant = phone ? undefined : "ghost";
   const back = (
     <>
-      {phase === 1 ? <Button variant={cancelVariant} to="/settings/projects">{t("wizard.cancel")}</Button> : null}
+      {phase === 1 ? <Button variant={cancelVariant} to={fromSetup ? "/onboarding?step=project" : "/settings/projects"}>{t("wizard.cancel")}</Button> : null}
       {phase === 2 || phase === 3 ? <Button icon={<Icon name="arrow-left" size="sm" />} aria-disabled={busy || undefined} onClick={() => { if (!busy) onBack(); }}>{t("wizard.back")}</Button> : null}
     </>
   );
@@ -475,7 +483,10 @@ function WizardFooter({ phone, phase, busy, hasLead, web, hasWebChoice, noLeads,
         </Button>
       ) : null}
       {phase === "done" && openSlug !== null ? (
-        <>
+        fromSetup ? <>
+          <Button to={`/p/${openSlug}`}>{t("wizard.done.open")}</Button>
+          <Button variant="primary" to="/onboarding?step=project" state={{ setupProject: openSlug }}>{t("onboarding.project.back")}</Button>
+        </> : <>
           <Button onClick={onAnother}>{t("wizard.done.another")}</Button>
           <Button variant="primary" onClick={() => navigate(`/p/${openSlug}`)}>{t("wizard.done.open")}</Button>
         </>
