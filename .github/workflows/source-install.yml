@@ -22,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # ARM macOS jobs can exhaust runner capacity before any test starts.
+        # Keep the full launchd lifecycle gate on the supported Intel pool.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -41,17 +43,34 @@ jobs:
           printf 'INSTALL_PARENT=%s\nINSTALL_ROOT=%s/install\n' "$parent" "$parent" >> "$GITHUB_ENV"
           # Exclude preinstalled Homebrew, hosted-toolcache and user uv/Node.
           # Any system Node still has to satisfy the installer's version check.
-          PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/install-source.sh \
-            --dir "$parent/install" --ref "$SOURCE_REF" --owner smoke-admin --port 18765 --no-start
+          if [[ $RUNNER_OS == macOS ]]; then
+            mkdir -m 700 "$parent/home"
+            printf 'SERVICE_HOME=%s/home\n' "$parent" >> "$GITHUB_ENV"
+            cat scripts/install-service.sh | HOME="$parent/home" CREWHUB_REF="$SOURCE_REF" \
+              PATH=/usr/bin:/bin:/usr/sbin:/sbin sh -s -- \
+              --dir "$parent/install" --owner smoke-admin --port 18765
+          else
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/install-source.sh \
+              --dir "$parent/install" --ref "$SOURCE_REF" --owner smoke-admin --port 18765 --no-start
+          fi
           test "$(git -C "$parent/install/source" rev-parse HEAD)" = "$SOURCE_SHA"
       - name: Exercise the installed HTTP server and persisted account
         shell: bash
-        run: '"$INSTALL_ROOT/source/services/api/.venv/bin/python" scripts/smoke_source_install.py --root "$INSTALL_ROOT"'
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            HOME="$SERVICE_HOME" "$INSTALL_ROOT/source/services/api/.venv/bin/python" \
+              scripts/smoke_source_install.py --root "$INSTALL_ROOT" --service
+          else
+            "$INSTALL_ROOT/source/services/api/.venv/bin/python" scripts/smoke_source_install.py --root "$INSTALL_ROOT"
+          fi
       - name: Remove the disposable installation
         if: always()
         shell: bash
         run: |
           if [[ ${INSTALL_PARENT:-} == /tmp/chl-ci.* ]]; then
+            if [[ -n ${SERVICE_HOME:-} && -x "$INSTALL_ROOT/crewhub" ]]; then
+              HOME="$SERVICE_HOME" "$INSTALL_ROOT/crewhub" service uninstall
+            fi
             rm -rf -- "$INSTALL_PARENT"
           fi
 
@@ -83,5 +102,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --locked --project services/api --extra dev python -m unittest discover -s scripts -p test_source_install.py
+          uv run --locked --project services/api --extra dev python -m unittest discover -s scripts -p 'test_source_*.py'
           uv run --locked --project services/api --extra dev bash scripts/check.sh
