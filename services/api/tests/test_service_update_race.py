@@ -8,9 +8,10 @@ import os
 import signal
 
 import pytest
+import service_update
 
 from test_service_commands import fake_tools  # noqa: F401  (autouse, as in test_service_update)
-from test_service_update import World, service_cmd
+from test_service_update import OLD_RID, World, service_cmd
 
 HOLDER = "pid 4711 (python3)"
 
@@ -31,6 +32,34 @@ def closing(world: World, until: float) -> dict[str, object]:
         "pid_identity": lambda _p: "Tue Oct 28 15:00:00 2026 python3 launcher",
         "ports_open": lambda _p: [8420] if alive() else [],
     }
+
+
+@pytest.mark.parametrize(
+    ("platform", "ready_at", "elapsed", "answered"),
+    [("darwin", 82, 82, True), ("darwin", 96, 95, False), ("linux", 82, 60, False)],
+)
+def test_update_and_restore_allow_the_launcher_time_to_release_old_connections(
+    platform: str, ready_at: int, elapsed: int, answered: bool
+) -> None:
+    world = World()
+    deps = world.deps(
+        platform=platform,
+        health=lambda port: world.health(port) if world.clock[0] >= ready_at else None,
+    )
+    lay = service_cmd.layout_of(deps)
+    assert service_update._answers(service_cmd, deps, lay, OLD_RID) is answered
+    assert world.clock[0] == elapsed
+
+
+def test_the_update_never_restarts_the_health_deadline_after_recording_success() -> None:
+    world = World()
+
+    def health(port: int) -> dict | None:
+        assert world.journal()[-1]["phase"] != "done"
+        return world.health(port) if world.clock[0] >= 59 else None
+
+    assert world.update_new(health=health) == service_cmd.EXIT_OK
+    assert world.clock[0] == 59 and world.journal()[-1]["phase"] == "done"
 
 
 def test_the_update_waits_for_its_own_closing_service_and_never_claims_what_it_did_not_prove(

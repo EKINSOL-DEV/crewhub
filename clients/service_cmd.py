@@ -1447,11 +1447,15 @@ def _lines(write: Callable[[str], None], text: str) -> None:
     write("")
 
 
+def startup_wait_s(deps: Deps) -> int:
+    # The Mac launcher may wait for sockets from the last run to close. Allow
+    # that wait plus time for the server to start, including after an update.
+    return service_ports.MAC_PORT_WAIT_S + 20 if deps.platform == "darwin" else 60
+
+
 def _wait_for_service(deps: Deps, manifest: dict, *, launched: Layout | None = None) -> bool:
-    # On a Mac the launcher may wait for sockets from the last run to close.
-    # The CLI must allow that wait plus time for the server to start.
     mac = deps.platform == "darwin"
-    limit = service_ports.MAC_PORT_WAIT_S + 20 if mac else 60
+    limit = startup_wait_s(deps)
     deadline = deps.monotonic() + limit
     for attempt in range(limit):
         if mac and attempt == 5:
