@@ -3,8 +3,7 @@
 A client builds its picture of crewhub-loops in two steps: load a complete snapshot with `GET` calls, then
 follow `GET /api/events/stream` (see `events.md`) and refetch what an event says has changed. The API is
 JSON over HTTP; the CLI does not cover reading (see `cli.md`), so a snapshot is an HTTP job.
-OpenAPI is switched off in the app (`openapi_url=None`); this file is the contract, and
-`services/api/tests/test_integrator_read_model.py` fails when it drifts from the routes or the response models.
+The app disables OpenAPI (`openapi_url=None`). Use the tables below to find each route and its response model.
 
 Conventions, all verified by reading the routers:
 
@@ -89,7 +88,7 @@ The per-feature 409s are real answers, not errors in your client: `GET /api/proj
 
 ### Endpoints not covered here
 
-A test requires every `GET` route of the app to be in the table above or in this one, with the reason.
+These routes serve other purposes or require different access.
 
 | Endpoint | Why it is not part of the read model |
 |---|---|
@@ -189,10 +188,8 @@ not switched on here", never as a failure.
 
 ## Schemas
 
-The blocks below are generated from the response models by `services/api/tests/integrator_doc_tools.py`
-(`cd services/api && uv run python -m tests.integrator_doc_tools` rewrites them); the test compares them with the
-code. `?` marks an optional key that has a default, `null` a value that can be null. `dict` endpoints are
-described in the table above.
+The blocks below summarize the response models. `?` marks an optional key with a default, and `null` means the value can be null.
+The table above describes the `dict` endpoints.
 
 <!-- schemas:start -->
 

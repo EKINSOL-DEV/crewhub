@@ -1,9 +1,7 @@
 # Team and projects
 
 What is stable for a project, who its lane and people are, and what a viewer may rely on in the team snapshot.
-The table "Pinned to the code" at the end is compared with the code by
-`services/api/tests/test_integrator_team.py`, which also compares the snapshot fields below with
-`docs/team.schema.json`.
+See `docs/team.schema.json` for the snapshot fields.
 
 ## A project
 
@@ -168,7 +166,7 @@ field on `GET /api/team`.
 
 **Not available:** per-lane history (only the last snapshot is kept), a lane's pane text beyond `contextLine`.
 
-## Pinned to the code
+## Sources and values
 
 | Source | Value | Meaning |
 |---|---|---|

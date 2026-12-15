@@ -140,7 +140,7 @@ Env: `CREWHUB_AGENT` (default `team-probe`), `CHL_SECRETS_DIR` (default: the scr
 ### Install (user units, same uid as herdr)
 
 ```bash
-scripts/gen-agent-key.sh team-probe          # once; register the key as in docs/deploy.md
+scripts/gen-agent-key.sh team-probe          # once; register the key as described in docs/integrators/identity-and-access.md
 install -Dm644 infra/crewhub-team-probe.{service,timer} -t ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now crewhub-team-probe.timer

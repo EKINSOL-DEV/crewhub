@@ -19,16 +19,15 @@ an overwrite.)
 
 ## Before you start
 
-- These commands assume a standard install. For a custom deployment, check the operator's settings first (`docs/deploy.md`).
+- These commands assume a standard install. For a custom deployment, check the operator's settings first.
 - For the crewhub service, use HTTPS port 443 for Serve. The sharing port rejects origins with an explicit port.
   For **Compose deployments only**, you can choose another HTTPS port, such as 8443. Use that port in both Serve commands
   and include it in the HTTPS origin, public URL and browser address (for example, `https://<machine>.<tailnet>.ts.net:8443`).
 - Tailscale is installed and signed in on the machine crewhub runs on (`tailscale status` shows it).
 - In the Tailscale admin console, **MagicDNS** and **HTTPS certificates** are enabled for your tailnet (the vendor's page above says
   where). `tailscale status` then shows this machine's name, `<machine>.<tailnet>.ts.net`.
-- crewhub is installed and running (see `install.md`). Paths of the standard install: the env file is `~/.config/crewhub-loops/env`
-  (`XC/env`); the release in use is `~/.local/share/crewhub-loops/current` (`XD/current`); `<port>` is `CHL_HTTP_PORT` in the env file,
-  the port you open crewhub on.
+- For a legacy container install, check that it is running. The Compose command below uses the install’s env file
+  and current release directory. Use the value of `CHL_HTTP_PORT` in that file for `<port>`.
 - On Linux, `tailscale serve` needs your user to be Tailscale's *operator*. If it answers "access denied", run
   `sudo tailscale set --operator=$USER` once (the vendor's page explains it).
 
@@ -57,7 +56,7 @@ were, which still works).
 
 The api reads the env file only when its container is created. Use the installer's own compose call (the project name of an install is
 `crewhub-<8 hex>`, kept in the env file as `CHL_COMPOSE_PROJECT`; the third `-f` file labels the containers as this install's, which
-`crewhub-loops status` and `logs` checked before the container install was retired (CL-672: they now answer one sentence, see `docs/install.md`); the fourth names the images of the release in use, which every start of this CLI names too, `:latest` is never used):
+`crewhub-loops status` and `logs` checked before the container install was retired (CL-672); the fourth names the images of the release in use, which every start of this CLI names too, `:latest` is never used):
 
 ```bash
 P=$(sed -n 's/^CHL_COMPOSE_PROJECT=//p' ~/.config/crewhub-loops/env)
@@ -65,8 +64,7 @@ T=$(basename "$(readlink ~/.local/share/crewhub-loops/current)")
 docker --context default compose -p "$P" --env-file ~/.config/crewhub-loops/env --project-directory ~/.local/share/crewhub-loops/current -f ~/.local/share/crewhub-loops/current/compose.yaml -f ~/.local/share/crewhub-loops/current/compose.local.yaml -f ~/.config/crewhub-loops/compose.install.yaml -f ~/.local/state/crewhub-loops/run/images-$T.yaml up -d api
 ```
 
-Do **not** use another project name: a second api in another project would open the same database. When the host CLI gets a verb for
-this (the update ticket, O9a), use that instead; a test keeps this command equal to the CLI's own call until then.
+Do **not** use another project name: a second api in another project would open the same database.
 
 Nothing is reachable from your tailnet yet; crewhub works exactly as before.
 
@@ -103,5 +101,4 @@ on this machine, check `tailscale serve status` before and after: the commands a
 ## Not covered
 
 The commands are the vendor's; flags and defaults change between Tailscale versions, so read the vendor's page for yours if one of them
-is refused. Funnel (public internet), ACLs and sharing with other tailnets are outside crewhub's setup. For a custom deployment
-(`docs/deploy.md`), use the Compose files, project name and Serve route chosen by its operator.
+is refused. Funnel (public internet), ACLs and sharing with other tailnets are outside crewhub's setup. For a custom deployment, use the Compose files, project name and Serve route chosen by its operator.

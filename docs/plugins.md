@@ -165,7 +165,7 @@ Test it in memory, the way the existing tests do (read them first; they are the 
 - `services/api/tests/test_plugin_secrets.py`: a key generated in the test (`os.urandom(32)`, mode 0400, a temp file; never a real key or a real secret); set, replace, remove; a member and an agent key refused; `ctx.secret` for the plugin's own name only; the outside client with a fake network (`plugin_client(id, hosts, httpx.MockTransport(handler))`) refuses a foreign host.
 - `services/api/tests/test_host_tasks.py` (a fake HOST client with a host key made in the test: read, answer, refusals) and `services/api/tests/test_bitbucket_plugin.py` (the real plugin from the repo, a fake computer that answers the task, each word as its state) are the model for a plugin that asks this computer. `services/api/tests/test_plugin_sdk_removed.py` shows what a plugin made for the older SDK meets (CL-768).
 - Keep each test fast and few, and put no real secret, host or key in a test.
-- **Tests are added only when the lead says so** (AGENTS.md, "a fresh start"): ask in your ticket. `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); note that it does not lint the Python of `plugins/`, so keep it clean by eye and run your plugin's own test.
+- `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); note that it does not lint the Python of `plugins/`, so keep it clean by eye and run your plugin's own test.
 - Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
 
 ## 9. What review checks

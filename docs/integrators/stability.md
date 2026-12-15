@@ -1,8 +1,6 @@
 # Stability
 
-What an integrator can build on, what can move under it, and how changes are meant to reach you. This file
-separates **what the code does today** (checked by `services/api/tests/test_integrator_stability.py`) from
-**policy** (a commitment people make, which no test can check).
+This guide describes current API behavior and the policy for announcing changes.
 
 ## What exists today
 
@@ -15,7 +13,7 @@ separates **what the code does today** (checked by `services/api/tests/test_inte
 | REST responses | Not versioned. Field names are camelCase and come from the models in `contracts/`. | Existing fields: by policy. New fields can appear. |
 | Error bodies | `{"error": {"code", "message", "detail"}}`. | The shape and the `code` strings your client branches on: by policy. `message` and `detail` are for people. |
 | CLI output | `--json` is one line of JSON; plain text is not stable. | `--json` for the commands in `cli.md`: by policy, with the exceptions listed there. Exit codes 0, 1, 2, 3: by policy. Plain text: **no**. |
-| Schema | `openapi_url=None`: no generated schema. | `read-model.md` and the test that compares it with the code are the contract. |
+| Schema | `openapi_url=None` disables the generated OpenAPI schema. | `read-model.md` describes the response fields. |
 
 **Not available:** a changelog file, an API version in the path or in a header, a deprecation header such as
 `Deprecation` or `Sunset`, a machine-readable list of event payload schemas, and an event type registry in code.
@@ -45,9 +43,7 @@ Treat these as **compatible**, and ignore what you do not know:
 These rules are the intended practice. They are not enforced by code, and the ones that need a tool are listed in
 "Proposed changes" in `README.md`.
 
-1. A breaking change to anything in `docs/integrators/` is made in a pull request that changes the affected
-   document and its drift test in the same commit. The tests in this repository (events, read model, states,
-   access, CLI, team) fail the build when code and document disagree, so a change to the pinned parts cannot land silently. The prose of a document is not compared by a test.
+1. A pull request that makes a breaking change updates the affected guide in `docs/integrators/` in the same commit.
 2. The pull request title starts with `BREAKING:` and the description says what breaks and what to use instead.
    The lead merges it; integrators find it in the repository history of `docs/integrators/`.
 3. **Deprecation rule.** A field, path, flag, event type or error code that integrators may rely on is first marked
@@ -56,7 +52,7 @@ These rules are the intended practice. They are not enforced by code, and the on
    today) before it is removed. A removal without that step is a bug to be reverted.
 4. An envelope or snapshot change that cannot be made compatibly gets a new `v`. The server then sends both
    versions for one cycle where it can, and the old one is documented as deprecated.
-5. Additions never need an announcement beyond the document and its test.
+5. Document additions in the affected guide. No separate announcement is required.
 
 Until policy point 3 has a date attached (a release number per deprecation), treat "one full release cycle" as
 the minimum, not a promise of a specific time.
@@ -67,5 +63,4 @@ the minimum, not a promise of a specific time.
 - Branch on `type` and on error `code`, never on prose.
 - Keep an allow-list of the event types you handle and skip the rest.
 - Refetch the object an event names when you need more than the payload: payloads are small on purpose.
-- Re-read `events.md` and `read-model.md` when their tests change: a failing drift test in this repository is the
-  earliest sign that a contract moved.
+- Review changes to `events.md` and `read-model.md` before updating your client.

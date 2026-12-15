@@ -26,9 +26,11 @@ The steps after the pane exists depend on live answers at each step (herdr's age
 - **Two verbs are behind `io`, but what the real ones call inside still reads herdr by the module's own names**: the body asks `io.not_ready_sentence` and `io.start_refusal_is_name`, and `RealStartIO` forwards them to `not_ready_sentence` (through `waiting_question_line`, a screen read) and `start_refusal_is_name` (through `herdr_agents`). A fake `io` that replaces these two verbs is cut off from herdr; a fake that keeps `RealStartIO`'s forwards for them still reaches the real functions. They are forwards for now.
 - **The pure helpers** (the proof's readers, `first_message`, `start_arguments`, `typed_word`) stay plain functions. `pane_exports` is one too, except for the one environment variable named above.
 
-## How a change to this code is proven
+## Checking changes to startup
 
-A change of this code is proven the way this row was: a **scenario table** (the script is attached to ticket CL-592.7 with its README and its digests) runs the start road over every road, program kind, placement and fault (every answer word and every refusal, herdr down at each step, the proof, the trust dialog, deadlines on a virtual clock), with a recording fake for every effect and, in some sets, one level lower (the real herdr functions over a fake `subprocess.run`, the real program judgement over a fake host-path judge, the real `lane_start` road). The record of a scenario holds the result, the herdr argv list, the stderr lines, the carrier's pane and outcome, and the whole effect trace in order. Two trees give byte-identical records = no behaviour change in anything the table reaches. It measures lines, not branches, and it never reaches a real herdr, a real terminal or macOS: those are the coordinator's live proof (a throwaway API, a throwaway herdr session, a real claude), whose steps are written in the bodies of #1571 and #1574.
+Use a recording `StartIO` to compare the same start before and after a change. Cover each entry point, program, pane placement and failure, including timeouts and trust prompts. Compare the result, the commands sent to herdr, stderr, the pane and the order of effects. A fake cannot verify what happens in a live terminal.
+
+See `services/api/tests/test_start_checks.py` for refusal cases and `services/api/tests/test_half_start.py` for the lane runner contract.
 
 ## Consequences
 
