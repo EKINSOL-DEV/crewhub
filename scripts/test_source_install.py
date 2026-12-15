@@ -38,7 +38,8 @@ class RuntimeTests(unittest.TestCase):
     def setUp(self):
         previous_umask = os.umask(0o077)
         self.addCleanup(os.umask, previous_umask)
-        self.temp = tempfile.TemporaryDirectory(prefix="ch-")
+        # The real AF_UNIX path limit applies even when the checkout has a long name.
+        self.temp = tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.call("init", "--owner", "test-owner", "--port", "18765")
@@ -262,7 +263,7 @@ class InstallerTests(unittest.TestCase):
     """Exercise the actual Bash flow with stand-in external programs."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="ci-")
+        self.temp = tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.bin = self.root / "bin"
@@ -506,7 +507,7 @@ else:
 
     def test_symlinked_parent_is_supported(self):
         via = self.root / "via"
-        with tempfile.TemporaryDirectory(prefix="ci-") as real:
+        with tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp") as real:
             via.symlink_to(real, target_is_directory=True)
             self.install = via / "install"
             result = self.run_install()

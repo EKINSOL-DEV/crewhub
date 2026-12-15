@@ -29,7 +29,8 @@ def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A folder the guard treats as live for this test, and a free port it treats as live too. The folder is under a SHORT path (`/tmp/cl637-...`, never TMPDIR):
     a unix socket's address is limited to 108 bytes and the kernel refuses a longer one while the address is parsed, before any audit event, so a long temp path
     (check.sh's TMPDIR) could not carry the socket cases. The real live socket `/run/crewhub-loops/api.sock` is short."""
-    root = Path(tempfile.mkdtemp(prefix="cl637-", dir="/tmp"))
+    # macOS resolves /tmp to /private/tmp for getcwd and symlink targets.
+    root = Path(tempfile.mkdtemp(prefix="cl637-", dir="/tmp")).resolve()
     folder = root / "live"
     folder.mkdir()
     probe = socket.socket()

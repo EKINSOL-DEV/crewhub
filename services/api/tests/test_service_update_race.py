@@ -9,6 +9,7 @@ import signal
 
 import pytest
 
+from test_service_commands import fake_tools  # noqa: F401  (autouse, as in test_service_update)
 from test_service_update import World, service_cmd
 
 HOLDER = "pid 4711 (python3)"

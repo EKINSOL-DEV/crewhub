@@ -41,11 +41,11 @@ def last(done: subprocess.CompletedProcess[str]) -> str:
 
 
 def test_the_documented_entry_passes_the_fingerprint_and_goes_on(tmp_path: Path) -> None:
-    """Exactly HOME (and for the app the passphrase) is accepted; the build then looks for its tools in fixed folders only (an empty HOME has none: 'no uv', exit 1, not the entry refusal)."""
-    done = start(SIDECAR, ["--out", str(tmp_path / "out")], tmp_path)
-    assert done.returncode == 1 and last(done).startswith("SIDECAR BUILD: NO (no uv"), (
-        done.stdout + done.stderr
-    )
+    """Reach both argument parsers without starting a real build on a host with system-wide uv."""
+    done = start(SIDECAR, ["--kind", "debug", "--out", str(tmp_path / "out")], tmp_path)
+    assert (
+        done.returncode == 2 and last(done) == "SIDECAR BUILD: NO (--kind must be lab or release)"
+    ), done.stdout + done.stderr
     assert ENTRY_NO not in done.stdout
     done = start(
         APP,
