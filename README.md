@@ -13,7 +13,106 @@ See the [integration guide](docs/integrators/README.md) for details.
 
 The stack uses FastAPI, React, TipTap, local users and read-only containers.
 
-## Install locally with one command
+## Install the signed release (recommended)
+
+The [latest release](https://github.com/EKINSOL-DEV/crewhub/releases/latest)
+includes the built web app. CrewHub runs in the background as a user service.
+You can close the terminal after setup.
+
+You need `curl`, `python3` (3.11 or newer), `minisign` and `uv`.
+
+- **macOS** — Sign in to the desktop so launchd can start the service. Install
+  Minisign with `brew install minisign`. If `python3` is Apple's placeholder,
+  run `xcode-select --install` and make sure Python 3.11 or newer is available.
+- **Linux or WSL** — Use a session with systemd user services enabled.
+
+Run the installer in a terminal without `sudo`.
+
+```sh
+curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh
+```
+
+Open [http://127.0.0.1:8420/setup](http://127.0.0.1:8420/setup) and enter the
+one-time code from the terminal to create your account. The code expires after
+10 minutes. To get a new one, run `~/.local/bin/crewhub service setup-code`.
+
+Choose **Continue setup** on the dashboard. Run
+`~/.local/bin/crewhub doctor --report` in the terminal to show the wizard
+which tools are available. To run an assistant, install [herdr](https://herdr.dev)
+and sign in to Claude Code, Codex or OpenCode. Until herdr is available,
+`service status` can report failed background jobs even when the web app works.
+
+You can skip the agent steps, try the tutorial and return via **Settings →
+Setup**. For your first project, choose an existing folder under your home
+directory or create the suggested folder and run the report again.
+
+### Verify without installing
+
+Pass `--verify-only` first to check the signature, checksum and archive contents.
+The installer extracts the release into a temporary directory and removes it.
+
+```sh
+curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh -s -- --verify-only
+```
+
+Compare the fingerprint printed by the [installer](https://dl.crewhub.dev/install)
+with the SHA-256 of the [release public key](signing/minisign.pub), computed
+without the trailing newline.
+
+- Minisign key ID `E9AE8A860AF7A793`
+- SHA-256 `950bcb08c384189e7430dda2dbb17da2a90e4e67f9756af9ccf0d97d9b17a9ba`
+
+<details>
+<summary>Verify a specific version independently and install it</summary>
+
+From the root of a trusted checkout of this repository, verify the release with
+the public key in your checkout. This example uses `v2026.12.15.1` and saves the
+three downloads in a new temporary directory.
+
+```sh
+(
+  set -eu
+  tag=v2026.12.15.1
+  key=$(cat signing/minisign.pub)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-check.XXXXXXXX")
+  printf 'Saving downloads in %s\n' "$work"
+  cd "$work"
+  archive="crewhub-loops-$tag.tar.gz"
+  for file in "$archive" SHA256SUMS SHA256SUMS.minisig
+  do
+    curl -q -fsS --proto "=https" "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
+  done
+  minisign -Vm SHA256SUMS -P "$key"
+  if [ "$(uname -s)" = Darwin ]; then
+    shasum -a 256 -c --ignore-missing SHA256SUMS
+  else
+    sha256sum -c --ignore-missing SHA256SUMS
+  fi
+)
+```
+
+The checksum list also names two files outside this download. Proceed only if
+Minisign verifies the signature and the archive shows `OK`. To install the
+same version, pass its tag explicitly.
+
+```sh
+curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh -s -- v2026.12.15.1
+```
+
+</details>
+
+### Manage the service
+
+| Action | Command |
+| --- | --- |
+| Check status | `~/.local/bin/crewhub service status` |
+| Stop | `~/.local/bin/crewhub service stop` |
+| Start | `~/.local/bin/crewhub service start` |
+| Restart | `~/.local/bin/crewhub service restart` |
+
+See the [service guide](docs/service.md) for logs, backups, updates and removal.
+
+## Install from source
 
 On **macOS or Linux** (Intel/AMD or ARM64), with Git and curl installed:
 
