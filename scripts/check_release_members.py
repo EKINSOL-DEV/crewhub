@@ -184,7 +184,7 @@ def tree_problems(roots: tuple[str, ...]) -> list[str]:
     ).stdout.split("\0")
     names = sorted({path.split("/", 1)[0] for path in out if path})
     return [
-        f"top-level name {n!r} is not in ALLOWED_ROOTS of install.sh: add it there in the same change"
+        f"top-level name {n!r} is not in ALLOWED_ROOTS of {release_members.NAME}: add it there in the same change"
         for n in names
         if n not in roots
     ]
@@ -432,7 +432,7 @@ def set_problems(
             problems.append(f"{need!r} must ship: it is where the build of the service's wheel stops looking for ignore rules")
     for path in sorted(shipped):
         if path.split("/")[0] not in roots:
-            problems.append(f"{path!r} would be shipped, but its top-level name is not in ALLOWED_ROOTS of install.sh")
+            problems.append(f"{path!r} would be shipped, but its top-level name is not in ALLOWED_ROOTS of {release_members.NAME}")
 
     def inside(path: str) -> bool:
         return path in shipped or any(s.startswith(path.rstrip("/") + "/") for s in shipped)

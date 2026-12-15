@@ -27,6 +27,7 @@ from test_bootstrap import (
     install_sh,
     release_tar,
     run_member_check,
+    synthetic_installer,
     tar_installer,
 )
 
@@ -168,12 +169,15 @@ def by_maker(
     return CHECK.main() == 0  # type: ignore[attr-defined]
 
 
-def by_tree(raw: bytes, monkeypatch: pytest.MonkeyPatch) -> bool:
+def by_tree(raw: bytes, monkeypatch: pytest.MonkeyPatch, installer: Path | None = None) -> bool:
     monkeypatch.setattr(CHECK, "tree_json", lambda: raw)
     monkeypatch.setattr(
         CHECK, "tree_problems", lambda roots: []
     )  # the index's names are not the subject here
-    monkeypatch.setattr(sys, "argv", ["check_release_members.py", "--tree"])
+    argv = ["check_release_members.py", "--tree"]
+    if installer is not None:
+        argv.extend(["--install-sh", str(installer)])
+    monkeypatch.setattr(sys, "argv", argv)
     return CHECK.main() == 0  # type: ignore[attr-defined]
 
 
@@ -248,20 +252,35 @@ def test_the_lists_of_the_file_rule_the_member_check(
     assert not by_updater(small) and not by_bootstrap(small, monkeypatch, capsys)
 
 
-def test_the_maker_and_check_sh_refuse_a_file_that_differs_from_install_sh(
+DIFFERING_LISTS = (
+    with_(MAX_MEMBERS=49_999),
+    with_(ALLOWED_ROOTS=list(reversed(GOOD["ALLOWED_ROOTS"]))),
+)
+
+
+def current_installer(tmp_path: Path) -> Path:
+    installer = tmp_path / "install.sh"
+    installer.write_text(synthetic_installer(GOOD_BYTES))
+    return installer
+
+
+def test_the_maker_and_tree_refuse_lists_that_differ_from_the_synthetic_installer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A valid file that says other values than install.sh's helper (a lower limit, another order): the readers of a release accept it, but the maker's
-    `--tar` and `check.sh`'s `--tree` refuse the difference (one function, `json_vs_helper`)."""
-    variants = (
-        with_(MAX_MEMBERS=49_999),
-        with_(ALLOWED_ROOTS=list(reversed(GOOD["ALLOWED_ROOTS"]))),
-    )
-    for raw in variants:
+    installer = current_installer(tmp_path)
+    assert by_tree(GOOD_BYTES, monkeypatch, installer)
+    for raw in DIFFERING_LISTS:
         assert by_updater(raw)
         assert not by_maker(raw, tmp_path, monkeypatch)
-    private_path("install.sh")  # --tree compares against the checkout's actual helper
-    for raw in variants:
+        assert not by_tree(raw, monkeypatch, installer)
+
+
+def test_the_tree_by_default_checks_lists_against_the_real_installer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    private_path("install.sh")
+    assert by_tree(GOOD_BYTES, monkeypatch)
+    for raw in DIFFERING_LISTS:
         assert not by_tree(raw, monkeypatch)
 
 
