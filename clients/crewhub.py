@@ -15426,8 +15426,8 @@ def mac_docker_record() -> Path:
 def mac_docker_retired(record: Path) -> str:
     return (
         f"this Mac's docker install ({record}) is retired (CL-672): to keep its data, run `git checkout {MAC_DOCKER_LAST}` in its checkout and make"
-        " a copy there with scripts/mac-backup.py backup, then follow docs/install.md, \"Retired: the Mac docker road\" (it stops and moves the old"
-        " agents and folders out of the service's way) to `crewhub service install` and `crewhub service restore <that copy>`"
+        " a copy there with scripts/mac-backup.py backup (that version has it), then follow docs/service.md to"
+        " `crewhub service install` and `crewhub service restore <that copy>`"
     )
 
 

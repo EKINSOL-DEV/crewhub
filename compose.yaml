@@ -1,5 +1,5 @@
 # Base stack: api + web. The API has no host port; the web container is the only entry
-# (127.0.0.1 only). Overlays: compose.dev.yaml (local), compose.omarchy.yaml (deploy, T10b).
+# (127.0.0.1 only). For local development, add compose.dev.yaml.
 name: crewhub-loops
 services:
   api:
@@ -10,7 +10,7 @@ services:
       # are cached, so a web-only deploy recreated the api. Without it the same inputs give the same id.
       provenance: false
     user: "1000:1000"
-    # Only what differs from the settings defaults (services/api/.../settings.py, T0b): the state,
+    # Only what differs from the settings defaults (services/api/src/crewhub_loops/settings.py, T0b): the state,
     # state and uploads dirs default to /state and /data/uploads (the volumes below); the socket path
     # is set explicitly because it belongs to the bind mount. CHL_HOST_SOCKET_DIR is the host side only.
     # Lists are comma-separated.
@@ -28,7 +28,7 @@ services:
       CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091}
       CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:8091}
       CHL_WORLD_ORIGIN: ${CHL_WORLD_ORIGIN:-}  # CL-494 step 4: empty = off; one loopback origin for CrewHub World's chat reads
-      TZ: ${CHL_TZ:-}  # CL-716: the install's time zone (Scheduled, the report archive); empty = the image's clock file (UTC). An install sets CHL_TZ, e.g. Europe/Brussels (docs/install.md)
+      TZ: ${CHL_TZ:-}  # CL-716: the install's time zone (Scheduled, the report archive); empty = the image's clock file (UTC). An install sets CHL_TZ, e.g. Europe/Brussels
     volumes:
       - chl-state:/state          # owned by uid 1000 in the image (SQLite WAL needs write)
       - chl-uploads:/data/uploads
@@ -52,7 +52,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-      start_interval: 1s   # CL-274: inside start_period compose looks every second, so "healthy" shows within a second of being true (Docker Engine >= 25; docs/deploy.md)
+      start_interval: 1s   # CL-274: inside start_period compose looks every second, so "healthy" shows within a second of being true (Docker Engine >= 25)
     # The api ends its open streams at the stop signal and waits at most 3 s for the rest (serve.py): 5 s never kills a clean exit.
     stop_grace_period: 5s
     restart: unless-stopped

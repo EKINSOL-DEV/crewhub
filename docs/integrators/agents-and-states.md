@@ -1,8 +1,7 @@
 # Agents and states
 
 What a client can know about what an agent is doing, where each fact comes from, and what it does not prove.
-Every value in the table "Pinned to the code" at the end is compared with the code by
-`services/api/tests/test_integrator_states.py`.
+The table at the end lists the source of each value.
 
 **A state never proves that a task succeeded.** No state below, and no event, says that work is correct,
 finished, merged or accepted. A ticket is finished when a person moves it to Done.
@@ -157,10 +156,7 @@ profile or override inventory, otherwise it is null. `source: "started"` is what
 runs now. Observations not seen for 24 hours are pruned. Treat a model as a label to display, never as
 authority.
 
-## Pinned to the code
-
-The test reads each source below and compares the values. A change in the code fails the test until this table is
-updated.
+## Sources and values
 
 | Source | Value | Meaning |
 |---|---|---|

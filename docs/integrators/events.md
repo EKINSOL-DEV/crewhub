@@ -2,10 +2,7 @@
 
 Most changes in crewhub-loops arrive as an event; a few do not (see "Changes that emit no event"). This file lists every
 event type the code can write, the envelope around it, and the rules for following the stream without
-missing or repeating anything. `services/api/tests/test_integrator_docs.py` fails when a type exists in
-the code but has no row here, or a row names a type the code does not know, or the Filter or Emitted column is
-wrong. The Actors, Payload and Recipients columns were read from the emitting code by hand and are not compared
-by a test: treat them as documentation, and ignore payload keys you do not know.
+missing or repeating anything. Ignore payload keys you do not recognize.
 
 Read `docs/integrators/read-model.md` for the snapshot you load before you follow the stream.
 
@@ -261,6 +258,5 @@ stream will not see them; refetch on a timer or when a related event arrives:
 - A state change is in the log only as an event or as a change visible in the read model. An event says
   "something happened to this object": when the payload does not carry what you need, refetch the object.
 - **Not available:** a registry of event types in code. The list the filter accepts (`EVENT_TYPES`) and
-  the types the code emits are two separate lists today; the test in this repository compares them with this
-  file.
+  the types the code emits are maintained separately.
 - **Not available:** per-type JSON Schemas. The payloads above are read from the emitting code.

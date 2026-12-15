@@ -5,9 +5,7 @@ talks to the API over the **Unix socket only** (no TCP, no HTTPS, no base URL op
 file. It was built for lead lanes; for an integrator it is a small convenience for a handful of reads and for
 following events. It is not a full read client: see "Not available".
 
-Every command listed in the `sh` fences below is run by `clients/test_integrators_cli_doc.py` against a real local
-server with a generated key (the `watch` lines with `--limit 1` while a ticket is created). The exit-code table, the
-"last 5" rule and the list of missing commands are tested too; the `# exit 1 (reason)` notes are not. A trailing `# exit N` is the exit code the test expects (default 0).
+A trailing `# exit N` shows the expected exit code. The examples assume exit code 0 unless marked otherwise.
 
 ## Environment
 

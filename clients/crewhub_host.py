@@ -192,7 +192,7 @@ PLANNED_COMMANDS = {
 RETIRED_COMMANDS = ("status", "logs", "doctor", "install-steps", "restore", "update", "uninstall", "lead")
 RETIRED = (
     "the container install is retired in this release: crewhub now runs as a service. To keep your data, take a backup (`crewhub-loops backup`),"
-    " then `crewhub service install` and `crewhub service restore <that backup>` (docs/install.md)"
+    " then `crewhub service install` and `crewhub service restore <that backup>` (docs/service.md)"
 )
 
 

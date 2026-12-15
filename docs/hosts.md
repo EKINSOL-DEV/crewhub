@@ -3,7 +3,7 @@
 A **host** is the machine crewhub runs on, telling crewhub-loops what is installed on it (herdr, docker, tailscale, the agent tools). crewhub runs on ONE
 computer (CL-768): there is one local host, the one the service install makes.
 It is not an agent: it has a **host key** that opens only the routes listed below and can never authorize control, create or run an
-action, or approve a folder root. The plan is `PLAN-crewhub-loops-onboarding.md` §3.1 and §4.4.
+action, or approve a folder root.
 
 ## The key
 
@@ -21,8 +21,7 @@ It prints `enrolled host hs_… (key <fingerprint>)`; the machine reports as tha
 digest and label, refuses a taken label whose host still has a live key, a second `--local` host, `--local` on a host that is
 not the local one, a NEW host without `--local` (CL-768: crewhub works with one computer), and a revoked key (a revoked key
 never revives). **Recovery:** after the admin revoked every key of a host,
-enrol a NEW key under the SAME label: the host keeps its id (and stays local); nothing else changes. Like `crewhub-agents`, refuses while a migration is pending and an agent action is in flight
-(the drain rule of `docs/deploy.md`).
+enrol a NEW key under the SAME label: the host keeps its id (and stays local); nothing else changes. Like `crewhub-agents`, it refuses to run while a migration is pending and an agent action is in flight.
 
 ## What a host key may do
 
@@ -110,7 +109,7 @@ the service makes a new key within seconds and enrols it under the same label, s
 
 **Every machine (CL-263):** `crewhub doctor --report` (`clients/crewhub.py`) sends the same checks as a v1 report. It reads ONE `host-<label>.key` and `host.id` from the secrets folder (made and enrolled by the crewhub service, `crewhub service install`; or by `crewhub-hosts enroll`), writes a counter `host-seq` beside them, and PUTs with the host key. Plain `crewhub doctor` (and `--json`) sends nothing and reads no host key. It also asks `GET /api/hosts/<id>/folders` and, when the API answers, sends a v2 report: each asked folder checked with the same rule as `check_folder` below (ported side by side, `clients/crewhub.py`), with ONE approved root, the user's home resolved once as a real path (no `host.toml`, no list; compared by path parts, case-sensitively: a differently-cased path is `outside_roots`). A `host.toml` of the old program is not looked at (CL-768). It is refused where a host key lies beside no `host.id` (the key was not made for this command; judged from the folder listing, before any key is opened), with `--kind`, and with none or two host keys. The rest of this section is the old program of the installs made with the old installer, retired by CL-672 step 2 (see below).
 
-`crewhub-loops doctor` (in `clients/crewhub_host.py`) reads what is installed on the machine and reports it as the v1 report above, or (CL-43 O7) as a v2 report with the check of the project folders. **Retired with the container install (CL-672 step 2):** it now answers one sentence and exit 6 (`docs/install.md`); the description below is of the road as it was.
+`crewhub-loops doctor` (in `clients/crewhub_host.py`) reads what is installed on the machine and reports it as the v1 report above, or (CL-43 O7) as a v2 report with the check of the project folders. **Retired with the container install (CL-672 step 2):** it now answers one sentence and exit 6; the description below is of the road as it was.
 
 | Command | Does |
 |---|---|
@@ -138,7 +137,7 @@ running the doctor (`not_owned`) and can be read and searched (`unreadable`). No
 
 ```toml
 [folders]
-approved_roots = ["/home/ann/Work", "/srv/projects"]   # CHL_APPROVED_ROOTS in the plan; each an absolute, normalised path, at most 16
+approved_roots = ["/srv/projects"]   # up to 16 absolute, normalized paths
 ```
 
 Without the file, or without the key, the root is the user's home. ANYTHING invalid is **no root at all** (every folder is then `outside_roots`, in the doctor and in agentctl alike): a file that cannot be read or parsed, `folders` that is not a table, a value that is not a list of at most 16 valid paths (a relative one, a trailing slash, a string, a table). A typo never widens what is allowed. `doctor --resolve` keeps a list of strings as it is and **refuses** (exit 6, nothing written) when the file or the setting is something it cannot write back unchanged.
@@ -173,7 +172,7 @@ in `host.toml`); a machine without one, or without a credential, is a prerequisi
 `204` is sent; `429` (one report in five seconds) and `409` (a newer one is stored) are quiet; `401`/`403` is refused (exit 6, the credential may
 be revoked); no answer or a server error is exit 4 (the timer is the retry). One doctor at a time (`XS/doctor.lock`).
 
-**The timer: removed (CL-728).** `infra/user/crewhub-doctor.{service,timer}` (every 15 minutes) were placed by the container install, which is retired (CL-672); no step places them and `crewhub-loops doctor` now only prints the retired sentence (exit 6).
+The retired container installer used to schedule a doctor check every 15 minutes. New installs omit that timer.
 
 ## Gate-slot sync (CL-118; deploy mode CL-156)
 

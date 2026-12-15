@@ -58,8 +58,7 @@ agent key and a reader keep 403): the archived projects come from the list inste
 assigned to it, it cannot be a project's lead, a milestone's owner or a handoff recipient, an `@mention` of it reaches nobody, and a chat message to it is refused, each with the
 sentence "A viewer only looks and cannot be given work" (or "cannot be sent a message").
 
-**Rolling the server back below schema 91 (any rollback to code from before the maker column) disables every viewer first** (`UPDATE agents SET disabled = 1 WHERE viewer = 1;`, written out in `docs/deploy.md`,
-"A rollback below schema 91"): code from before 090 treats an enabled viewer's key as a writing key, and the code of 090 lets it read every admin's chat.
+**Before rolling back below schema 91, disable every viewer** with `UPDATE agents SET disabled = 1 WHERE viewer = 1;`. Versions before schema 90 treat an enabled viewer's key as a write key. Schema 90 lets it read every admin's chat.
 
 **The log is aggregated.** A viewer's requests are one `reader_reads` row per (key, route, status, minute) with a `hits` count, not a row per call, counted in memory and written in ONE transaction at most once a minute (a batch waits at most about a minute, also with the watchdog off; it is also written when the API stops), so a polling page makes no write per
 request; the owner's page may lag a minute and a crash loses the minute still in memory. The pace setting `CHL_VIEWER_REQUESTS_PER_MIN` has a ceiling of 600.

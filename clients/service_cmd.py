@@ -1243,7 +1243,7 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
     for name in units:
         path = lay.units / name
         if path.exists() and not (path.is_file() and n.ours(path.read_text())):
-            raise Refused(f"a {'launchd agent' if n.darwin else 'unit'} file {name} that this install did not write is in the way: remove or move it" + (" (an old Mac docker install leaves three: docs/install.md, \"Retired: the Mac docker road\")" if n.darwin else ""))
+            raise Refused(f"a {'launchd agent' if n.darwin else 'unit'} file {name} that this install did not write is in the way: remove or move it" + (" (a retired Mac Docker install may have left this launchd agent behind)" if n.darwin else ""))
 
     release_check = lay.xd / "releases" / version
     if os.path.lexists(release_check):

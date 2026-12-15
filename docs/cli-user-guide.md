@@ -35,7 +35,7 @@ docker compose --project-name my-project --env-file .env -f compose.yaml \
 crewhub setup --session main --kind claude --model opus --cwd ~/Work/project
 ```
 
-**From your own terminal (a person, CL-268 piece 3).** With `CREWHUB_ADMIN=<lead-name>` set and no `CREWHUB_AGENT` (the installer's `mac.env` does this), `crewhub setup` needs no pane of yours:
+**From your own terminal (a person, CL-268 piece 3).** With `CREWHUB_ADMIN=<lead-name>` set and no `CREWHUB_AGENT`, `crewhub setup` needs no pane of yours:
 
 ```sh
 crewhub setup --session main --kind claude --model opus --cwd ~/Work/project
@@ -121,16 +121,15 @@ The label is always the agent's id; nothing else reaches herdr. The variables of
 
 ## 3d. Retired: the stack that started by itself (macOS, CL-304; CL-672)
 
-The Mac docker road is retired and removed (`docs/install.md` section 1c), and with it the start of its docker stack by a `crewhub` command. A `crewhub`
-command on a Mac that still has such an install (its record: `CREWHUB_INSTALL_RECORD`, else `~/.config/crewhub-loops/install.json`, as the autostart
-found it) says ONE sentence, once per call, and starts nothing: the last commit with the road, and where the steps to the service road are. `--no-autostart` and `CREWHUB_NO_AUTOSTART=1` are still accepted, and do nothing:
-a script or a unit that passes them keeps working.
+The CLI no longer starts a Docker stack on macOS. When a person runs a regular CLI command at a terminal, the CLI checks for a legacy install record and prints a migration notice if it finds one. Keep the Docker volumes until you have a verified backup. See [the service guide](service.md) for installation and restore instructions.
+
+Existing scripts can still pass `--no-autostart` or set `CREWHUB_NO_AUTOSTART=1`. Both have no effect.
 
 ## 3e. Where crewhub looks for herdr, claude and codex (CL-297)
 
 crewhub runs `herdr`, `claude`, `codex` and `opencode` itself only to look (the doctor, `models refresh`, the machine report) and to start an agent. It finds them in this order, **by listing folders only, never by running a shell**:
 1. your `PATH`;
-2. the folders you add in **`CREWHUB_PROGRAM_DIRS`** (colon separated, absolute; the Mac app or `mac.env` sets it). A bad entry is skipped and the doctor says so in one line (`program_dirs: skipped ...`), it is never an error;
+2. the folders you add in **`CREWHUB_PROGRAM_DIRS`** (colon separated, absolute). A bad entry is skipped and the doctor says so in one line (`program_dirs: skipped ...`), it is never an error;
 3. the usual places: `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`, mise's shims and `~/.bun/bin` (checked as they always were), then `~/.local/share/pnpm` and `~/.npm-global/bin`;
 4. nvm: `~/.nvm/versions/node/v*/bin`. With several node versions, the **newest by version number that holds the program** is used (never by date, and nvm's own default alias is not read).
 

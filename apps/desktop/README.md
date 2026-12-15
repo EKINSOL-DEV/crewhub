@@ -21,7 +21,7 @@ CL-233's line, rewritten: **a server's web never operates the machine; the deskt
 `POST /api/desktop/lead` (CL-421) is NOT a fourth program: one transaction writes the project, the lead's agent and lane rows and one lead-start request; the app's `host-watch` job serves the request with `crewhub lead start`. The server makes no key.
 
 The page for all of this is `/start` (`apps/web/src/pages/Start.tsx`, outside the shell, desktop only): a rail of five steps (account, assistant, trust, first project lead, first task), one card, one main button. Its state between visits is the
-browser's `crewhub.road` (stage, lead made, assistant choice, "Later", task done); the server holds none of it. "Later" puts **Getting started** in the sidebar (`components/sidebar/GettingStarted.tsx`). Screens and words: `apps/web/src/i18n/en/guided.ts`;
+browser's `crewhub.road` (stage, lead made, assistant choice, "Later", task done); the server holds none of it. "Later" puts **Getting started** in the sidebar (`apps/web/src/components/guided/GettingStartedCard.tsx`). Screens and words: `apps/web/src/i18n/en/guided.ts`;
 the user's view of it: `docs/cli-user-guide.md` §1a.
 
 ## Images on a Mac (the decode watchdog)
@@ -95,7 +95,7 @@ app's own (rule 7: nothing is claimed or adopted here; a folder that is not the 
 copy" (exit 0). Nothing outside `<data>/backup/` (0700: the copies, the work folder `.work` and `install-id`) is made, changed or removed.
 - **How the database is read:** with NO `crewhub.db-wal` and NO `crewhub.db-shm` beside it nobody has it open and no committed frame lives outside the main file: it is
   COPIED AS A FILE by descriptor and SQLite only opens the COPY (a read-only SQLite connection on a WAL database creates an empty `-wal` and a `-shm` next to the source and
-  leaves them: the first Mac run of `m9b` caught that). The copy is bracketed by the source's size, mtime and inode and by the side files still being absent; if anything moved
+  leaves them). The copy is bracketed by the source's size, mtime and inode and by the side files still being absent; if anything moved
   it falls back to the other way. With a side file THERE (the API is running, or a crash left it) the source is opened `mode=ro` and SQLite's online backup reads it: the only
   correct read of a live WAL database, and with BOTH side files there it creates nothing new (SQLite only uses the coordination files that already exist); with exactly ONE there (a crash) it creates the other (a `-wal` alone gets a 32 KiB `-shm`, a `-shm` alone gets an empty `-wal`): the only two names this mode can ever make outside `backup/`, and never on the first way. S9c stops the jobs and the sidecar before it
   copies, so the first way is the normal one.
@@ -121,9 +121,7 @@ copy" (exit 0). Nothing outside `<data>/backup/` (0700: the copies, the work fol
   sentence on stderr with exit 0: the new copy is there.
 - **`--if-migrating` (CL-248 step 2):** the app's own copy before it migrates: with the flag the mode reads the schema from the database's 100-byte header (`user_version`, offset 60) through the copy's own folder walk (`state/` no link, ours, 0700; `crewhub.db` opened O_NOFOLLOW and judged on the descriptor): SQLite is NOT opened, so nothing is created beside the database, and a link, a foreign or short file or a bad magic is exit 4; a `-wal`, `-shm` or `-journal` beside it (the header can be stale) means COPY. It copies ONLY when the schema is older than the highest migration this program ships; the same schema prints `copy-data: not needed (schema N is current)` and makes nothing (not even `backup/`), newer data exits 3 and copies nothing, an unreadable database exits 4 (never "not needed"). "No database" is "nothing to copy" only on a truly fresh data folder (no `crewhub.db*` name in `state/`, nothing in `uploads/`); data that lost its database is exit 4 (CL-430). The space check never opens SQLite with a lone `-wal` or `-shm` (it would create the other); a disk that fills up WHILE writing is the same exit 8 with the same line. Without the flag it always copies (a copy a person makes by hand). A copy holds the database and the uploads only: the app's keys (`<data>/secrets`, `keys.json`) are never in it, and no route lists `backup/`. A copy cut off by a quit leaves only the work names this program makes; the next run removes exactly those and refuses anything else in `backup/.work`.
 - **Newer database:** its refusal stays `check-schema`; a copy of any database is allowed and records its `user_version`.
-- **Proofs:** the set has six tests (a clock and the free space are injected; a real SQLite file, each well under 50 ms). `apps/desktop/scripts/prove-copy-data.py`
-  (not in check.sh) proves it with real files, a concurrent writer, a linked work folder, an unreadable uploads folder and the Linux format's own verifier;
-  `mac-lab/phase1/m9b-copy-data.sh` does the same with the frozen sidecar on a Mac.
+- `apps/desktop/scripts/prove-copy-data.py` checks the copy with real files, a concurrent writer, a linked work folder, an unreadable uploads folder and the Linux verifier.
 
 ## The bundle: `tauri build` (D1, D3)
 
@@ -131,9 +129,9 @@ The standard Tauri road (the coordinator, 10 October): `tauri build` makes the `
 sidecar as a bundle resource. Notarisation is the owner's later choice.
 
 ```sh
-# the ONE entry (CL-323 b): see "The one entry" below
-/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab --out ~/Work/crewhub-mac-lab-scratch/s10        # the bundle the Mac lab STARTS (through run_lab)
-/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --out ~/Work/crewhub-mac-lab-scratch/s10    # built and INSPECTED, never started
+# Set OUT to an absolute output directory and choose one build.
+/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab --out "$OUT"
+/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --out "$OUT"
 ```
 
 | | `--kind lab` | `--kind release` |
@@ -153,11 +151,10 @@ sidecar as a bundle resource. Notarisation is the owner's later choice.
   the release search (10 October): before, the release binary carried 654 paths under the lab's `CARGO_HOME` and the icon paths.
 - **The sidecar** is `bundle.resources` at `sidecar/crewhub-sidecar` (`sidecar::binary()` looks in `Contents/Resources/sidecar/crewhub-sidecar/`). The bundler
   copies a resource folder without following links (a link to a file becomes a file, a link to a folder and an empty folder are dropped), so the gate is the
-  sidecar's selftest INSIDE the bundle (D2, `m10b`), not a byte-equal copy of the build. Never under `Contents/Frameworks`: `codesign` would then treat
+  sidecar's selftest INSIDE the bundle, not a byte-equal copy of the build. Never under `Contents/Frameworks`: `codesign` would then treat
   `Python.framework` as a framework bundle without its `Versions/Current` link.
 - **The seal (D3):** the bundler signs ad hoc itself (`bundle.macOS.signingIdentity: "-"`, hardened runtime on). Measured on the Mac (10 October):
-  `codesign --verify --deep --strict` exits 0, `Signature=adhoc`, the Mach-O files under `Contents/Resources` are sealed as resources. `seal-app.sh` (inside-out)
-  stays only as the fallback should a later bundler stop verifying; the script fails closed when verify does not accept the bundle.
+  `codesign --verify --deep --strict` exits 0, `Signature=adhoc`, the Mach-O files under `Contents/Resources` are sealed as resources.
 - **An update build** (`--update-pubkey FILE --update-key FILE --update-endpoint URL`, lab only): `createUpdaterArtifacts` on, the THROWAWAY public key and the
   `http://127.0.0.1` endpoint merged through `--config`; the archive is signed by Tauri's signer with the key FILE, whose passphrase comes only from
   `BUILD_APP_KEY_PASSWORD` and reaches `tauri build` for that one call (D4: a key without a passphrase is refused). A release's key and endpoint are tauri.conf.json's:
@@ -170,8 +167,7 @@ sidecar as a bundle resource. Notarisation is the owner's later choice.
   `CARGO_BUILD_TARGET`, `CARGO_PROFILE_*`, `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` that is SET makes the script refuse; so does a cargo configuration file
   with build-shaping keys in `CARGO_HOME` or in a `.cargo` folder above `src-tauri`.
 - **Digests are printed as 12 characters** (a longer hex string looks like a key to the chat's DM filter).
-- **Proof:** `mac-lab/phase1/m10b-bundle.sh` (the lab bundle starts through `run_lab`, finds its sidecar inside, refuses outside the scratch folder; the release
-  holds only `crewhub-desktop`). `prove-bundle-tools.py` proves `bundle_tools.py` only (names, plist, search, Mach-O list, digest); the build itself is proved by the lab's m10b. `mac-lab/` is the lab's own branch and is not in this tree.
+- `apps/desktop/scripts/prove-bundle-tools.py` checks how `bundle_tools.py` handles names, plists, searches, Mach-O files and digests. Verify the built bundle separately.
 
 ## An update, and what to do when one goes wrong (CL-297 S9c)
 
@@ -198,7 +194,7 @@ holds none of it, its sidecar is started with `--updater off`, the status page s
 it. What stays outside the feature: the stack lock (`stack.rs`) and its token on every start and stop, `check-schema` before the sidecar starts. The lab builds
 the updater with `build-app.sh --kind lab --with-updater` (or an update build); `--sign-update` is refused until step B.
 
-Decided in `mac-lab/S9c-DECIDED.md`; the pure parts and the order are `src-tauri/src/updater.rs`, the shell's side is `src-tauri/src/updateflow.rs`.
+`src-tauri/src/updater.rs` defines the update steps and their order. `src-tauri/src/updateflow.rs` runs them in the shell.
 
 - **Only Rust calls the updater.** `tauri-plugin-updater` is registered only when the build's config has a `plugins.updater` section (its public key): the
   checked-in config has none until the owner's real key exists, so such a build does not check. The window keeps NO capability and there is no `withGlobalTauri`
