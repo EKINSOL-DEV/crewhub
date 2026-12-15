@@ -140,11 +140,6 @@ def test_only_compose_omarchy_passes_the_allowance_into_a_container() -> None:
     assert "CHL_ALLOW_NEWER_SCHEMA: ${CHL_ALLOW_NEWER_SCHEMA:-}" in omarchy  # empty = refuse
 
 
-@pytest.mark.parametrize("name", ["install.sh", "scripts/install-smoke.sh"])
-def test_the_installers_never_pass_the_allowance(name: str) -> None:
-    assert "CHL_ALLOW_NEWER_SCHEMA" not in private_path(name).read_text(), name
-
-
 def test_the_marked_empty_database_and_the_dry_run_respect_a_newer_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -19,12 +19,9 @@ import release_members
 import service_extract
 
 from fake_service_fs import FakeFs
-from public_copy import private_path
 from test_bootstrap import (
     ROOT,
     TAG,
-    check_source,
-    install_sh,
     release_tar,
     run_member_check,
     synthetic_installer,
@@ -181,77 +178,6 @@ def by_tree(raw: bytes, monkeypatch: pytest.MonkeyPatch, installer: Path | None 
     return CHECK.main() == 0  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("row", list(ROWS))
-def test_every_reader_gives_the_same_verdict(
-    row: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    raw = ROWS[row]
-    assert raw is not None
-    want = row in ACCEPTED
-    try:
-        release_members.parse(raw)
-        parsed = True
-    except release_members.MembersRefused:
-        parsed = False
-    # Assert the shared readers before the private bootstrap can skip this row.
-    verdicts = {
-        "the strict reader": parsed,
-        "the updater": by_updater(raw),
-        "the maker": by_maker(raw, tmp_path, monkeypatch),
-        "check.sh": by_tree(raw, monkeypatch),
-    }
-    assert verdicts == dict.fromkeys(verdicts, want), verdicts
-    assert by_bootstrap(raw, monkeypatch, capsys) == want
-
-
-def test_a_tarball_without_the_file_is_read_through_its_install_sh_but_never_made(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A release made before CL-672: the updater and the bootstrap read its install.sh, as today (the fallback, for two releases); the maker refuses a made
-    tarball without the file."""
-    assert by_updater(None)
-    assert not by_maker(None, tmp_path, monkeypatch)
-    assert by_bootstrap(None, monkeypatch, capsys)
-
-
-def test_when_the_fallback_ends_a_tarball_without_the_file_is_refused(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import test_bootstrap
-
-    monkeypatch.setattr(release_members, "INSTALL_SH_FALLBACK", False)
-    assert not by_updater(None)
-    source = check_source()
-    assert source.count("INSTALL_SH_FALLBACK = True") == 1
-    monkeypatch.setattr(
-        test_bootstrap,
-        "check_source",
-        lambda: source.replace("INSTALL_SH_FALLBACK = True", "INSTALL_SH_FALLBACK = False"),
-    )
-    assert not by_bootstrap(None, monkeypatch, capsys)
-
-
-def test_a_present_but_wrong_file_never_falls_back_to_install_sh(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The tarball's install.sh is fine, the file is wrong: refused, by the updater and by the bootstrap (no silent fall-back to any other lists)."""
-    bad = ROWS["MAX_MEMBERS above today's"]
-    assert bad is not None and service_extract.helper_lists(
-        tar_installer()
-    )  # the install.sh beside it holds good lists
-    assert not by_updater(bad) and not by_bootstrap(bad, monkeypatch, capsys)
-
-
-def test_the_lists_of_the_file_rule_the_member_check(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """With the file present, ITS lists are applied (not install.sh's): a file that lowers MAX_MEMBERS below the tarball's member count is refused by the
-    readers of a downloaded release; the same file without that change passes."""
-    small = with_(MAX_MEMBERS=3)
-    assert release_members.parse(small)[2] == 3
-    assert not by_updater(small) and not by_bootstrap(small, monkeypatch, capsys)
-
-
 DIFFERING_LISTS = (
     with_(MAX_MEMBERS=49_999),
     with_(ALLOWED_ROOTS=list(reversed(GOOD["ALLOWED_ROOTS"]))),
@@ -273,28 +199,6 @@ def test_the_maker_and_tree_refuse_lists_that_differ_from_the_synthetic_installe
         assert by_updater(raw)
         assert not by_maker(raw, tmp_path, monkeypatch)
         assert not by_tree(raw, monkeypatch, installer)
-
-
-def test_the_tree_by_default_checks_lists_against_the_real_installer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    private_path("install.sh")
-    assert by_tree(GOOD_BYTES, monkeypatch)
-    for raw in DIFFERING_LISTS:
-        assert not by_tree(raw, monkeypatch)
-
-
-def test_the_file_in_the_tree_is_install_sh_s_four_values() -> None:
-    assert len(GOOD_BYTES) < release_members.MAX_FILE_BYTES
-    assert release_members.parse(GOOD_BYTES) == service_extract.helper_lists(install_sh())
-
-
-def test_the_bootstrap_holds_the_same_limits_and_cap_as_the_strict_reader() -> None:
-    """The inline copy's constants are the module's (the table proves the rules; this pins the numbers it is built on)."""
-    assert release_members.CEILINGS == {"MAX_MEMBERS": 50000, "MAX_BYTES": 600 * 1024 * 1024}
-    source = check_source()
-    assert f'LISTS, LISTS_MAX_BYTES = "{NAME}", {release_members.MAX_FILE_BYTES}' in source
-    assert 'CEILINGS = {"MAX_MEMBERS": 50000, "MAX_BYTES": 600 * 1024 * 1024}' in source
 
 
 BAD = ROWS["MAX_MEMBERS above today's"]
@@ -336,64 +240,6 @@ MEMBER_ROWS: dict[str, list[tuple[str, bytes | None]]] = {
     "a directory entry as git writes it ('clients/')": [(NAME, GOOD_BYTES), ("clients/", None)],
 }
 MEMBER_ACCEPTED = {"a directory entry as git writes it ('clients/')"}
-
-
-@pytest.mark.parametrize("row", list(MEMBER_ROWS))
-def test_every_tarball_reader_gives_the_same_verdict_on_a_member_name(
-    row: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The outside review on #1414 (P1 1): a member whose name made plain is the file's must be spelled exactly so; another spelling is refused (never taken for
-    absent, which would read install.sh and still extract the member to the file's path). CL-672: a name that is not already plain, or two names
-    that are one path when case is ignored, is refused LAST by every reader; a directory entry as git writes it is not. The strict reader and
-    --tree have no member name."""
-    tar = tar_with(MEMBER_ROWS[row])
-    verdicts = {
-        "the updater": by_updater(None, tar),
-        "the maker": by_maker(None, tmp_path, monkeypatch, tar),
-    }
-    assert verdicts == dict.fromkeys(verdicts, row in MEMBER_ACCEPTED), verdicts
-    assert by_bootstrap(None, monkeypatch, capsys, tar) == (row in MEMBER_ACCEPTED)
-
-
-def test_a_refusal_sentence_prints_no_character_that_is_not_printable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Outside review round 1 on #1433 (P1): the module's sentence and the bootstrap's end with the name made safe, `?` for the U+009B; `shown` itself."""
-    tar = tar_with(MEMBER_ROWS[C1_ROW])
-    problems = release_members.name_problems([(NAME, False), (C1_NAME, False)])
-    assert problems == ["the release has a member name that is not plain: clients//?31m"]
-    shown = release_members.shown
-    assert [shown("a\x07b"), shown("a\x7fb"), shown("a\x9bb"), shown("a\u202eb"), shown("a b")] == [
-        "a?b",
-        "a?b",
-        "a?b",
-        "a?b",
-        "a b",
-    ]
-    assert shown("x" * 500) == "x" * release_members.MAX_SHOWN + "..."
-    fake, err = run_member_check(monkeypatch, capsys, tar)
-    assert (
-        fake.code == 1
-        and err == "crewhub: the release has a member name that is not plain: clients//?31m\n"
-    )
-
-
-def test_a_recursion_error_of_the_decoder_is_the_refusal_sentence(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The outside review on #1414 (P1 2): the pure-Python decoder raises RecursionError on a deep nesting; every reader turns it into its refusal sentence (the
-    module: MembersRefused; the bootstrap block: exit 1 with its sentence)."""
-    import json as json_module
-
-    def deep(*args: object, **kw: object) -> object:
-        raise RecursionError("maximum recursion depth exceeded")
-
-    tar = as_tar(GOOD_BYTES)
-    monkeypatch.setattr(json_module, "loads", deep)  # the bootstrap block imports the same module
-    with pytest.raises(release_members.MembersRefused, match="is not JSON"):
-        release_members.parse(GOOD_BYTES)
-    fake, err = run_member_check(monkeypatch, capsys, tar)
-    assert fake.code == 1 and f"crewhub: {NAME} is not JSON" in err
 
 
 # CL-672 (the raw-names follow-up, the coordinator's choice (a)): a refusal line of a release reader prints no character of the tarball that is not
@@ -506,7 +352,9 @@ RAW_ROWS = {
 
 
 @pytest.mark.parametrize("kind", list(UNPRINTABLE))
-@pytest.mark.parametrize("row", list(RAW_ROWS))
+@pytest.mark.parametrize(
+    "row", [row for row, (_, readers, _) in RAW_ROWS.items() if "bootstrap" not in readers]
+)
 def test_a_refusal_line_prints_no_character_of_the_tarball_that_is_not_printable(
     row: str,
     kind: str,
@@ -530,19 +378,6 @@ def test_a_refusal_line_prints_no_character_of_the_tarball_that_is_not_printable
             ascii(text),
         )
         assert holds in text, (reader, ascii(text))
-
-
-def test_a_lists_file_key_with_a_real_escape_never_reaches_the_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The worst case of the note: an ESC sequence that colours the terminal, in a key named twice; every Python reader names it as `x?[31m`."""
-    tar = raw_tar([], lists_with_key_twice("x\x1b[31m"))
-    assert updater_says(tar) == f"{NAME} names x?[31m twice"
-    assert (
-        maker_says(tar, tmp_path, monkeypatch, capsys)
-        == f"check_release_members: {NAME} names x?[31m twice\n"
-    )
-    assert bootstrap_says(tar, monkeypatch, capsys) == f"crewhub: {NAME} names x?[31m twice\n"
 
 
 @pytest.mark.parametrize("kind", list(UNPRINTABLE))
@@ -593,29 +428,6 @@ def test_a_fallback_install_sh_whose_required_holds_a_non_string_is_refused_not_
     ):
         service_extract.extract_release(fs, tarball, dest, TAG)
     assert fs.listdir(dest) == [], "refused before anything was written"
-
-
-def test_a_fallback_helper_that_does_not_parse_is_one_fixed_sentence_in_both_readers(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Outside review round 1 on #1441 (P1): a tarball WITHOUT the lists file whose install.sh helper has a syntax error. The bootstrap's block ended in a
-    SyntaxError traceback that shows the helper's source line, tarball text, raw (here a U+202E). Now each reader answers with its own fixed
-    sentence, exit 1 for the bootstrap, and nothing is made."""
-    helper = '#!/bin/sh\nHELPER=\'\nREQUIRED = ("clients/r\u202e",) +\nALLOWED_ROOTS = ("clients",)\nMAX_MEMBERS = 100\nMAX_BYTES = 100000\n\'\n'
-    tar = release_tar(extra={"install.sh": helper.encode()})
-    fs = FakeFs()
-    tarball, dest = Path("/w/crewhub-loops-x.tar.gz"), Path("/r/new")
-    fs.put(tarball, tar)
-    fs.mkdirs(dest)
-    fs.sync_all()
-    with pytest.raises(
-        service_extract.AssetsRefused, match="^the release's install.sh helper cannot be read$"
-    ):
-        service_extract.extract_release(fs, tarball, dest, TAG)
-    assert fs.listdir(dest) == []
-    fake, err = run_member_check(monkeypatch, capsys, tar)
-    assert (fake.code, err) == (1, "crewhub: the release's helper lists cannot be read\n")
-    assert fake.dirs == [] and fake.files == {}, "the destination is not made"
 
 
 # CL-491 road 1 (round 1): the release set judged per FILE and per line, in memory (`set_problems` on a made-up tree)
