@@ -76,16 +76,22 @@ A backup now refuses to run when the uploads folder holds a file name that a res
 On a Mac the same commands run the same service under **launchd**: `crewhub service install|start|stop|restart|status|logs|update|restore|backup|uninstall`, from an extracted, verified release, as your own user (no root, no sudo, no Docker anywhere on this road).
 The launcher, the run profile, the folders (`~/.local/share/crewhub-loops`, `~/.config/crewhub-loops`, `~/.local/state/crewhub-loops`), the ports (8420/8421) and the database interlock are exactly the Linux ones. What differs:
 
-- **Five launch agents** in `~/Library/LaunchAgents`, each written from `infra/service/launchd/` with absolute paths: `dev.crewhub.service` (the API and the web), `dev.crewhub.host-watch`, `dev.crewhub.postman-watch`, `dev.crewhub.team-probe` (one agent that runs every 30 s: `StartInterval`) and
-  `dev.crewhub.backup` (the daily backup at 02:30: `StartCalendarInterval`; a run missed while the Mac slept is made at wake, one missed while it was off is not). Each plist carries the line `crewhub-service:` in its comment: a file without it is never replaced, started, stopped or removed.
+- **Six launch agents** live in `~/Library/LaunchAgents`. The installer fills in absolute paths from `infra/service/launchd/`.
+  The server (`dev.crewhub.service`) serves the API and web app. Three more jobs watch the host, postman and lane
+  (`dev.crewhub.host-watch`, `dev.crewhub.postman-watch` and `dev.crewhub.lane-watch`).
+  `dev.crewhub.team-probe` runs every 30 seconds. `dev.crewhub.backup` runs daily at 02:30.
+  A backup missed during sleep runs on wake. A backup missed while powered off waits for the next scheduled run.
+  Each managed plist carries the marker `crewhub-service:`. The installer leaves unmarked files alone.
 - **launchctl, not systemctl.** `install` and `start` do `launchctl bootstrap gui/<uid> <plist>` (or `kickstart` for an agent that is loaded), `stop` and `uninstall` do `launchctl bootout gui/<uid>/<label>`, `status` reads `launchctl print`. It needs a login session of the desktop (a launch agent has none without it): over plain SSH the install refuses with that sentence.
   There is no lingering on a Mac: the agents run from your login on. `KeepAlive` with a 30 s throttle restarts a crash; launchd cannot tell a refusal (exit 2 or 6) from a crash, so such a refusal is tried again every 30 s and `crewhub service status` says why. `stop` lasts until your next login (the plists stay).
 - **Logs** go to `~/.local/state/crewhub-loops/logs/<label>.log` (a 0700 folder). The server's output passes the launcher's scrubber; the three jobs run behind the same scrubber (`service_jobs.py scrub-run`, the active release's own), and a job whose scrubber cannot be loaded is not run.
 - **Only its own agents are touched.** Before `kickstart` or `bootout` of a LOADED agent, the plist path `launchctl print` reports must be exactly this install's own marked plist under this HOME; otherwise the command refuses with one sentence and starts or stops nothing (another HOME's lab run with the same suffix, or somebody's agent of the same name). `crewhub service logs [-f]` tails them.
 - **A lab run** sets `CREWHUB_LAB_SUFFIX=<word>` (letters, digits, dots and single dashes, never `--`; read on a Mac only; in every command of that run, with the lab's own throwaway `HOME`): every label and plist file becomes `dev.crewhub.<job>.<word>`, so a lab run never touches the real agents. The suffix is recorded in the manifest.
-- **Uninstall and purge** are the Linux ones (below), on these paths: the plan names the five plists, `bootout` stops only the agents this install wrote, and `~/Library/LaunchAgents` itself is never removed.
+- **Uninstall and purge** are the Linux ones (below), on these paths: the plan names the six plists, `bootout` stops only the agents this install wrote, and `~/Library/LaunchAgents` itself is never removed.
 - **Before installing on macOS**, make sure `minisign` is available. You can install it with `brew install minisign`. The installer uses the built-in `shasum` to verify checksums.
-- **Not yet verified on macOS:** the per-release virtual environment and the launcher on macOS, and the order of the agents' start.
+- **After a restart**, jobs that run before the API is ready can briefly show a failed probe.
+  Check the status again after the next 30-second interval. If shutdown timed out, check the status
+  and run `~/.local/bin/crewhub service start` once the previous process has exited.
 
 **The machine's host key and the host watch (macOS).** The service makes the machine's key itself, a few seconds after it first starts, as `host-<label>.key` in `~/.config/crewhub-loops/secrets`; the label is the host name made plain (lower case, letters, digits and `-`: `EXAMPLEMAC-1.local` is `examplemac-1`), and the host watch reads the one `host-<label>.key` that is there (it derives no name of its own). launchd starts the watch at once, before the key exists, so its first line in the log can say `no host key ... yet`: it is tried again every 30 s, and on a service install the line names the commands, `crewhub service status`, then `crewhub service restart` if the key is still missing a minute later.
 
@@ -105,7 +111,7 @@ open http://127.0.0.1:8420 in a browser and type this setup code there (valid fo
    code is not even asked for; run `crewhub service setup-code` in a terminal for a new one. Every start of the service drops a code that was shown before.
 2. **In the browser:** `/setup` takes the code and makes **your** account (that account is the owner). Choose **Continue setup** on the dashboard. The wizard covers the computer,
    your assistant, optional Tailscale sharing, a first project, the tutorial and Inbox. Open **Settings → Setup** to return to a skipped step.
-   Run `~/.local/bin/crewhub doctor --report` in your terminal to report available tools and check project folders.
+   Run the doctor command shown in the wizard to report available tools and check project folders.
    For an empty project, select an existing folder or create the suggested folder before checking it again.
    You can use the board and tutorial before setting up agents. Until herdr is installed, background jobs that depend on it can show as failed.
    The desktop app can also open a shorter guided flow by passing its code directly.
@@ -181,7 +187,7 @@ Every change the update makes is fsynced together with its folder (the freshly b
 
 **The assistant's setup on a Mac (CL-536).** `Start my assistant` runs the release's own `crewhub setup` with an environment built from scratch; on macOS ONLY it also carries `USER` and `LOGNAME` (from the password database, for the service's own user), the service's own `TMPDIR` (launchd gives a user agent its own) and `/opt/homebrew/bin` after the system folders, so the agent software finds its login (Claude Code keeps it in the Keychain) as in your own shell; no shell rc file is read, and Linux and WSL are unchanged. The answer of the run is shown on the page (`What happened`: the step, and `The last start ended with "<word>": <sentence>`) and written to the service log as `assistant setup: finished, answer <word>: <sentence>`.
 
-**What the update claims, it has proved (CL-536).** After the stop the update waits (at most 30 s, polling) for the service's own job (launchd: not running or not loaded; systemd: inactive) AND its own main process to be gone, and only then checks that the ports are free: a service that is still closing is not a foreign program. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled up to 60 s); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
+**What the update claims, it has proved (CL-536).** After the stop the update waits (at most 30 s, polling) for the service's own job (launchd: not running or not loaded; systemd: inactive) AND its own main process to be gone, and only then checks that the ports are free: a service that is still closing is not a foreign program. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled for up to 95 seconds on macOS and 60 seconds on Linux); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
 
 **`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
 The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh
@@ -295,7 +301,7 @@ and its marker, and everything left above). It never prints the content of a fil
 1. you type the **full install id** (exactly: no spaces around it), then **`DELETE MY DATA`** (exactly: capitals and spaces). The second question names the number of files and their size, and says that your
    backups go too, so `crewhub service restore` will have nothing to restore. Any other answer stops: nothing is stopped or removed (exit 6);
 2. it refuses when a container or volume of the local Docker daemon covers the data folder (as `migrate --adopt` does);
-3. it **stops** every unit of this install: the server, the host watch, the postman watch, the team probe and the backup (their timers and their services; on a Mac the five
+3. it **stops** every unit of this install: the server, the host watch, the postman watch, the lane watch, the team probe and the backup (their timers and their services; on a Mac the six
    agents). It **disables nothing**. It then waits (at most 30 s) until the server's own process is gone, and takes the owner lock (the very lock file the list saw) and holds it to
    the end, and looks again for an update or a cut restore that started meanwhile. On Linux it also refuses while any process of yours still has one of the listed files open (a stuck backup, for example). A Mac has no such list of open files: there the
    server's own process being gone and the lock are the proof;

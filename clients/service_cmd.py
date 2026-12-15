@@ -264,6 +264,7 @@ def _read_bounded(argv: list[str], limit: int = 8192, deadline_s: float = 10.0, 
     import select
     import signal
 
+    end = time.monotonic() + deadline_s
     try:
         proc = (popen or subprocess.Popen)(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)  # noqa: S603
     except OSError:
@@ -271,7 +272,7 @@ def _read_bounded(argv: list[str], limit: int = 8192, deadline_s: float = 10.0, 
     chunks: list[bytes] = []
     total, finished = 0, True
     try:
-        fd, end = proc.stdout.fileno(), time.monotonic() + deadline_s
+        fd = proc.stdout.fileno()
         while total < limit:
             left = end - time.monotonic()
             if left <= 0 or not select.select([fd], [], [], left)[0]:
@@ -292,10 +293,21 @@ def _read_bounded(argv: list[str], limit: int = 8192, deadline_s: float = 10.0, 
     return b"".join(chunks).decode("utf-8", "replace") if finished else None
 
 
-def _real_pid_identity(pid: int) -> str | None:
+def _probe_timeout(deps: "Deps", tool: str, limit: float, deadline: float | None) -> float:
+    """Share one monotonic deadline across all the probes in a shutdown wait."""
+    if deadline is None:
+        return limit
+    remaining = deadline - deps.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(tool, 0)
+    return min(limit, remaining)
+
+
+def _real_pid_identity(deps: "Deps", pid: int, deadline: float | None = None) -> str | None:
     """Who a pid IS right now: its start time and command (`ps -o lstart=,command=`), so a pid that was reused by another process is told apart. None: it could not be READ (a failed `ps`, a
     timeout, no such process): unknown, which the callers never take for "gone"."""
-    text = _read_bounded(["ps", "-o", "lstart=,command=", "-p", str(pid)], 4096)
+    ps = "/bin/ps" if deps.platform == "darwin" else "/usr/bin/ps"
+    text = _read_bounded([ps, "-o", "lstart=,command=", "-p", str(pid)], 4096, _probe_timeout(deps, ps, 10.0, deadline))
     return text.strip() or None if text is not None else None
 
 
@@ -593,10 +605,10 @@ class Deps:
     minisign: Callable[[], str | None] = _real_minisign
     download: Callable[..., None] = field(default=lambda fs, url, dest, max_bytes: _real_download(fs, url, dest, max_bytes))  # `update --latest`: (fs, url, dest, max bytes); a test brings its own
     release_base: str = field(default_factory=lambda: os.environ.get("CREWHUB_RELEASE_BASE") or RELEASE_BASE)
-    unit_state: Callable[[str], str] | None = None
+    unit_state: Callable[..., str] | None = None
     unit_pid: Callable[[str], int] | None = None  # CL-536: the pid of the service's own main process (0: none); the update waits for it to be gone after the stop
     pid_alive: Callable[[int], bool] = _real_pid_alive
-    pid_identity: Callable[[int], str | None] = _real_pid_identity  # start time + command of a pid (None: gone): the stop waits for THAT process, never a pid that was reused
+    pid_identity: Callable[..., str | None] | None = None  # start time + command of a pid (None: unknown)
     monotonic: Callable[[], float] = time.monotonic  # the 30 s and 60 s waits are real deadlines on this clock, not counts of polls
     port_holder: Callable[[int], str | None] = _real_port_holder  # who still holds the port ("pid 123 (python3)"), to name it
     cwd: Callable[[], Path] = Path.cwd
@@ -610,9 +622,11 @@ class Deps:
         if self.db is None:
             self.db = RealDb()
         if self.unit_state is None:
-            self.unit_state = lambda unit: systemctl(self, "is-active", unit).stdout.strip() or "unknown"
+            self.unit_state = lambda unit, deadline=None: systemctl(self, "is-active", unit, deadline=deadline).stdout.strip() or "unknown"
         if self.unit_pid is None:
             self.unit_pid = lambda unit: _real_unit_pid(self, unit)
+        if self.pid_identity is None:
+            self.pid_identity = lambda pid, deadline=None: _real_pid_identity(self, pid, deadline)
     isatty: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty()
     typed: Callable[[str], str] = input
     label_suffix: str = field(default_factory=lambda: os.environ.get("CREWHUB_LAB_SUFFIX", ""))  # CL-536 slice 7: a lab run's label suffix for every launchd agent (the lab's own HOME makes every path its own)
@@ -688,14 +702,14 @@ def _call_limit(verb: str, units: Iterable[str], host_watch: str) -> int:
     return STOP_CALL_S if verb in STOP_VERBS and host_watch in units else 120
 
 
-def _launchctl(deps: Deps, *args: str, strict: bool = False) -> subprocess.CompletedProcess[str]:
+def _launchctl(deps: Deps, *args: str, strict: bool = False, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
     """CL-536 slice 7: the systemctl verbs the commands use, on macOS: `launchctl` against `gui/<uid>`. An identifier is a plist file name; its label is the name without `.plist`. `enable`/`start` bootstrap an agent that is not loaded
     (and kickstart one that is), `disable`/`stop` boot it out (an agent that is not loaded is already stopped), `is-active` and `is-failed` read `launchctl print`. Every argv goes through `deps.run`; nothing runs through a shell."""
     verb, rest = args[0], [a for a in args[1:] if not a.startswith("-")]
     tool, domain, lay = _tool(LAUNCHCTL, "launchctl"), f"gui/{deps.uid()}", layout_of(deps)
 
     def run(*argv: str, limit: int = 120) -> subprocess.CompletedProcess[str]:
-        return deps.run([tool, *argv], capture_output=True, text=True, timeout=limit, check=False)
+        return deps.run([tool, *argv], capture_output=True, text=True, timeout=_probe_timeout(deps, tool, limit, deadline), check=False)
 
     def target(unit: str) -> str:
         return f"{domain}/{lay.names.label(unit)}"
@@ -777,11 +791,13 @@ def layout_of(deps: Deps) -> Layout:
     return Layout(deps.home, names(deps))
 
 
-def systemctl(deps: Deps, *args: str, strict: bool = False) -> subprocess.CompletedProcess[str]:
+def systemctl(deps: Deps, *args: str, strict: bool = False, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
     """With `strict`, count a Mac agent as absent only on launchd's own not-found answer. Linux has no query step."""
     if deps.platform == "darwin":
-        return _launchctl(deps, *args, strict=strict)
-    return deps.run([_tool(SYSTEMCTL, "systemctl"), "--user", *args], capture_output=True, text=True, timeout=_call_limit(args[0], args[1:], names(deps).jobs[0]), check=False)
+        return _launchctl(deps, *args, strict=strict, deadline=deadline)
+    tool = _tool(SYSTEMCTL, "systemctl")
+    limit = _call_limit(args[0], args[1:], names(deps).jobs[0])
+    return deps.run([tool, "--user", *args], capture_output=True, text=True, timeout=_probe_timeout(deps, tool, limit, deadline), check=False)
 
 
 def _stop_started(deps: Deps, n: Names) -> int:
@@ -1561,34 +1577,43 @@ def _mac_running(deps: Deps, lay: Layout, manifest: dict) -> bool:
     )
 
 
-def _mac_loaded(deps: Deps, lay: Layout, unit: str) -> bool:
-    shown = systemctl(deps, "show", unit)
+def _mac_loaded(deps: Deps, lay: Layout, unit: str, *, deadline: float | None = None) -> bool:
+    shown = systemctl(deps, "show", unit, deadline=deadline)
     if shown.returncode != 0 or "LoadState=foreign" in shown.stdout.splitlines():
         raise Refused(f"launchd could not confirm the status of this install's {lay.names.label(unit)}")
     return "LoadState=not-loaded" not in shown.stdout.splitlines()
 
 
-def _mac_wait_stopped(deps: Deps, lay: Layout, units: list[str], own: tuple[int, str | None] | None) -> None:
-    """bootout is asynchronous. A job that is still loaded would be kickstarted as it
-    disappears. Wait for every label to unload, the old launcher to exit and the API to let go."""
+def _mac_wait_stopped(
+    deps: Deps, lay: Layout, units: list[str], own: tuple[int, str | None] | None, departing: dict | None = None,
+) -> None:
+    """bootout is asynchronous. Wait for the marked jobs, the old launcher and its inherited API lock.
+    A new lock holder belongs to a different operation. Never wait for it or start over it."""
     import service_update
 
     deadline = deps.monotonic() + service_update.STOP_WAIT_S
-    while True:
-        for unit in units:
-            if _mac_loaded(deps, lay, unit):
+    waiting = "launchd"
+    while deps.monotonic() < deadline:
+        try:
+            for unit in units:
                 waiting = lay.names.label(unit)
-                break
-        else:
-            if not service_update._own_gone(deps, lay, own):
-                waiting = "the previous launcher"
-            elif _mac_owner(lay) is not None:
-                waiting = "the database owner lock"
+                if _mac_loaded(deps, lay, unit, deadline=deadline):
+                    break
             else:
-                return
-        if deps.monotonic() >= deadline:
-            raise Refused(f"the service did not stop within {service_update.STOP_WAIT_S} s: still waiting for {waiting}")
-        deps.sleep(0.25)
+                waiting = "the previous launcher"
+                if service_update._own_gone(deps, lay, own, deadline=deadline):
+                    owner = _mac_owner(lay)
+                    if owner is None:
+                        return
+                    if owner != departing or owner.get("road") != "service" or own is None or owner.get("pid") != own[0]:
+                        raise Refused("another or unidentified process holds the database owner lock")
+                    waiting = "the database owner lock"
+        except subprocess.TimeoutExpired:
+            break
+        remaining = deadline - deps.monotonic()
+        if remaining > 0:
+            deps.sleep(min(0.25, remaining))
+    raise Refused(f"the service did not stop within {service_update.STOP_WAIT_S} s: still waiting for {waiting}")
 
 
 def cmd_start(deps: Deps, _args: argparse.Namespace) -> int:
@@ -1638,18 +1663,25 @@ def cmd_stop(deps: Deps, _args: argparse.Namespace) -> int:
     if n.darwin and n.server not in ours:
         raise Refused("the service's agent file is missing or is not the one this install wrote: nothing was stopped")
     units = [u for u in (*n.jobs, n.server) if u in ours]
-    own = None
+    own = departing = None
     if n.darwin:
         # Refuse a foreign label before removing even the first watch. Each bootout checks again.
         for unit in units:
             _mac_loaded(deps, lay, unit)
         own = service_update._capture_own(deps, lay)
+        departing = _mac_owner(lay)
     done = systemctl(deps, "stop", *units, strict=n.darwin)
     if done.returncode != 0:
         said = (done.stderr or "").strip().splitlines()[-1:]
         raise Refused(f"{'launchd' if lay.names.darwin else 'systemd'} could not stop the service" + (f" ({said[0]})" if said else "") + "; see `crewhub service status`")
     if n.darwin:
-        _mac_wait_stopped(deps, lay, units, own)
+        try:
+            _mac_wait_stopped(deps, lay, units, own, departing)
+        except Refused as exc:
+            raise Refused(
+                f"{exc}. Automatic startup is stopped. The previous process may still be closing. "
+                "Check `crewhub service status`. Once shutdown is complete, run `crewhub service start`."
+            ) from None
     deps.out("crewhub is stopped")
     return EXIT_OK
 

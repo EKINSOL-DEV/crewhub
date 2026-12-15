@@ -140,7 +140,7 @@ def _listening_from_proc() -> set[int] | None:
     return ports if seen else None
 
 
-def _listening_from_netstat(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> set[int] | None:
+def _listening_from_netstat(run: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> set[int] | None:
     """A silent success on macOS means no list, never an empty set of listeners.
     Any failure, timeout or malformed response is a refusal."""
     # The LaunchAgent's PATH omits /usr/sbin. A bind trial would mistake this server's TIME_WAIT
@@ -149,7 +149,7 @@ def _listening_from_netstat(run: Callable[..., subprocess.CompletedProcess[str]]
     if netstat is None:
         return None
     try:
-        done = run([netstat, "-an", "-p", "tcp"], capture_output=True, text=True, timeout=10, check=False)
+        done = (run or subprocess.run)([netstat, "-an", "-p", "tcp"], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         raise ListenUnreadable("netstat could not be run to list the listening sockets") from None
     if sys.platform == "darwin" and done.returncode == 0 and done.stdout == done.stderr == "":
@@ -255,9 +255,9 @@ def _mac_without_list(wanted: tuple[int, ...]) -> list[int]:
         time.sleep(min(1, remaining))
 
 
-def in_use(port: int, listening: Callable[[], set[int] | None] = listening_ports) -> bool:
+def in_use(port: int, listening: Callable[[], set[int] | None] | None = None) -> bool:
     """True if something listens on `port` (see the module docstring for how it is judged)."""
-    known = listening()
+    known = (listening or listening_ports)()
     if known is not None:
         return port in known or _probe(port)
     return _probe(port) or not _bind_trial(port)

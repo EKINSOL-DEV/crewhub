@@ -20,6 +20,21 @@ HEALTH = {"ok": True, "installId": "id1", "releaseId": "v1"}
 HEADER = "Proto Recv-Q Send-Q  Local Address  Foreign Address  (state)\n"
 
 
+@pytest.fixture(autouse=True)
+def no_host_probes(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("the Darwin regression suite must use fake processes, sockets and locks")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(socket, "socket", forbidden)
+    monkeypatch.setattr(fcntl, "flock", forbidden)
+
+
+def test_in_use_looks_up_the_listener_inventory_at_call_time(monkeypatch):
+    monkeypatch.setattr(ports, "listening_ports", lambda: {8420})
+    assert ports.in_use(8420)
+
+
 def test_mac_launch_path_without_sbin_distinguishes_time_wait_from_listeners(monkeypatch):
     monkeypatch.setattr(ports, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -190,7 +205,7 @@ class ClosingMac(Mac):
         self.hold(101)
 
     def hold(self, pid):
-        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.held = True
         self.lock.seek(0)
         self.lock.truncate()
         self.lock.write(
@@ -201,7 +216,7 @@ class ClosingMac(Mac):
     def sleep(self, seconds):
         self.now += seconds
         if SERVER in self.removing and self.now >= self.release_at:
-            fcntl.flock(self.lock, fcntl.LOCK_UN)
+            self.held = False
             self.removing.remove(SERVER)
 
     def __call__(self, argv, **kwargs):
@@ -228,7 +243,7 @@ class ClosingMac(Mac):
             "monotonic": lambda: self.now,
             "sleep": self.sleep,
             "health": lambda _: HEALTH,  # even the old server has the right install and release
-            "pid_identity": lambda _: "old launcher",
+            "pid_identity": lambda _, deadline=None: "old launcher",
             "pid_alive": lambda _: self.now < 3,
             "out": self.say.append,
             **over,
@@ -237,13 +252,21 @@ class ClosingMac(Mac):
 
 
 @pytest.fixture
-def mac(tmp_path):
+def mac(tmp_path, monkeypatch):
     state = tmp_path / "machome/.local/state/crewhub-loops/state"
     state.mkdir(parents=True)
     file = state / ".owner.lock"
     file.touch(mode=0o600)
     with file.open("r+") as lock:
-        yield ClosingMac(tmp_path, lock)
+        model = ClosingMac(tmp_path, lock)
+
+        def probe(fd, flags):
+            assert flags == fcntl.LOCK_EX | fcntl.LOCK_NB
+            if model.held:
+                raise BlockingIOError
+
+        monkeypatch.setattr(fcntl, "flock", probe)
+        yield model
 
 
 def test_stop_waits_for_the_inherited_database_lock_and_never_rewrites_it(mac):
@@ -260,7 +283,7 @@ def test_restart_waits_out_bootout_and_bootstraps_each_agent_again(mac):
 
 
 @pytest.mark.parametrize("stuck", ["label", "launcher", "lock"])
-def test_restart_refuses_a_stuck_shutdown_without_a_kickstart_or_bootstrap(mac, stuck):
+def test_restart_refuses_a_stuck_shutdown_without_a_kickstart_or_bootstrap(mac, stuck, capsys):
     over = {}
     if stuck == "label":
         mac.disappear[WATCH] = 100
@@ -270,6 +293,34 @@ def test_restart_refuses_a_stuck_shutdown_without_a_kickstart_or_bootstrap(mac, 
         mac.release_at = 100
     assert mac.command("restart", **over) == 6
     assert mac.now == 30 and not mac.bootstrapped and not mac.say
+    assert SERVER in mac.removing or mac.now >= mac.release_at
+    assert mac.now >= mac.disappear[SERVER]
+    err = capsys.readouterr().err
+    assert "Automatic startup is stopped" in err
+    assert "crewhub service status" in err and "crewhub service start" in err
+
+
+def test_a_new_database_owner_is_reported_without_waiting_or_starting(mac, capsys):
+    def change_owner(seconds):
+        mac.sleep(seconds)
+        if mac.now == 3:
+            mac.hold(303)
+
+    assert mac.command("restart", sleep=change_owner) == 6
+    assert mac.now == 3 and not mac.bootstrapped
+    assert "another or unidentified process" in capsys.readouterr().err
+    assert json.loads(Path(mac.lock.name).read_text())["pid"] == 303
+
+
+def test_delayed_shutdown_can_be_followed_by_a_manual_start(mac, capsys):
+    mac.release_at = 31
+    assert mac.command("restart") == 6
+    assert "crewhub service start" in capsys.readouterr().err
+    assert mac.now == 30 and not mac.bootstrapped
+    mac.sleep(1)
+    assert mac.command("start") == 0
+    assert mac.bootstrapped == {SERVER: 31, WATCH: 31}
+    assert mac.say[-1].startswith("crewhub is running")
 
 
 def test_stale_health_alone_is_never_success(mac):

@@ -27,9 +27,9 @@ def closing(world: World, until: float) -> dict[str, object]:
     alive = lambda: world.clock[0] < until  # noqa: E731
     return {
         "unit_pid": lambda _u: 4242 if world.active else 0,
-        "unit_state": lambda _u: "active" if world.active else "inactive",
+        "unit_state": lambda _u, deadline=None: "active" if world.active else "inactive",
         "pid_alive": lambda _p: alive(),
-        "pid_identity": lambda _p: "Tue Oct 28 15:00:00 2026 python3 launcher",
+        "pid_identity": lambda _p, deadline=None: "Tue Oct 28 15:00:00 2026 python3 launcher",
         "ports_open": lambda _p: [8420] if alive() else [],
     }
 
@@ -75,20 +75,26 @@ def test_the_update_waits_for_its_own_closing_service_and_never_claims_what_it_d
     seen = iter(
         ["Tue Oct 28 15:00:00 2026 python3 launcher"] + ["Wed Oct 29 08:00:00 2026 other"] * 99
     )
-    reused["pid_identity"] = lambda _p: next(seen)
+    reused["pid_identity"] = lambda _p, deadline=None: next(seen)
     assert update(world, **reused)[0] == 0 and world.pointer() == "v2" and world.clock[0] < 5
     # a failed identity read (ps said nothing) is UNKNOWN, not gone: with the pid still alive the update keeps waiting, at the capture too
     world = World()
-    code, said = update(world, **{**closing(world, 5), "pid_identity": lambda _p: None})
+    code, said = update(
+        world, **{**closing(world, 5), "pid_identity": lambda _p, deadline=None: None}
+    )
     assert code == 0 and world.pointer() == "v2" and world.clock[0] >= 5, said
     world = World()
     reads = iter(
         ["Tue Oct 28 15:00:00 2026 python3 launcher"] + [None] * 999
     )  # read at the capture, then ps fails
-    code, said = update(world, **{**closing(world, 5), "pid_identity": lambda _p: next(reads)})
+    code, said = update(
+        world, **{**closing(world, 5), "pid_identity": lambda _p, deadline=None: next(reads)}
+    )
     assert code == 0 and world.pointer() == "v2" and world.clock[0] >= 5, said
     world = World()
-    code, said = update(world, **{**closing(world, 10_000), "pid_identity": lambda _p: None})
+    code, said = update(
+        world, **{**closing(world, 10_000), "pid_identity": lambda _p, deadline=None: None}
+    )
     assert code == 6 and world.pointer() == "v1" and world.clock[0] >= 30
     assert "the service did not stop within 30 s" in capsys.readouterr().err
     # the tool reader: a tool that stalls with its output open is cut at its deadline, its whole group killed and reaped; output is capped at 8 KB
