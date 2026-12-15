@@ -35,9 +35,11 @@ def tar_installer() -> str:
     """Keep the tarball readers testable with a synthetic legacy helper in the public copy."""
     if IS_PRIVATE_COPY or (ROOT / "install.sh").exists():
         return install_sh()
-    required, roots, members, size = release_members.parse(
-        (ROOT / release_members.NAME).read_bytes()
-    )
+    return synthetic_installer((ROOT / release_members.NAME).read_bytes())
+
+
+def synthetic_installer(raw: bytes) -> str:
+    required, roots, members, size = release_members.parse(raw)
     return (
         "HELPER='\n"
         f"REQUIRED = {required!r}\nALLOWED_ROOTS = {roots!r}\n"
