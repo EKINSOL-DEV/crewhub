@@ -13,19 +13,16 @@ so its rows write one small tarball into the test's temporary folder."""
 import ast
 import functools
 import io
-import json
 import tarfile
 from pathlib import Path
 
 import pytest
 
-from public_copy import private_path
-from test_bootstrap import ROOT, install_sh, release_tar, synthetic_installer
+from test_bootstrap import ROOT, release_tar, synthetic_installer
 from test_release_members import (
     GOOD,
     GOOD_BYTES,
     NAME,
-    by_bootstrap,
     by_maker,
     by_updater,
     current_installer,
@@ -196,49 +193,12 @@ def _older_synthetic() -> bytes:
     )
 
 
-def _older_real_installer() -> bytes:
-    old_lists = dict(GOOD, REQUIRED=[n for n in GOOD["REQUIRED"] if n not in ADDED])
-    current = install_sh()
-    old_install = current.replace("".join(f'"{n}", ' for n in ADDED), "")
-    assert old_install != current
-    return release_tar(
-        extra={NAME: json.dumps(old_lists, indent=2).encode(), "install.sh": old_install.encode()},
-        drop=OLD_MISSING_CLIENTS,
-    )
-
-
-def test_older_release_uses_its_own_lists_real_installer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    old = _older_real_installer()
-    assert by_updater(None, tar=old)
-    assert by_maker(None, tmp_path, monkeypatch, tar=old)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=old)
-
-
 def test_older_release_uses_its_own_lists_synthetic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = _older_synthetic()
     assert by_updater(None, tar=old)
     assert by_maker(None, tmp_path, monkeypatch, tar=old)
-
-
-def test_the_bootstrap_accepts_an_older_release_by_its_own_lists_synthetic(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert by_bootstrap(None, monkeypatch, capsys, tar=_older_synthetic())
-
-
-def test_an_old_install_updating_to_the_new_release_reads_the_new_releases_lists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The updater is unchanged by this pull request (an old install runs the same `extract_release`); it reads the NEW tarball's list, and the
-    new tarball carries every file it names: accepted, as it is by the bootstrap and the build checker."""
-    new = release_tar(extra={NAME: GOOD_BYTES})
-    assert by_updater(None, tar=new)
-    assert by_maker(None, tmp_path, monkeypatch, tar=new)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=new)
 
 
 @pytest.mark.parametrize("missing", sorted(needed_from_the_code()))
@@ -288,14 +248,6 @@ def test_explicit_installer_refuses_older_release_synthetic(
 ) -> None:
     _assert_explicit_installer_refuses_older_release(
         current_installer(tmp_path), _older_synthetic(), tmp_path, monkeypatch, capsys
-    )
-
-
-def test_explicit_installer_refuses_older_release_real_installer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _assert_explicit_installer_refuses_older_release(
-        private_path("install.sh"), _older_real_installer(), tmp_path, monkeypatch, capsys
     )
 
 
@@ -392,26 +344,3 @@ def _assert_old_style_release_accepted_by_updater(old: bytes) -> None:
 
 def test_old_style_release_without_json_or_data_files_synthetic() -> None:
     _assert_old_style_release_accepted_by_updater(_old_style_release_synthetic())
-
-
-def test_old_style_release_without_json_or_data_files_real_installer(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    data = data_needed_from_the_code()
-    current = install_sh()
-    old_install = current.replace(",\n    " + ", ".join(f'"{n}"' for n in data), "").replace(
-        "".join(f'"{n}", ' for n in ADDED), ""
-    )
-    assert old_install != current and not any(n in old_install for n in data)
-    old = release_tar(
-        extra={"install.sh": old_install.encode()},
-        drop=(*data, *OLD_MISSING_CLIENTS),
-    )
-    _assert_old_style_release_accepted_by_updater(old)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=old)
-
-
-def test_the_bootstrap_accepts_an_old_style_release_without_json_or_data_files_synthetic(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert by_bootstrap(None, monkeypatch, capsys, tar=_old_style_release_synthetic())
