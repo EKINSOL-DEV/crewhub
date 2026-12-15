@@ -75,6 +75,8 @@ export function useWizard() {
   const loaded = onboarding.data !== undefined;
   const steps: readonly OnboardingStep[] = onboarding.data?.steps ?? [];
   const requested = parseStep(params.get("step"));
+  const project = params.get("project");
+  const stepParams = (step: StepName): Record<string, string> => project ? { step, project } : { step };
   const current: StepName = requested ?? firstPending(steps) ?? STEP_NAMES[0];
   const index = STEP_NAMES.indexOf(current);
   const viewed = useRef<StepName | null>(null);
@@ -82,7 +84,7 @@ export function useWizard() {
   /* Without a ?step= the first pending step is put into the URL once the state is known, so a later change on the server (another admin,
      an event) never moves the view under the user's hands. */
   useEffect(() => {
-    if (loaded && !requested) setParams({ step: firstPending(steps) ?? STEP_NAMES[0] }, { replace: true });
+    if (loaded && !requested) setParams(stepParams(firstPending(steps) ?? STEP_NAMES[0]), { replace: true });
   }, [loaded, requested]); // eslint-disable-line react-hooks/exhaustive-deps
   /* Focus goes to the heading when the viewed step changes (a removed button must never leave focus on the page), never on the first load. */
   useEffect(() => {
@@ -110,7 +112,7 @@ export function useWizard() {
     setFinishing(false);
     setRefused(null);
     setSaveError(false);
-    setParams({ step: to });
+    setParams(stepParams(to));
   };
   const next = STEP_NAMES[index + 1];
 

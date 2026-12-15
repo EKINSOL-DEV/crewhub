@@ -25,6 +25,7 @@ import { PostmanNotice } from "./PostmanNotice";
 afterEach(() => {
   cleanup();
   state.owner = state.desktop = false;
+  setup.missing = ["lead_not_started", "dispatch_gated"];
 });
 
 it("explains an intentional skip without concealing an outage or asking for admin data as a member", () => {

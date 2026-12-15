@@ -2,7 +2,8 @@
    Repos, Features, Rules, Labels, History, Danger zone. An archived project is shown read-only. The layout loads the project through
    GET /api/projects/{slug}, which resolves archived ones, and hands it to the item pages. */
 import { useMemo } from "react";
-import { useLocation, useOutletContext, useParams } from "react-router-dom";
+import { useOutletContext, useParams, useSearchParams } from "react-router-dom";
+import { fromSetupQuery, projectSetupLink } from "../components/onboarding/projectLinks";
 import { ApiError } from "../api/client";
 import type { ProjectOut } from "../api/types";
 import { Crumbs } from "../components/Crumbs";
@@ -39,7 +40,16 @@ export default function SettingsProjectPage() {
   const q = useProject(slug);
   const project = q.data?.project;
   const missing = q.error instanceof ApiError && q.error.status === 404;
-  const defs = useMemo(() => projectSide(slug), [slug]);
+  const [params] = useSearchParams();
+  const fromSetup = params.get("from") === "setup";
+  const defs = useMemo(() => {
+    const groups = projectSide(slug);
+    if (!fromSetup) return groups;
+    return groups.map((group) => ({
+      ...group,
+      items: group.items.map((item) => ({ ...item, to: item.to + fromSetupQuery(slug) })),
+    }));
+  }, [slug, fromSetup]);
   const ctx = useMemo(() => (project ? { project, readOnly: project.archivedAt !== null } : undefined), [project]);
   return (
     <AdminOnly>
@@ -56,7 +66,8 @@ export default function SettingsProjectPage() {
         ) : q.isError ? (
           <Card.State role="alert">{t("project.loadError")}</Card.State>
         ) : null}
-        {project && phone ? <ProjectFrame slug={slug} project={project} ctx={ctx} /> : null}
+        {fromSetup ? <div><Button to={projectSetupLink(slug)}>{t("onboarding.project.back")}</Button></div> : null}
+        {project && phone ? <ProjectFrame slug={slug} project={project} ctx={ctx} defs={defs} /> : null}
         {project && !phone ? (
           <>
             {project.archivedAt ? (
@@ -76,14 +87,7 @@ export default function SettingsProjectPage() {
 
 export function ProjectGeneralPage() {
   const { project, readOnly } = useProjectCtx();
-  const { t } = useT();
-  const fromSetup = useLocation().state?.fromProjectSetup === true;
-  return (
-    <>
-      {fromSetup ? <div><Button to="/onboarding?step=project" state={{ setupProject: project.slug }}>{t("onboarding.project.back")}</Button></div> : null}
-      <General project={project} readOnly={readOnly} />
-    </>
-  );
+  return <General project={project} readOnly={readOnly} />;
 }
 export function ProjectLeadPage() {
   const { project, readOnly } = useProjectCtx();

@@ -4,7 +4,8 @@
    Continue; the key is checked live as it is typed.
    Only primitives and their variants: Card (wizard, notice), Chip (Step, Check, Person), Field, Button (primary). */
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { projectSetupLink } from "../components/onboarding/projectLinks";
 import { useAgents } from "../api/agents";
 import { isLiveLead, type AgentOut, type ProjectDraftsOut, type ProjectOut } from "../api/types";
 import { useBubblesFeature } from "../api/dm";
@@ -40,7 +41,9 @@ const STEPS: { n: Step; label: string }[] = [
 
 export default function SettingsProjectNewPage() {
   const { t } = useT();
-  const fromSetup = useLocation().state?.fromProjectSetup === true;
+  const [params, setParams] = useSearchParams();
+  const fromSetup = params.get("from") === "setup";
+  const selected = params.get("project");
   const phone = usePageLayout(); // CL-474: on a phone the app bar names the page (src/mobile/pages/ProjectNew.tsx)
   const [phase, setPhase] = useState<Phase>(1);
   const [name, setName] = useState("");
@@ -155,6 +158,11 @@ export default function SettingsProjectNewPage() {
     else if (lead) go(3);
     else document.getElementById("l-ex")?.focus();
   }
+  function created(project: string) {
+    go("done");
+    // On reload the creation response is gone. Resume setup with the saved project.
+    if (fromSetup) setParams({ from: "setup", project, created: "1" }, { replace: true });
+  }
   async function submitWeb() {
     if (!webChoice || !serverPlan.data || serverPlan.data.problems.length > 0 || submitting.current) return;
     submitting.current = true;
@@ -162,7 +170,7 @@ export default function SettingsProjectNewPage() {
     try {
       const made = await serverCreate.mutateAsync({ ...webBody(webChoice), planDigest: serverPlan.data.digest });
       setWebOutcome({ slug: made.projectSlug, name: name.trim(), lead: made.lead, repo: startRepo !== null });
-      go("done");
+      created(made.projectSlug);
     } catch (error) {
       setFailure(createFailure(error));
     } finally {
@@ -177,7 +185,7 @@ export default function SettingsProjectNewPage() {
     try {
       const res = await create.mutateAsync({ slug, key, name: name.trim(), ...(root.trim() !== "" ? { rootFolder: root.trim() } : {}), ...(type !== "" ? { type } : {}), ...(askRules && useRules ? { installDrafts: true } : {}), ...(startRepo ? { startFrom: { repo: startRepo, ...(branchTyped.trim() !== "" ? { branch: branchTyped.trim() } : {}) } } : {}), leadId: lead.id });
       setOutcome({ project: res.project, drafts: res.drafts ?? null });
-      go("done");
+      created(res.project.slug);
     } catch (error) {
       setFailure(createFailure(error));
     } finally {
@@ -214,6 +222,9 @@ export default function SettingsProjectNewPage() {
   );
   const title = phase === "done" ? t("wizard.step.done") : t(STEPS[current - 1].label);
 
+  if (fromSetup && phase !== "done" && selected && params.get("created") === "1") {
+    return <Navigate to={projectSetupLink(selected)} replace />;
+  }
   return (
     <AdminOnly>
       <section className="projects-page" data-testid="new-project-wizard" aria-label={t("wizard.title")}>
@@ -425,7 +436,7 @@ export default function SettingsProjectNewPage() {
 
           <WizardFooter
             phone={phone}
-            fromSetup={fromSetup}
+            setupReturn={fromSetup ? projectSetupLink(selected) : null}
             phase={phase}
             busy={busy}
             hasLead={!!lead}
@@ -445,7 +456,7 @@ export default function SettingsProjectNewPage() {
 
 type WizardFooterProps = Readonly<{
   phone: boolean;
-  fromSetup: boolean;
+  setupReturn: string | null;
   phase: Phase;
   busy: boolean;
   hasLead: boolean;
@@ -459,14 +470,14 @@ type WizardFooterProps = Readonly<{
 }>;
 
 /* The wizard's foot: the way out or back, and the way on. A phone puts them in the shared bottom bar (CL-610.10: Cancel/Back left, Continue/Create right); a desktop draws them in the card's two groups, unchanged. */
-function WizardFooter({ phone, fromSetup, phase, busy, hasLead, web, hasWebChoice, noLeads, plan, openSlug, onBack, onAnother }: WizardFooterProps) {
+function WizardFooter({ phone, setupReturn, phase, busy, hasLead, web, hasWebChoice, noLeads, plan, openSlug, onBack, onAnother }: WizardFooterProps) {
   const { t } = useT();
   const navigate = useNavigate();
   const createBlocked = web ? !plan || plan.problems.length > 0 : !hasLead;
   const cancelVariant = phone ? undefined : "ghost";
   const back = (
     <>
-      {phase === 1 ? <Button variant={cancelVariant} to={fromSetup ? "/onboarding?step=project" : "/settings/projects"}>{t("wizard.cancel")}</Button> : null}
+      {phase === 1 ? <Button variant={cancelVariant} to={setupReturn ?? "/settings/projects"}>{t("wizard.cancel")}</Button> : null}
       {phase === 2 || phase === 3 ? <Button icon={<Icon name="arrow-left" size="sm" />} aria-disabled={busy || undefined} onClick={() => { if (!busy) onBack(); }}>{t("wizard.back")}</Button> : null}
     </>
   );
@@ -483,9 +494,9 @@ function WizardFooter({ phone, fromSetup, phase, busy, hasLead, web, hasWebChoic
         </Button>
       ) : null}
       {phase === "done" && openSlug !== null ? (
-        fromSetup ? <>
+        setupReturn ? <>
           <Button to={`/p/${openSlug}`}>{t("wizard.done.open")}</Button>
-          <Button variant="primary" to="/onboarding?step=project" state={{ setupProject: openSlug }}>{t("onboarding.project.back")}</Button>
+          <Button variant="primary" to={projectSetupLink(openSlug)}>{t("onboarding.project.back")}</Button>
         </> : <>
           <Button onClick={onAnother}>{t("wizard.done.another")}</Button>
           <Button variant="primary" onClick={() => navigate(`/p/${openSlug}`)}>{t("wizard.done.open")}</Button>
