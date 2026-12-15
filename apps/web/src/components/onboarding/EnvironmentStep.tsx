@@ -72,7 +72,6 @@ export function EnvironmentStep(_props: StepBodyProps) {
   const { isOwner, isDesktop } = useSession();
   const doctor = useDoctorCommand();
   const unusual = doctor.command?.state === "dead_wrapper" || doctor.command?.state === "foreign" ? doctor.command : null;
-  const report = <><DoctorCommand doctor={doctor} id="env-doctor" label={t("onboarding.env.run")} hint={t(unusual ? "onboarding.env.command.lineHint" : "onboarding.env.runHint")} /><CommandsOnComputer /></>;
   const now = useNow();
   const qc = useQueryClient();
   const [again, setAgain] = useState(false);
@@ -86,7 +85,7 @@ export function EnvironmentStep(_props: StepBodyProps) {
   return (
     <div className="wizard-group" data-testid="step-body-tools">
       <p className="wizard-lead">{t("onboarding.env.text")}</p>
-      {unusual ? <><CommandNotice command={unusual} />{report}</> : null}
+      {unusual ? <CommandNotice command={unusual} /> : null}
       {isDesktop && isOwner && reported.length > 0 ? <ClaudeInstallCard agentSoftwareReported={reported.some((h) => h.tools.some((x) => x.installed === true))} onChecked={() => void tools.refetch()} /> : null}
       {tools.isError ? (
         <Card variant="notice" state="attention" role="alert">
@@ -98,26 +97,28 @@ export function EnvironmentStep(_props: StepBodyProps) {
       ) : !tools.data ? (
         <p role="status">{t("common.loading")}</p>
       ) : reported.length === 0 ? (
-        <>
-          <Card variant="notice" role="status" data-testid="env-none">
-            <Card.Body>
-              <p className="notice-text">
-                <span className="notice-title">{t("onboarding.env.none.title")}</span>
-                <span className="notice-hint">{t("onboarding.env.none.text")}</span>
-              </p>
-            </Card.Body>
-          </Card>
-          {unusual ? null : report}
-        </>
+        <Card variant="notice" role="status" data-testid="env-none">
+          <Card.Body>
+            <p className="notice-text">
+              <span className="notice-title">{t("onboarding.env.none.title")}</span>
+              {doctor.line ? <span className="notice-hint">{t("onboarding.env.none.text")}</span> : null}
+            </p>
+          </Card.Body>
+        </Card>
       ) : (
         <>
           {reported.map((h) => <HostRows key={h.id} host={h} now={now} />)}
           <div>
             <Button variant={own} expanded={unusual ? undefined : again} aria-controls={unusual ? undefined : "env-again"} onClick={() => { setAgain((v) => !v); void tools.refetch(); }}>{t("onboarding.env.again")}</Button>
           </div>
-          {again && !unusual ? <div id="env-again">{report}</div> : null}
         </>
       )}
+      {unusual || (tools.data && (!reported.length || again)) ? (
+        <div id="env-again">
+          <DoctorCommand doctor={doctor} id={unusual ? "env-command-line" : "env-doctor"} label={t("onboarding.env.run")} hint={t(unusual ? "onboarding.env.command.lineHint" : "onboarding.env.runHint")} />
+          <CommandsOnComputer />
+        </div>
+      ) : null}
     </div>
   );
 }

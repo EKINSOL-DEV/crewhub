@@ -9,7 +9,8 @@ import OnboardingPage from "./Onboarding";
 import SettingsProjectPage from "./SettingsProject";
 import SettingsProjectNewPage from "./SettingsProjectNew";
 
-vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: true, isOwner: true, isDesktop: true }) }));
+const session = { isAdmin: true, isOwner: true, isDesktop: true };
+vi.mock("../state/session", () => ({ useSession: () => session }));
 vi.mock("../api/session", () => ({ useAuthed: () => true }));
 
 const lead = { id: "lead", displayName: "Lead", role: "lead", disabled: false, herdrSession: "default" };
@@ -81,7 +82,7 @@ function page(path: string, options: { existing?: boolean; command?: { file: str
   );
   return { client, get, post, put, state };
 }
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); session.isDesktop = true; });
 
 async function create() {
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: project.name } });
@@ -162,6 +163,13 @@ it("withholds the wrapper when its command cannot be verified", async () => {
   page(projectStep, { existing: true, command: { file: "unreadable" } });
   await screen.findByText(/could not verify the local command/);
   expect(screen.queryByDisplayValue(command)).toBeNull();
+});
+
+it("keeps the normal doctor line on a server without querying desktop commands", async () => {
+  session.isDesktop = false;
+  const { get } = page("/onboarding?step=tools");
+  expect(await screen.findByDisplayValue("crewhub doctor --report")).toBeInTheDocument();
+  expect(get).not.toHaveBeenCalledWith("/api/desktop/command");
 });
 
 it("keeps the normal project actions when creation started outside setup", async () => {
