@@ -23,7 +23,9 @@ sharing later):
   WHY not a bind trial everywhere (a deviation from the plain reading, for the outside review to judge): without SO_REUSEADDR a bind fails while the
   previous run's closed connections sit in TIME_WAIT, so every `service restart` would be refused for about a minute; with it, BSD/macOS
   accepts a bind next to a wildcard listener. The list of listening sockets has neither fault. FAIL CLOSED: when the system lists sockets
-  but the list cannot be read or understood (netstat missing output, an unknown format, a failing /proc read) the guard refuses.
+  but the list cannot be read or understood (an unknown format, a failing /proc read) the guard refuses. On macOS only,
+  netstat can report success with zero bytes on both streams. Require successful strict binds then, allowing up to 75 s
+  for the previous connections to expire across both ports. An empty answer never proves a port is free.
 
 The default main port is 8420 (sharing 8421). Standard library only: this file is copied beside the launcher.
 """
@@ -31,15 +33,20 @@ The default main port is 8420 (sharing 8421). Standard library only: this file i
 from __future__ import annotations
 
 
+import errno
 import json
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 
 DEFAULT_MAIN = 8420
+# A client that leaves its end open can keep the port in FIN_WAIT_2 for a full
+# minute on macOS. Leave room for it to clear before launchd retries the job.
+MAC_PORT_WAIT_S = 75
 # Keep this list in step with the operator's smoke guard, if one exists.
 FORBIDDEN = frozenset({*range(8090, 8100), 8351, 8551, 9443})
 LOW, HIGH = 1024, 65535
@@ -134,18 +141,21 @@ def _listening_from_proc() -> set[int] | None:
 
 
 def _listening_from_netstat(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> set[int] | None:
-    """macOS: `netstat -an -p tcp`. None only when there is no netstat at all (a bind trial then decides). If netstat is there but fails,
-    times out, prints no `Proto ... Local Address` header, or prints a row it cannot parse, that is ListenUnreadable: the guard REFUSES
-    rather than guess."""
-    netstat = shutil.which("netstat")
+    """A silent success on macOS means no list, never an empty set of listeners.
+    Any failure, timeout or malformed response is a refusal."""
+    # The LaunchAgent's PATH omits /usr/sbin. A bind trial would mistake this server's TIME_WAIT
+    # connections for a live listener. Always use the system binary on macOS, failing closed.
+    netstat = "/usr/sbin/netstat" if sys.platform == "darwin" else shutil.which("netstat")
     if netstat is None:
         return None
     try:
         done = run([netstat, "-an", "-p", "tcp"], capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         raise ListenUnreadable("netstat could not be run to list the listening sockets") from None
+    if sys.platform == "darwin" and done.returncode == 0 and done.stdout == done.stderr == "":
+        return None
     lines = done.stdout.splitlines()
-    if done.returncode != 0 or not any(line.startswith("Proto") and "Local Address" in line for line in lines):
+    if done.returncode != 0 or (sys.platform == "darwin" and done.stderr) or not any(line.startswith("Proto") and "Local Address" in line for line in lines):
         raise ListenUnreadable("netstat did not print a list of sockets that can be understood")
     ports: set[int] = set()
     for line in lines:
@@ -166,26 +176,39 @@ def listening_ports() -> set[int] | None:
     return _listening_from_netstat()
 
 
-def _probe(port: int) -> bool:
+def _time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ListenUnreadable(f"netstat gave no output and the ports could not be confirmed free within {MAC_PORT_WAIT_S} seconds")
+    return remaining
+
+
+def _probe(port: int, *, deadline: float | None = None) -> bool:
     """True if something answers on the loopback (v4 or v6) at `port`."""
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
         try:
             sock = socket.socket(family, socket.SOCK_STREAM)
         except OSError:
+            if deadline is not None:
+                raise
             continue
         try:
-            sock.settimeout(1)
-            if sock.connect_ex((host, port)) == 0:
+            sock.settimeout(1 if deadline is None else min(1, _time_left(deadline)))
+            result = sock.connect_ex((host, port))
+            if result == 0:
                 return True
+            if deadline is not None and result != errno.ECONNREFUSED:
+                raise OSError(result, "the loopback probe failed")
         except OSError:
-            pass
+            if deadline is not None:
+                raise
         finally:
             sock.close()
     return False
 
 
-def _bind_trial(port: int) -> bool:
-    """True if every address can be bound (nothing owns the port). No SO_REUSEADDR: see the module docstring."""
+def _bind_addresses(port: int) -> None:
+    """Bind every address strictly. Preserve the error so only EADDRINUSE can be retried."""
     addresses = [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0")]  # noqa: S104 - a trial bind, nothing is served
     if socket.has_ipv6:
         addresses += [(socket.AF_INET6, "::1"), (socket.AF_INET6, "::")]
@@ -195,11 +218,41 @@ def _bind_trial(port: int) -> bool:
             if family == socket.AF_INET6:
                 sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             sock.bind((host, port))
-        except OSError:
-            return False
         finally:
             sock.close()
+
+
+def _bind_trial(port: int) -> bool:
+    """True if every address can be bound (nothing owns the port). No SO_REUSEADDR: see the module docstring."""
+    try:
+        _bind_addresses(port)
+    except OSError:
+        return False
     return True
+
+
+def _mac_without_list(wanted: tuple[int, ...]) -> list[int]:
+    """A strict bind can fail for a connection in TIME_WAIT. Probe both ports on every
+    pass before waiting, and only accept when every bind succeeds in the same pass."""
+    deadline = time.monotonic() + MAC_PORT_WAIT_S
+    while True:
+        busy = []
+        for port in wanted:
+            try:
+                if _probe(port, deadline=deadline):
+                    return [port]
+            except OSError:
+                raise ListenUnreadable(f"the loopback probe for port {port} failed") from None
+            try:
+                _bind_addresses(port)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise ListenUnreadable(f"the bind check for port {port} failed") from None
+                busy.append(port)
+        remaining = _time_left(deadline)
+        if not busy:
+            return []
+        time.sleep(min(1, remaining))
 
 
 def in_use(port: int, listening: Callable[[], set[int] | None] = listening_ports) -> bool:
@@ -233,7 +286,12 @@ def ports_ok(
         raise ValueError("bind is both, sharing or none")
     wanted = both if bind == "both" else (both[1],) if bind == "sharing" else ()
     try:
-        problems += [f"port {p} is already in use (something listens on it)" for p in wanted if port_in_use(p)]
+        if sys.platform == "darwin" and wanted and port_in_use is in_use:
+            known = listening_ports()
+            taken_ports = _mac_without_list(wanted) if known is None else [p for p in wanted if p in known or _probe(p)]
+        else:
+            taken_ports = [p for p in wanted if port_in_use(p)]
+        problems += [f"port {p} is already in use (something listens on it)" for p in taken_ports]
     except ListenUnreadable as exc:
         problems.append(str(exc))
     return problems

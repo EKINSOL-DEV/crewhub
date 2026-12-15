@@ -725,6 +725,10 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False) -> subprocess.Compl
                     return refusal
                 done = run("kickstart", target(unit))
             else:
+                if strict and shown.returncode != LAUNCHCTL_NO_SUCH_SERVICE:
+                    return subprocess.CompletedProcess(["launchctl"], 1, "", f"launchctl could not tell whether {lay.names.label(unit)} is loaded (exit {shown.returncode})")
+                if strict and unit == lay.names.server and _mac_owner(lay) is not None:
+                    raise Refused("the database owner lock is still held: the service was not started")
                 done = run("bootstrap", domain, str(lay.units / unit))
             if done.returncode != 0:
                 return done
@@ -739,7 +743,7 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False) -> subprocess.Compl
                 done = run("bootout", target(unit), limit=_call_limit(verb, (unit,), lay.names.jobs[0]))
                 if done.returncode != 0:
                     return done
-            elif strict and shown.returncode != LAUNCHCTL_NO_SUCH_SERVICE:  # CL-763, only for the install's rollback (`strict`): only launchd's own "no such service" means "not loaded"; any other answer is unknown, and an unknown agent may still run
+            elif strict and shown.returncode != LAUNCHCTL_NO_SUCH_SERVICE:  # only launchd's own "no such service" means "not loaded"
                 return subprocess.CompletedProcess(["launchctl"], 1, "", f"launchctl could not tell whether {lay.names.label(unit)} is loaded (exit {shown.returncode}): nothing was stopped")
         return subprocess.CompletedProcess(["launchctl"], 0, "", "")
     if verb == "show":  # CL-736: `show <unit>` (the team probe's status line): the properties of the job table (`service_jobs`), one `Key=value` per line, as `systemctl show` prints them. launchctl exit 113 = "no such service": not loaded; any other failure: no answer (rc 1); a loaded agent that is not this install's: LoadState=foreign
@@ -774,7 +778,7 @@ def layout_of(deps: Deps) -> Layout:
 
 
 def systemctl(deps: Deps, *args: str, strict: bool = False) -> subprocess.CompletedProcess[str]:
-    """`strict` (CL-763, the install's rollback only): on macOS a stop counts an agent as not loaded only on launchd's own not-found answer. Linux has no query step."""
+    """With `strict`, count a Mac agent as absent only on launchd's own not-found answer. Linux has no query step."""
     if deps.platform == "darwin":
         return _launchctl(deps, *args, strict=strict)
     return deps.run([_tool(SYSTEMCTL, "systemctl"), "--user", *args], capture_output=True, text=True, timeout=_call_limit(args[0], args[1:], names(deps).jobs[0]), check=False)
@@ -1388,6 +1392,20 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
         if reload_unconfirmed:
             lines.append("the unit manager did not confirm its reload: run `systemctl --user daemon-reload`")
         raise Refused("\n".join(lines)) from None
+    # launchctl bootstrap accepts a job before its server is ready. Keep the installation
+    # available for diagnosis if the server never confirms this install and release.
+    if n.darwin and not _wait_for_service(deps, manifest):
+        command = "crewhub" if mine else f"{lay.xd}/current/.venv/bin/python {lay.xd}/current/clients/crewhub.py"
+        deps.out("crewhub is installed, but the service does not answer with this install's id and release yet.")
+        deps.out(f"The installation and data are still in place.{note}")
+        deps.out("Check the service and its logs:")
+        _lines(deps.out, f"{command} service status")
+        _lines(deps.out, f"{command} service logs")
+        deps.out("After fixing the problem, start the service:")
+        _lines(deps.out, f"{command} service start")
+        deps.out("Once the service is running, get the setup code in a terminal:")
+        _lines(deps.out, f"{command} service setup-code")
+        return EXIT_REFUSED
     deps.out("")
     deps.out(f"crewhub is installed and started: http://127.0.0.1:{port}  (sharing port {port + 1}, set up by you with Tailscale Serve)")
     deps.out("")
@@ -1396,8 +1414,8 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
         for line in keepalive or ["On WSL the service only runs while the distro runs: keep the distro running from your logon with a Windows Task Scheduler task (docs/service.md); nothing starts before you log on."]:
             deps.out(line)
     deps.out("")
-    first_run(deps, lay, manifest, wait=True)
-    return EXIT_OK
+    result = first_run(deps, lay, manifest, wait=not n.darwin)
+    return result if n.darwin else EXIT_OK
 
 
 # ---------------------------------------------------------------------------------------------------------------- start, stop, restart, logs
@@ -1429,23 +1447,36 @@ def _lines(write: Callable[[str], None], text: str) -> None:
     write("")
 
 
+def _wait_for_service(deps: Deps, manifest: dict, *, launched: Layout | None = None) -> bool:
+    # On a Mac the launcher may wait for sockets from the last run to close.
+    # The CLI must allow that wait plus time for the server to start.
+    mac = deps.platform == "darwin"
+    limit = service_ports.MAC_PORT_WAIT_S + 20 if mac else 60
+    deadline = deps.monotonic() + limit
+    for attempt in range(limit):
+        if mac and attempt == 5:
+            deps.out("Waiting for the local service. macOS may still be closing connections from the previous run.")
+        ok, install, release = health_view(deps.health(manifest["port"]))
+        if ok and install == manifest["install_id"] and release == manifest.get("release"):
+            if launched is None or _mac_running(deps, launched, manifest):
+                return True
+        if mac and deps.monotonic() >= deadline:
+            return False
+        deps.sleep(1)
+    return False
+
+
 def first_run(deps: Deps, lay: Layout, manifest: dict, *, wait: bool) -> int:
     """CL-536 slice 6 (design note 6b step 1): print the URL and the ONE-TIME setup code on the TERMINAL only, never a file, a pipe or a log. The code is asked of the
     running service over its unix socket (the service is the only writer of the database) and written by `Deps.terminal`, and only when stdin AND stdout are a
     terminal; anywhere else the code is not even asked for. Nothing logs in for the person: the browser's /setup takes the code and the owner's account."""
     url = f"http://127.0.0.1:{manifest['port']}"
-    if wait:
-        for _ in range(60):
-            ok, install, release = health_view(deps.health(manifest["port"]))
-            if ok and install == manifest["install_id"] and release == manifest.get("release"):
-                break
-            deps.sleep(1)
-        else:
-            deps.out("the service does not answer yet: when `crewhub service status` is green, run this in a terminal:")
-            _lines(deps.out, "crewhub service setup-code")
-            deps.out("then open this address in a browser:")
-            _lines(deps.out, url)
-            return EXIT_RED
+    if wait and not _wait_for_service(deps, manifest):
+        deps.out("the service does not answer yet: when `crewhub service status` is green, run this in a terminal:")
+        _lines(deps.out, "crewhub service setup-code")
+        deps.out("then open this address in a browser:")
+        _lines(deps.out, url)
+        return EXIT_RED
     if not deps.isatty():
         deps.out("open this address in a browser:")
         _lines(deps.out, url)
@@ -1479,6 +1510,83 @@ def cmd_setup_code(deps: Deps, _args: argparse.Namespace) -> int:
     return first_run(deps, lay, manifest, wait=False)
 
 
+def _mac_owner(lay: Layout) -> dict | None:
+    """Probe the real owner lock without creating it or changing its record. None means free.
+    The launcher and the API share the descriptor, even after launchd drops the job."""
+    import fcntl
+
+    try:
+        parent = service_fs.open_chain(lay.home, lay.xs / "state")
+    except service_fs.UnsafePath as exc:
+        raise Refused(str(exc)) from None
+    if parent is None:
+        return None
+    try:
+        try:
+            fd = os.open(LOCK_NAME, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=parent)
+        except FileNotFoundError:
+            return None  # the launcher has never taken it
+    finally:
+        os.close(parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise Refused("the owner lock file is not a private file of this user")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _lock_record(fd)
+        return None
+    finally:
+        os.close(fd)
+
+
+def _mac_running(deps: Deps, lay: Layout, manifest: dict) -> bool:
+    """The previous run can still answer health with exactly the same install and release.
+    Require the running, marked LaunchAgent to be the launcher holding this install's lock."""
+    pid = deps.unit_pid(lay.names.server)
+    if pid <= 0 or deps.unit_state(lay.names.server) != "active":
+        return False
+    owner = _mac_owner(lay)
+    return (
+        owner is not None
+        and owner.get("road") == "service"
+        and owner.get("pid") == pid
+        and owner.get("install") == manifest["install_id"]
+        and owner.get("release") == manifest["release"]
+    )
+
+
+def _mac_loaded(deps: Deps, lay: Layout, unit: str) -> bool:
+    shown = systemctl(deps, "show", unit)
+    if shown.returncode != 0 or "LoadState=foreign" in shown.stdout.splitlines():
+        raise Refused(f"launchd could not confirm the status of this install's {lay.names.label(unit)}")
+    return "LoadState=not-loaded" not in shown.stdout.splitlines()
+
+
+def _mac_wait_stopped(deps: Deps, lay: Layout, units: list[str], own: tuple[int, str | None] | None) -> None:
+    """bootout is asynchronous. A job that is still loaded would be kickstarted as it
+    disappears. Wait for every label to unload, the old launcher to exit and the API to let go."""
+    import service_update
+
+    deadline = deps.monotonic() + service_update.STOP_WAIT_S
+    while True:
+        for unit in units:
+            if _mac_loaded(deps, lay, unit):
+                waiting = lay.names.label(unit)
+                break
+        else:
+            if not service_update._own_gone(deps, lay, own):
+                waiting = "the previous launcher"
+            elif _mac_owner(lay) is not None:
+                waiting = "the database owner lock"
+            else:
+                return
+        if deps.monotonic() >= deadline:
+            raise Refused(f"the service did not stop within {service_update.STOP_WAIT_S} s: still waiting for {waiting}")
+        deps.sleep(0.25)
+
+
 def cmd_start(deps: Deps, _args: argparse.Namespace) -> int:
     lay, manifest = _installed(deps)
     import service_update
@@ -1487,16 +1595,15 @@ def cmd_start(deps: Deps, _args: argparse.Namespace) -> int:
     ours, n = _our_units(lay, deps.out), lay.names
     if n.server not in ours:
         raise Refused("the service's unit file is missing or is not the one this install wrote: install again")
-    done = systemctl(deps, "start", n.server, *[j for j in n.jobs if j in ours])
+    done = systemctl(deps, "start", n.server, *[j for j in n.jobs if j in ours], strict=n.darwin)
     if done.returncode != 0:
-        raise Refused(f"the service did not start (systemd said: {(done.stderr or '').strip().splitlines()[-1:] or ['nothing']}); see `crewhub service status` and `logs`")
+        raise Refused(f"the service did not start ({'launchd' if n.darwin else 'systemd'} said: {(done.stderr or '').strip().splitlines()[-1:] or ['nothing']}); see `crewhub service status` and `logs`")
     timers_ok = _start_timers(deps, n, ours)
-    for _ in range(60):
-        ok, install, release = health_view(deps.health(manifest["port"]))
-        if ok and install == manifest["install_id"] and release == manifest.get("release"):
-            deps.out(f"crewhub is running: http://127.0.0.1:{manifest['port']}")
-            return EXIT_OK if timers_ok else EXIT_RED
-        deps.sleep(1)
+    if _wait_for_service(deps, manifest, launched=lay if n.darwin else None):
+        deps.out(f"crewhub is running: http://127.0.0.1:{manifest['port']}")
+        return EXIT_OK if timers_ok else EXIT_RED
+    if n.darwin:
+        raise Refused("launchd accepted the request but this service could not be confirmed running. Check `crewhub service status` and `crewhub service logs`")
     raise Refused("the service was started but does not answer with this install's id and release yet: see `crewhub service status` and `crewhub service logs`")
 
 
@@ -1520,12 +1627,25 @@ def _start_timers(deps: Deps, n: Names, ours: list[str]) -> bool:
 
 
 def cmd_stop(deps: Deps, _args: argparse.Namespace) -> int:
+    import service_update
+
     lay, _ = _installed(deps)
     ours, n = _our_units(lay, deps.out), lay.names
-    done = systemctl(deps, "stop", *[j for j in n.jobs if j in ours], *([n.server] if n.server in ours else []))
+    if n.darwin and n.server not in ours:
+        raise Refused("the service's agent file is missing or is not the one this install wrote: nothing was stopped")
+    units = [u for u in (*n.jobs, n.server) if u in ours]
+    own = None
+    if n.darwin:
+        # Refuse a foreign label before removing even the first watch. Each bootout checks again.
+        for unit in units:
+            _mac_loaded(deps, lay, unit)
+        own = service_update._capture_own(deps, lay)
+    done = systemctl(deps, "stop", *units, strict=n.darwin)
     if done.returncode != 0:
         said = (done.stderr or "").strip().splitlines()[-1:]
         raise Refused(f"{'launchd' if lay.names.darwin else 'systemd'} could not stop the service" + (f" ({said[0]})" if said else "") + "; see `crewhub service status`")
+    if n.darwin:
+        _mac_wait_stopped(deps, lay, units, own)
     deps.out("crewhub is stopped")
     return EXIT_OK
 
