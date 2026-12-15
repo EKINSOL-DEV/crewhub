@@ -573,6 +573,17 @@ else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.install.exists())
 
+    def test_install_path_refuses_only_whole_dotdot_components(self):
+        result = self.run_install("--dir", str(self.root / "missing" / ".." / "install"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('".." component', result.stderr)
+        self.assertFalse(self.install.exists())
+        self.assertFalse((self.root / "missing").exists())
+
+        self.install = self.root / "x..y"
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_uv_and_node_are_provisioned_locally(self):
         self.bootstrap_tools()
         result = self.run_install()
