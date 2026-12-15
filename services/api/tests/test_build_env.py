@@ -41,7 +41,37 @@ def last(done: subprocess.CompletedProcess[str]) -> str:
 
 
 def test_the_documented_entry_passes_the_fingerprint_and_goes_on(tmp_path: Path) -> None:
-    """Reach both argument parsers without starting a real build on a host with system-wide uv."""
+    """Run the documented sidecar entry up to its first uv call, even on a build host."""
+    # The first fixed search directory belongs to this test's HOME. Both programs record
+    # their arguments and stop, so no venv, dependency download or real build can start.
+    tools = tmp_path / ".local/bin"
+    tools.mkdir(parents=True)
+    for tool in (tools / "uv", tools / "python3.13"):
+        tool.write_text(
+            r"""#!/bin/sh
+printf '%s\n' "$0" "$@" >> "$HOME/calls"
+exit 1
+"""
+        )
+        tool.chmod(0o700)
+    out = tmp_path / "out"
+    done = start(SIDECAR, ["--out", str(out)], tmp_path)
+    assert done.returncode == 1 and last(done) == "SIDECAR BUILD: NO (uv venv)", (
+        done.stdout + done.stderr
+    )
+    assert ENTRY_NO not in done.stdout
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        str(tools / "uv"),
+        "venv",
+        "--clear",
+        "--python",
+        str(tools / "python3.13"),
+        str(out / "venv"),
+    ]
+    assert not list(out.iterdir())
+
+
+def test_both_argument_parsers_reject_debug_after_the_fingerprint(tmp_path: Path) -> None:
     done = start(SIDECAR, ["--kind", "debug", "--out", str(tmp_path / "out")], tmp_path)
     assert (
         done.returncode == 2 and last(done) == "SIDECAR BUILD: NO (--kind must be lab or release)"
@@ -56,6 +86,8 @@ def test_the_documented_entry_passes_the_fingerprint_and_goes_on(tmp_path: Path)
     assert done.returncode == 2 and last(done) == "APP BUILD: NO (--kind must be lab or release)", (
         done.stdout + done.stderr
     )  # past the fingerprint: the argument check spoke
+    assert ENTRY_NO not in done.stdout
+    assert not (tmp_path / "out").exists() and not (tmp_path / "o").exists()
 
 
 HOSTILE = [
