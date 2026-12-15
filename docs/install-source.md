@@ -38,7 +38,8 @@ bash install-source.sh --owner admin2 --port 8092 --dir ./crewhub
 ```
 
 Use a short path: the full socket path (`<directory>/run/api`) must be less than
-104 bytes. The installer refuses an unrelated existing directory. `--no-start`
+104 bytes. The installer refuses an unrelated existing directory.
+It also refuses paths with a `..` component. `--no-start`
 installs and builds without starting the app. `--ref <branch-or-tag>` chooses a
 source version for a new installation; use the installer from the same ref.
 
