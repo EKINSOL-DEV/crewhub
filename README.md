@@ -29,7 +29,7 @@ You need `curl`, `python3` (3.11 or newer), `minisign` and `uv`.
 Run the installer in a terminal without `sudo`.
 
 ```sh
-curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh
+curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" https://dl.crewhub.dev/install | sh
 ```
 
 Open [http://127.0.0.1:8420/setup](http://127.0.0.1:8420/setup) and enter the
@@ -46,13 +46,20 @@ You can skip the agent steps, try the tutorial and return via **Settings →
 Setup**. For your first project, choose an existing folder under your home
 directory or create the suggested folder and run the report again.
 
+On macOS, if `v2026.12.15.1` reports that `netstat` did not print a list of
+sockets, installation has stopped. If you have another Python 3.11 or newer
+available, you can use its full path in place of `python3` in the independent
+install below. If a restart fails after browser activity, close the local
+tabs, wait a minute and run `~/.local/bin/crewhub service start`. Check
+`~/.local/bin/crewhub service status` before reopening the app.
+
 ### Verify without installing
 
 Pass `--verify-only` first to check the signature, checksum and archive contents.
 The installer extracts the release into a temporary directory and removes it.
 
 ```sh
-curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh -s -- --verify-only
+curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" https://dl.crewhub.dev/install | sh -s -- --verify-only
 ```
 
 Compare the fingerprint printed by the [installer](https://dl.crewhub.dev/install)
@@ -66,8 +73,9 @@ without the trailing newline.
 <summary>Verify a specific version independently and install it</summary>
 
 From the root of a trusted checkout of this repository, verify the release with
-the public key in your checkout. This example uses `v2026.12.15.1` and saves the
-three downloads in a new temporary directory.
+the public key in your checkout. This example installs `v2026.12.15.1` directly
+from the verified archive. The downloads and extracted files stay in the
+temporary directory printed below. You can remove it after installation.
 
 ```sh
 (
@@ -80,24 +88,23 @@ three downloads in a new temporary directory.
   archive="crewhub-loops-$tag.tar.gz"
   for file in "$archive" SHA256SUMS SHA256SUMS.minisig
   do
-    curl -q -fsS --proto "=https" "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
+    curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
   done
   minisign -Vm SHA256SUMS -P "$key"
+  awk -v file="$archive" '$2 == file { print }' SHA256SUMS > archive.sha256
   if [ "$(uname -s)" = Darwin ]; then
-    shasum -a 256 -c --ignore-missing SHA256SUMS
+    shasum -a 256 -c archive.sha256
   else
-    sha256sum -c --ignore-missing SHA256SUMS
+    sha256sum -c archive.sha256
   fi
+  mkdir release
+  tar -xzf "$archive" -C release
+  python3 "$work/release/clients/crewhub.py" service install --release-dir "$work/release"
 )
 ```
 
-The checksum list also names two files outside this download. Proceed only if
-Minisign verifies the signature and the archive shows `OK`. To install the
-same version, pass its tag explicitly.
-
-```sh
-curl -q -fsS --proto "=https" https://dl.crewhub.dev/install | sh -s -- v2026.12.15.1
-```
+Only the archive is needed here. If its entry is missing from the signed
+checksum list or the digest differs, the check stops before extraction.
 
 </details>
 
