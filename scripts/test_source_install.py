@@ -573,6 +573,17 @@ else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.install.exists())
 
+    def test_install_path_refuses_only_whole_dotdot_components(self):
+        result = self.run_install("--dir", str(self.root / "missing" / ".." / "install"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('".." component', result.stderr)
+        self.assertFalse(self.install.exists())
+        self.assertFalse((self.root / "missing").exists())
+
+        self.install = self.root / "x..y"
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_uv_and_node_are_provisioned_locally(self):
         self.bootstrap_tools()
         result = self.run_install()
@@ -602,12 +613,21 @@ else:
         self.assertFalse((self.install / "config.json").exists())
         self.assertFalse((self.install / ".install-lock").exists())
 
-    @unittest.skipUnless(
-        shutil.which("node"), "Node is optional for the installer version-gate proof"
-    )
     def test_actual_node_expression_rejects_versions_below_locked_dependencies(self):
+        # Resolve PATH shims before the installer runs with an isolated HOME.
+        try:
+            node = subprocess.check_output(
+                ["node", "-p", "process.execPath"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).rstrip("\n")
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            node = None
+        if not node or not os.path.isfile(node) or not os.access(node, os.X_OK):
+            self.skipTest("Node is optional for the installer version-gate proof")
         self.env["TEST_ALLOW_BOOTSTRAP"] = "1"
-        self.env["TEST_REAL_NODE"] = shutil.which("node")
+        self.env["TEST_REAL_NODE"] = node
         for version, accepted in (
             ("22.22.1", False),
             ("22.22.2", True),

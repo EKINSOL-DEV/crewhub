@@ -46,7 +46,7 @@ path, as every program's do; a hostile process of the same user is outside this 
 ## The lab never runs the real identifier
 
 `cargo build` reads `tauri.conf.json` through `generate_context!()` and `tauri-build`, and **both honour the environment variable `TAURI_CONFIG`
-(a JSON merge patch)** with no Tauri CLI involved (`tauri-codegen/src/lib.rs`, `tauri-build/src/lib.rs`, which also re-runs when it changes). The lab
+(a JSON merge patch)** without the Tauri CLI. The lab
 builds `--features custom-protocol,lab --bin crewhub-desktop-lab` (the same source under another executable name, so WebKit's and the caches' folders,
 which are named after the executable and the identifier, are different) with `TAURI_CONFIG='{"identifier":"be.ekinsol.crewhub.lab"}'` into its own target
 folder. **The lab binary is behind the Cargo feature `lab`** (`required-features = ["lab"]`, not in `default`): a build without it does not produce it,

@@ -46,8 +46,8 @@ class SchemaNewer(RuntimeError):  # noqa: N818 (the name the design and the log 
         super().__init__(
             f"migrations: REFUSED: the database is at schema {have} but this program"
             f" (crewhub-loops {__version__}) only knows schema {known}: it was made by a newer"
-            " version. Start the newer version, or put back a copy made before the update"
-            " (docs/deploy.md, docs/install.md). Nothing was changed."
+            " version. Start the newer version, or put back a copy made before the update."
+            " Nothing was changed."
         )
 
 

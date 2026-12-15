@@ -8,9 +8,7 @@ assumes you have not read the source.
 An **integrator** is a program that is neither the web app nor a lane: it reads what crewhub-loops knows and shows or
 uses it. The first one is read-mostly and must never invent state crewhub-loops does not have. That rule shapes
 these documents: each one says what is a fact, where it comes from and what it does not prove, and marks
-**Not available** where the code does not do something yet. Everything was read from `main`. Tests pin what can be pinned (event types and their filter and
-emitted columns, every `GET` route with its query parameters and response model, the listed constants, the CLI
-examples, the snapshot fields); the prose around them was checked by hand and by review, not by a test.
+**Not available** where the code does not do something yet.
 
 ## The two access surfaces
 
@@ -99,10 +97,8 @@ Not proposed, because they were dropped: a `/world/` mount in nginx, a sign-in `
 The same integrator would meet these. They are not in the plan above.
 
 1. **An event type registry.** One list in code that every `tx.emit` is checked against, used by the `types`
-   filter, the envelope model and the docs. Why: `attachment.added` is accepted by `types=` but never emitted, and a
-   literal type given to `emit` is only checked by a test (`test_no_emitted_type_is_outside_the_filter_list_and_the_readme_says_so`,
-   CL-124, which closed the ten administration types that were written but missing from the contract). The registry
-   would also hold per-type payload schemas (L2 covers the envelope and the read models).
+   filter, the envelope model and the docs. For example, `types=` accepts `attachment.added` even though the server never emits it.
+   The registry would also hold per-type payload schemas (L2 covers the envelope and the read models).
 2. **A tail value and a consistent snapshot.** Give every snapshot endpoint (or one `GET /api/snapshot`) a `seq` it is
    consistent with, and add `GET /api/events/tail`. Why: today a client reads the tail with a filter that matches
    nothing (`events.md`), or opens the stream before it loads and replays overlapping events.

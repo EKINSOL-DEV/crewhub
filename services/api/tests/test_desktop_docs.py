@@ -3,26 +3,7 @@ fallback (two renames) can leave no app on a disk that cannot exchange two bundl
 
 from pathlib import Path
 
-from public_copy import private_path
-
 ROOT = Path(__file__).resolve().parents[3]
-
-
-def test_the_readme_and_the_quickstart_say_where_the_previous_version_is_and_how_to_put_it_back() -> (
-    None
-):
-    for name in ("apps/desktop/README.md", "docs/porting/MAC-QUICKSTART.md"):
-        path = private_path(name) if name.startswith("docs/porting/") else ROOT / name
-        text = path.read_text()
-        section = text.split("what to do when one goes wrong", 1)
-        assert len(section) == 2, f"{name} has no section on what to do when an update goes wrong"
-        body = section[1]
-        assert "Application Support/be.ekinsol.crewhub/backup/previous-app/" in body, name
-        assert "Crewhub-<version>.app" in body, name
-        assert "Applications folder" in body and "copy" in body, name
-        assert "disk image" in body, name
-        assert "untouched" in body, name
-        assert "backup/" in body, name
 
 
 def test_the_app_says_it_copies_the_data_itself_and_how_much_space_it_needs() -> None:

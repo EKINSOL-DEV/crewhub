@@ -12,14 +12,22 @@ so its rows write one small tarball into the test's temporary folder."""
 
 import ast
 import functools
-import json
+import io
+import tarfile
 from pathlib import Path
 
 import pytest
 
-from public_copy import private_path
-from test_bootstrap import ROOT, install_sh, release_tar
-from test_release_members import GOOD, GOOD_BYTES, NAME, by_bootstrap, by_maker, by_updater
+from test_bootstrap import ROOT, release_tar, synthetic_installer
+from test_release_members import (
+    GOOD,
+    GOOD_BYTES,
+    NAME,
+    by_maker,
+    by_updater,
+    current_installer,
+    with_,
+)
 from test_service_commands import service_cmd
 
 CLIENTS = ROOT / "clients"
@@ -124,11 +132,11 @@ def test_the_required_clients_are_exactly_what_the_code_cannot_run_without() -> 
     missing, extra = sorted(wanted - required), sorted(required - wanted)
     assert not missing, (
         f"needed by crewhub, the install or the service's own commands but NOT a REQUIRED member: {missing}: add each to"
-        " scripts/release-members.json AND install.sh's helper (same order)"
+        " scripts/release-members.json (REQUIRED, in the same order)"
     )
     assert not extra, (
         f"a REQUIRED member that nothing at start, at install or in the service's own commands needs: {extra}: take it out of"
-        " scripts/release-members.json AND install.sh's helper, or say why the rule needs it"
+        " scripts/release-members.json (REQUIRED), or say why the rule needs it"
     )
     assert all(
         (ROOT / name).is_file() for name in required
@@ -162,46 +170,35 @@ def test_a_relative_import_is_seen_too() -> None:
     assert _local_names(ast.parse("from .service_fs import x").body[0]) == {"service_fs"}
 
 
-def _older() -> bytes:
-    """A release of BEFORE this change: its own list without the additions, its install.sh helper alike, and none of the added files but the ones
-    every release had (only vocab.py and the closure files that are new in the list are left out)."""
-    old_lists = dict(GOOD, REQUIRED=[n for n in GOOD["REQUIRED"] if n not in ADDED])
-    current = install_sh()
-    old_install = current.replace("".join(f'"{n}", ' for n in ADDED), "")
-    assert old_install != current
+OLD_MISSING_CLIENTS = (
+    "clients/vocab.py",
+    "clients/service_fs.py",
+    "clients/release_members.py",
+    "clients/service_restore.py",
+)
+
+
+def _older_lists(*excluded: str) -> bytes:
+    return with_(REQUIRED=[n for n in GOOD["REQUIRED"] if n not in ADDED and n not in excluded])
+
+
+def _older_synthetic() -> bytes:
+    """The release lists and embedded helper both predate the added client requirements."""
+    old_lists = _older_lists()
+    old_install = synthetic_installer(old_lists)
+    assert old_install != synthetic_installer(GOOD_BYTES)
     return release_tar(
-        extra={NAME: json.dumps(old_lists, indent=2).encode(), "install.sh": old_install.encode()},
-        drop=(
-            "clients/vocab.py",
-            "clients/service_fs.py",
-            "clients/release_members.py",
-            "clients/service_restore.py",
-        ),
+        extra={NAME: old_lists, "install.sh": old_install.encode()},
+        drop=OLD_MISSING_CLIENTS,
     )
 
 
-def test_an_older_release_is_judged_by_its_own_lists_on_every_road(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_older_release_uses_its_own_lists_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A NEW installer, the bootstrap, and the build checker with no installer named, on an OLD tarball: each reads the tarball's own lists, which do
-    not name vocab.py: accepted. `crewhub service install --release-dir` checks no list at all (cmd_install)."""
-    old = _older()
+    old = _older_synthetic()
     assert by_updater(None, tar=old)
-    assert by_maker(
-        None, tmp_path, monkeypatch, tar=old
-    )  # --tar, no --install-sh: the tarball's own install.sh (CL-739)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=old)
-
-
-def test_an_old_install_updating_to_the_new_release_reads_the_new_releases_lists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The updater is unchanged by this pull request (an old install runs the same `extract_release`); it reads the NEW tarball's list, and the
-    new tarball carries every file it names: accepted, as it is by the bootstrap and the build checker."""
-    new = release_tar(extra={NAME: GOOD_BYTES})
-    assert by_updater(None, tar=new)
-    assert by_maker(None, tmp_path, monkeypatch, tar=new)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=new)
+    assert by_maker(None, tmp_path, monkeypatch, tar=old)
 
 
 @pytest.mark.parametrize("missing", sorted(needed_from_the_code()))
@@ -220,8 +217,12 @@ def test_a_new_release_without_one_of_them_is_refused(
     assert not by_updater(None, tar=tar)  # and, should one still be signed, at install or update
 
 
-def test_an_explicitly_named_installer_works_as_before(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _assert_explicit_installer_refuses_older_release(
+    installer: Path,
+    old: bytes,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`--install-sh` given: its helper is the one compared (the release maker passes the target tag's own, scripts/make-release-assets.sh)."""
     import sys
@@ -229,17 +230,24 @@ def test_an_explicitly_named_installer_works_as_before(
     from test_release_members import CHECK
 
     path = tmp_path / "made.tar.gz"
-    installer = private_path("install.sh")
-    path.write_bytes(_older())
+    path.write_bytes(old)
     monkeypatch.setattr(
         sys,
         "argv",
         ["check_release_members.py", "--tar", str(path), "--install-sh", str(installer)],
     )
-    assert CHECK.main() == 1  # type: ignore[attr-defined]  # the checkout's NEW helper on an OLD tarball: refused, as before
+    assert CHECK.main() == 1  # type: ignore[attr-defined]  # the NEW helper on an OLD tarball: refused, as before
     assert (
         "check_release_members: missing member: clients/vocab.py"
         in capsys.readouterr().err.splitlines()
+    )
+
+
+def test_explicit_installer_refuses_older_release_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _assert_explicit_installer_refuses_older_release(
+        current_installer(tmp_path), _older_synthetic(), tmp_path, monkeypatch, capsys
     )
 
 
@@ -278,9 +286,11 @@ def test_the_data_files_the_install_reads_are_exactly_the_required_data_members(
     missing, extra = sorted(set(wanted) - set(required)), sorted(set(required) - set(wanted))
     assert not missing, (
         f"the service install or update reads {missing} out of the release (service_cmd._units_text / cmd_install) but it is NOT a REQUIRED"
-        " member: add each to scripts/release-members.json AND install.sh's helper (same order), or stop reading it"
+        " member: add each to scripts/release-members.json (REQUIRED, in the same order), or stop reading it"
     )
-    assert not extra, f"a REQUIRED data member nothing reads: {extra}: take it out of both lists"
+    assert not extra, (
+        f"a REQUIRED data member nothing reads: {extra}: take it out of scripts/release-members.json (REQUIRED)"
+    )
     assert (
         required == wanted
     )  # the same order: Linux, macOS, the key (both lists are held equal by check_release_members.py)
@@ -313,33 +323,24 @@ def test_a_new_release_without_one_of_its_data_files_is_refused_at_the_build(
     )  # and, should one still be signed, at install or update (the existing member check)
 
 
-def test_an_old_style_release_without_any_of_them_is_accepted_as_today(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A release of BEFORE the lists named these files, as every published release is (no scripts/release-members.json, its own install.sh helper,
-    no templates): judged by its OWN helper, which does not name them: accepted by the updater's member check and by the bootstrap, as today."""
+def _old_style_release_synthetic() -> bytes:
+    """Before the JSON file, only the embedded helper listed required members."""
     data = data_needed_from_the_code()
-    current = install_sh()
-    old_install = current.replace(",\n    " + ", ".join(f'"{n}"' for n in data), "").replace(
-        "".join(f'"{n}", ' for n in ADDED), ""
-    )
-    assert old_install != current and not any(n in old_install for n in data)
-    old = release_tar(
+    old_install = synthetic_installer(_older_lists(*data))
+    assert old_install != synthetic_installer(GOOD_BYTES)
+    assert not any(n in old_install for n in data)
+    return release_tar(
         extra={"install.sh": old_install.encode()},
-        drop=(
-            *data,
-            "clients/vocab.py",
-            "clients/service_fs.py",
-            "clients/release_members.py",
-            "clients/service_restore.py",
-        ),
+        drop=(*data, *OLD_MISSING_CLIENTS),
     )
-    import io
-    import tarfile
 
-    names = tarfile.open(fileobj=io.BytesIO(old)).getnames()
-    assert NAME not in names and not any(
-        n in names for n in data
-    )  # old style: no lists file, none of the 13
+
+def _assert_old_style_release_accepted_by_updater(old: bytes) -> None:
+    with tarfile.open(fileobj=io.BytesIO(old)) as tar:
+        names = tar.getnames()
+    assert NAME not in names and not any(n in names for n in data_needed_from_the_code())
     assert by_updater(None, tar=old)
-    assert by_bootstrap(None, monkeypatch, capsys, tar=old)
+
+
+def test_old_style_release_without_json_or_data_files_synthetic() -> None:
+    _assert_old_style_release_accepted_by_updater(_old_style_release_synthetic())

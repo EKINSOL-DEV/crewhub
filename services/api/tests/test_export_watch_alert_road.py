@@ -13,7 +13,7 @@ from types import ModuleType
 
 import pytest
 
-from public_copy import REPO, private_path
+from public_copy import REPO
 
 
 def load_watch() -> ModuleType:
@@ -25,21 +25,6 @@ def load_watch() -> ModuleType:
     sys.modules["crewhub_export_watch"] = module
     spec.loader.exec_module(module)
     return module
-
-
-def test_the_session_folder_is_required_so_a_missing_one_stops_the_unit_at_its_start() -> None:
-    text = private_path("infra/user/crewhub-verify-export.service").read_text()
-    directives = [line for line in text.splitlines() if line.startswith("ReadWritePaths=")]
-    assert directives == [
-        "ReadWritePaths=%h/.config/herdr/sessions/<herdr-session>"
-    ]  # no `-`: systemd refuses to start without the folder
-    assert "--session <herdr-session>" in next(
-        line for line in text.splitlines() if line.startswith("ExecStart=")
-    )  # the folder of the session it alerts through
-    assert (
-        "-p ReadWritePaths=%h/.config/herdr/sessions/<herdr-session> " in text
-    )  # the operator's install check proves the same unit
-    assert "ReadWritePaths=-" not in text
 
 
 def test_an_alert_the_terminal_tool_cannot_deliver_fails_the_run_and_is_not_recorded(

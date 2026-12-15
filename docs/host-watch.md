@@ -25,10 +25,10 @@ owner types `crewhub lead start <name>` on the machine.
 - **`crewhub host watch`** asks every 10 s (`--interval`, at least 1 s; `--once` for one pass), runs the lead start for each request, posts the
   word. It runs no shell and no other command; a key that is not accepted ends it with exit 3.
 - **Service files** (no sandbox, no helper): `crewhub service install` runs it as one of the service's own jobs: `infra/service/crewhub-host-watch.service` (systemd user unit, Linux),
-  `infra/service/launchd/dev.crewhub.host-watch.plist` (macOS). On Windows it runs inside WSL as on Linux. The hand-installed unit of the old installer's road (`infra/user/`) is gone (CL-768).
-- **On a Mac `crewhub service install` loads it** with the service's other launchd agents (`docs/service.md`, "macOS (launchd)"); the old Mac docker road's installer, which
-  loaded it before, is retired (CL-672, `docs/install.md` section 1c). A gone postman pane: `crewhub agent start postman --kind K --model M --session S --pane <an empty pane>`
-  (the lane row keeps the old pane: the server writes a lane once; the watcher prompts the postman by name).
+  `infra/service/launchd/dev.crewhub.host-watch.plist` (macOS). On Windows it runs inside WSL as on Linux.
+- **On a Mac `crewhub service install` loads it** with the service's other launchd agents (`docs/service.md`, "macOS (launchd)").
+  If the delivery pane disappears, restart the lane in an empty pane with
+  `crewhub agent start <name> --kind K --model M --session S --pane <empty-pane>`. The watcher finds the lane by name.
 
 ## Host tasks (CL-259 step 5): the Bitbucket tab through twg, on this machine
 `crewhub host watch` also answers HOST TASKS assigned to this machine, after the lead starts of each pass and apart from them (a failing or slow task never holds a lead start, nor the
@@ -195,7 +195,7 @@ In the lead's pane, check that herdr reports `blocked` before the runner acts an
 Check that the `RESULT` line says `ok`, the lead answers `crewhub me` and its tab shows the lead's name.
 
 ## The pane channel (CL-532 slice B): a READ-ONLY view of an agent's terminal
-The owner's page can open a view of ONE agent's pane (design: `docs/notes/cl532-agent-pane-in-the-web.md`). Slice B is the server and the host watch, reads only; the page, input and the trust answer are later slices.
+The owner's page can open a view of ONE agent's pane. Slice B is the server and the host watch, reads only; the page, input and the trust answer are later slices.
 - **Who, which pane:** only the OWNER's web session with an Origin (`POST /api/agents/{name}/terminal`, `.../{lease}/read|heartbeat|activity|close`; a read is a POST so the browser sends its Origin; every answer is `Cache-Control: private, no-store`). An agent key, a
   reader, a viewer, a host key or another person is refused. The agent's lane must have its pane on this machine: `agent_lanes.host_id` (set only by the host's own key) is this install's working host, the local host while it is enabled with a live key, and the polling host is that host too; otherwise `409 no_host`. A key of another computer recorded earlier is refused before that, on every host route: `403 host_not_local` (CL-768 slice 3b, `docs/hosts.md` "One computer").
 - **A lease (view session)** is bound to `(agent, computer, session, pane, lane revision)`. It lasts 20 s from the page's last heartbeat; the SERVER ends it after 10 minutes without owner activity (a heartbeat is not activity), when the owner's web session is gone,

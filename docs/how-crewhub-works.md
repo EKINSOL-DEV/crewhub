@@ -64,4 +64,4 @@ flowchart LR
    typecheck, the build, the guards and the in-memory tests.
 
 Gone since 6 October: the executor, its helper and units, the agent actions (create, restart, switch, rename from
-the web) and their recovery screens. See `docs/cl-233-old-road-removed.md`.
+the web) and their recovery screens.

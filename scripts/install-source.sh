@@ -45,6 +45,7 @@ case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) 
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
 [[ $install_dir = /* ]] || install_dir=$PWD/$install_dir
+[[ $install_dir/ != */../* ]] || fail 'installation path cannot contain a ".." component'
 while [[ $install_dir = */ ]]; do install_dir=${install_dir%/}; done
 [ -n "$install_dir" ] || fail 'cannot install into /'
 # Resolve only existing ancestors so the install directory itself stays visible to -L.

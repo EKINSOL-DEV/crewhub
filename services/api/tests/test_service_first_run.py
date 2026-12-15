@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 
 from crewhub_loops.contracts.service import SetupCodeOut
-from public_copy import private_path
 from test_service_commands import (  # noqa: F401  (fake_tools below is an autouse fixture of that module)
     Recorder,
     deps_for,
@@ -160,13 +159,3 @@ def test_the_lines_the_scripts_parse_are_unchanged_and_the_readable_things_stand
         in screen.out
     )
     assert any(line.startswith("data: ") for line in screen.out)
-
-
-def test_the_bootstrap_lines_and_banner() -> None:
-    # the bootstrap: the lines the acceptance scripts grep, and a banner of plain ASCII (at most 6 lines, nothing but the word)
-    script = private_path("scripts/bootstrap.sh").read_text()
-    assert "Nothing was installed." in script and 'say "verified: release $tag' in script
-    banner = script.split("banner() {", 1)[1].split("\n}\n", 1)[0]
-    shown = banner.split("printf '", 1)[1].split("'\n", 1)[0].encode().decode("unicode_escape")
-    assert shown.isascii() and "\x1b" not in shown and shown.count("\n") <= 7
-    assert "crewhub" in shown

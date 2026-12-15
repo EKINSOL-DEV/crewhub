@@ -2,7 +2,7 @@
 
 The crewhub lead is the one agent flagged `is_crewhub_lead`. On a person's explicit request in its chat thread it
 changes crewhub-loops "acting for" that person: agent and lane settings, project data and the restart of a lane with
-another model. The rules are in the plan (`PLAN-crewhub-loops-agents.md` §4); this page is the operator's view. The
+another model. The
 agent's own instructions are the skill, `skills/crewhub-lead/SKILL.md`.
 
 ## A role, not a name (CL-66)
@@ -59,7 +59,7 @@ hand-over never strands a pending alert. With no coordinator it stays pending (n
 ### Version pinning
 
 - The version is an integer in `skill.json`. A person raises it with **any** change of the text and sets the new
-  `sha256` (the test `test_skills.py` prints the value when it is wrong). The server refuses to serve a directory whose
+  `sha256` and updates the review record. Run `python3 scripts/check_skills.py` to check both. The server refuses to serve a directory whose
   files no longer match the manifest, so a text change without the manifest never reaches an agent.
 - `GET /api/skills/crewhub-lead?version=N` pins: another served version is `409 skill_version_mismatch` with
   `{served, requested}`. There is no silent fallback to the latest.
@@ -122,7 +122,7 @@ Rollback is `--version N-1` while the server still serves it; otherwise `git rev
 4. The target lane (or its registered lead) attests quiet with its own key.
 5. The lead runs `crewhub agents export --check` and reports the diff; nothing is installed by the lead.
 
-The old executor road (`crewhub_agentctl.py`, the action routes) is gone (CL-233); a restart or a start is made with the CLI (`crewhub agent start/stop`, `crewhub lead new`).
+Use `crewhub agent stop` and `crewhub agent start` to restart an agent. Use `crewhub lead new` to create a lead.
 
 What it never does is listed in the skill (§3) and enforced by the server: Done, its own rights and keys, users,
 keys, sessions, production, reboot, protected targets without the owner's ticket.

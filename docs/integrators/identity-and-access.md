@@ -1,8 +1,7 @@
 # Identity and access
 
 How a client that is not a lead agent gets an identity, what that identity may do, and the two honest ways
-to put a browser on top. The key format, the bearer and pacing rules, the probe scope, the Host/Origin guard and the absence of CORS are pinned by
-`services/api/tests/auth/test_integrator_access.py`; the rest was read from the code by hand, as were the parts about host setup, which are read from `infra/`, `compose*.yaml` and `docs/deploy.md`.
+to put a browser on top.
 
 **A read-only credential for a client: the viewer key (L1).** There is no viewer *role* and no read-only key *scope*; what exists is a flag on
 an external bot: the **viewer** (below, after the reader key), made by the owner in the web, whose key reads the whole installation and never
@@ -26,7 +25,6 @@ attachment outside them answers the same 404 as one that does not exist. The key
 link refresh it starts for everyone else. A builder sends its own name as `Crewhub-Builder` (`CREWHUB_BUILDER` in the CLI); it is logged (`builder_read
 label=... route=...`) and never used for a right. The key is made by the operator with `gen-agent-key.sh builder` and registered with
 `crewhub-agents register builder --key-file`; builders reference the file by path only and one rotation covers all of them.
-`services/api/tests/test_builder_read.py` sweeps every route and checks that the database is byte for byte unchanged.
 
 **The reader key (CL-313).** An agent the owner makes **read only** in the web (the "Read only" box when making an external bot; set at creation, never changed, only on an
 external agent that holds no role: database triggers) has a key that opens the builder's table MINUS the attachment bytes (`reader_read_routes()` in `auth/builder.py`: `GET
@@ -60,7 +58,7 @@ browser page the relay of Option A below still holds the key; the relay's upstre
 | A person | Cookie `chl_session` (set by `POST /api/auth/login`; HttpOnly, SameSite=Lax, 30 days) | `user`, role `admin` or `member` | The web app. A browser client of your own cannot read the cookie. |
 | An agent | `Authorization: Bearer chl_…` | `agent`, role `lead`, `router` or `probe`; key scope `agent` or `admin` | Every lane, the postman, the team probe. |
 
-Bearer rules, all tested:
+### Bearer rules
 
 - No credentials: 401 `unauthenticated`. Every `/api` path is denied by default; only `POST /api/auth/login`,
   `GET /api/health`, `GET /api/instance/brand` (the instance's subtitle and mark colour, CL-582) and the two first-start setup routes (`GET /api/setup/status`, `POST /api/setup/admin`, behind a
@@ -140,8 +138,7 @@ Some writes depend on a condition: labels, project name, description, colour and
 project-admin right; the project's lead can attach and detach milestone tickets and
 unarchive tickets; the lead a release was requested from can edit its notes, tag it, record the app note and, after a
 person asked for it, publish it. It cannot: move a ticket to Done, create or delete releases, delete milestones, use quick
-ask, archive tickets or projects, manage people, or create projects. This is a summary read from the code; the test pins
-only that a key can create a ticket, cannot move one to Done and cannot create a release.
+ask, archive tickets or projects, manage people, or create projects.
 
 ### A typed text that looks like a key is refused (CL-624 step 3: a named behaviour change)
 
@@ -266,7 +263,6 @@ no CORS header) and a page is at most 50 events. The Origin header is compared b
 with that `Origin` are 403 with no CORS header (a Bearer with loops' own allowed origins is unchanged). Accepted limit: any local
 process that binds that port while the world is not running reads the signed-in person's own chat; the default is off. On a remote https
 install the Lax cookie is not sent cross-site, so the answer is 401 (with the CORS headers) and the viewer key is the road there.
-Design: `docs/proposals/crewhub-world-viewer-4-origin.md`.
 
 ## Two honest options for a browser client
 
