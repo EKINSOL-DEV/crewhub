@@ -24,8 +24,8 @@ main() {
     validate_args "$@"
     [ "${CREWHUB_REF+x}" != x ] || { echo 'crewhub: CREWHUB_REF is not accepted; use an immutable installer command' >&2; exit 1; }
     # Reviewed immutable source revision and its installer digest.
-    default_commit='bd37398f0d941e36d0f6dcf1447be9b3f40c727d'
-    default_installer_sha256='720c0d7caaca99186e664a844bf7204757d6eb78c44319bcc6763d8fd30f5b3e'
+    default_commit='bf977966b5e83a92c9364e502f3d1c37d1b8e18b'
+    default_installer_sha256='e67e2caedee789da649524c52090538651a85e9174944d683e3d19d555e92f67'
     commit=${CREWHUB_COMMIT:-$default_commit}
     installer_sha256=${CREWHUB_INSTALLER_SHA256:-$default_installer_sha256}
     # In some macOS locales the shell range a-f also matches uppercase letters.
