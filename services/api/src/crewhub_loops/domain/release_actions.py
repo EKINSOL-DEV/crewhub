@@ -374,18 +374,27 @@ def withdraw_publish_request(
         if not _request_open(release):
             return release
         _cas(release, revision)
-        new_revision = int(release["revision"]) + 1
-        _bump(
-            tx,
-            release_id,
-            new_revision,
-            {"publish_requested_at": None, "publish_requested_by": None},
-        )
-        _emit_updated(
-            tx, release, actor_id, new_revision, ["publishRequest"], code="publish_withdrawn"
-        )
-        withdraw_publish_request_deliveries(tx, str(release["ticket_id"]), actor_id)
+        withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)
+
+
+def withdraw_publish_request_tx(tx: Tx, release: sqlite3.Row, actor_id: str) -> bool:
+    """The withdrawal inside the caller's transaction: the request fields cleared, the
+    `publish_withdrawn` update event, and its delivery settled. False (nothing written) when no
+    request is open. Also run by an admin's delete of a tagged draft (CL-835), so a failure there
+    deletes nothing."""
+    if not _request_open(release):
+        return False
+    new_revision = int(release["revision"]) + 1
+    _bump(
+        tx,
+        str(release["id"]),
+        new_revision,
+        {"publish_requested_at": None, "publish_requested_by": None},
+    )
+    _emit_updated(tx, release, actor_id, new_revision, ["publishRequest"], code="publish_withdrawn")
+    withdraw_publish_request_deliveries(tx, str(release["ticket_id"]), actor_id)
+    return True
 
 
 # -- publish --------------------------------------------------------------------------------------

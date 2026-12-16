@@ -149,7 +149,7 @@ Payloads carry ids and counts only, never titles, notes or bodies.
 | `release.created` | the carrier ticket | `{releaseId, number, count}` (the `release` delivery hangs off it) |
 | `release.updated` | the carrier ticket | `{releaseId, revision, changed: [...]}` |
 | `release.published` | the carrier ticket | `{releaseId, revision, version}` |
-| `release.deleted` | the carrier ticket | `{releaseId, tombstone}` |
+| `release.deleted` | the carrier ticket | `{releaseId, tombstone}`; an admin's delete of a tagged draft also carries `{tagged: true, version, tagUrl, publishRequestWithdrawn}` |
 
 An archive of many tickets is one event per ticket sharing a `batchId`; readers fold them. `crewhub watch --types`
 accepts these types.
