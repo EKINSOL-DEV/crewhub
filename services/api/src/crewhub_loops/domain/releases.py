@@ -17,6 +17,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import table_sort, ticket_kind
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
     archive_ticket_tx,
@@ -495,9 +496,16 @@ def delete_release(
     """A person deletes a draft; an admin tombstones a published release.
 
     Draft: the members go back to the top of Done, their membership rows go, the carrier ticket is
-    archived (not Done) and the row is deleted; the number is never reused. A tagged draft is 409
-    `release_frozen`. Published: `deleted_at`/`deleted_by`, tickets and memberships stay, GitHub and
+    archived (not Done) and the row is deleted; the number is never reused. A tagged draft (CL-835):
+    an admin only (any other person is 403); an open publish request is first withdrawn in the same
+    transaction, and `release.deleted` also carries the version, the tag URL and whether a request
+    was withdrawn. Published: `deleted_at`/`deleted_by`, tickets and memberships stay, GitHub and
     app entries are never touched. An agent is 403; a person deleting a published release too."""
+    # release_actions imports this module, so its withdrawal is imported here, when it is needed.
+    from crewhub_loops.domain.release_actions import (  # noqa: PLC0415 - import cycle
+        withdraw_publish_request_tx,
+    )
+
     with write_tx(db, bus) as tx:
         actor = load_party(tx, actor_id)
         if actor is None or actor.kind != "user":
@@ -507,7 +515,8 @@ def delete_release(
         if release["deleted_at"] is not None:
             return  # a retried delete of a tombstone changes nothing
         published = release["state"] == "published"
-        if published and not is_admin:
+        # the route's role is read before this transaction: read again in it, as for a tagged draft
+        if published and not (is_admin and is_human_admin(tx, actor_id)):
             raise ApiError("forbidden", "Only an admin can delete a published release")
         if int(release["revision"]) != revision:
             raise revision_conflict("release", int(release["revision"]))
@@ -526,8 +535,12 @@ def delete_release(
                 payload={"releaseId": release_id, "tombstone": True},
             )
             return
-        if release["tagged_at"] is not None:
-            raise ApiError("release_frozen", "The release is tagged, so it cannot be deleted")
+        tagged = release["tagged_at"] is not None
+        # the route's role is read before this transaction: read it again in it (an admin demoted
+        # or disabled since then is refused)
+        if tagged and not (is_admin and is_human_admin(tx, actor_id)):
+            raise ApiError("forbidden", "Only an admin can delete a tagged release")
+        withdrawn = tagged and withdraw_publish_request_tx(tx, release, actor_id)
         label = {
             "id": release_id,
             "label": _member_label(int(release["number"]), release["version"]),
@@ -548,12 +561,15 @@ def delete_release(
             archive_ticket_tx(
                 tx, carrier, actor_id, reason="release_deleted", release_id=release_id
             )
-        tx.emit(
-            "release.deleted",
-            actor_id=actor_id,
-            ticket_id=carrier_id,
-            payload={"releaseId": release_id, "tombstone": False},
-        )
+        payload: dict[str, Any] = {"releaseId": release_id, "tombstone": False}
+        if tagged:  # the audit of a tagged draft; who and when are the event's actor and time
+            payload |= {
+                "tagged": True,
+                "version": release["version"],
+                "tagUrl": release["github_tag_url"],
+                "publishRequestWithdrawn": withdrawn,
+            }
+        tx.emit("release.deleted", actor_id=actor_id, ticket_id=carrier_id, payload=payload)
 
 
 def suggested_version(

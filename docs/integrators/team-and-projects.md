@@ -124,6 +124,9 @@ A release hangs on one real **carrier ticket** and on the Done tickets it archiv
 - Publishing is the lead's, after a person asked for it; a person deletes a draft; an admin **tombstones** a
   published release: its row stays (`deletedAt`), tickets stay archived, and `release.deleted` carries
   `tombstone: true`. Tombstones do not appear in lists.
+- A tagged draft that is not published can be deleted by an admin only (any other person: 403). An open publish
+  request is withdrawn first, in the same transaction; `release.deleted` then also carries the version, the tag URL
+  and `publishRequestWithdrawn`.
 - Releases need the project's `releases` feature (409 `feature_off` otherwise).
 
 ## The team snapshot: `GET /api/team`

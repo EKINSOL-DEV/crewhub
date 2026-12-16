@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import secrets
 import subprocess
@@ -76,6 +77,10 @@ def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
     out = []
     for name in lay.names.units:
         try:
+            if lay.names.darwin:
+                info = deps.fs.lstat(lay.units / name)
+                if info is None or info.kind != "file":
+                    continue
             if lay.names.ours(deps.fs.read_bytes(lay.units / name, 4096).decode("utf-8", "replace")):
                 out.append(name)
         except (OSError, service_fs.UnsafePath):
@@ -83,11 +88,95 @@ def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
     return out
 
 
-def _units_stop(cmd, deps, lay) -> bool:  # noqa: ANN001
+def _mac_installed_names(cmd, deps, lay):  # noqa: ANN001, ANN202
+    """The manifest selects the labels. Require the marked launcher and CLI to agree
+    before even a read-only launchctl call, including on recovery and reload."""
+    def read(path: Path, forbidden: int) -> bytes:
+        info = deps.fs.lstat(path)
+        if (info is None or info.kind != "file" or info.uid != os.getuid() or info.nlink != 1
+                or info.mode & forbidden or not 0 < info.size <= 65536):
+            raise cmd.Refused("cannot verify this install's macOS service files")
+        data = deps.fs.read_bytes(path, 65536)
+        if len(data) != info.size or deps.fs.lstat(path) != info:
+            raise cmd.Refused("the service configuration changed during the update")
+        return data
+
+    try:
+        manifest = json.loads(read(lay.xc / "service.json", 0o077))
+        if (not isinstance(manifest, dict) or manifest.get("v") != 1
+                or not isinstance(manifest.get("install_id"), str)
+                or not re.fullmatch(r"[a-f0-9]{16,64}", manifest["install_id"])
+                or not isinstance(manifest.get("port"), int) or not isinstance(manifest.get("release"), str)):
+            raise cmd.Refused("cannot verify this install's service manifest")
+        suffix = manifest.get("label_suffix", "")
+        if "label_suffix" in manifest and (not isinstance(suffix, str) or not cmd.LAB_SUFFIX.fullmatch(suffix) or "--" in suffix):
+            raise cmd.Refused("invalid service label suffix in the manifest")
+        names = cmd.Names(True, suffix)
+        if names != lay.names or names != cmd.names(deps):
+            raise cmd.Refused("CREWHUB_LAB_SUFFIX does not match the installed service")
+        raw = read(lay.units / names.server, 0o022)
+        if not names.ours(raw.decode("utf-8")):
+            raise cmd.Refused("the service agent file is not this install's")
+        agent = plistlib.loads(raw)
+    except cmd.Refused:
+        raise
+    except Exception:  # noqa: BLE001 - malformed service files must refuse without displaying their contents
+        raise cmd.Refused("cannot verify the service manifest and installed agent") from None
+    env = agent.get("EnvironmentVariables") if isinstance(agent, dict) else None
+    if (not isinstance(env, dict) or agent.get("Label") != names.label(names.server)
+            or agent.get("ProgramArguments") != [str(lay.xd / "bin/crewhub-launch")]
+            or env.get("HOME") != str(lay.home) or env.get("CREWHUB_LAB_SUFFIX") != suffix):
+        raise cmd.Refused("the installed service agent does not match the manifest")
+    return names
+
+
+def _mac_check_agents(cmd, deps, lay, *, deadline: float, started: list[str] | None = None) -> list[str]:  # noqa: ANN001
+    """Probe each expected label even when a plist cannot be read. An older install may
+    lack a watcher only if both its job and its file are absent."""
+    names = _mac_installed_names(cmd, deps, lay)
     ours = _our_units(cmd, deps, lay)
-    if lay.names.server not in ours:
-        return True
-    return cmd.systemctl(deps, "stop", *[j for j in lay.names.jobs if j in ours], lay.names.server).returncode == 0
+    units = []
+    try:
+        for unit in (*names.jobs, names.server):
+            probe = min(deadline, deps.monotonic() + cmd.MAC_UPDATE_PROBE_S)
+            loaded = cmd._mac_loaded(deps, lay, unit, deadline=probe)  # noqa: SLF001
+            if unit not in ours:
+                if loaded or unit == lay.names.server or deps.fs.lstat(lay.units / unit) is not None:
+                    raise cmd.Refused(f"cannot confirm this install's agent file for {lay.names.label(unit)}")
+            else:
+                units.append(unit)
+            if started is not None and (loaded != (unit in started) or loaded != (unit in ours)):
+                raise cmd.Refused(f"launchd could not confirm the requested start of {lay.names.label(unit)}")
+        if deps.monotonic() >= deadline:
+            raise cmd.Refused("launchd did not confirm the service agents before the deadline")
+    except (OSError, ValueError, service_fs.UnsafePath, subprocess.SubprocessError):
+        raise cmd.Refused("launchd could not confirm this install's agents") from None
+    return units
+
+
+def _units_stop(cmd, deps, lay, *, deadline: float | None = None) -> bool:  # noqa: ANN001
+    if not lay.names.darwin:
+        ours = _our_units(cmd, deps, lay)
+        units = [u for u in (*lay.names.jobs, lay.names.server) if u in ours]
+        return lay.names.server not in ours or cmd.systemctl(deps, "stop", *units).returncode == 0
+
+    # bootout returns while a watcher may still be closing. A kickstart of that
+    # departing job can succeed and then disappear, even with a healthy API.
+    # Use the same ownership checks and shared shutdown deadline as service stop.
+    try:
+        if deadline is None:  # recovery has no staging preflight
+            deadline = deps.monotonic() + STOP_WAIT_S
+        units = _mac_check_agents(cmd, deps, lay, deadline=deadline)
+        own = _capture_own(deps, lay, deadline=deadline)
+        departing = cmd._mac_owner(lay)  # noqa: SLF001
+        if cmd.systemctl(deps, "stop", *units, strict=True, deadline=deadline).returncode != 0:
+            raise cmd.Refused("launchd could not stop this install's agents")
+        expected = [*lay.names.jobs, lay.names.server]
+        cmd._mac_wait_stopped(deps, lay, expected, own, departing, deadline=deadline)  # noqa: SLF001
+    except (cmd.Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
+        why = str(exc) if isinstance(exc, cmd.Refused) else "could not confirm shutdown with launchd"
+        raise cmd.Refused(f"{why}. The update is paused. Check `crewhub service status`, then retry `crewhub service update` without arguments.") from None
+    return True
 
 
 def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bool:  # noqa: ANN001
@@ -96,13 +185,25 @@ def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bo
     CL-776: `placed` are the units THIS update placed (`units-placed` in its journal): on Linux each one that is ours and enabled by an install is ENABLED after the reload and before
     the start (`systemctl enable` of an enabled unit changes nothing, so a run after a cut does it again safely); a refused enable is red and nothing is started. On macOS the start
     itself loads a placed agent, and launchd loads it at the next login from its folder."""
+    if lay.names.darwin:
+        deadline = deps.monotonic() + STOP_WAIT_S
+        try:
+            ours = _mac_check_agents(cmd, deps, lay, deadline=deadline)
+            units = [lay.names.server, *(j for j in lay.names.jobs if j in ours)]
+            if cmd.systemctl(deps, "start", *units, strict=True, deadline=deadline).returncode != 0:
+                return False
+            _mac_check_agents(cmd, deps, lay, deadline=deadline, started=units)
+        except (cmd.Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
+            deps.out(f"RED: {exc}" if isinstance(exc, cmd.Refused) else "RED: launchd could not confirm this install's agents")
+            return False
+        return True
     ours = _our_units(cmd, deps, lay)
     if lay.names.server not in ours:
         return False
     if cmd.systemctl(deps, "daemon-reload").returncode != 0:
         deps.out("RED: systemd could not re-read its unit files, so nothing was started; `crewhub service update` (no argument) or `crewhub service start` tries again")
         return False
-    enable = [u for u in lay.names.enable if u in placed and u in ours] if not lay.names.darwin else []
+    enable = [u for u in lay.names.enable if u in placed and u in ours]
     if enable and cmd.systemctl(deps, "enable", *enable).returncode != 0:
         deps.out(f"RED: systemd could not enable {', '.join(enable)}, which this update added, so nothing was started; `crewhub service update` (no argument) tries again")
         return False
@@ -127,13 +228,14 @@ def _answers(cmd, deps, lay, rid: str) -> bool:  # noqa: ANN001
         deps.sleep(1)
 
 
-def _capture_own(deps, lay) -> tuple[int, str | None] | None:  # noqa: ANN001
+def _capture_own(deps, lay, *, deadline: float | None = None) -> tuple[int, str | None] | None:  # noqa: ANN001
     """BEFORE the stop: the service's own main process and who it is (start time and command), or None when it has none (it is not running). Read first, because once launchd has unloaded the
     job nothing names the process any more while it may still be closing and holding its port."""
-    pid = deps.unit_pid(lay.names.server)
+    options = {"deadline": deadline} if deadline is not None else {}
+    pid = deps.unit_pid(lay.names.server, **options)
     if pid <= 0:
         return None
-    return pid, deps.pid_identity(pid)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
+    return pid, deps.pid_identity(pid, **options)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
 
 
 def _own_gone(deps, lay, own: tuple[int, str | None] | None, *, deadline: float | None = None) -> bool:  # noqa: ANN001
@@ -142,11 +244,17 @@ def _own_gone(deps, lay, own: tuple[int, str | None] | None, *, deadline: float 
     options = {"deadline": deadline} if deadline is not None else {}
     if deps.unit_state(lay.names.server, **options) in ("active", "activating", "reloading", "deactivating"):
         return False
+    return _process_gone(deps, own, deadline=deadline)
+
+
+def _process_gone(deps, own: tuple[int, str | None] | None, *, deadline: float | None = None) -> bool:  # noqa: ANN001
+    """After the job check, prove that the captured launcher exited or its PID was reused."""
     if own is None:
         return True
     pid, who = own
     if not deps.pid_alive(pid):
         return True
+    options = {"deadline": deadline} if deadline is not None else {}
     now = deps.pid_identity(pid, **options)
     return who is not None and now is not None and now != who
 
@@ -603,6 +711,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     journal_add(deps, lay, jid, "staging", tag=tag)  # recorded BEFORE the folder is made, so that a cut leaves a leftover this program can recognise as its own
     work = _update_dir(lay) / f"assets-{jid}"
     made_new = False
+    stop_deadline = None
     try:
         service_fs.d_mkdir(fs, work)
         verified = service_extract.verify_assets(fs, deps.run, tarball, work, manifest.get("pubkey", ""), deps.minisign)
@@ -613,6 +722,11 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         deps.build(new_rel, uv)
         tree = deps.tree_hash(new_rel)
         service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
+        if lay.names.darwin:
+            # Keep the build outside the shutdown budget. Reject existing conflicts
+            # before creating IN-PROGRESS, then recheck before the first bootout.
+            stop_deadline = deps.monotonic() + STOP_WAIT_S
+            _mac_check_agents(cmd, deps, lay, deadline=stop_deadline)
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
             fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
@@ -631,13 +745,18 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     lock = None
     archive_name: str | None = None
     proof_name: str | None = None
+    # On a Mac leave IN-PROGRESS for recovery if shutdown cannot be proved.
+    # Even restarting the old release would race the outstanding bootout.
+    if lay.names.darwin:
+        _units_stop(cmd, deps, lay, deadline=stop_deadline)
     try:
-        own = _capture_own(deps, lay)  # who the service IS, read before the stop
-        if not _units_stop(cmd, deps, lay):
-            raise cmd.Refused("systemd could not stop the service")
+        if not lay.names.darwin:
+            own = _capture_own(deps, lay)  # who the service IS, read before the stop
+            if not _units_stop(cmd, deps, lay):
+                raise cmd.Refused("systemd could not stop the service")
         step(deps, "units-stopped")
         journal_add(deps, lay, jid, "stopped")
-        if not _wait_own_gone(deps, lay, own):  # the service's own job and process first: a closing service still holds its port for a moment
+        if not lay.names.darwin and not _wait_own_gone(deps, lay, own):  # a closing service still holds its port for a moment
             raise cmd.Refused(f"the service did not stop within {STOP_WAIT_S} s: nothing was changed")
         still = deps.ports_open(manifest["port"])
         if still:

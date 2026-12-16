@@ -26,11 +26,14 @@ Test values are plainly fake ('TEST ONLY', fixed). No secret is in an asserted e
 # ruff: noqa: E731  (a one-line `send` per route reads better than a def each)
 
 import http.client
+import json
 from typing import Any
 
 import pytest
 
-from crewhub_loops.domain import deploy_head
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import deploy_head, release_actions
+from crewhub_loops.domain import releases as releases_domain
 from door_checks import (
     PROJECT_LEAD,
     Route,
@@ -40,6 +43,7 @@ from door_checks import (
     half_door,
     move_to,
 )
+from owner_id import OWNER_ID
 
 ANY_HUMAN = ("member", "another admin")
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
@@ -336,6 +340,258 @@ def test_the_project_lead_records_a_tag_only_while_a_publish_request_is_open(rea
     )
     assert (got.status_code, error_code(got)) == (403, "publish_not_requested")
     assert _shown(owner, state)["tagSha"] is None
+
+
+# -- CL-835: an admin deletes a tagged draft that is not published ---------------------------------------------------------------------------------------
+
+
+def _tagged(
+    door: Any, owner: Any, o: dict[str, str], *, request: bool = False, notes: bool = False
+) -> dict[str, Any]:
+    """A draft the owner (an admin may tag at any time) tagged with `_tag_url`; with `request`, a person's publish request is open first and stays open;
+    with `notes`, notes are written (what a publish needs)."""
+    state = _draft(door, owner, o, 0, request=request, notes=notes)
+    tagged = owner.post(
+        f"{RELEASES}/{state['id']}/tag",
+        json={"revision": state["revision"], "url": _tag_url(state), "sha": SHA},
+        headers=o,
+    )
+    state["revision"] = _json(tagged, 200)["release"]["revision"]
+    return state
+
+
+def _delete(caller: Any, o: dict[str, str], state: dict[str, Any]) -> Any:
+    return caller.delete(
+        f"{RELEASES}/{state['id']}", params={"revision": state["revision"]}, headers=o
+    )
+
+
+def _last_deleted(door: Any, state: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    row = door.db.query_one(
+        "SELECT * FROM events WHERE type = 'release.deleted'"
+        " AND json_extract(payload, '$.releaseId') = ? ORDER BY seq DESC LIMIT 1",
+        (state["id"],),
+    )
+    assert row is not None
+    return row, json.loads(row["payload"])
+
+
+def test_an_admin_deletes_a_tagged_draft_and_the_audit_names_it(real_door) -> None:  # type: ignore[no-untyped-def]
+    """204, the row is gone, the member is back in Done (not archived), and `release.deleted` says who, when, the version and the tag URL."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o)
+    members = [
+        r["ticket_id"]
+        for r in real_door.db.query(
+            "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (state["id"],)
+        )
+    ]
+    assert members
+    assert _delete(owner, o, state).status_code == 204
+    assert owner.get(f"{RELEASES}/{state['id']}").status_code == 404
+    for ticket_id in members:
+        ticket = real_door.db.query_one(
+            "SELECT status, archived_at FROM tickets WHERE id = ?", (ticket_id,)
+        )
+        assert (ticket["status"], ticket["archived_at"]) == ("done", None)
+    event, payload = _last_deleted(real_door, state)
+    assert event["actor_id"] == OWNER_ID and event["ts"]
+    assert payload == {
+        "releaseId": state["id"],
+        "tombstone": False,
+        "tagged": True,
+        "version": "1.0.0",
+        "tagUrl": _tag_url(state),
+        "publishRequestWithdrawn": False,
+    }
+
+
+REFUSED_TAGGED = {
+    "an agent": lambda door: door.key("some-agent", "lead"),
+    "the project lead agent": lambda door: door.key(PROJECT_LEAD, "lead"),
+    "a person who is not an admin": lambda door: door.session("bob", "member"),
+}
+
+
+@pytest.mark.parametrize("who", list(REFUSED_TAGGED))
+def test_only_an_admin_deletes_a_tagged_draft(real_door, who) -> None:  # type: ignore[no-untyped-def]
+    """403 for every other caller; nothing changes (the same revision, still tagged)."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o)
+    got = _delete(REFUSED_TAGGED[who](real_door), o, state)
+    assert (got.status_code, error_code(got)) == (403, "forbidden")
+    shown = _shown(owner, state)
+    assert (shown["revision"], shown["tagSha"]) == (state["revision"], SHA)
+
+
+def test_a_published_release_stays_as_today(real_door) -> None:  # type: ignore[no-untyped-def]
+    """A person who is not an admin is refused (403, as before CL-835); the admin's delete is the tombstone, as before."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _draft(real_door, owner, o, 0, request=True, notes=True)
+    published = owner.post(
+        f"{RELEASES}/{state['id']}/publish",
+        json={"revision": state["revision"], "force": True},
+        headers=o,
+    )
+    state["revision"] = _json(published, 200)["release"]["revision"]
+    got = _delete(real_door.session("bob", "member"), o, state)
+    assert (got.status_code, error_code(got)) == (403, "forbidden")
+    assert _shown(owner, state)["deletedAt"] is None
+    assert _delete(owner, o, state).status_code == 204
+    assert _shown(owner, state)["deletedAt"] is not None
+    assert _last_deleted(real_door, state)[1] == {"releaseId": state["id"], "tombstone": True}
+
+
+def test_an_admin_deleting_a_tagged_published_release_makes_the_tombstone(real_door) -> None:  # type: ignore[no-untyped-def]
+    """Tagged AND published: the admin's delete is the existing tombstone (`deleted_at` set, the row, its memberships and archived tickets kept), never
+    the delete of a tagged draft (no row removed, no member back in Done, no tagged-draft audit keys)."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o, request=True, notes=True)
+    published = owner.post(
+        f"{RELEASES}/{state['id']}/publish",
+        json={"revision": state["revision"], "force": True},
+        headers=o,
+    )
+    state["revision"] = _json(published, 200)["release"]["revision"]
+    members = real_door.db.query(
+        "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (state["id"],)
+    )
+    assert members
+    assert _delete(owner, o, state).status_code == 204
+    row = real_door.db.query_one(
+        "SELECT deleted_at, deleted_by, tagged_at FROM releases WHERE id = ?", (state["id"],)
+    )
+    assert row is not None and row["deleted_at"] and row["deleted_by"] == OWNER_ID
+    assert row["tagged_at"]
+    kept = real_door.db.query(
+        "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (state["id"],)
+    )
+    assert [r["ticket_id"] for r in kept] == [r["ticket_id"] for r in members]
+    for member in members:
+        ticket = real_door.db.query_one(
+            "SELECT archived_at FROM tickets WHERE id = ?", (member["ticket_id"],)
+        )
+        assert ticket["archived_at"] is not None
+    assert _last_deleted(real_door, state)[1] == {"releaseId": state["id"], "tombstone": True}
+
+
+def test_any_person_still_deletes_an_untagged_draft(real_door) -> None:  # type: ignore[no-untyped-def]
+    owner, o, _ = half_door(real_door, "owner")
+    state = _draft(real_door, owner, o, 0)
+    assert _delete(real_door.session("bob", "member"), o, state).status_code == 204
+    assert owner.get(f"{RELEASES}/{state['id']}").status_code == 404
+    assert _last_deleted(real_door, state)[1] == {"releaseId": state["id"], "tombstone": False}
+
+
+def test_an_admin_deletes_a_tagged_draft_with_an_open_publish_request(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The request is withdrawn first in the same delete: its `publish_withdrawn` event, its delivery settled as withdrawn; the audit names both."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o, request=True)
+    asked = real_door.db.query(
+        "SELECT d.id FROM deliveries d JOIN events e ON e.seq = d.event_seq"
+        " WHERE d.reason = 'release' AND json_extract(e.payload, '$.releaseId') = ?"
+        " AND json_extract(e.payload, '$.code') = 'publish_requested'",
+        (state["id"],),
+    )
+    assert len(asked) == 1
+    assert _delete(owner, o, state).status_code == 204
+    delivery = real_door.db.query_one(
+        "SELECT state, last_error FROM deliveries WHERE id = ?", (asked[0]["id"],)
+    )
+    assert (delivery["state"], delivery["last_error"]) == ("obsolete", "publish_withdrawn")
+    withdrawn = real_door.db.query_one(
+        "SELECT seq, actor_id FROM events WHERE type = 'release.updated'"
+        " AND json_extract(payload, '$.releaseId') = ?"
+        " AND json_extract(payload, '$.code') = 'publish_withdrawn'",
+        (state["id"],),
+    )
+    assert withdrawn is not None and withdrawn["actor_id"] == OWNER_ID
+    event, payload = _last_deleted(real_door, state)
+    assert event["actor_id"] == OWNER_ID
+    assert withdrawn["seq"] < event["seq"]  # the withdrawal first, then the delete
+    assert payload["publishRequestWithdrawn"] is True and payload["tagUrl"] == _tag_url(state)
+
+
+def _published_tagged(door: Any, owner: Any, o: dict[str, str]) -> dict[str, Any]:
+    state = _tagged(door, owner, o, request=True, notes=True)
+    published = owner.post(
+        f"{RELEASES}/{state['id']}/publish",
+        json={"revision": state["revision"], "force": True},
+        headers=o,
+    )
+    state["revision"] = _json(published, 200)["release"]["revision"]
+    return state
+
+
+STALE_ROLE = {
+    "a tagged draft": _tagged,
+    "a published release": _published_tagged,
+}
+
+
+@pytest.mark.parametrize("what", list(STALE_ROLE))
+def test_an_admin_role_lost_before_the_write_is_refused(real_door, what) -> None:  # type: ignore[no-untyped-def]
+    """The route reads the role before the write transaction; the delete reads it again inside it. A person the route still took for an admin (here: a
+    member, `is_admin=True` as a role read before a demotion would give) is 403 and nothing changes."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = STALE_ROLE[what](real_door, owner, o)
+    real_door.session("bob", "member")
+    with pytest.raises(ApiError) as refused:
+        releases_domain.delete_release(
+            real_door.db,
+            None,
+            state["id"],
+            actor_id="bob",
+            is_admin=True,
+            revision=state["revision"],
+        )
+    assert (refused.value.status, refused.value.code) == (403, "forbidden")
+    shown = _shown(owner, state)
+    assert (shown["revision"], shown["deletedAt"]) == (state["revision"], None)
+
+
+def test_a_failed_withdrawal_deletes_nothing(real_door, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The withdrawal and the delete are one transaction: when the withdrawal fails at its last step, the release, its open request, its delivery and the
+    event log are as they were."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o, request=True)
+    before = real_door.db.query_one("SELECT * FROM releases WHERE id = ?", (state["id"],))
+    last_seq = real_door.db.query_one("SELECT MAX(seq) AS seq FROM events")["seq"]
+    deliveries = [
+        dict(r) for r in real_door.db.query("SELECT id, state FROM deliveries ORDER BY id")
+    ]
+
+    def fail(*args: Any, **kwargs: Any) -> int:
+        raise RuntimeError("TEST ONLY: the withdrawal failed")
+
+    monkeypatch.setattr(release_actions, "withdraw_publish_request_deliveries", fail)
+    with pytest.raises(RuntimeError, match="TEST ONLY"):
+        releases_domain.delete_release(
+            real_door.db,
+            None,
+            state["id"],
+            actor_id=OWNER_ID,
+            is_admin=True,
+            revision=state["revision"],
+        )
+    after = real_door.db.query_one("SELECT * FROM releases WHERE id = ?", (state["id"],))
+    assert after is not None and dict(after) == dict(before)
+    assert after["publish_requested_at"] is not None
+    assert real_door.db.query_one("SELECT MAX(seq) AS seq FROM events")["seq"] == last_seq
+    assert [
+        dict(r) for r in real_door.db.query("SELECT id, state FROM deliveries ORDER BY id")
+    ] == deliveries
+
+
+def test_a_stale_revision_deletes_nothing(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The delete of a tagged draft sent with an older revision (a page that did not see the tag) is 409 and nothing changes."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o, request=True)
+    got = _delete(owner, o, {**state, "revision": state["revision"] - 1})
+    assert (got.status_code, error_code(got)) == (409, "version_conflict")
+    shown = _shown(owner, state)
+    assert (shown["revision"], shown["tagSha"]) == (state["revision"], SHA)
+    assert shown["publishRequest"] is not None
 
 
 # -- the guards show they bite ---------------------------------------------------------------------------------------------------------------------------------
