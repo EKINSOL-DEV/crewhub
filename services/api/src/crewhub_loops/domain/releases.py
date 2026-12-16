@@ -515,7 +515,8 @@ def delete_release(
         if release["deleted_at"] is not None:
             return  # a retried delete of a tombstone changes nothing
         published = release["state"] == "published"
-        if published and not is_admin:
+        # the route's role is read before this transaction: read again in it, as for a tagged draft
+        if published and not (is_admin and is_human_admin(tx, actor_id)):
             raise ApiError("forbidden", "Only an admin can delete a published release")
         if int(release["revision"]) != revision:
             raise revision_conflict("release", int(release["revision"]))
