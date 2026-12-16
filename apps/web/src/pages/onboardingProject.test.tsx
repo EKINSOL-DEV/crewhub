@@ -105,10 +105,10 @@ it("returns to the first-project step immediately, with folder guidance and a fr
   expect(await screen.findByDisplayValue(command)).toBeInTheDocument();
   const back = screen.getByRole("link", { name: "Back to setup" });
   expect(back).toHaveAttribute("href", projectStep);
-  expect(screen.getByTestId("url")).toHaveTextContent(`/settings/projects/new${fromSetup}&created=1`);
+  await waitFor(() => expect(screen.getByTestId("url")).toHaveTextContent(`/settings/projects/new${fromSetup}&created=1`));
   fireEvent.click(back);
   expect(await screen.findByText(/Mac Proof is ready for tickets/)).toBeInTheDocument();
-  expect(screen.getByText("Not checked yet")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByText("Not checked yet")).toBeInTheDocument());
   state.folder = "problem";
   fireEvent.click(screen.getByRole("button", { name: "Refresh report" }));
   expect(await screen.findByText(/In Finder or your file manager/)).toBeInTheDocument();
@@ -123,16 +123,16 @@ it("returns to the first-project step immediately, with folder guidance and a fr
   await screen.findByTestId("step-body-tutorial");
   expect(put).toHaveBeenCalledExactlyOnceWith("/api/onboarding/steps/project", { state: "done" });
   expect(state.projectDone).toBe(true);
-  expect(screen.getByTestId("url")).toHaveTextContent("/onboarding?step=tutorial&project=mac-proof");
+  await waitFor(() => expect(screen.getByTestId("url")).toHaveTextContent("/onboarding?step=tutorial&project=mac-proof"));
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await screen.findByText(/Mac Proof is ready for tickets/);
-  expect(screen.getByTestId("step-body-project")).toHaveAttribute("data-state", "done");
+  await waitFor(() => expect(screen.getByTestId("step-body-project")).toHaveAttribute("data-state", "done"));
 });
 
 it("keeps the selected project after reopening the success URL, changing settings pages and cancelling another project", async () => {
   page(`/settings/projects/new${fromSetup}&created=1`, { existing: true });
   await screen.findByText(/Mac Proof is ready for tickets/);
-  expect(screen.getByTestId("url")).toHaveTextContent(projectStep);
+  await waitFor(() => expect(screen.getByTestId("url")).toHaveTextContent(projectStep));
   fireEvent.click(await screen.findByRole("link", { name: "Edit project folders" }));
   await screen.findByText("General settings");
   const side = screen.getByRole("link", { name: "Lead and work session" });
