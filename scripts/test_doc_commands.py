@@ -57,6 +57,14 @@ class DocCommandTests(unittest.TestCase):
         with patch.object(checker, "piped_script_args", return_value=["--other"]):
             self.assertTrue(checker.check(cmd, checker.shutil.which("zsh")))
 
+    def test_a_variable_in_the_url_matches_what_curl_got(self):
+        line = 'curl -fsSL "https://dl.example.invalid/releases/$tag/$file" -o "$file"'
+        rc, out = self.run_main(str(self.notes("tag=v1", "file=a.tar.gz", line)))
+        self.assertEqual(rc, 0, out)
+        pattern = checker.url_pattern("https://dl.example.invalid/r/${tag}/$file")
+        self.assertTrue(pattern.fullmatch("https://dl.example.invalid/r/v1/a.tar.gz"))
+        self.assertFalse(pattern.fullmatch("https://other.invalid/r/v1/a.tar.gz"))
+
     def test_the_repository_docs_pass(self):
         rc, out = self.run_main()
         self.assertEqual(rc, 0, out)

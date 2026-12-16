@@ -176,6 +176,12 @@ def urls(text: str) -> list[str]:
     return [u.rstrip("'\")") for u in re.findall(r"https?://[^\s'\")]+", text)]
 
 
+def url_pattern(url: str) -> re.Pattern[str]:
+    """The URL as curl gets it: a variable (`$tag`, `${tag}`) set earlier may be any text."""
+    parts = re.split(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*", url)
+    return re.compile(".*".join(re.escape(part) for part in parts))
+
+
 def piped_script_args(text: str) -> list[str] | None:
     """What a `| sh -s -- ...` passes to the piped script; None when no shell is piped into."""
     try:
@@ -249,7 +255,7 @@ def check(command: Command, zsh: str) -> list[str]:
     else:
         called_with = {arg for call in recorded for arg in call}
         for url in urls(command.text):
-            if url not in called_with:
+            if not any(url_pattern(url).fullmatch(arg) for arg in called_with):
                 reasons.append(f"curl was not called with {url}")
     expected = piped_script_args(command.text)
     if expected is not None:
