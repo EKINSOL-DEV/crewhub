@@ -376,7 +376,8 @@ function useReleaseError() {
 }
 
 /* The delete, at the bottom of the page and never where the main action sits (CL-610.11; the milestone page's pattern): the button and one sentence on what it does.
-   A draft: anyone who may edit; tagged (frozen) it cannot go. A published release: an admin only, and its page stays as a deleted record. */
+   A draft: anyone who may edit; tagged (frozen), an admin only (CL-835: an open publish request is withdrawn first). A published release: an admin only, and its
+   page stays as a deleted record. */
 function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -387,7 +388,8 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   const onError = useReleaseError();
   const published = release.state === "published";
   if (release.deletedAt || (published && !isAdmin)) return null;
-  const frozen = !published && release.frozen;
+  const tagged = !published && release.frozen;
+  const frozen = tagged && !isAdmin;
   return (
     <div className="cluster release-actions" role="group" aria-label={t("release.danger")} data-testid="release-danger">
       {confirm.open ? (
@@ -411,7 +413,7 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
             {published ? t("release.tombstone") : t("release.delete")}
           </Button>
           <span className="muted" id="release-delete-hint">
-            {t(deleteHintKey(published, frozen))}
+            {t(deleteHintKey(published, tagged, frozen))}
           </span>
         </>
       )}
@@ -419,9 +421,10 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   );
 }
 
-/** The sentence beside the delete button: why it is off (a tagged draft), or what it does. */
-function deleteHintKey(published: boolean, frozen: boolean): string {
-  if (frozen) return "release.delete.frozen";
+/** The sentence beside the delete button: why it is off (a tagged draft, not an admin), or what it does. */
+function deleteHintKey(published: boolean, tagged: boolean, frozen: boolean): string {
+  if (frozen) return "release.delete.adminOnly";
+  if (tagged) return "release.delete.taggedHint";
   return published ? "release.tombstone.hint" : "release.delete.hint";
 }
 
