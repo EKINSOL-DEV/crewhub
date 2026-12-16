@@ -24,7 +24,7 @@ main() {
     validate_args "$@"
     [ "${CREWHUB_REF+x}" != x ] || { echo 'crewhub: CREWHUB_REF is not accepted; use an immutable installer command' >&2; exit 1; }
     # Reviewed immutable source revision and its installer digest.
-    default_commit='bf977966b5e83a92c9364e502f3d1c37d1b8e18b'
+    default_commit='a50fd0cea5c51fa475c1ada91f0cd7312816fb56'
     default_installer_sha256='e67e2caedee789da649524c52090538651a85e9174944d683e3d19d555e92f67'
     commit=${CREWHUB_COMMIT:-$default_commit}
     installer_sha256=${CREWHUB_INSTALLER_SHA256:-$default_installer_sha256}
