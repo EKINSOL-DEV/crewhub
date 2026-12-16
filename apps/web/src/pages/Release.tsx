@@ -386,19 +386,30 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   const remove = useDeleteRelease(slug, release.id);
   const confirm = useConfirm();
   const onError = useReleaseError();
+  // CL-835: the confirmation is bound to the revision it opened at; a change (a tag recorded meanwhile) closes it, and the delete sends that revision, so the
+  // server refuses a release that changed under an open question (409) instead of deleting what the person did not see.
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const { open: confirmOpen, close: closeConfirm } = confirm;
+  useEffect(() => {
+    if (confirmOpen && askedAt !== null && askedAt !== release.revision) closeConfirm();
+  }, [confirmOpen, askedAt, release.revision, closeConfirm]);
   const published = release.state === "published";
   if (release.deletedAt || (published && !isAdmin)) return null;
   const tagged = !published && release.frozen;
   const frozen = tagged && !isAdmin;
+  const ask = () => {
+    setAskedAt(release.revision);
+    confirm.ask();
+  };
   return (
     <div className="cluster release-actions" role="group" aria-label={t("release.danger")} data-testid="release-danger">
       {confirm.open ? (
         <ConfirmRow
           confirm={confirm}
-          question={published ? t("release.tombstone.ask") : t("release.delete.ask")}
+          question={t(deleteAskKey(published, tagged))}
           disabled={remove.isPending}
           onConfirm={() =>
-            remove.mutate(release.revision, {
+            remove.mutate(askedAt ?? release.revision, {
               onSuccess: () => {
                 toast(published ? t("release.tombstone.done") : t("release.delete.done"));
                 if (!published) navigate(releasesPath(slug));
@@ -409,9 +420,11 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
         />
       ) : (
         <>
-          <Button variant="danger" ref={confirm.trigger} disabled={frozen} aria-describedby="release-delete-hint" onClick={confirm.ask}>
-            {published ? t("release.tombstone") : t("release.delete")}
-          </Button>
+          {frozen ? null : (
+            <Button variant="danger" ref={confirm.trigger} aria-describedby="release-delete-hint" onClick={ask}>
+              {published ? t("release.tombstone") : t("release.delete")}
+            </Button>
+          )}
           <span className="muted" id="release-delete-hint">
             {t(deleteHintKey(published, tagged, frozen))}
           </span>
@@ -421,7 +434,13 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   );
 }
 
-/** The sentence beside the delete button: why it is off (a tagged draft, not an admin), or what it does. */
+/** The question of the confirmation: a tagged draft says so (an open publish request is withdrawn). */
+function deleteAskKey(published: boolean, tagged: boolean): string {
+  if (published) return "release.tombstone.ask";
+  return tagged ? "release.delete.askTagged" : "release.delete.ask";
+}
+
+/** The sentence beside the delete button: why there is none (a tagged draft, not an admin), or what it does. */
 function deleteHintKey(published: boolean, tagged: boolean, frozen: boolean): string {
   if (frozen) return "release.delete.adminOnly";
   if (tagged) return "release.delete.taggedHint";

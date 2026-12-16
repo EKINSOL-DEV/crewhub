@@ -124,6 +124,7 @@ const releases: Record<string, string> = {
   "release.publish.noLead": "This release has no lead to publish it.",
   "release.delete": "Delete draft",
   "release.delete.ask": "Delete this draft? Its tickets go back to Done.",
+  "release.delete.askTagged": "Delete this tagged draft? An open publish request is withdrawn and its tickets go back to Done.",
   "release.delete.frozen": "The release is tagged, so it cannot be deleted.",
   "release.delete.adminOnly": "The release is tagged, so only an admin can delete it.",
   "release.delete.taggedHint": "The release is tagged. Deleting it withdraws an open publish request; its tickets go back to Done.",
