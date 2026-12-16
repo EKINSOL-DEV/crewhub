@@ -1,5 +1,8 @@
 """CL-788. The installation pin selects lane sessions and only the gate and export folders."""
 
+import os
+import stat
+import sys
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +12,6 @@ import crewhub as cli
 import crewhub_export_watch as export
 import crewhub_host as host
 import crewhub_input
-import instance
 import pytest
 
 from test_herdr_program_rule import load_script
@@ -23,6 +25,52 @@ CLIENT = LANE.load_client()
 POSTMAN = load_script("postman-watch", "pin_postman_watch")
 DONE = load_script("done-lanes", "pin_done_lanes")
 PROBE = load_script("team-probe.py", "pin_team_probe")
+INSTANCE_FILE = str(Path(cli.__file__).resolve().parent / "instance.py")
+# Read once at collection, beside the scripts loaded above: the test itself only judges this text.
+PROBE_SH = (Path(__file__).resolve().parents[3] / "scripts/team-probe.sh").read_text()
+
+
+class LockDisk:
+    """Just enough of `os` for `open_lock_folder`: a descriptor stands for a path; nothing touches the disk."""
+
+    O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC = (
+        os.O_RDONLY,
+        os.O_DIRECTORY,
+        os.O_NOFOLLOW,
+        os.O_CLOEXEC,
+    )
+
+    def __init__(self) -> None:
+        self.paths: dict[int, Path] = {}
+
+    def walk(self, directory: Path) -> int:
+        fd = len(self.paths) + 3
+        self.paths[fd] = directory
+        return fd
+
+    def mkdir(self, part: str, mode: int, dir_fd: int) -> None:
+        pass
+
+    def open(self, part: str, flags: int, dir_fd: int) -> int:
+        return self.walk(self.paths[dir_fd] / part)
+
+    def close(self, fd: int) -> None:
+        pass
+
+    def fstat(self, fd: int) -> SimpleNamespace:
+        return SimpleNamespace(st_uid=os.getuid(), st_mode=stat.S_IFDIR | 0o700)
+
+    def getuid(self) -> int:
+        return os.getuid()
+
+
+def clone_lock_folder(monkeypatch: pytest.MonkeyPatch) -> Path:
+    disk = LockDisk()
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.hostpath, "check_ancestry", lambda path: None)
+        patch.setattr(cli, "walk_to_directory", disk.walk)
+        patch.setattr(cli, "os", disk)
+        return disk.paths[cli.open_lock_folder()]
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +88,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "POSTMAN_RECEIPTS_DIR",
     ):
         monkeypatch.delenv(key, raising=False)
+    # No cached module: the host's and the CLI's own sibling loaders read instance.py in every test.
+    monkeypatch.delitem(sys.modules, "instance", raising=False)
     monkeypatch.setenv("HOME", str(HOME))
     monkeypatch.setenv("CHL_LANE_WATCH_HOST", "example")
     monkeypatch.setenv("POSTMAN_MODE", "lane")
@@ -76,6 +126,11 @@ def test_installation(monkeypatch: pytest.MonkeyPatch, pin: str | None) -> None:
         monkeypatch.setenv("CHL_INSTANCE", pin)
     name = pin or EXPECTED_DEFAULT
     lane_commands(monkeypatch, None, name, name)
+    loaded_by_cli = sys.modules.pop("instance")
+    assert host.gate_state_root() == STATE / name
+    loaded_by_host = sys.modules["instance"]
+    assert loaded_by_cli is not loaded_by_host
+    assert loaded_by_cli.__file__ == loaded_by_host.__file__ == INSTANCE_FILE
     assert POSTMAN.main(["--once"]) == 0
     assert POSTMAN.Nudger.call_args.args[2] == name
     assert POSTMAN.state_path() == HOME / "Work/crewhub-loops-data/postman/watch-state.json"
@@ -83,10 +138,9 @@ def test_installation(monkeypatch: pytest.MonkeyPatch, pin: str | None) -> None:
     args = export.parse(EXPORT_ARGS)
     assert args.session == name
     assert Path(args.state_dir) == STATE / name / "verify-export-watch"
-    assert host.gate_state_root() == STATE / name
-    assert HOME.joinpath(*cli.CLONE_LOCK_PARTS) == STATE / "crewhub/locks"
+    assert clone_lock_folder(monkeypatch) == STATE / "crewhub/locks"
     assert crewhub_input.key_path() == STATE / "crewhub/probe-input.key"
-    assert Path(DONE.DEFAULT_MEMO).expanduser() == STATE / "crewhub/done-lanes.json"
+    assert DONE.memo_path(None) == STATE / "crewhub/done-lanes.json"
     assert PROBE.session_names(Mock(herdr_session_rows=Mock(return_value=[])), lambda: 1) == [
         "default"
     ]
@@ -114,6 +168,8 @@ def test_bad_pin_is_never_a_default(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: str
 ) -> None:
     monkeypatch.setenv("CHL_INSTANCE", bad)
+    instance = cli.sibling_module("instance")
+    assert instance.__file__ == INSTANCE_FILE
     with pytest.raises(ValueError, match="CHL_INSTANCE"):
         instance.instance_name({"CHL_INSTANCE": bad})
     with pytest.raises(cli.CliError, match="CHL_INSTANCE"):
@@ -130,7 +186,7 @@ def test_bad_pin_is_never_a_default(
 
 
 def test_shell_probe_keeps_discovery_and_its_fixed_input_parser() -> None:
-    script = (Path(__file__).resolve().parents[3] / "scripts/team-probe.sh").read_text()
-    assert '[ -n "${CHL_TEAM_SESSIONS:-}" ]' in script
-    assert "[ ${#sessions[@]} -gt 0 ] || sessions=(default)" in script
-    assert "/../clients/crewhub_input.py" in script
+    assert '[ -n "${CHL_TEAM_SESSIONS:-}" ]' in PROBE_SH
+    assert "[ ${#sessions[@]} -gt 0 ] || sessions=(default)" in PROBE_SH
+    assert "/../clients/crewhub_input.py" in PROBE_SH
+    assert "CHL_INSTANCE" not in PROBE_SH
