@@ -1,24 +1,57 @@
 # Install locally on Linux or macOS
 
-This installs the browser app and API from the current **develop** branch. It is
-a source build, not a signed desktop release or a background service. Git and
-curl must already be installed. The installer uses a suitable Node.js/npm and uv
-from your PATH when available; otherwise it downloads uv 0.12.16 and Node.js
-24.21.0 into its own directory, and checks each download against a pinned
-SHA-256 before it is unpacked. uv supplies Python 3.13 if needed. No sudo,
+This installs the browser app and API from the current **develop** branch.
+The app runs in your terminal by default. For background operation on macOS,
+see the [source service guide](install-macos-service.md). Git and `curl` must
+already be installed. The installer reuses suitable versions of Node.js/npm
+and uv on your PATH. If needed, it downloads uv 0.12.16 and Node.js 24.21.0
+into its own directory. uv supplies Python 3.13 if needed. No sudo,
 Docker, shell-profile changes or global npm/Python packages are required.
 
-Supported: macOS and glibc-based Linux on x86_64 or ARM64. Internet access to
-GitHub, Astral/Python downloads, nodejs.org, PyPI and npm is needed. The first
-build can take several minutes. Windows and Alpine/musl are not covered by this
-installer.
+The installer supports macOS and glibc-based Linux on x86_64 or ARM64. The first
+build can take several minutes. Windows and Alpine/musl are not covered.
+
+## Network access and verification
+
+The source installation commands download scripts over HTTPS from
+`raw.githubusercontent.com`. They disable curl's default configuration
+file with `-q` and do not follow redirects.
+Git fetches the source from `github.com/EKINSOL-DEV/crewhub`. With `--commit`,
+the installer disables Git redirects and checks the exact commit ID.
+
+For missing uv and Node.js runtimes, the installer handles up to five redirects
+itself. It checks each HTTPS destination before requesting it and verifies the
+archive against an embedded SHA-256 digest before unpacking it.
+
+| Runtime | Allowed hosts at each step |
+| --- | --- |
+| uv | `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` |
+| Node.js | `nodejs.org` |
+
+uv uses an available Python 3.13 or selects and verifies a Python download
+from GitHub release assets. Python packages come from `pypi.org` and
+`files.pythonhosted.org`. The first `uv sync --locked` installs dependency wheels
+from `services/api/uv.lock`, including the `build` group with Hatchling. The
+second builds the project with `--no-build-isolation` so it uses that locked
+backend. The API installation is non-editable. After changing API code,
+stop the server and rerun the installer to rebuild it. For live editing,
+follow [Build from source](build-from-source.md).
+
+npm downloads packages from `registry.npmjs.org` using
+`apps/web/package-lock.json`. These checks rely on the tools already on PATH.
+
+The installer disables npm audit submissions, funding prompts and update
+notifications, and ignores npm user/global configuration. It does not send
+CrewHub telemetry. Service readiness requests go directly to loopback with
+proxies and redirects disabled. Agent integrations configured later have their
+own network behavior.
 
 ## Install and create your account
 
 Download and inspect the installer before running it.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o install-source.sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o install-source.sh
 less install-source.sh
 bash install-source.sh
 ```
@@ -40,8 +73,11 @@ bash install-source.sh --owner admin2 --port 8092 --dir ./crewhub
 Use a short path: the full socket path (`<directory>/run/api`) must be less than
 104 bytes. The installer refuses an unrelated existing directory.
 It also refuses paths with a `..` component. `--no-start`
-installs and builds without starting the app. `--ref <branch-or-tag>` chooses a
-source version for a new installation; use the installer from the same ref.
+installs and builds without starting the app. `--commit <40-character SHA>`
+fetches and verifies an exact source commit. An existing pinned checkout must
+match that commit and have no source edits. To choose another branch or tag for
+a new foreground installation, use `--ref <branch-or-tag>` with the installer
+from the same ref. The macOS service entry point accepts only immutable commits.
 
 ## Start, stop and recover
 
@@ -79,11 +115,13 @@ An incomplete Git clone must be moved aside at `<directory>/source` first.
 An installation interrupted by a power failure may leave `.install-lock`:
 remove that **empty directory only after checking no installer is running**.
 
-Re-running does **not** update Git or switch versions, even with `--ref`. For an
-intentional update, stop the app, back up as below, update the checkout yourself
-(for example `git -C ~/.local/share/crewhub-source/source pull --ff-only`), then
-rerun the installer. Schema migrations may prevent downgrades; restore a matching
-backup and source version rather than starting older code on newer data.
+Re-running does **not** update Git or switch versions. For an intentional
+update, stop the app and back up as below. On the default `develop` branch,
+run `git -C ~/.local/share/crewhub-source/source pull --ff-only` and rerun the
+installer. An installation pinned with `--commit` uses a detached checkout.
+Fetch and check out the new reviewed commit explicitly, then rerun the installer
+with its full SHA. Schema migrations may prevent downgrades. To roll back,
+restore a matching backup and source version together.
 
 ## Data, backup and removal
 
@@ -112,7 +150,9 @@ Copying only `crewhub.db` while the server is running is not a safe backup.
 
 To uninstall, stop the server and remove the installation directory. **This also
 deletes all accounts, tickets and uploads**: keep a backup first if you need them.
-No system service or shell profile entry needs removing.
+For a foreground install, no system service or shell profile entry needs removing.
+If you enabled the macOS service, run `crewhub service uninstall` using this
+installation's launcher before removing its directory.
 
 ## Agents and other installation methods
 
@@ -122,7 +162,7 @@ start those jobs or install Claude, Codex or OpenClaw. The existing
 [agent guide](agents.md) and [CLI guide](cli-user-guide.md) describe those
 integration concepts, but some host/service commands there assume a separately
 provisioned installation. The local `crewhub` launcher above only supports
-`start`, `setup-code` and `users`; it is not the signed service CLI.
+`start`, `setup-code`, `users` and the macOS `service` commands.
 
 For live development, use [Build from source](build-from-source.md). Docker
 Compose remains an advanced alternative: current files require a Compose version

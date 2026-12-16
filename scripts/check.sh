@@ -129,7 +129,7 @@ for f in scripts/*.sh scripts/lead/*.sh; do
     [ -e "$f" ] || continue
     bash -n "$f" || mark "bash -n $f"
 done
-run "source install: configuration, recovery and resumable install" python3 -m unittest discover -s scripts -p test_source_install.py
+run "source install: configuration, recovery and resumable install" python3 -m unittest discover -s scripts -p 'test_source_*.py'
 # CL-821: macOS's default shell is zsh, where an unquoted `--proto =https` is a missing command and the pipe still exits 0. zsh is required: no zsh = a failed step, never a skip.
 run "doc commands: every copyable curl line of README.md and docs/ runs under zsh with a fake curl (scripts/check_doc_commands.py, CL-821)" python3 -I scripts/check_doc_commands.py
 run "doc commands: the check's own cases (scripts/test_doc_commands.py)" python3 -m unittest discover -s scripts -p test_doc_commands.py

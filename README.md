@@ -29,7 +29,7 @@ You need `curl`, `python3` (3.11 or newer), `minisign` and `uv`.
 Run the installer in a terminal without `sudo`.
 
 ```sh
-curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" https://dl.crewhub.dev/install | sh
+curl -q -fsS --proto '=https' https://dl.crewhub.dev/install | sh
 ```
 
 Open [http://127.0.0.1:8420/setup](http://127.0.0.1:8420/setup) and enter the
@@ -59,7 +59,7 @@ Pass `--verify-only` first to check the signature, checksum and archive contents
 The installer extracts the release into a temporary directory and removes it.
 
 ```sh
-curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" https://dl.crewhub.dev/install | sh -s -- --verify-only
+curl -q -fsS --proto '=https' https://dl.crewhub.dev/install | sh -s -- --verify-only
 ```
 
 Compare the fingerprint printed by the [installer](https://dl.crewhub.dev/install)
@@ -88,7 +88,7 @@ temporary directory printed below. You can remove it after installation.
   archive="crewhub-loops-$tag.tar.gz"
   for file in "$archive" SHA256SUMS SHA256SUMS.minisig
   do
-    curl -q -fsSL --max-redirs 3 --proto "=https" --proto-redir "=https" "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
+    curl -q -fsS --proto '=https' "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
   done
   minisign -Vm SHA256SUMS -P "$key"
   awk -v file="$archive" '$2 == file { print }' SHA256SUMS > archive.sha256
@@ -121,10 +121,10 @@ See the [service guide](docs/service.md) for logs, backups, updates and removal.
 
 ## Install from source
 
-On **macOS or Linux** (Intel/AMD or ARM64), with Git and curl installed:
+On **macOS or Linux** (Intel/AMD or ARM64), with Git and `curl` installed:
 
 ```sh
-script=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
+script=$(mktemp) && curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
 ```
 
 This installs the current **develop** source in `~/.local/share/crewhub-source`,
@@ -162,7 +162,7 @@ served like the lead skill and loaded only when an agent is asked to make a plug
 ## From other devices
 
 The source installer above supports access from the same computer only.
-For service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
+For signed-release service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
 to reach crewhub from your other devices over HTTPS. You run the commands yourself;
 crewhub changes nothing for you.
 

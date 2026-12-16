@@ -1,0 +1,213 @@
+"""Safety regressions for the explicit, destructive disposable smoke harness."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import smoke_source_install as smoke
+
+
+class SmokeSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="chl-ci.", dir="/tmp")
+        self.addCleanup(self.temporary.cleanup)
+        self.parent = Path(self.temporary.name).resolve()
+        self.root = self.parent / "install"
+        self.root.mkdir(mode=0o700)
+        (self.root / ".crewhub-source-install").touch(mode=0o600)
+        (self.root / "config.json").write_text(
+            json.dumps({"owner": "smoke-admin", "port": 18765})
+        )
+        self.home = self.parent / "home"
+        self.home.mkdir(mode=0o700)
+        self.addCleanup(patch.stopall)
+        patch.object(smoke.sys, "platform", "darwin").start()
+        patch.object(smoke.Path, "home", return_value=self.home).start()
+        self.run = patch.object(
+            smoke.subprocess, "run", side_effect=self.fake_run
+        ).start()
+        self.popen = patch.object(smoke.subprocess, "Popen").start()
+        self.browser = patch.object(smoke, "Browser").start()
+
+    def fake_run(self, args, **kwargs):
+        if args[:2] == ["/bin/launchctl", "print"]:
+            return subprocess.CompletedProcess(args, 113, "", "")
+        if args[-1] == "setup-code":
+            return subprocess.CompletedProcess(args, 0, "chs_" + "a" * 43, "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def commands(self):
+        return [call.args[0] for call in self.run.call_args_list]
+
+    def assert_no_mutations(self):
+        self.popen.assert_not_called()
+        self.browser.assert_not_called()
+        self.assertTrue(
+            all(args[:2] == ["/bin/launchctl", "print"] for args in self.commands())
+        )
+        self.assertFalse((self.root / ".smoke-lock").exists())
+
+    def test_normal_installation_is_never_a_target_even_without_database(self):
+        ordinary = self.parent / "my-crewhub"
+        ordinary.mkdir(mode=0o700)
+        (ordinary / ".crewhub-source-install").touch()
+        for service in (False, True):
+            with (
+                self.subTest(service=service),
+                self.assertRaisesRegex(smoke.SmokeFailure, "disposable"),
+            ):
+                smoke.exercise(ordinary, service=service)
+        self.assert_no_mutations()
+
+    def test_existing_database_setup_upload_socket_or_logs_refused_in_both_modes(self):
+        for name in (
+            "data/state/crewhub.db",
+            "data/state/setup-token",
+            "data/state/crewhub.db-wal",
+            "data/uploads/file",
+            "run/api",
+            "logs/service.log",
+        ):
+            target = self.root / name
+            target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            target.write_bytes(b"existing user data")
+            for service in (False, True):
+                with (
+                    self.subTest(name=name, service=service),
+                    self.assertRaisesRegex(smoke.SmokeFailure, "fresh disposable"),
+                ):
+                    smoke.exercise(self.root, service=service)
+                self.assertEqual(target.read_bytes(), b"existing user data")
+            shutil.rmtree(self.root / name.split("/", 1)[0])
+        self.assert_no_mutations()
+
+    def test_existing_plist_refused_before_any_launchctl_command(self):
+        label = (
+            "dev.crewhub.source."
+            + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:16]
+        )
+        plist = self.home / "Library/LaunchAgents" / f"{label}.plist"
+        plist.parent.mkdir(parents=True)
+        plist.write_bytes(b"existing plist")
+        for service in (False, True):
+            with (
+                self.subTest(service=service),
+                self.assertRaisesRegex(smoke.SmokeFailure, "existing service plist"),
+            ):
+                smoke.exercise(self.root, service=service)
+        self.run.assert_not_called()
+        self.assertEqual(plist.read_bytes(), b"existing plist")
+        self.assert_no_mutations()
+
+    def test_loaded_or_unknown_service_state_refused_in_both_modes(self):
+        for code in (0, 1, 3):
+            self.run.side_effect = lambda args, code=code, **kwargs: (
+                subprocess.CompletedProcess(args, code, "", "")
+            )
+            for service in (False, True):
+                with (
+                    self.subTest(code=code, service=service),
+                    self.assertRaisesRegex(smoke.SmokeFailure, "service state"),
+                ):
+                    smoke.exercise(self.root, service=service)
+        self.assert_no_mutations()
+
+    def test_shared_parent_is_not_disposable(self):
+        self.parent.chmod(0o755)
+        try:
+            with self.assertRaisesRegex(smoke.SmokeFailure, "private directories"):
+                smoke.exercise(self.root, service=True)
+        finally:
+            self.parent.chmod(0o700)
+        self.assert_no_mutations()
+
+    def test_existing_test_lock_is_not_removed(self):
+        lock = self.root / ".smoke-lock"
+        lock.mkdir(mode=0o700)
+        with self.assertRaises(FileExistsError):
+            smoke.exercise(self.root, service=True)
+        self.assertTrue(lock.is_dir())
+        self.assertTrue(
+            all(args[:2] == ["/bin/launchctl", "print"] for args in self.commands())
+        )
+        self.popen.assert_not_called()
+        self.browser.assert_not_called()
+
+    def test_install_failure_still_uninstalls_test_service(self):
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(
+                    args, 1, "", "startup failed after plist"
+                )
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install", "uninstall"],
+        )
+        self.assertFalse((self.root / ".smoke-lock").exists())
+
+    def test_setup_failure_still_uninstalls_test_service(self):
+        def fake(args, **kwargs):
+            if args[-1] == "setup-code":
+                return subprocess.CompletedProcess(args, 1, "", "failure")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "setup-code failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install", "setup-code", "uninstall"],
+        )
+
+    def test_later_exception_or_keyboard_interrupt_uninstalls(self):
+        for failure in (smoke.SmokeFailure("HTTP failed"), KeyboardInterrupt()):
+
+            def failing(root, service_server, failure=failure):
+                service_server.start()
+                raise failure
+
+            self.run.reset_mock()
+            with (
+                patch.object(smoke, "exercise_fresh", side_effect=failing),
+                self.assertRaises(type(failure)),
+            ):
+                smoke.exercise(self.root, service=True)
+            self.assertEqual(self.commands()[-1][-2:], ["service", "uninstall"])
+            self.assertFalse((self.root / ".smoke-lock").exists())
+
+    def test_failure_before_install_never_uninstalls(self):
+        with (
+            patch.object(smoke, "exercise_fresh", side_effect=ValueError("bad config")),
+            self.assertRaises(ValueError),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assert_no_mutations()
+
+
+if __name__ == "__main__":
+    unittest.main()

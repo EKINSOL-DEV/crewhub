@@ -1,5 +1,9 @@
 # The crewhub service (Linux and WSL with systemd, and macOS with launchd)
 
+For a source installation with a macOS LaunchAgent, see the
+[macOS source service guide](install-macos-service.md). The signed-release
+service described below is a separate installation with additional agent jobs.
+
 This guide covers running crewhub as a user service. It serves the API and built web app on `127.0.0.1` and manages a local database.
 Linux and WSL use systemd user units. macOS uses launchd.
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "clients"))
 SPEC = importlib.util.spec_from_file_location(
     "source_runtime", REPO / "clients/source_runtime.py"
 )
@@ -79,10 +80,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env["TERM"], "xterm")
 
     def test_macos_images_use_memory_watchdog(self):
-        for platform, expected in (("darwin", "true"), ("linux", "false")):
+        for platform_name, expected in (("darwin", "true"), ("linux", "false")):
             with (
-                self.subTest(platform=platform),
-                patch.object(runtime.sys, "platform", platform),
+                self.subTest(platform=platform_name),
+                patch.object(runtime.sys, "platform", platform_name),
             ):
                 self.assertEqual(
                     runtime.environment(self.root, "test-owner", 18765)[
@@ -299,15 +300,28 @@ tool = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ['TEST_CALLS'], 'a') as f:
     f.write(json.dumps([tool, *args]) + '\\n')
+if tool == 'npm' and os.environ.get('TEST_NPM_ENV'):
+    pathlib.Path(os.environ['TEST_NPM_ENV']).write_text(json.dumps({key: value for key, value in os.environ.items() if key.lower().startswith('npm_config_')}))
 if tool == 'git':
-    if args[0] == 'clone':
+    if args[0] in ('clone', 'init'):
         dest = pathlib.Path(args[-1])
         for path in ('.git', 'services/api/.venv/bin', 'apps/web', 'clients'):
             (dest / path).mkdir(parents=True, exist_ok=True)
         (dest / 'services/api/.venv/bin/python').symlink_to(sys.executable)
         shutil.copyfile(os.environ['TEST_RUNTIME'], dest / 'clients/source_runtime.py')
+        shared = pathlib.Path(os.environ['TEST_RUNTIME']).with_name('source_errors.py')
+        if shared.exists():
+            shutil.copyfile(shared, dest / 'clients/source_errors.py')
     elif args[0] == '-C':
-        print('https://github.com/EKINSOL-DEV/crewhub.git')
+        dest = pathlib.Path(args[1])
+        if 'fetch' in args:
+            (dest / '.git/fetched').write_text(args[-1])
+        elif args[2:4] == ['rev-parse', 'HEAD']:
+            print(os.environ.get('TEST_GIT_HEAD') or (dest / '.git/fetched').read_text())
+        elif args[2] == 'status':
+            print(os.environ.get('TEST_GIT_DIRTY', ''), end='')
+        elif args[2:] == ['remote', 'get-url', 'origin']:
+            print('https://github.com/EKINSOL-DEV/crewhub.git')
     else:
         sys.exit(7)
 elif tool == 'npm' and args == ['run', 'build']:
@@ -316,6 +330,8 @@ elif tool == 'npm' and args == ['run', 'build']:
     pathlib.Path('dist').mkdir(exist_ok=True)
     pathlib.Path('dist/index.html').write_text('<!doctype html>')
 elif tool == 'uv':
+    if os.environ.get('TEST_FAIL_UV_STEP') in args:
+        sys.exit(15)
     if os.environ.get('TEST_UV_ENV'):
         pathlib.Path(os.environ['TEST_UV_ENV']).write_text(json.dumps({key: value for key, value in os.environ.items() if key.startswith('UV_')}))
 elif tool == 'node' and os.environ.get('TEST_NODE_VERSION') and '/tools/node/bin/' not in sys.argv[0]:
@@ -328,24 +344,26 @@ elif tool == 'curl':
     if not os.environ.get('TEST_ALLOW_BOOTSTRAP'):
         sys.exit('unexpected network request')
     url, output = args[-3], pathlib.Path(args[-1])
+    if '--dump-header' in args:
+        header = pathlib.Path(args[args.index('--dump-header') + 1])
+        redirect = os.environ.get('TEST_REDIRECT')
+        if redirect:
+            header.write_text('HTTP/2 302\\r\\nLocation: ' + redirect + '\\r\\n\\r\\n')
+            output.write_text('redirect')
+            print('302', end='')
+            sys.exit(0)
+        header.write_text('HTTP/2 200\\r\\n\\r\\n')
+        print('200', end='')
     if output.name.startswith('uv-') and url.endswith('/' + output.name):
         shutil.copyfile(os.environ['TEST_UV_ARCHIVE'], output)
         if os.environ.get('TEST_BAD_UV_CHECKSUM'):
             with output.open('ab') as stream:
                 stream.write(b'corrupt')
     elif url.endswith('.tar.gz'):
-        with tarfile.open(output, 'w:gz') as archive:
-            for name in ('node', 'npm'):
-                data = pathlib.Path(os.environ['TEST_FAKE_PROGRAM']).read_bytes()
-                entry = tarfile.TarInfo(output.name.removesuffix('.tar.gz') + '/bin/' + name)
-                entry.size, entry.mode = len(data), 0o700
-                archive.addfile(entry, io.BytesIO(data))
-    elif url.endswith('SHASUMS256.txt'):
-        archive = next(output.parent.glob('node-*.tar.gz'))
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        shutil.copyfile(os.environ['TEST_NODE_ARCHIVE'], output)
         if os.environ.get('TEST_BAD_CHECKSUM'):
-            digest = '0' * 64
-        output.write_text(digest + '  ' + archive.name + '\\n')
+            with output.open('ab') as stream:
+                stream.write(b'corrupt')
     else:
         sys.exit('unexpected download URL')
 """,
@@ -370,7 +388,9 @@ elif tool == 'curl':
         self.fixture_script = re.sub(
             r"uv_sha256=\w+", f"uv_sha256={digest}", self.installer.read_text()
         )
+        self.node_fixture()
         for name in (
+            "grep",
             "uname",
             "tar",
             "gzip",
@@ -399,6 +419,24 @@ elif tool == 'curl':
         for name in ("uv", "node", "npm"):
             (self.bin / name).unlink()
 
+    def node_fixture(self):
+        node_os = "darwin" if sys.platform == "darwin" else "linux"
+        node_arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+        node_archive = self.root / "node.tar.gz"
+        with tarfile.open(node_archive, "w:gz") as bundle:
+            for name in ("node", "npm"):
+                bundle.add(
+                    self.bin / "fake",
+                    arcname=f"node-v24.21.0-{node_os}-{node_arch}/bin/{name}",
+                )
+        self.env["TEST_NODE_ARCHIVE"] = str(node_archive)
+        node_digest = hashlib.sha256(node_archive.read_bytes()).hexdigest()
+        self.fixture_script = re.sub(
+            r"node_sha256=\w+",
+            f"node_sha256={node_digest}",
+            self.fixture_script or self.installer.read_text(),
+        )
+
     def run_install(self, *args):
         script = ["-s", "--"] if self.fixture_script else [str(self.installer)]
         return subprocess.run(
@@ -422,7 +460,9 @@ elif tool == 'curl':
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_install_then_resume_preserves_data_and_choices(self):
-        first = self.run_install("--owner", "test-owner", "--port", "18765", "--ref", "main")
+        first = self.run_install(
+            "--owner", "test-owner", "--port", "18765", "--ref", "main"
+        )
         self.assertEqual(first.returncode, 0, first.stderr)
         config = json.loads((self.install / "config.json").read_text())
         self.assertEqual(config, {"owner": "test-owner", "port": 18765})
@@ -433,11 +473,115 @@ elif tool == 'curl':
         self.assertEqual(json.loads((self.install / "config.json").read_text()), config)
         self.assertEqual(sentinel.read_text(), "existing data")
         self.assertEqual(sum(call[:2] == ["git", "clone"] for call in self.calls()), 1)
-        self.assertIn(["uv", "sync", "--locked", "--python", "3.13"], self.calls())
-        self.assertIn(["npm", "ci", "--ignore-scripts"], self.calls())
+        sync = [
+            "uv",
+            "sync",
+            "--locked",
+            "--python",
+            "3.13",
+            "--no-dev",
+            "--group",
+            "build",
+        ]
+        steps = [
+            [*sync, "--no-install-project", "--no-build"],
+            [
+                *sync,
+                "--no-editable",
+                "--no-build-isolation",
+                "--reinstall-package",
+                "crewhub-loops-api",
+            ],
+        ]
+        self.assertEqual([call for call in self.calls() if call[0] == "uv"], steps * 2)
+        self.assertIn(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], self.calls()
+        )
         self.assertNotIn("curl", [call[0] for call in self.calls()])
         self.assertTrue(os.access(self.install / "crewhub", os.X_OK))
         self.assertFalse((self.install / ".install-lock").exists())
+
+    def test_commit_install_fetches_and_checks_exact_revision(self):
+        commit = "1" * 40
+        first = self.run_install("--commit", commit)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        calls = self.calls()
+        self.assertFalse(any(call[:2] == ["git", "clone"] for call in calls))
+        self.assertTrue(any("fetch" in call and call[-1] == commit for call in calls))
+        self.assertTrue(
+            any(
+                call[-4:] == ["checkout", "--detach", "--quiet", "FETCH_HEAD"]
+                for call in calls
+            )
+        )
+        self.log.unlink()
+        resumed = self.run_install("--commit", commit)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertFalse(any("fetch" in call for call in self.calls()))
+
+    def test_commit_mismatch_or_dirty_checkout_refuses_before_dependencies(self):
+        commit = "1" * 40
+        self.env["TEST_GIT_HEAD"] = "2" * 40
+        result = self.run_install("--commit", commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match", result.stderr)
+        self.assertFalse(any(call[0] in ("uv", "npm") for call in self.calls()))
+        self.env.pop("TEST_GIT_HEAD")
+        self.env["TEST_GIT_DIRTY"] = " M clients/source_runtime.py"
+        self.log.unlink()
+        result = self.run_install("--commit", commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local changes", result.stderr)
+        self.assertFalse(any(call[0] in ("uv", "npm") for call in self.calls()))
+
+    def test_invalid_commit_or_combined_ref_is_rejected_before_writes(self):
+        for args in (
+            ("--commit", "develop"),
+            ("--commit", "1" * 39),
+            ("--commit", "A" * 40),
+            ("--commit", "1" * 40, "--ref", "develop"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_install(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.install.exists())
+
+    def test_npm_registry_audit_and_notifications_cannot_be_overridden(self):
+        captured = self.root / "npm-env.json"
+        self.env.update(
+            {
+                "TEST_NPM_ENV": str(captured),
+                "NPM_CONFIG_REGISTRY": "https://elsewhere.test",
+                "npm_config_audit": "true",
+                "npm_config_update_notifier": "true",
+            }
+        )
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = json.loads(captured.read_text())
+        self.assertNotIn("NPM_CONFIG_REGISTRY", env)
+        self.assertEqual(env["npm_config_registry"], "https://registry.npmjs.org")
+        self.assertEqual(env["npm_config_audit"], "false")
+        self.assertEqual(env["npm_config_update_notifier"], "false")
+        self.assertTrue(env["npm_config_userconfig"].endswith("/npm-userconfig"))
+        self.assertTrue(env["npm_config_globalconfig"].endswith("/npm-globalconfig"))
+        self.assertNotEqual(
+            env["npm_config_userconfig"], env["npm_config_globalconfig"]
+        )
+
+    def test_failed_uv_sync_stops_without_an_unlocked_fallback(self):
+        steps = ("--no-install-project", "--no-build-isolation")
+        for count, step in enumerate(steps, 1):
+            with self.subTest(step=step):
+                self.log.unlink(missing_ok=True)
+                self.env["TEST_FAIL_UV_STEP"] = step
+                result = self.run_install()
+                self.assertEqual(result.returncode, 15, result.stderr)
+                tools = [call[0] for call in self.calls()]
+                self.assertEqual(tools.count("uv"), count)
+                self.assertNotIn("npm", tools)
+                self.assertFalse((self.install / ".install-lock").exists())
+                self.assertFalse((self.install / "crewhub").exists())
 
     def test_inherited_uv_settings_cannot_redirect_installation(self):
         captured = self.root / "uv-env.json"
@@ -575,7 +719,9 @@ else:
                 self.assertFalse(self.install.exists())
 
     def test_install_path_refuses_only_whole_dotdot_components(self):
-        result = self.run_install("--dir", str(self.root / "missing" / ".." / "install"))
+        result = self.run_install(
+            "--dir", str(self.root / "missing" / ".." / "install")
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('".." component', result.stderr)
         self.assertFalse(self.install.exists())
@@ -591,8 +737,43 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.install / "tools/uv").is_file())
         self.assertTrue((self.install / "tools/node/bin/node").is_file())
-        self.assertIn(["npm", "ci", "--ignore-scripts"], self.calls())
-        self.assertEqual(sum(call[0] == "curl" for call in self.calls()), 3)
+        self.assertIn(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], self.calls()
+        )
+        downloads = [call for call in self.calls() if call[0] == "curl"]
+        self.assertEqual(len(downloads), 2)
+        for call in downloads:
+            self.assertEqual(call[1:5], ["-q", "-fsS", "--proto", "=https"])
+            self.assertEqual(call[call.index("--proto-redir") + 1], "=https")
+            self.assertNotIn("--location", call)
+            self.assertNotIn("-L", call)
+
+    def test_download_redirect_is_rejected_before_contacting_other_host(self):
+        self.bootstrap_tools()
+        for destination in (
+            "http://release-assets.githubusercontent.com/asset",
+            "https://elsewhere.test/asset",
+            "https://github.com@elsewhere.test/asset",
+            "https://nodejs.org/asset",
+        ):
+            with self.subTest(destination=destination):
+                self.env["TEST_REDIRECT"] = destination
+                self.log.unlink(missing_ok=True)
+                result = self.run_install()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("allowed HTTPS release hosts", result.stderr)
+                requests = [call for call in self.calls() if call[0] == "curl"]
+                self.assertEqual(len(requests), 1)
+                self.assertFalse(any(destination in call for call in requests))
+                self.assertFalse((self.install / "tools/uv").exists())
+
+    def test_allowed_release_redirect_loops_are_bounded(self):
+        self.bootstrap_tools()
+        self.env["TEST_REDIRECT"] = "https://release-assets.githubusercontent.com/asset"
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("too many", result.stderr)
+        self.assertEqual(sum(call[0] == "curl" for call in self.calls()), 6)
 
     def test_bad_uv_checksum_stops_before_extraction(self):
         self.bootstrap_tools()
@@ -629,6 +810,7 @@ else:
             self.skipTest("Node is optional for the installer version-gate proof")
         self.env["TEST_ALLOW_BOOTSTRAP"] = "1"
         self.env["TEST_REAL_NODE"] = node
+        self.node_fixture()
         for version, accepted in (
             ("22.22.1", False),
             ("22.22.2", True),

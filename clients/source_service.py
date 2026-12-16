@@ -1,0 +1,450 @@
+"""macOS LaunchAgent for the local source installation (not the signed service)."""
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import plistlib
+import re
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from source_errors import Refused
+from source_runtime import read_config
+
+
+def checked(path: Path, *, directory: bool = False) -> None:
+    """Never follow planted links or replace somebody else's files."""
+    if not path.exists() and not path.is_symlink():
+        return
+    info = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise Refused(f"unsafe service path (link, owner, permissions or type): {path}")
+
+
+def folder(path: Path, anchor: Path) -> None:
+    checked(anchor, directory=True)
+    current = anchor
+    for part in path.relative_to(anchor).parts:
+        current /= part
+        checked(current, directory=True)
+        current.mkdir(mode=0o700, exist_ok=True)
+
+
+def process_running(pid: int | None) -> bool:
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, 0)  # probe only; never signal or kill a process by PID
+    except ProcessLookupError:
+        return False
+    except PermissionError as exc:
+        raise Refused("cannot confirm that the service process exited") from exc
+    return True
+
+
+def login_uid() -> int:
+    uid = os.getuid()
+    if uid == 0:
+        raise Refused("run as your logged-in macOS user, without sudo")
+    return uid
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Readiness is only the exact loopback endpoint, never a redirect target.
+        return None
+
+
+@contextlib.contextmanager
+def installation_interrupts():
+    """Turn catchable termination into rollback before the CLI exits."""
+    previous = {}
+
+    def interrupted(signum, _frame):
+        raise Refused(
+            f"service installation interrupted ({signal.Signals(signum).name})"
+        )
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, interrupted)
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+class Service:
+    def __init__(self, root: Path, *, config_required: bool = True):
+        if sys.platform != "darwin":
+            raise Refused("source service installation currently supports macOS only")
+        uid = login_uid()
+        self.root = root
+        self.home = Path.home().resolve()
+        checked(root, directory=True)
+        checked(root / ".crewhub-source-install")
+        if not (root / ".crewhub-source-install").is_file():
+            raise Refused("not a source installation")
+        checked(root / "config.json")
+        self.owner, self.port = (
+            read_config(root / "config.json") if config_required else (None, None)
+        )
+        self.label = (
+            "dev.crewhub.source." + hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+        )
+        self.domain = f"gui/{uid}"
+        self.target = f"{self.domain}/{self.label}"
+        self.plist = self.home / "Library/LaunchAgents" / f"{self.label}.plist"
+        self.logs = root / "logs"
+        self.log = self.logs / "service.log"
+        self.python = root / "source/services/api/.venv/bin/python"
+        self.argv = [
+            str(self.python),
+            str(root / "source/clients/source_runtime.py"),
+            "--root",
+            str(root),
+            "serve",
+        ]
+
+    def call(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["/bin/launchctl", *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def require_success(self, *args: str) -> None:
+        result = self.call(*args)
+        if result.returncode:
+            raise Refused(
+                f"launchctl {args[0]} failed (exit {result.returncode}): {result.stderr.strip()}"
+            )
+
+    def validate_plist(self, *, required: bool = True) -> bool:
+        # Check parents as well: a safe final file inside a symlink is not safe.
+        for path in (self.home, self.home / "Library", self.plist.parent):
+            checked(path, directory=True)
+        checked(self.plist)
+        if not self.plist.exists():
+            if required:
+                raise Refused("service is not installed; run crewhub service install")
+            return False
+        try:
+            data = plistlib.loads(self.plist.read_bytes())
+        except (ValueError, plistlib.InvalidFileException) as exc:
+            raise Refused("refusing an invalid service plist") from exc
+        if (
+            not isinstance(data, dict)
+            or data.get("Label") != self.label
+            or data.get("CrewHubSourceRoot") != str(self.root)
+            or data.get("ProgramArguments") != self.argv
+        ):
+            raise Refused("refusing a service plist belonging to another installation")
+        return True
+
+    def loaded(self) -> str | None:
+        result = self.call("print", self.target)
+        if result.returncode == 113:  # launchctl's explicit 'no such service'
+            return None
+        if result.returncode:
+            raise Refused(
+                f"cannot determine service state (launchctl exit {result.returncode})"
+            )
+        self.validate_plist()
+        match = re.search(r"^\s*path = (.+?)\s*$", result.stdout, re.MULTILINE)
+        if not match or Path(match[1]).resolve() != self.plist.resolve():
+            raise Refused(
+                "loaded agent belongs to another plist; nothing was started or stopped"
+            )
+        return result.stdout
+
+    def healthy(self) -> bool:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect()
+        )
+        try:
+            with opener.open(
+                f"http://127.0.0.1:{self.port}/api/health", timeout=2
+            ) as response:
+                return json.load(response).get("ok") is True
+        except (OSError, ValueError):
+            return False
+
+    def wait_ready(self) -> None:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            shown = self.loaded()
+            if (
+                shown
+                and re.search(r"^\s*pid = [1-9][0-9]*\s*$", shown, re.MULTILINE)
+                and self.healthy()
+            ):
+                return
+            time.sleep(0.25)
+        raise Refused(
+            f"service did not become healthy; inspect {self.log} and run crewhub service status"
+        )
+
+    def check_stopped(self) -> None:
+        self.validate_plist(required=False)
+        if self.loaded() is not None:
+            raise Refused(
+                "stop this service with crewhub service stop before rebuilding"
+            )
+
+    def prepare_logs(self) -> None:
+        folder(self.logs, self.root)
+        # Existing owned logs must be private too; creation modes alone do not
+        # tighten a directory/file left by an earlier installation.
+        directory = os.open(self.logs, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(directory).st_uid != os.getuid():
+                raise Refused("unsafe service log directory")
+            os.fchmod(directory, 0o700)
+        finally:
+            os.close(directory)
+        checked(self.log)
+        # launchd must not create a log through a planted symbolic link.
+        fd = os.open(
+            self.log, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise Refused("unsafe service log")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+
+    def install(self) -> None:
+        existed = self.validate_plist(required=False)
+        if self.loaded() is not None:
+            self.prepare_logs()
+            self.wait_ready()
+            return
+        self.require_success("print", self.domain)
+        if (
+            not self.python.is_file()
+            or not (self.root / "source/apps/web/dist/index.html").is_file()
+        ):
+            raise Refused(
+                "installed Python or built web app is missing; rerun the installer"
+            )
+        folder(self.plist.parent, self.home)
+        self.prepare_logs()
+        data = {
+            "Label": self.label,
+            "CrewHubSourceRoot": str(self.root),
+            "ProgramArguments": self.argv,
+            "WorkingDirectory": str(self.root),
+            "EnvironmentVariables": {
+                "HOME": str(self.home),
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "PYTHONUNBUFFERED": "1",
+            },
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "ThrottleInterval": 10,
+            "ExitTimeOut": 30,
+            "Umask": 0o077,
+            "StandardOutPath": str(self.log),
+            "StandardErrorPath": str(self.log),
+        }
+        with installation_interrupts():
+            try:
+                fd, tmp = tempfile.mkstemp(prefix=".crewhub-", dir=self.plist.parent)
+                try:
+                    with os.fdopen(fd, "wb") as output:
+                        plistlib.dump(data, output)
+                    self.validate_plist(required=False)
+                    os.replace(tmp, self.plist)
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
+                self.start()
+            except BaseException:
+                try:
+                    self.stop()
+                except (
+                    Refused,
+                    OSError,
+                    subprocess.SubprocessError,
+                    KeyboardInterrupt,
+                ) as cleanup_error:
+                    # Even a failed bootout must not leave new login autostart.
+                    # Retain the original failure, and report a failed unload.
+                    print(
+                        f"crewhub: startup rollback could not stop the job: {cleanup_error}",
+                        file=sys.stderr,
+                    )
+                finally:
+                    if not existed and self.validate_plist(required=False):
+                        self.plist.unlink()
+                raise
+
+    def start(self) -> None:
+        self.validate_plist()
+        if self.loaded() is None:
+            # Refuse a foreign server before starting an endlessly retrying agent.
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    probe.bind(("127.0.0.1", self.port))
+                except OSError as exc:
+                    raise Refused(
+                        f"cannot listen on port {self.port}; stop the other server first"
+                    ) from exc
+            self.prepare_logs()
+            self.require_success("enable", self.target)
+            self.require_success("bootstrap", self.domain, str(self.plist))
+        else:
+            self.prepare_logs()
+        try:
+            self.wait_ready()
+        except Refused:
+            # Stop our newly loaded job on failed startup, retaining the plist/log.
+            self.stop()
+            raise
+        print(f"CrewHub service running at http://127.0.0.1:{self.port}/")
+
+    def stop(self) -> None:
+        self.validate_plist(required=False)
+        shown = self.loaded()
+        if shown is None:
+            return
+        match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", shown, re.MULTILINE)
+        pid = int(match[1]) if match else None
+        self.require_success("bootout", self.target)
+        deadline = time.monotonic() + 30
+        # bootout can remove the job before the server finishes graceful shutdown.
+        # Do not let a restart/rebuild race its database/socket cleanup.
+        # Uvicorn re-raises SIGTERM after shutdown; unlike Ctrl+C this can leave
+        # an unbound socket file. The API safely validates/clears it next start.
+        # Wait for the process, never unlink a socket to manufacture a stopped state.
+        while self.loaded() is not None or process_running(pid):
+            if time.monotonic() >= deadline:
+                raise Refused(
+                    "service did not finish shutting down; do not rebuild or remove its files"
+                )
+            time.sleep(0.25)
+
+    def status(self) -> int:
+        self.validate_plist(required=False)
+        shown = self.loaded()
+        if shown is None:
+            print(
+                "Service stopped (installed; starts at login)."
+                if self.plist.exists()
+                else "Service not installed."
+            )
+            return 1
+        if (
+            re.search(r"^\s*pid = [1-9][0-9]*\s*$", shown, re.MULTILINE)
+            and self.healthy()
+        ):
+            print(f"Service running: http://127.0.0.1:{self.port}/\nLog: {self.log}")
+            return 0
+        print(f"Service loaded but unhealthy. Inspect {self.log}")
+        return 1
+
+
+def main(root: Path, argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action",
+        choices=(
+            "install",
+            "start",
+            "stop",
+            "restart",
+            "status",
+            "logs",
+            "uninstall",
+            "check-stopped",
+        ),
+    )
+    parser.add_argument(
+        "--follow", "-f", action="store_true", help="follow service logs"
+    )
+    args = parser.parse_args(argv)
+    service = Service(root, config_required=args.action != "check-stopped")
+    if (
+        args.action in ("install", "start", "restart")
+        and (root / ".install-lock").exists()
+    ):
+        raise Refused("installation is being rebuilt; wait for the installer to finish")
+    if args.action == "status":
+        return service.status()
+    if args.action == "logs":
+        service.validate_plist()
+        checked(service.logs, directory=True)
+        checked(service.log)
+        return subprocess.call(
+            [
+                "/usr/bin/tail",
+                "-n",
+                "100",
+                *(["-f"] if args.follow else []),
+                str(service.log),
+            ]
+        )
+    lock = root / ".service-lock"
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise Refused(
+            "another service command is running; remove .service-lock only if that command was interrupted"
+        ) from exc
+    try:
+        # Recheck after taking the service lock: the installer may have acquired
+        # its build lock between the first check and this mkdir.
+        if (
+            args.action in ("install", "start", "restart")
+            and (root / ".install-lock").exists()
+        ):
+            raise Refused(
+                "installation is being rebuilt; wait for the installer to finish"
+            )
+        if args.action == "install":
+            service.install()
+        elif args.action == "start":
+            service.start()
+        elif args.action == "restart":
+            service.stop()
+            service.start()
+        elif args.action == "stop":
+            service.stop()
+            print(
+                "Service stopped; starts again at next login. Use uninstall to disable autostart."
+            )
+        elif args.action == "uninstall":
+            service.stop()
+            service.validate_plist(required=False)
+            service.plist.unlink(missing_ok=True)
+            print(
+                "Service removed. Configuration, accounts, uploads and source are retained."
+            )
+        elif args.action == "check-stopped":
+            service.check_stopped()
+    finally:
+        lock.rmdir()
+    if args.action == "install":
+        if sys.stdout.isatty():
+            # Only the interactive caller receives a code, never launchd's logs.
+            result = subprocess.run([str(root / "crewhub"), "setup-code"], check=False)
+            if result.returncode not in (0, 3):
+                return result.returncode
+        else:
+            print(f'For the first-account code, run: "{root}/crewhub" setup-code')
+    return 0

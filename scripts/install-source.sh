@@ -6,29 +6,35 @@ umask 077
 fail() { printf 'crewhub: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--no-start]
+Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service]
 Install the browser app locally on Linux/macOS, then run it in this terminal.
 Requires Git, curl and uv. Python 3.13 and Node are provisioned locally if needed.
 Defaults: ~/.local/share/crewhub-source, owner admin, port 8091, ref develop.
 Re-running resumes installation without updating source or replacing configuration.
+--service installs and starts a macOS LaunchAgent instead of running in this terminal.
 HELP
 }
 install_dir=${HOME:?HOME is required}/.local/share/crewhub-source
 owner='admin'
 port=8091
 ref=develop
+commit=
+ref_given=no
 start=yes
+service=no
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --no-start) start=no; shift ;;
-    --dir|--owner|--port|--ref)
+    --service) service=yes; shift ;;
+    --dir|--owner|--port|--ref|--commit)
       [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value"
       case "$1" in
         --dir) install_dir=$2 ;;
         --owner) owner=$2 ;;
         --port) port=$2 ;;
-        --ref) ref=$2 ;;
+        --ref) ref=$2; ref_given=yes ;;
+        --commit) commit=$2 ;;
       esac
       shift 2 ;;
     *) fail "unknown option: $1 (use --help)" ;;
@@ -40,8 +46,16 @@ case "$owner" in system|legacy-import|owner-unset|crewhub-lead|postman|team-prob
 port=$((10#$port))
 [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || fail 'port must be from 1024 to 65535'
 [[ $ref != -* ]] || fail 'ref cannot start with a dash'
+if [ -n "$commit" ]; then
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail '--commit must be a full lowercase 40-character commit SHA'
+  [ "$ref_given" = no ] || fail 'choose --commit or --ref, not both'
+fi
 case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) fail 'this installer supports Linux and macOS; see docs/build-from-source.md' ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) fail 'supported CPUs: x86_64 and arm64' ;; esac
+if [ "$service" = yes ]; then
+  [ "$os" = darwin ] || fail '--service currently supports macOS only'
+  [ "$start" = yes ] || fail '--service cannot be combined with --no-start'
+fi
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
 [[ $install_dir = /* ]] || install_dir=$PWD/$install_dir
@@ -107,7 +121,37 @@ launcher_tmp=
 downloads=
 trap cleanup EXIT
 downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX")
-fetch() { curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 "$1" -o "$2"; }
+fetch() {
+  local url=$1 output=$2 hosts redirects=0 status next headers=$downloads/headers
+  # Follow only the expected release/CDN hosts, validating each hop BEFORE curl.
+  case "$url" in
+    https://github.com/*) hosts=github ;;
+    https://nodejs.org/*) hosts=node ;;
+    *) fail 'download URL is not an allowed release source' ;;
+  esac
+  while :; do
+    case "$hosts:$url" in
+      github:https://github.com/*|github:https://release-assets.githubusercontent.com/*|github:https://objects.githubusercontent.com/*|node:https://nodejs.org/*) ;;
+      *) fail 'download redirect leaves the allowed HTTPS release hosts' ;;
+    esac
+    status=$(curl -q -fsS --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --retry 3 --connect-timeout 10 --max-time 120 --dump-header "$headers" --write-out '%{http_code}' "$url" -o "$output")
+    case "$status" in
+      200) return ;;
+      301|302|303|307|308)
+        [ "$redirects" -lt 5 ] || fail 'too many release download redirects'
+        next=$(awk '
+          /^HTTP\// { location=""; count=0 }
+          tolower($0) ~ /^location:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); location=$0; count++ }
+          END { if (count != 1) exit 1; print location }
+        ' "$headers") || fail 'release redirect has no unique Location'
+        case "$next" in *[[:space:]]*) fail 'invalid release redirect Location' ;; esac
+        url=$next
+        redirects=$((redirects + 1)) ;;
+      *) fail 'release download did not return HTTP 200' ;;
+    esac
+  done
+}
 verify_archive() {
   if command -v sha256sum >/dev/null; then sha256sum -c selected.sha256; else shasum -a 256 -c selected.sha256; fi
 }
@@ -116,15 +160,35 @@ github_base=https://github.com
 origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
   [ ! -e "$install_dir/source" ] || fail 'source directory is incomplete; move it aside and rerun (keep config.json and data)'
-  printf 'Downloading CrewHub (%s)…\n' "$ref"
-  git clone --depth 1 --branch "$ref" "$origin" "$install_dir/source"
+  if [ -n "$commit" ]; then
+    printf 'Downloading CrewHub commit %s…\n' "$commit"
+    git init --quiet "$install_dir/source"
+    git -C "$install_dir/source" remote add origin "$origin"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$install_dir/source" \
+      -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false \
+      fetch --depth 1 origin "$commit"
+    git -C "$install_dir/source" checkout --detach --quiet FETCH_HEAD
+  else
+    printf 'Downloading CrewHub (%s)…\n' "$ref"
+    git clone --depth 1 --branch "$ref" "$origin" "$install_dir/source"
+  fi
 else
   [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
   printf 'Resuming the existing checkout; --ref, --owner and --port do not replace saved choices.\n'
 fi
+if [ -n "$commit" ]; then
+  [ "$(git -C "$install_dir/source" rev-parse HEAD)" = "$commit" ] || fail 'source checkout does not match the pinned commit; use a new --dir or explicitly update the stopped checkout'
+  [ -z "$(git -C "$install_dir/source" status --porcelain --untracked-files=normal)" ] || fail 'pinned source checkout has local changes; preserve them and use a clean checkout'
+fi
 
 # A resumed install must not replace the environment or web assets of a live server.
+if [ "$service" = yes ] && [ ! -f "$install_dir/source/clients/source_service.py" ]; then
+  fail 'this checkout predates service support; stop CrewHub, update its source checkout, then rerun (see docs/install-macos-service.md)'
+fi
 python_bin=$install_dir/source/services/api/.venv/bin/python
+if [ "$os" = darwin ] && [ -x "$python_bin" ] && [ -f "$install_dir/source/clients/source_service.py" ]; then
+  "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped
+fi
 if [ -x "$python_bin" ]; then
   "$python_bin" -I -c '
 import errno, socket, sys
@@ -182,10 +246,16 @@ if ! node_ok; then
   archive=node-v${node_version}-${os}-${arch}.tar.gz
   printf 'Installing Node.js %s locally…\n' "$node_version"
   fetch "https://nodejs.org/dist/v$node_version/$archive" "$downloads/$archive"
-  fetch "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" "$downloads/SHASUMS256.txt"
+  # Fixed release hashes from nodejs.org, reviewed with the installer.
+  case "$os-$arch" in
+    linux-x64)    node_sha256=6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff ;;
+    linux-arm64)  node_sha256=724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5 ;;
+    darwin-x64)   node_sha256=1462cb3b3046b815cf8ea436d3da450ec1a9f11dac7e5a46b0ada5305d7e8097 ;;
+    darwin-arm64) node_sha256=bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057 ;;
+  esac
+  [[ $node_sha256 =~ ^[0-9a-f]{64}$ ]] || fail 'missing pinned Node SHA-256'
   ( cd "$downloads"
-    awk -v file="$archive" '$2 == file { print }' SHASUMS256.txt > selected.sha256
-    [ "$(wc -l < selected.sha256 | tr -d ' ')" = 1 ] || fail 'Node checksum is missing or ambiguous'
+    printf '%s  %s\n' "$node_sha256" "$archive" > selected.sha256
     verify_archive
     tar -xzf "$archive"
     rm -rf "$install_dir/tools/node"
@@ -197,10 +267,28 @@ if ! node_ok; then
 fi
 export UV_CACHE_DIR="$install_dir/tools/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
+# Ignore inherited npm settings and user config that could select another registry
+# or enable audit/update requests. Package tarball URLs remain locked by package-lock.
+while IFS= read -r npm_setting; do unset "$npm_setting"; done < <(compgen -v | LC_ALL=C grep -i '^npm_config_')
 export npm_config_cache="$install_dir/tools/npm-cache"
+export npm_config_registry=https://registry.npmjs.org
+: > "$downloads/npm-userconfig"
+: > "$downloads/npm-globalconfig"
+export npm_config_userconfig="$downloads/npm-userconfig"
+export npm_config_globalconfig="$downloads/npm-globalconfig"
+export npm_config_audit=false
+export npm_config_update_notifier=false
+export npm_config_fund=false
 printf 'Installing locked dependencies and building the web app…\n'
-( cd "$install_dir/source/services/api"; "$uv_bin" sync --locked --python 3.13 )
-( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts; npm run build )
+(
+  cd "$install_dir/source/services/api"
+  # Install wheels first, including the build backend from uv.lock.
+  sync_args=(sync --locked --python 3.13 --no-dev --group build)
+  "$uv_bin" "${sync_args[@]}" --no-install-project --no-build
+  # A source update can leave pyproject.toml unchanged. Rebuild the local wheel.
+  "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api
+)
+( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts --no-audit --no-fund; npm run build )
 python_bin=$install_dir/source/services/api/.venv/bin/python
 "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
 check_launcher
@@ -215,8 +303,11 @@ chmod 700 "$launcher_tmp"
 check_launcher
 mv -f "$launcher_tmp" "$install_dir/crewhub"
 launcher_tmp=
+if [ "$service" = no ]; then
 printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'
+fi
 cleanup
 trap - EXIT
+if [ "$service" = yes ]; then exec "$install_dir/crewhub" service install; fi
 if [ "$start" = yes ]; then exec "$install_dir/crewhub" start; fi

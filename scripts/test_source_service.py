@@ -1,0 +1,408 @@
+"""LaunchAgent safety/lifecycle regressions; no real service manager is mutated."""
+
+import contextlib
+import io
+import json
+import os
+import plistlib
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.request
+import urllib.response
+from email.message import Message
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
+import source_runtime as runtime
+import source_service as service
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        # check.sh sets TMPDIR inside the checkout. The real macOS socket path
+        # must still fit in 104 bytes when the checkout has a long name.
+        self.temp = tempfile.TemporaryDirectory(prefix="ch-svc-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve()
+        self.root = self.home / "install"
+        self.root.mkdir(mode=0o700)
+        for path, data in {
+            ".crewhub-source-install": "",
+            "config.json": json.dumps({"owner": "test-owner", "port": 18765}),
+            "source/services/api/.venv/bin/python": "",
+            "source/apps/web/dist/index.html": "<html>",
+        }.items():
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(data)
+            file.chmod(0o600)
+        for p in (
+            patch.object(service.sys, "platform", "darwin"),
+            patch.object(service.Path, "home", return_value=self.home),
+            patch.object(service, "login_uid", return_value=os.getuid()),
+            patch.object(service.socket, "socket"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.s = service.Service(self.root)
+        self.active = False
+        self.calls = []
+        self.launch = patch.object(service.Service, "call", side_effect=self.call)
+        self.launch.start()
+        self.addCleanup(self.launch.stop)
+        self.health = patch.object(service.Service, "healthy", return_value=True)
+        self.health.start()
+        self.addCleanup(self.health.stop)
+        p = patch.object(service, "process_running", return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def call(self, *args):
+        self.calls.append(args)
+        code, out = 0, ""
+        if args == ("print", self.s.target):
+            if self.active:
+                out = f"path = {self.s.plist}\nstate = running\npid = 123\n"
+            else:
+                code = 113
+        elif args[0] == "bootstrap":
+            self.active = True
+        elif args[0] == "bootout":
+            self.active = False
+        return subprocess.CompletedProcess(args, code, out, "")
+
+    def test_install_stop_restart_and_remove_keep_data(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+            config = (self.root / "config.json").read_bytes()
+            plist = plistlib.loads(self.s.plist.read_bytes())
+            self.assertTrue(plist["RunAtLoad"])
+            self.assertTrue(plist["KeepAlive"])
+            self.assertEqual(plist["ProgramArguments"][-1], "serve")
+            self.assertEqual(self.s.log.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.s.plist.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.s.status(), 0)
+            self.s.stop()
+            self.assertEqual(self.s.status(), 1)
+            self.s.start()
+            service.main(self.root, ["uninstall"])
+        self.assertFalse(self.active)
+        self.assertFalse(self.s.plist.exists())
+        self.assertEqual((self.root / "config.json").read_bytes(), config)
+        self.assertTrue(self.s.python.is_file())
+
+    def test_stop_waits_for_process_exit_after_launchd_unloads(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+        path = self.root / "run/api"
+        path.parent.mkdir()
+        path.touch()
+        with (
+            patch.object(
+                service, "process_running", side_effect=[True, False]
+            ) as alive,
+            patch.object(service.time, "sleep") as wait,
+        ):
+            self.s.stop()
+        wait.assert_called_once()
+        self.assertEqual(alive.call_args.args, (123,))
+        self.assertTrue(path.exists())  # never delete a file to fake process exit
+
+    def test_repeated_install_is_idempotent_and_does_not_restart(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+            before = self.s.plist.read_bytes()
+            self.s.install()
+        self.assertEqual(before, self.s.plist.read_bytes())
+        self.assertEqual(sum(c[0] == "bootstrap" for c in self.calls), 1)
+
+    def test_refuses_planted_symlinks_without_touching_target(self):
+        target = self.home / "unrelated"
+        target.write_text("keep")
+        self.s.logs.mkdir()
+        self.s.log.symlink_to(target)
+        with self.assertRaisesRegex(runtime.Refused, "unsafe service path"):
+            self.s.install()
+        self.assertEqual(target.read_text(), "keep")
+        self.assertFalse(any(c[0] == "bootstrap" for c in self.calls))
+
+    def test_refuses_launchagents_symlink_and_foreign_plist(self):
+        library = self.home / "Library"
+        library.mkdir()
+        self.s.plist.parent.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(runtime.Refused):
+            self.s.install()
+        self.s.plist.parent.unlink()
+        self.s.plist.parent.mkdir()
+        self.s.plist.write_bytes(plistlib.dumps({"Label": self.s.label}))
+        before = self.s.plist.read_bytes()
+        with self.assertRaisesRegex(runtime.Refused, "another installation"):
+            self.s.install()
+        self.assertEqual(self.s.plist.read_bytes(), before)
+
+    def test_foreign_loaded_agent_cannot_be_stopped(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+        self.calls.clear()
+        result = subprocess.CompletedProcess(
+            [], 0, "path = /another/agent.plist\npid = 123", ""
+        )
+        with (
+            patch.object(self.s, "call", return_value=result) as call,
+            self.assertRaisesRegex(runtime.Refused, "another plist"),
+        ):
+            self.s.stop()
+        self.assertTrue(all(c.args[0] == "print" for c in call.call_args_list))
+
+    def test_unknown_manager_state_is_not_treated_as_stopped(self):
+        with (
+            patch.object(
+                self.s, "call", return_value=subprocess.CompletedProcess([], 5, "", "")
+            ),
+            self.assertRaisesRegex(runtime.Refused, "cannot determine"),
+        ):
+            self.s.check_stopped()
+
+    def test_failed_first_start_removes_autostart_plist(self):
+        with (
+            patch.object(
+                self.s, "wait_ready", side_effect=runtime.Refused("not ready")
+            ),
+            self.assertRaisesRegex(runtime.Refused, "not ready"),
+        ):
+            self.s.install()
+        self.assertFalse(self.active)
+        self.assertFalse(self.s.plist.exists())
+
+    def test_missing_config_allows_state_check_but_loaded_service_is_refused(self):
+        config = self.root / "config.json"
+        config.unlink()
+        self.assertEqual(
+            runtime.main(["--root", str(self.root), "service", "check-stopped"]), 0
+        )
+        config.write_text(json.dumps({"owner": "test-owner", "port": 18765}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+        config.unlink()
+        with self.assertRaisesRegex(runtime.Refused, "stop this service"):
+            runtime.main(["--root", str(self.root), "service", "check-stopped"])
+        self.assertTrue(self.active)
+
+    def test_launcher_refusal_has_no_traceback(self):
+        # Execute source_runtime as __main__, unlike imported-module unit tests.
+        # A planted marker guarantees refusal before any real launchctl call.
+        marker = self.root / ".crewhub-source-install"
+        marker.unlink()
+        marker.symlink_to(self.root / "config.json")
+        launcher = self.root / "crewhub"
+        launcher.write_text(
+            "#!/bin/sh\nexec "
+            + shlex.quote(sys.executable)
+            + " "
+            + shlex.quote(runtime.__file__)
+            + " --root "
+            + shlex.quote(str(self.root))
+            + ' "$@"\n'
+        )
+        launcher.chmod(0o700)
+        result = subprocess.run(
+            [str(launcher), "service", "check-stopped"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("crewhub:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_failed_rollback_still_removes_new_autostart(self):
+        with (
+            patch.object(
+                self.s, "start", side_effect=runtime.Refused("startup failed")
+            ),
+            patch.object(self.s, "stop", side_effect=runtime.Refused("bootout failed")),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+            self.assertRaisesRegex(runtime.Refused, "startup failed"),
+        ):
+            self.s.install()
+        self.assertFalse(self.s.plist.exists())
+        self.assertIn("bootout failed", errors.getvalue())
+
+    def test_keyboard_interrupt_rolls_back_first_install(self):
+        with (
+            patch.object(self.s, "start", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.s.install()
+        self.assertFalse(self.s.plist.exists())
+
+    def test_termination_signal_rolls_back_and_restores_handler(self):
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def terminate():
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        with (
+            patch.object(self.s, "start", side_effect=terminate),
+            self.assertRaisesRegex(runtime.Refused, "interrupted.*SIGTERM"),
+        ):
+            self.s.install()
+        self.assertFalse(self.s.plist.exists())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)
+
+    def test_failed_reinstall_keeps_existing_plist(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+        self.s.stop()
+        before = self.s.plist.read_bytes()
+        with (
+            patch.object(self.s, "start", side_effect=runtime.Refused("not ready")),
+            self.assertRaises(runtime.Refused),
+        ):
+            self.s.install()
+        self.assertEqual(self.s.plist.read_bytes(), before)
+
+    def test_rollback_does_not_remove_replaced_foreign_plist(self):
+        def replaced():
+            self.s.plist.write_bytes(plistlib.dumps({"Label": "foreign"}))
+            raise runtime.Refused("startup failed")
+
+        with (
+            patch.object(self.s, "start", side_effect=replaced),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(runtime.Refused, "another installation"),
+        ):
+            self.s.install()
+        self.assertEqual(
+            plistlib.loads(self.s.plist.read_bytes()), {"Label": "foreign"}
+        )
+
+    def test_existing_log_permissions_are_tightened(self):
+        self.s.logs.mkdir(mode=0o755)
+        self.s.logs.chmod(0o755)
+        self.s.log.write_text("retained")
+        self.s.log.chmod(0o644)
+        self.s.prepare_logs()
+        self.assertEqual(self.s.logs.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.s.log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.s.log.read_text(), "retained")
+
+    def test_loaded_install_and_start_tighten_existing_logs_without_restart(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+            for command in (self.s.install, self.s.start):
+                with self.subTest(command=command.__name__):
+                    self.s.logs.chmod(0o755)
+                    self.s.log.chmod(0o644)
+                    command()
+                    self.assertTrue(self.active)
+                    self.assertEqual(self.s.logs.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(self.s.log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sum(call[0] == "bootstrap" for call in self.calls), 1)
+
+    def test_health_never_follows_redirects(self):
+        self.health.stop()
+        requests = []
+
+        class RedirectServer(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+            def http_open(self, request):
+                requests.append(request.full_url)
+                headers = Message()
+                if request.full_url.startswith("http://127.0.0.1:"):
+                    headers["Location"] = "https://outside.example/health"
+                    data, code = b"", redirect_code
+                else:
+                    data, code = b'{"ok": true}', 200
+                reply = urllib.response.addinfourl(
+                    io.BytesIO(data), headers, request.full_url, code
+                )
+                reply.msg = "Test response"
+                return reply
+
+            https_open = http_open
+
+        build = urllib.request.build_opener
+        for redirect_code in (301, 302, 303, 307, 308):
+            requests.clear()
+            with (
+                self.subTest(code=redirect_code),
+                patch.object(
+                    service.urllib.request,
+                    "build_opener",
+                    side_effect=lambda *handlers: build(*handlers, RedirectServer()),
+                ),
+            ):
+                self.assertFalse(self.s.healthy())
+                self.assertEqual(requests, ["http://127.0.0.1:18765/api/health"])
+
+    def test_spaced_home_and_install_paths_remain_single_arguments(self):
+        home = self.home / "spaced home"
+        home.mkdir()
+        root = self.root.with_name("spaced install")
+        self.root.rename(root)
+        with patch.object(service.Path, "home", return_value=home):
+            self.s = service.Service(root)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.s.install()
+        plist = plistlib.loads(self.s.plist.read_bytes())
+        self.assertEqual(plist["WorkingDirectory"], str(root))
+        self.assertEqual(plist["EnvironmentVariables"]["HOME"], str(home))
+        self.assertEqual(plist["ProgramArguments"][3], str(root))
+        self.assertIn(("bootstrap", self.s.domain, str(self.s.plist)), self.calls)
+
+    def test_loaded_service_and_concurrent_build_refused(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+        with self.assertRaisesRegex(runtime.Refused, "stop this service"):
+            self.s.check_stopped()
+        (self.root / ".install-lock").mkdir()
+        with self.assertRaisesRegex(runtime.Refused, "being rebuilt"):
+            service.main(self.root, ["restart"])
+
+    def test_start_rechecks_build_lock_after_taking_service_lock(self):
+        mkdir = Path.mkdir
+
+        def acquire(path, *args, **kwargs):
+            result = mkdir(path, *args, **kwargs)
+            if path == self.root / ".service-lock":
+                mkdir(self.root / ".install-lock")
+            return result
+
+        with (
+            patch.object(Path, "mkdir", acquire),
+            patch.object(service.Service, "start") as start,
+            self.assertRaisesRegex(runtime.Refused, "being rebuilt"),
+        ):
+            service.main(self.root, ["start"])
+        start.assert_not_called()
+        self.assertFalse((self.root / ".service-lock").exists())
+
+    def test_background_serve_never_issues_or_prints_setup_code(self):
+        with (
+            patch.object(runtime.subprocess, "run") as token,
+            patch.object(runtime.os, "execve") as execute,
+            patch.object(runtime.socket, "socket"),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            runtime.main(["--root", str(self.root), "serve"])
+        token.assert_not_called()
+        self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.serve")
+        self.assertEqual(output.getvalue(), "")
+
+    def test_install_never_issues_code_to_redirected_stdout(self):
+        with (
+            patch.object(service.sys.stdout, "isatty", return_value=False),
+            patch.object(service.subprocess, "run") as token,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            service.main(self.root, ["install"])
+        token.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
