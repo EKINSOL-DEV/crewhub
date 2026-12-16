@@ -343,9 +343,12 @@ def test_the_project_lead_records_a_tag_only_while_a_publish_request_is_open(rea
 # -- CL-835: an admin deletes a tagged draft that is not published ---------------------------------------------------------------------------------------
 
 
-def _tagged(door: Any, owner: Any, o: dict[str, str], *, request: bool = False) -> dict[str, Any]:
-    """A draft the owner (an admin may tag at any time) tagged with `_tag_url`; with `request`, a person's publish request is open first and stays open."""
-    state = _draft(door, owner, o, 0, request=request)
+def _tagged(
+    door: Any, owner: Any, o: dict[str, str], *, request: bool = False, notes: bool = False
+) -> dict[str, Any]:
+    """A draft the owner (an admin may tag at any time) tagged with `_tag_url`; with `request`, a person's publish request is open first and stays open;
+    with `notes`, notes are written (what a publish needs)."""
+    state = _draft(door, owner, o, 0, request=request, notes=notes)
     tagged = owner.post(
         f"{RELEASES}/{state['id']}/tag",
         json={"revision": state["revision"], "url": _tag_url(state), "sha": SHA},
@@ -434,6 +437,39 @@ def test_a_published_release_stays_as_today(real_door) -> None:  # type: ignore[
     assert _shown(owner, state)["deletedAt"] is None
     assert _delete(owner, o, state).status_code == 204
     assert _shown(owner, state)["deletedAt"] is not None
+    assert _last_deleted(real_door, state)[1] == {"releaseId": state["id"], "tombstone": True}
+
+
+def test_an_admin_deleting_a_tagged_published_release_makes_the_tombstone(real_door) -> None:  # type: ignore[no-untyped-def]
+    """Tagged AND published: the admin's delete is the existing tombstone (`deleted_at` set, the row, its memberships and archived tickets kept), never
+    the delete of a tagged draft (no row removed, no member back in Done, no tagged-draft audit keys)."""
+    owner, o, _ = half_door(real_door, "owner")
+    state = _tagged(real_door, owner, o, request=True, notes=True)
+    published = owner.post(
+        f"{RELEASES}/{state['id']}/publish",
+        json={"revision": state["revision"], "force": True},
+        headers=o,
+    )
+    state["revision"] = _json(published, 200)["release"]["revision"]
+    members = real_door.db.query(
+        "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (state["id"],)
+    )
+    assert members
+    assert _delete(owner, o, state).status_code == 204
+    row = real_door.db.query_one(
+        "SELECT deleted_at, deleted_by, tagged_at FROM releases WHERE id = ?", (state["id"],)
+    )
+    assert row is not None and row["deleted_at"] and row["deleted_by"] == OWNER_ID
+    assert row["tagged_at"]
+    kept = real_door.db.query(
+        "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (state["id"],)
+    )
+    assert [r["ticket_id"] for r in kept] == [r["ticket_id"] for r in members]
+    for member in members:
+        ticket = real_door.db.query_one(
+            "SELECT archived_at FROM tickets WHERE id = ?", (member["ticket_id"],)
+        )
+        assert ticket["archived_at"] is not None
     assert _last_deleted(real_door, state)[1] == {"releaseId": state["id"], "tombstone": True}
 
 
