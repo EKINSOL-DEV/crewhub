@@ -1,10 +1,11 @@
 # Install locally on Linux or macOS
 
-This installs the browser app and API from the current **develop** branch.
-The app runs in your terminal by default. For background operation on macOS,
-see the [source service guide](install-macos-service.md). Git and `curl` must
-already be installed. The installer reuses suitable versions of Node.js/npm
-and uv on your PATH. If needed, it downloads uv 0.12.16 and Node.js 24.21.0
+Choose the macOS login service at a fixed revision or run the current
+**develop** branch in your terminal on macOS or Linux. Both install the
+browser app and API. Install Git and `curl` first.
+
+The installer reuses suitable versions of Node.js/npm and uv on your PATH.
+If needed, it downloads uv 0.12.16 and Node.js 24.21.0
 into its own directory. uv supplies Python 3.13 if needed. No sudo,
 Docker, shell-profile changes or global npm/Python packages are required.
 
@@ -46,9 +47,26 @@ CrewHub telemetry. Service readiness requests go directly to loopback with
 proxies and redirects disabled. Agent integrations configured later have their
 own network behavior.
 
+## macOS background service
+
+For a new installation, sign in to the Mac desktop and run the command below.
+It builds the app and starts it now and at login. Both source installers
+use `~/.local/share/crewhub-source` and port `8091` by default.
+If you already have a source installation, read the
+[migration instructions](install-macos-service.md#updates-and-removal) first.
+
+```sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+```
+
+Open [http://127.0.0.1:8091/setup](http://127.0.0.1:8091/setup) and use the
+code from Terminal to set up **admin**. Follow the
+[service guide](install-macos-service.md) to stop, restart or remove the service.
+
 ## Install and create your account
 
-Download and inspect the installer before running it.
+For a foreground installation on macOS or Linux, download and inspect the
+installer before running it.
 
 ```sh
 curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o install-source.sh
@@ -81,7 +99,8 @@ from the same ref. The macOS service entry point accepts only immutable commits.
 
 ## Start, stop and recover
 
-Keep the terminal open while the app runs. Stop it with **Ctrl+C** and restart:
+For a foreground installation, keep the terminal open while the app runs.
+Stop it with **Ctrl+C** and restart with the following command.
 
 ```sh
 ~/.local/share/crewhub-source/crewhub start
