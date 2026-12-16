@@ -8,18 +8,21 @@ on the unix socket, and the first account becomes the owner (no flag of the app 
 
 import asyncio
 import re
-import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import record_in_memory_for_module_app
 from crewhub_loops import service_profile as sp
+from crewhub_loops.api import security
 from crewhub_loops.api.main import create_app
+from crewhub_loops.api.routers import desktop_assistant
 from crewhub_loops.api.security import iter_api_routes
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.domain import claude_install, desktop_trust
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
@@ -60,7 +63,7 @@ BODIES = {
         "effort": "medium",
         "planDigest": DIGEST,
     },
-    "trust-terminal": {"agent": "loop-lead", "digest": DIGEST},
+    "trust-terminal": {"agent": "trust-lead", "digest": DIGEST},
     "claude-install": {"digest": DIGEST},
     "claude-install-retry": {},
     "lead-plan": LEAD_FIELDS,
@@ -70,10 +73,25 @@ BODIES = {
 }
 
 
+@pytest.fixture(scope="module", params=["linux", "darwin"])
+def service_platform(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
+
+
 @pytest.fixture(scope="module")
-def app_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+def app_client(
+    tmp_path_factory: pytest.TempPathFactory, service_platform: str
+) -> Iterator[TestClient]:
     tmp = tmp_path_factory.mktemp("service")
     with pytest.MonkeyPatch.context() as patch:
+        # Exercise both service profiles without changing the host interpreter's platform.
+        system = SimpleNamespace(platform=service_platform)
+        patch.setattr(security, "sys", system)
+        patch.setattr(desktop_assistant, "sys", system)
+        patch.setattr(desktop_trust, "PLATFORM", service_platform)
+        env = claude_install.Env(system=service_platform, machine="arm64", home=tmp)
+        patch.setattr(claude_install, "Env", lambda: env)
+        patch.setattr(claude_install, "PROGRAM_DIRS", ("~/.local/bin",))
         patch.setenv("CHL_AGENT_HOME", str(tmp))
         patch.setenv("HOME", str(tmp))
         settings = Settings(
@@ -122,6 +140,18 @@ def app_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]
                     "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES ('desktop_share_host', ?, ?)",
                     (NAME, now_iso()),
                 )
+                # A real lane without a trust request reaches the handler but never opens Terminal.
+                conn.execute(
+                    "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('trust-lead', 'agent', 'Trust', ?)",
+                    (now_iso(),),
+                )
+                conn.execute(
+                    "INSERT INTO agents (principal_id, herdr_session, role) VALUES ('trust-lead', 'work', 'lead')"
+                )
+                conn.execute(
+                    "INSERT INTO agent_lanes (id, agent_id, session, name, kind, cwd) VALUES ('la_trust', 'trust-lead', 'work', 'trust-lead', 'claude', ?)",
+                    (str(tmp / "trust"),),
+                )
             yield client
 
 
@@ -147,6 +177,8 @@ def sharing_listener(client: TestClient) -> TestClient:
 def send(client: TestClient, row: sp.Row, method: str, headers: dict[str, str]):  # noqa: ANN201
     path = row.pattern.pattern
     if method == "GET":
+        if row.name == "trust-terminal":
+            return client.get(path, params={"agent": BODIES[row.name]["agent"]}, headers=headers)
         return client.get(path, headers=headers)
     return client.request(method, path, headers=headers, json=BODIES[row.name])
 
@@ -156,11 +188,13 @@ IDS = [f"{row.name}-{method}" for row, method in CASES]
 CALLERS = ("anonymous", "agent-key", "admin-key", "other-admin-session", "owner-no-origin", "owner")
 
 
-def expectation(row: sp.Row, method: str, caller: str) -> tuple[int | None, str | None]:
+def expectation(
+    row: sp.Row, method: str, caller: str, system: str
+) -> tuple[int | None, str | None]:
     """(status, error code) the table promises, or (None, None) = the handler is reached (anything but a refusal of the table or of the sign-in)."""
     if row.kind == "absent":
         return 404, "not_found"
-    if row.kind == "darwin" and sys.platform != "darwin":
+    if row.kind == "darwin" and system != "darwin":
         return 404, "not_supported"
     if caller == "anonymous":
         return 401, None
@@ -172,6 +206,8 @@ def expectation(row: sp.Row, method: str, caller: str) -> tuple[int | None, str 
         return 403, "owner_only"
     if caller == "owner-no-origin" and method != "GET":
         return 403, "origin_forbidden"
+    if row.name == "trust-terminal":
+        return 409, "not_untrusted"
     return None, None
 
 
@@ -198,23 +234,51 @@ def check(response, expected: tuple[int | None, str | None], where: str) -> None
         assert response.json()["error"]["code"] == code, (where, response.text[:200])
 
 
+def test_only_the_local_owner_gets_the_service_doctor_command(
+    app_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "command-home"
+    wrapper = home / ".local/bin/crewhub"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("foreign command")
+    monkeypatch.setenv("HOME", str(home))
+    for key in ("CREWHUB_LOOPBACK_PORT", "CREWHUB_SOCKET", "CREWHUB_SECRETS_DIR"):
+        monkeypatch.setenv(key, "unrelated-setting")
+    xd = app_client.app.state.chl.settings.service_dir  # type: ignore[attr-defined]
+    as_caller(app_client, OWNER)
+    result = app_client.get("/api/desktop/command")
+    assert result.status_code == 200 and result.json()["state"] == "foreign"
+    line = result.json()["line"]
+    assert "unrelated-setting" not in line and "CREWHUB_LOOPBACK_PORT=" in line
+    assert f"{home}/.local/state/crewhub-loops/run/api.sock" in line
+    assert f"{home}/.config/crewhub-loops/secrets" in line
+    assert f"{xd}/current/clients/crewhub.py" in line and line.endswith("doctor --report")
+    remote = sharing_listener(app_client).get("/api/desktop/command", headers={"host": NAME})
+    as_caller(app_client, OTHER)
+    other = app_client.get("/api/desktop/command")
+    as_caller(app_client, None)
+    assert (remote.status_code, other.status_code) == (404, 403)
+    for denied in (remote, other):
+        assert str(home) not in denied.text and str(xd) not in denied.text
+
+
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize(("row", "method"), CASES, ids=IDS)
 def test_the_main_listener_follows_the_table_for_every_kind_of_caller(
-    app_client: TestClient, row: sp.Row, method: str, caller: str
+    app_client: TestClient, row: sp.Row, method: str, caller: str, service_platform: str
 ) -> None:
     as_caller(app_client, principal_of(caller))
     headers = ORIGIN if caller != "owner-no-origin" else {}
     check(
         send(app_client, row, method, headers),
-        expectation(row, method, caller),
+        expectation(row, method, caller, service_platform),
         f"{row.name} {method} {caller}",
     )
 
 
 @pytest.mark.parametrize(("row", "method"), CASES, ids=IDS)
 def test_the_sharing_listener_closes_exactly_the_local_rows(
-    app_client: TestClient, row: sp.Row, method: str
+    app_client: TestClient, row: sp.Row, method: str, service_platform: str
 ) -> None:
     """The listener is told by the socket the request came in on (port 8001), with the owner's tailnet name as the Host: a local row is 404 `not_found` before any
     sign-in is asked, the one remote row (the jobs, read only) goes on to the sign-in."""
@@ -228,7 +292,11 @@ def test_the_sharing_listener_closes_exactly_the_local_rows(
             got.text[:200],
         )
     else:
-        check(got, expectation(row, method, "anonymous"), f"{row.name} on the sharing listener")
+        check(
+            got,
+            expectation(row, method, "anonymous", service_platform),
+            f"{row.name} on the sharing listener",
+        )
     as_caller(
         app_client, OWNER
     )  # the owner's session, from the tailnet: still nothing of a local row
@@ -474,9 +542,10 @@ def test_the_real_guard_is_found_in_the_installed_release_not_from_the_servers_o
 
 def test_the_assistant_answer_tells_the_page_whether_the_trust_button_exists(
     app_client: TestClient,
+    service_platform: str,
 ) -> None:
     """Linux/WSL have no trust-terminal route (it opens macOS Terminal): the page shows the folder-trust step as a command to copy, and it learns that from this
     one boolean of the assistant's own answer."""
     as_caller(app_client, OWNER)
     got = app_client.get("/api/desktop/assistant")
-    assert got.status_code == 200 and got.json()["trustTerminal"] is (sys.platform == "darwin")
+    assert got.status_code == 200 and got.json()["trustTerminal"] is (service_platform == "darwin")

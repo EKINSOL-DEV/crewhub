@@ -7,7 +7,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useState } from "react";
 import { api, ApiError, retryOnce } from "./client";
 import { isConflict } from "./errors";
-import { keys, projectKeys, projectExtraKeys, featureKeys } from "./keys";
+import { keys, projectKeys, projectExtraKeys, featureKeys, onboardingKey } from "./keys";
 import { useAuthed } from "./session";
 import { useSession } from "../state/session";
 import type {
@@ -68,7 +68,10 @@ export function useCreateProject() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: CreateProjectRequest) => api.post<ProjectResponse>("/api/projects", body),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: projectKeys.all }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: projectKeys.all });
+      void qc.invalidateQueries({ queryKey: onboardingKey }); // Returning immediately must not reuse "no_project".
+    },
   });
 }
 

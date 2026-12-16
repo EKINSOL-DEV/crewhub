@@ -7,6 +7,8 @@ the command's parser reads (a renamed key fails it)."""
 import json
 from pathlib import Path
 
+import pytest
+
 from crewhub_loops.contracts.service import SetupCodeOut
 from test_service_commands import (  # noqa: F401  (fake_tools below is an autouse fixture of that module)
     Recorder,
@@ -27,6 +29,7 @@ class Screen:
         self.terminal: list[str] = []
         self.out: list[str] = []
         self.asked: list[Path] = []
+        self.probes: list[int] = []
 
 
 def installed(
@@ -36,17 +39,37 @@ def installed(
     tty: bool,
     answer: object = (CODE, EXPIRES),
     healthy: bool = True,
+    system: str = "linux",
+    delay: int = 0,
+    override: dict | None = None,
+    foreign_wrapper: bool = False,
 ):  # noqa: ANN201
     home = tmp_path / "home"
     home.mkdir()
+    if foreign_wrapper:
+        wrapper = home / ".local/bin/crewhub"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("someone else's command")
     run = Recorder()
     run.when("show-user", "tester", "-p", "Linger", "--value", out="yes\n")
+    if system == "darwin":
+        names = service_cmd.Names(True)
+        for unit in names.units:
+            run.when("print", f"gui/1000/{names.label(unit)}", code=113)  # not yet loaded
 
-    def health(_port: int) -> dict | None:
-        if not healthy:
+    def health(port: int) -> dict | None:
+        if system == "darwin":
+            assert not any("installed and started" in line for line in screen.out)
+        screen.probes.append(port)
+        if not healthy or len(screen.probes) <= delay:
             return None
         manifest = json.loads((home / ".config/crewhub-loops/service.json").read_text())
-        return {"ok": True, "installId": manifest["install_id"], "releaseId": manifest["release"]}
+        return {
+            "ok": True,
+            "installId": manifest["install_id"],
+            "releaseId": manifest["release"],
+            **(override or {}),
+        }
 
     def setup_code(sock: Path):  # noqa: ANN202
         screen.asked.append(sock)
@@ -55,6 +78,8 @@ def installed(
     deps = deps_for(
         home,
         run,
+        platform=system,
+        label_suffix="",
         health=health,
         isatty=lambda: tty,
         setup_code=setup_code,
@@ -89,10 +114,12 @@ def test_the_code_is_written_to_the_terminal_and_nowhere_else(tmp_path: Path) ->
     assert CODE not in everywhere(home, run), "not in a file, not in an argument of a program"
 
 
-def test_without_a_terminal_the_code_is_not_even_asked_for(tmp_path: Path) -> None:
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_without_a_terminal_the_code_is_not_even_asked_for(tmp_path: Path, system: str) -> None:
     screen = Screen()
-    code, home, run, _deps = installed(tmp_path, screen, tty=False)
+    code, home, run, _deps = installed(tmp_path, screen, tty=False, system=system)
     assert code == 0 and screen.asked == [] and screen.terminal == []
+    assert screen.probes == [8420] and any("installed and started" in line for line in screen.out)
     assert any("crewhub service setup-code" in line for line in screen.out), (
         "the person is told where the code comes from"
     )
@@ -105,6 +132,62 @@ def test_a_service_that_does_not_answer_is_red_and_says_what_to_do(tmp_path: Pat
     assert code == 0, "the install itself is done"
     assert screen.asked == [] and screen.terminal == []
     assert any("does not answer yet" in line for line in screen.out)
+
+
+@pytest.mark.parametrize("tty", [True, False])
+@pytest.mark.parametrize(
+    "override", [None, {"ok": False}, {"installId": "other"}, {"releaseId": "old"}]
+)
+def test_mac_bootstrap_alone_does_not_prove_this_service_started(
+    tmp_path: Path, tty: bool, override: dict | None
+) -> None:
+    screen = Screen()
+    code, home, run, deps = installed(
+        tmp_path, screen, tty=tty, system="darwin", healthy=override is not None, override=override
+    )
+    assert code == 6 and screen.probes == [8420] * 95
+    assert not screen.asked and not screen.terminal
+    shown = "\n".join(screen.out)
+    assert "installed and started" not in shown and "does not answer" in shown
+    assert CODE not in shown and "http://127.0.0.1" not in shown
+    for action in ("status", "logs", "start", "setup-code"):
+        assert f"    crewhub service {action}" in screen.out
+    lay = service_cmd.layout(deps)
+    assert (lay.xc / "service.json").is_file() and (lay.xd / "current" / "RELEASE").is_file()
+    assert (lay.xd / "bin" / "crewhub-launch").is_file()
+    assert all((lay.units / name).is_file() for name in lay.names.units)
+    assert any("bootstrap" in call for call in run.calls)
+    assert not any("bootout" in call for call in run.calls)
+
+
+def test_mac_recovery_never_directs_the_user_to_a_foreign_wrapper(tmp_path: Path) -> None:
+    screen = Screen()
+    code, home, _run, deps = installed(
+        tmp_path, screen, tty=False, system="darwin", healthy=False, foreign_wrapper=True
+    )
+    assert code == 6 and not screen.asked
+    assert (home / ".local/bin/crewhub").read_text() == "someone else's command"
+    current = service_cmd.layout(deps).xd / "current"
+    for action in ("status", "logs", "start", "setup-code"):
+        assert f"    crewhub service {action}" not in screen.out
+        assert (
+            f"    {current}/.venv/bin/python {current}/clients/crewhub.py service {action}"
+            in screen.out
+        )
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_setup_code_hints_leave_an_unrelated_command_alone(tmp_path: Path, tty: bool) -> None:
+    screen = Screen()
+    code, home, _run, deps = installed(
+        tmp_path, screen, tty=tty, system="darwin", foreign_wrapper=True
+    )
+    assert code == 0
+    current = service_cmd.layout(deps).xd / "current"
+    direct = f"    {current}/.venv/bin/python {current}/clients/crewhub.py service setup-code"
+    assert direct in (screen.terminal if tty else screen.out)
+    assert "    crewhub service setup-code" not in screen.terminal + screen.out
+    assert (home / ".local/bin/crewhub").read_text() == "someone else's command"
 
 
 def test_the_setup_code_command_needs_a_terminal_and_says_when_setup_is_done_or_the_service_is_silent(
@@ -142,12 +225,17 @@ def test_contract_the_servers_setup_code_json_is_what_the_commands_parser_reads(
     assert service_cmd.SETUP_CODE_PATH == "/api/service/setup-code"
 
 
+@pytest.mark.parametrize("system", ["linux", "darwin"])
 def test_the_lines_the_scripts_parse_are_unchanged_and_the_readable_things_stand_alone(
     tmp_path: Path,
+    system: str,
 ) -> None:
     """CL-536 (the roomier output): what scripts/accept-bootstrap*.sh and the tests read stays byte for byte; the address, the code and the commands are each on a line of their own."""
     screen = Screen()
-    installed(tmp_path, screen, tty=True)
+    code, home, run, _deps = installed(tmp_path, screen, tty=True, system=system, delay=2)
+    assert code == 0 and screen.probes == [8420] * 3
+    assert screen.asked == [home / ".local/state/crewhub-loops/run/api.sock"]
+    assert CODE not in "\n".join(screen.out) + everywhere(home, run)
     # the setup code: once, on the terminal, alone on its line, four spaces in, blank lines around it (accept-bootstrap counts `chs_` + 43 characters: exactly one)
     at = screen.terminal.index(f"    {CODE}")
     assert screen.terminal[at - 1] == "" and screen.terminal[at + 1] == ""
@@ -159,3 +247,12 @@ def test_the_lines_the_scripts_parse_are_unchanged_and_the_readable_things_stand
         in screen.out
     )
     assert any(line.startswith("data: ") for line in screen.out)
+
+
+def test_mac_setup_code_failure_does_not_claim_success(tmp_path: Path) -> None:
+    screen = Screen()
+    code, home, _run, _deps = installed(tmp_path, screen, tty=True, system="darwin", answer=None)
+    assert code == service_cmd.EXIT_RED
+    assert (home / ".local/bin/crewhub").is_file()
+    assert any("did not give a setup code" in line for line in screen.out)
+    assert not screen.terminal

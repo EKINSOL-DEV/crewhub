@@ -8,8 +8,10 @@ import os
 import signal
 
 import pytest
+import service_update
 
-from test_service_update import World, service_cmd
+from test_service_commands import fake_tools  # noqa: F401  (autouse, as in test_service_update)
+from test_service_update import OLD_RID, World, service_cmd
 
 HOLDER = "pid 4711 (python3)"
 
@@ -25,11 +27,39 @@ def closing(world: World, until: float) -> dict[str, object]:
     alive = lambda: world.clock[0] < until  # noqa: E731
     return {
         "unit_pid": lambda _u: 4242 if world.active else 0,
-        "unit_state": lambda _u: "active" if world.active else "inactive",
+        "unit_state": lambda _u, deadline=None: "active" if world.active else "inactive",
         "pid_alive": lambda _p: alive(),
-        "pid_identity": lambda _p: "Tue Oct 28 15:00:00 2026 python3 launcher",
+        "pid_identity": lambda _p, deadline=None: "Tue Oct 28 15:00:00 2026 python3 launcher",
         "ports_open": lambda _p: [8420] if alive() else [],
     }
+
+
+@pytest.mark.parametrize(
+    ("platform", "ready_at", "elapsed", "answered"),
+    [("darwin", 82, 82, True), ("darwin", 96, 95, False), ("linux", 82, 60, False)],
+)
+def test_update_and_restore_allow_the_launcher_time_to_release_old_connections(
+    platform: str, ready_at: int, elapsed: int, answered: bool
+) -> None:
+    world = World()
+    deps = world.deps(
+        platform=platform,
+        health=lambda port: world.health(port) if world.clock[0] >= ready_at else None,
+    )
+    lay = service_cmd.layout_of(deps)
+    assert service_update._answers(service_cmd, deps, lay, OLD_RID) is answered
+    assert world.clock[0] == elapsed
+
+
+def test_the_update_never_restarts_the_health_deadline_after_recording_success() -> None:
+    world = World()
+
+    def health(port: int) -> dict | None:
+        assert world.journal()[-1]["phase"] != "done"
+        return world.health(port) if world.clock[0] >= 59 else None
+
+    assert world.update_new(health=health) == service_cmd.EXIT_OK
+    assert world.clock[0] == 59 and world.journal()[-1]["phase"] == "done"
 
 
 def test_the_update_waits_for_its_own_closing_service_and_never_claims_what_it_did_not_prove(
@@ -45,20 +75,26 @@ def test_the_update_waits_for_its_own_closing_service_and_never_claims_what_it_d
     seen = iter(
         ["Tue Oct 28 15:00:00 2026 python3 launcher"] + ["Wed Oct 29 08:00:00 2026 other"] * 99
     )
-    reused["pid_identity"] = lambda _p: next(seen)
+    reused["pid_identity"] = lambda _p, deadline=None: next(seen)
     assert update(world, **reused)[0] == 0 and world.pointer() == "v2" and world.clock[0] < 5
     # a failed identity read (ps said nothing) is UNKNOWN, not gone: with the pid still alive the update keeps waiting, at the capture too
     world = World()
-    code, said = update(world, **{**closing(world, 5), "pid_identity": lambda _p: None})
+    code, said = update(
+        world, **{**closing(world, 5), "pid_identity": lambda _p, deadline=None: None}
+    )
     assert code == 0 and world.pointer() == "v2" and world.clock[0] >= 5, said
     world = World()
     reads = iter(
         ["Tue Oct 28 15:00:00 2026 python3 launcher"] + [None] * 999
     )  # read at the capture, then ps fails
-    code, said = update(world, **{**closing(world, 5), "pid_identity": lambda _p: next(reads)})
+    code, said = update(
+        world, **{**closing(world, 5), "pid_identity": lambda _p, deadline=None: next(reads)}
+    )
     assert code == 0 and world.pointer() == "v2" and world.clock[0] >= 5, said
     world = World()
-    code, said = update(world, **{**closing(world, 10_000), "pid_identity": lambda _p: None})
+    code, said = update(
+        world, **{**closing(world, 10_000), "pid_identity": lambda _p, deadline=None: None}
+    )
     assert code == 6 and world.pointer() == "v1" and world.clock[0] >= 30
     assert "the service did not stop within 30 s" in capsys.readouterr().err
     # the tool reader: a tool that stalls with its output open is cut at its deadline, its whole group killed and reaped; output is capped at 8 KB

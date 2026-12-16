@@ -13,7 +13,7 @@ interface Session {
   isAdmin: boolean;
   /** The owner-only switches: false unless the server said `isOwner` (fail closed; the server enforces it anyway). */
   isOwner: boolean;
-  /** True only on the desktop app's API (GET /api/auth/me says so); false on every other install. */
+  /** True when /api/auth/me advertises local jobs (desktop app or installed service). */
   isDesktop: boolean;
   /** Set when /me failed for a reason other than 401 (server down). */
   error: ApiError | null;

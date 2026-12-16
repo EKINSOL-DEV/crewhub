@@ -13,12 +13,139 @@ See the [integration guide](docs/integrators/README.md) for details.
 
 The stack uses FastAPI, React, TipTap, local users and read-only containers.
 
-## Install locally with one command
+## Install the signed release (recommended)
 
-On **macOS or Linux** (Intel/AMD or ARM64), with Git and curl installed:
+The [latest release](https://github.com/EKINSOL-DEV/crewhub/releases/latest)
+includes the built web app. CrewHub runs in the background as a user service.
+You can close the terminal after setup.
+
+You need `curl`, `python3` (3.11 or newer), `minisign` and `uv`.
+
+- **macOS** — Sign in to the desktop so launchd can start the service. Install
+  Minisign with `brew install minisign`. If `python3` is Apple's placeholder,
+  run `xcode-select --install` and make sure Python 3.11 or newer is available.
+- **Linux or WSL** — Use a session with systemd user services enabled.
+
+Run the installer in a terminal without `sudo`.
 
 ```sh
-script=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
+curl -q -fsS --proto '=https' https://dl.crewhub.dev/install | sh
+```
+
+Open [http://127.0.0.1:8420/setup](http://127.0.0.1:8420/setup) and enter the
+one-time code from the terminal to create your account. The code expires after
+10 minutes. To get a new one, run `~/.local/bin/crewhub service setup-code`.
+
+Choose **Continue setup** on the dashboard. Run
+`~/.local/bin/crewhub doctor --report` in the terminal to show the wizard
+which tools are available. To run an assistant, install [herdr](https://herdr.dev)
+and sign in to Claude Code, Codex or OpenCode. Until herdr is available,
+`service status` can report failed background jobs even when the web app works.
+
+You can skip the agent steps, try the tutorial and return via **Settings →
+Setup**. For your first project, choose an existing folder under your home
+directory or create the suggested folder and run the report again.
+
+On macOS, if `v2026.12.15.1` reports that `netstat` did not print a list of
+sockets, installation has stopped. If you have another Python 3.11 or newer
+available, you can use its full path in place of `python3` in the independent
+install below. If a restart fails after browser activity, close the local
+tabs, wait a minute and run `~/.local/bin/crewhub service start`. Check
+`~/.local/bin/crewhub service status` before reopening the app.
+
+### Verify without installing
+
+Pass `--verify-only` first to check the signature, checksum and archive contents.
+The installer extracts the release into a temporary directory and removes it.
+
+```sh
+curl -q -fsS --proto '=https' https://dl.crewhub.dev/install | sh -s -- --verify-only
+```
+
+Compare the fingerprint printed by the [installer](https://dl.crewhub.dev/install)
+with the SHA-256 of the [release public key](signing/minisign.pub), computed
+without the trailing newline.
+
+- Minisign key ID `E9AE8A860AF7A793`
+- SHA-256 `950bcb08c384189e7430dda2dbb17da2a90e4e67f9756af9ccf0d97d9b17a9ba`
+
+<details>
+<summary>Verify a specific version independently and install it</summary>
+
+From the root of a trusted checkout of this repository, verify the release with
+the public key in your checkout. This example installs `v2026.12.15.1` directly
+from the verified archive. The downloads and extracted files stay in the
+temporary directory printed below. You can remove it after installation.
+
+```sh
+(
+  set -eu
+  tag=v2026.12.15.1
+  key=$(cat signing/minisign.pub)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-check.XXXXXXXX")
+  printf 'Saving downloads in %s\n' "$work"
+  cd "$work"
+  archive="crewhub-loops-$tag.tar.gz"
+  for file in "$archive" SHA256SUMS SHA256SUMS.minisig
+  do
+    curl -q -fsS --proto '=https' "https://dl.crewhub.dev/releases/$tag/$file" -o "$file"
+  done
+  minisign -Vm SHA256SUMS -P "$key"
+  awk -v file="$archive" '$2 == file { print }' SHA256SUMS > archive.sha256
+  if [ "$(uname -s)" = Darwin ]; then
+    shasum -a 256 -c archive.sha256
+  else
+    sha256sum -c archive.sha256
+  fi
+  mkdir release
+  tar -xzf "$archive" -C release
+  python3 "$work/release/clients/crewhub.py" service install --release-dir "$work/release"
+)
+```
+
+Only the archive is needed here. If its entry is missing from the signed
+checksum list or the digest differs, the check stops before extraction.
+
+</details>
+
+### Manage the service
+
+| Action | Command |
+| --- | --- |
+| Check status | `~/.local/bin/crewhub service status` |
+| Stop | `~/.local/bin/crewhub service stop` |
+| Start | `~/.local/bin/crewhub service start` |
+| Restart | `~/.local/bin/crewhub service restart` |
+
+See the [service guide](docs/service.md) for logs, backups, updates and removal.
+
+## Install from source
+
+With Git and `curl` installed, choose **one** of the following options.
+Both use `~/.local/share/crewhub-source` and port `8091` by default.
+
+### macOS background service
+
+For a new installation, sign in to the Mac desktop and open Terminal.
+The script checks the source installer against a pinned SHA-256 digest,
+builds the app and starts it now and at login. For an existing source installation,
+read the [migration instructions](docs/install-macos-service.md#updates-and-removal) first.
+
+```sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+```
+
+Open [http://127.0.0.1:8091/setup](http://127.0.0.1:8091/setup) and use the
+code from Terminal to set up **admin**. You can close Terminal afterwards.
+See the [macOS service guide](docs/install-macos-service.md) for service
+commands and removal.
+
+### Foreground on macOS or Linux
+
+To build and run the app in your terminal on Intel/AMD or ARM64, use this command.
+
+```sh
+script=$(mktemp) && curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"
 ```
 
 This installs the current **develop** source in `~/.local/share/crewhub-source`,
@@ -56,7 +183,7 @@ served like the lead skill and loaded only when an agent is asked to make a plug
 ## From other devices
 
 The source installer above supports access from the same computer only.
-For service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
+For signed-release service or Compose installations, follow the [Tailscale Serve guide](docs/tailscale.md)
 to reach crewhub from your other devices over HTTPS. You run the commands yourself;
 crewhub changes nothing for you.
 

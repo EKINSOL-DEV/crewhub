@@ -10,6 +10,7 @@ for the purge. Real files under the test's temporary folder only where the code 
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,8 +145,14 @@ def test_an_old_file_that_cannot_be_removed_at_the_start_is_logged_and_the_start
             sp.clear_attention_at_start(tmp_path)  # never raises
     finally:
         tmp_path.chmod(0o700)
+    # unlink(2) on a directory returns EPERM on Darwin and EISDIR on Linux.
+    error = (
+        "PermissionError"
+        if case == "unwritable" or sys.platform == "darwin"
+        else "IsADirectoryError"
+    )
     assert [r.getMessage() for r in caplog.records if r.name == sp.log.name] == [
-        f"provision: an old keys-attention could not be removed ({'PermissionError' if case == 'unwritable' else 'IsADirectoryError'})"
+        f"provision: an old keys-attention could not be removed ({error})"
     ]
 
 

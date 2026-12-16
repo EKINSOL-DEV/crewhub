@@ -11,6 +11,8 @@ const team: Record<string, string> = {
   "team.empty": "No work sessions reported.",
   /* CL-416: the postman carries new tickets and messages to the agents; the state is one word the server gives (no name, pane or host). */
   "postman.title": "Message delivery is not running. New tickets and messages do not reach your agents.",
+  "postman.setup.skipped": "Assistant setup was skipped. Your board works, but agents won’t receive tickets or messages yet.",
+  "postman.setup.resume": "Resume assistant setup",
   "postman.why.no_lane": "Message delivery has no agent, so nothing can start it.",
   "postman.why.needs_login": "The agent software of message delivery needs a sign-in. Open its terminal and sign in.",
   "postman.why.watcher_silent": "The background service has said nothing for a few minutes, so message delivery may have stopped.",

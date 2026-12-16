@@ -4,9 +4,11 @@ setup code dropped at every start, and the guard that a sharing switch-on meets 
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import crewhub_launch
 import pytest
@@ -60,6 +62,16 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     wrapper.write_text("#!/bin/sh\necho somebody else's crewhub\n")
     foreign = service_command.view(home, xd)
     assert foreign.state == "foreign" and foreign.fingerprint is None, "never offered for replacing"
+    assert foreign.line is not None
+    assert shlex.split(foreign.line) == [
+        "CREWHUB_LOOPBACK_PORT=",
+        f"CREWHUB_SOCKET={home}/.local/state/crewhub-loops/run/api.sock",
+        f"CREWHUB_SECRETS_DIR={home}/.config/crewhub-loops/secrets",
+        f"{xd}/current/.venv/bin/python",
+        f"{xd}/current/clients/crewhub.py",
+        "doctor",
+        "--report",
+    ]
     elsewhere = tmp_path / "other-install"
     (elsewhere / "current/.venv/bin").mkdir(parents=True)
     (elsewhere / "current/.venv/bin/python").write_text("x")
@@ -72,6 +84,7 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     seen = service_command.view(home, xd)
     assert (
         seen.state == "dead_wrapper"
+        and seen.line == foreign.line
         and seen.target == f"{tmp_path}/gone/current/.venv/bin/python"
         and seen.fingerprint
     )
@@ -89,13 +102,16 @@ def test_the_command_states_and_the_owners_replace_of_a_dead_wrapper(tmp_path: P
     wrapper.unlink()
     wrapper.symlink_to("/bin/true")
     assert service_command.view(home, xd).state == "foreign", "a link is never followed or replaced"
+    assert service_command.view(home, xd).line == foreign.line
+    for unsafe in (Path("relative"), xd / "../other", xd / 'a"b', xd / "x$(id)", xd / "a\nb"):
+        assert service_command.view(home, unsafe).line is None
     # a home the shell would read as code is never written into the command (CL-536 outside review r1)
     odd = tmp_path / "a b$(id)"
     odd_wrapper = service_command.wrapper_path(odd)
     odd_wrapper.parent.mkdir(parents=True)
     odd_wrapper.write_text(dead)
     shown = service_command.view(odd, xd)
-    assert shown.state == "dead_wrapper"
+    assert shown.state == "dead_wrapper" and shown.line is None
     refused = service_command.replace_dead_wrapper(odd, xd, shown.fingerprint)
     assert refused.message == service_command.UNSAFE and odd_wrapper.read_text() == dead
     with pytest.raises(ValueError):
@@ -167,6 +183,8 @@ def test_the_assistant_runs_one_fixed_program_checked_before_every_run(tmp_path:
 def test_the_assistants_environment_is_built_from_scratch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # test_assistant_darwin_env checks the Mac additions against this Linux baseline.
+    monkeypatch.setattr(assistant, "_is_darwin", lambda: False)
     settings = release_tree(tmp_path)
     for name in (
         "CHL_DB_PATH",
@@ -220,6 +238,7 @@ def show(table: dict[str, dict[str, str]]):  # noqa: ANN201
 def test_contract_the_jobs_file_the_launcher_writes_is_read_by_the_servers_parser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(service_jobs, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(service_jobs, "_systemctl", lambda: "/x/systemctl")
     table = {
         "crewhub-host-watch.service": {
@@ -270,6 +289,48 @@ def test_contract_the_jobs_file_the_launcher_writes_is_read_by_the_servers_parse
     assert (
         not service_jobs.Reporter(path, runner=show({})).once() and path.read_bytes() == before
     ), "systemctl silent: the last file stays"
+
+
+def test_the_launchd_reporter_writes_the_same_jobs_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service_jobs, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CREWHUB_LAB_SUFFIX", raising=False)
+    tool = tmp_path / "launchctl"
+    tool.touch()
+    monkeypatch.setattr(service_jobs, "LAUNCHCTL", str(tool))
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    printed = {
+        "dev.crewhub.host-watch": "state = running\nruns = 1",
+        "dev.crewhub.postman-watch": "state = waiting\nruns = 4\nlast exit code = 1",
+        "dev.crewhub.team-probe": "state = not running\nruns = 1\nlast exit code = 0",
+    }
+    for label in printed:
+        (agents / f"{label}.plist").write_text(
+            '<?xml version="1.0"?>\n<!-- crewhub-service: test -->'
+        )
+
+    def run(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        label = argv[-1].split("/")[-1]
+        assert argv == [str(tool), "print", f"gui/{os.getuid()}/{label}"]
+        output = f"path = {agents}/{label}.plist\n{printed[label]}\n"
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    path = tmp_path / "jobs-status.json"
+    reporter = service_jobs.Reporter(path, runner=run)
+    assert reporter.once() and stat.S_IMODE(path.stat().st_mode) == 0o600
+    view = desktop_jobs.jobs_view(path)
+    assert view.file == "ok"
+    assert {job.name: (job.state, job.reason, job.restarts) for job in view.jobs} == {
+        "host-watch": ("running", None, 0),
+        "postman-watch": ("backoff", "restarting", 3),
+        "team-probe": ("finished", "unknown", 0),
+    }
+    before = path.read_bytes()
+    tool.unlink()
+    assert not reporter.once() and path.read_bytes() == before
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ the launcher and the units

@@ -1,7 +1,7 @@
 """Local source installation: one foreground API serving the built browser app.
 
-This runner is separate from the signed service and desktop launchers. It owns
-only the installation directory, and never enables a service or agent jobs.
+This runner is separate from the signed service and desktop launchers. Its
+optional macOS LaunchAgent runs this same local app, without external agent jobs.
 """
 
 import argparse
@@ -14,9 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-
-class Refused(Exception):
-    """An actionable failure, without a traceback."""
+from source_errors import Refused
 
 
 def valid_config(owner: str, port: int) -> None:
@@ -38,7 +36,9 @@ def environment(root: Path, owner: str, port: int) -> dict[str, str]:
     # Settings from another CrewHub must never select its database, bind address,
     # desktop/service mode, or public origin for this installation.
     env = {
-        key: value for key, value in os.environ.items() if not key.upper().startswith("CHL_")
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("CHL_")
     }
     source = root / "source"
     origin = f"http://127.0.0.1:{port}"
@@ -90,6 +90,9 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--owner", required=True)
     init.add_argument("--port", type=int, required=True)
     commands.add_parser("start", help="run in this terminal; Ctrl+C stops the server")
+    commands.add_parser("serve", help=argparse.SUPPRESS)
+    service = commands.add_parser("service", help="manage the macOS background service")
+    service.add_argument("args", nargs=argparse.REMAINDER)
     commands.add_parser(
         "setup-code", help="replace an unused/expired first-account code"
     )
@@ -108,6 +111,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             read_config(config_path)
         return 0
+    if args.command == "service":
+        from source_service import main as service_main
+
+        return service_main(root, args.args)
     owner, port = read_config(config_path)
     if len(os.fsencode(root / "run/api")) >= 104:
         raise Refused(
@@ -122,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
             [sys.executable, "-m", "crewhub_loops.auth.users_cli", *args.args],
             env,
         )
-    if args.command == "start":
+    if args.command in ("start", "serve"):
+        if (root / ".install-lock").exists():
+            raise Refused(
+                "installation is being rebuilt; wait for the installer to finish"
+            )
         if not (root / "source/apps/web/dist/index.html").is_file():
             raise Refused("web build is missing; rerun the installer")
         # Fail before rotating the setup code or opening the database.
@@ -138,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
                     f"port {port} is already in use; stop that server or change port in config.json"
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
+    if args.command == "serve":
+        # launchd redirects output to a log: never issue or print a setup code here.
+        # The interactive installer/setup-code command issues it after readiness.
+        os.execve(sys.executable, [sys.executable, "-m", "crewhub_loops.serve"], env)
+        return 0
     # The token CLI returns 3 once the first account exists. Keep the token off
     # files and URLs; write it to stdout (the caller may explicitly redirect it).
     result = subprocess.run(
@@ -172,6 +188,6 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (Refused, OSError) as exc:
+    except (Refused, OSError, subprocess.SubprocessError) as exc:
         print(f"crewhub: {exc}", file=sys.stderr)
         raise SystemExit(1) from None

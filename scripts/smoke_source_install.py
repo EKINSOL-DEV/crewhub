@@ -1,7 +1,11 @@
 """Exercise a fresh, disposable source installation over real loopback HTTP.
 
-Run after install-source.sh --no-start:
-    python3 scripts/smoke_source_install.py --root /tmp/example/install
+Create a private disposable parent with mktemp -d /tmp/chl-ci.XXXXXXXX,
+then run install-source.sh --dir "$parent/install" --no-start. Run:
+    python3 scripts/smoke_source_install.py --root "$parent/install" [--service]
+
+Both modes refuse any existing application state or service. Service mode starts
+its own service; do not run the installer with --service before this test.
 
 Creates an owner, a lead registration, a project and a ticket; stops and restarts
 the installed launcher and checks persistence. Refuses an existing database.
@@ -9,12 +13,14 @@ No agent program is started. Passwords and setup codes stay in process memory.
 """
 
 import argparse
+import hashlib
 import http.cookiejar
 import json
 import os
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -34,12 +40,69 @@ def require(condition: bool, message: str) -> None:
         raise SmokeFailure(message)
 
 
+def require_fresh(root: Path) -> None:
+    """All checks are read-only; a normal installation is never a smoke target."""
+    parent = root.parent
+    require(
+        root.name == "install"
+        and parent.parent == Path("/tmp").resolve()
+        and re.fullmatch(r"chl-ci\.[A-Za-z0-9_-]{6,}", parent.name) is not None,
+        "use a disposable /tmp/chl-ci.<random>/install from mktemp, not a normal installation",
+    )
+    for path in (parent, root):
+        info = path.lstat()
+        require(
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077,
+            "disposable installation and parent must be owned private directories",
+        )
+    marker = root / ".crewhub-source-install"
+    require(marker.is_file() and not marker.is_symlink(), "not a source installation")
+    require(not (root / ".install-lock").exists(), "installation is still in progress")
+    # Include setup tokens, WAL files, uploads, sockets and previous logs, not just
+    # the main database. Even an unfinished first-account setup is real state.
+    for name in ("data", "run", "logs"):
+        path = root / name
+        require(
+            not path.is_symlink()
+            and (not path.exists() or path.is_dir() and not any(path.iterdir())),
+            "use a fresh disposable installation without data, setup state or logs",
+        )
+    if sys.platform == "darwin":
+        label = (
+            "dev.crewhub.source." + hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+        )
+        plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+        require(
+            not plist.exists() and not plist.is_symlink(),
+            "existing service plist; nothing changed",
+        )
+        state = subprocess.run(
+            ["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            state.returncode == 113,
+            "existing or unknown service state; nothing changed",
+        )
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Browser:
     def __init__(self, origin: str):
         self.origin = origin
         self.cookies = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
+            NoRedirect(),
             urllib.request.HTTPCookieProcessor(self.cookies),
         )
 
@@ -134,17 +197,103 @@ class Server:
             )
 
 
-def exercise(root: Path):
-    require((root / ".crewhub-source-install").is_file(), "not a source installation")
-    require(
-        not (root / "data/state/crewhub.db").exists(),
-        "use a fresh disposable installation",
-    )
+class ServiceServer:
+    """The real launchd service; commands return while the server keeps running."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.install_attempted = False
+        self.token = None
+
+    def start(self):
+        if self.install_attempted:
+            self.command("start")
+        else:
+            # Set before the subprocess: install can create a plist and then fail.
+            self.install_attempted = True
+            self.command("install")
+        code = subprocess.run(
+            [str(self.root / "crewhub"), "setup-code"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        require(code.returncode in (0, 3), "setup-code failed")
+        match = re.search(r"\bchs_[A-Za-z0-9_-]{43}\b", code.stdout)
+        self.token = match.group() if match else None
+        return self
+
+    def cleanup(self):
+        if self.install_attempted:
+            # Preflight refused an existing job/plist. The CLI independently
+            # validates ownership before removing this disposable install's job.
+            self.command("uninstall")
+
+    def command(self, action, *, check=True):
+        result = subprocess.run(
+            [str(self.root / "crewhub"), "service", action],
+            capture_output=True,
+            text=True,
+            timeout=100,
+            check=False,
+        )
+        if check:
+            require(
+                result.returncode == 0,
+                f"service {action} failed (exit {result.returncode}): {result.stderr}",
+            )
+        return result
+
+    def ready(self, browser):
+        self.command("status")
+        require(
+            browser.json("GET", "/api/health").get("ok") is True,
+            "service is not healthy",
+        )
+
+    def stop(self, *, check=True):
+        self.command("stop", check=check)
+
+
+def exercise(root: Path, *, service=False):
+    root = root.resolve()
+    require_fresh(root)
+    lock = root / ".smoke-lock"
+    lock.mkdir(mode=0o700)  # another smoke run may have claimed this fresh root
+    service_server = None
+    try:
+        original_config = (root / "config.json").read_bytes()
+        require_fresh(root)  # recheck after acquiring the exclusive test lock
+        service_server = ServiceServer(root) if service else None
+        exercise_fresh(root, service_server=service_server)
+    finally:
+        # Encloses install AND setup-code, including either failing midway.
+        try:
+            if service_server is not None:
+                service_server.cleanup()
+        finally:
+            lock.rmdir()
+    if service_server is not None:
+        require(
+            service_server.command("status", check=False).returncode == 1,
+            "uninstalled service is still running",
+        )
+        require(
+            (root / "config.json").read_bytes() == original_config
+            and (root / "data/state/crewhub.db").is_file(),
+            "uninstall removed config or database",
+        )
+        print("PASS: service uninstall retains configuration and database")
+
+
+def exercise_fresh(root: Path, *, service_server=None):
+    service = service_server is not None
     config = json.loads((root / "config.json").read_text())
     owner, port = config["owner"], config["port"]
     browser = Browser(f"http://127.0.0.1:{port}")
     password = secrets.token_urlsafe(32)
-    server = Server(root)
+    factory = (lambda _root: service_server.start()) if service else Server
+    server = factory(root)
     try:
         server.ready(browser)
         require(server.token is not None, "fresh start did not print a setup code")
@@ -227,9 +376,19 @@ def exercise(root: Path):
         )
     finally:
         server.stop(check=sys.exc_info()[0] is None)
-    require(not (root / "run/api").exists(), "Ctrl+C left the server socket behind")
+    if service:
+        try:
+            browser.request("GET", "/api/health")
+        except OSError:
+            pass
+        else:
+            raise SmokeFailure("stopped service still answers HTTP requests")
+    else:
+        require(
+            not (root / "run/api").exists(), "stopping left the server socket behind"
+        )
 
-    server = Server(root)
+    server = factory(root)
     try:
         server.ready(browser)
         require(server.token is None, "restart issued a code after setup was completed")
@@ -258,6 +417,24 @@ def exercise(root: Path):
             browser.json("GET", "/api/auth/me")["principal"]["isOwner"] is True,
             "persisted owner cannot sign in",
         )
+        if service:
+            server.command("restart")
+            server.ready(browser)
+            require(
+                browser.json("GET", "/api/auth/me")["principal"]["isOwner"] is True,
+                "service restart lost the account",
+            )
+            server.command("logs")
+            require(
+                not re.search(
+                    r"\bchs_[A-Za-z0-9_-]{43}\b",
+                    (root / "logs/service.log").read_text(),
+                ),
+                "setup code leaked into service logs",
+            )
+            print(
+                "PASS: launchd install/status/stop/start/restart/logs; no setup codes in logs"
+            )
         print(
             "PASS: clean stop/restart, setup closure, session, project, ticket and account persistence"
         )
@@ -268,12 +445,25 @@ def exercise(root: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument(
+        "--service", action="store_true", help="exercise the real macOS LaunchAgent"
+    )
     args = parser.parse_args()
+
+    def interrupted(signum, _frame):
+        raise SmokeFailure(f"interrupted by signal {signum}")
+
+    previous = {
+        sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
     try:
-        exercise(args.root.resolve())
+        exercise(args.root.resolve(), service=args.service)
     except (SmokeFailure, OSError, ValueError, KeyError) as error:
         print(f"source installation smoke failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     return 0
 
 

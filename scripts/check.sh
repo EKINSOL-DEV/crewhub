@@ -129,7 +129,10 @@ for f in scripts/*.sh scripts/lead/*.sh; do
     [ -e "$f" ] || continue
     bash -n "$f" || mark "bash -n $f"
 done
-run "source install: configuration, recovery and resumable install" python3 -m unittest discover -s scripts -p test_source_install.py
+run "source install: configuration, recovery and resumable install" python3 -m unittest discover -s scripts -p 'test_source_*.py'
+# CL-821: macOS's default shell is zsh, where an unquoted `--proto =https` is a missing command and the pipe still exits 0. zsh is required: no zsh = a failed step, never a skip.
+run "doc commands: every copyable curl line of README.md and docs/ runs under zsh with a fake curl (scripts/check_doc_commands.py, CL-821)" python3 -I scripts/check_doc_commands.py
+run "doc commands: the check's own cases (scripts/test_doc_commands.py)" python3 -m unittest discover -s scripts -p test_doc_commands.py
 run "sensitive paths: scripts/sensitive-paths.txt is there, not empty, and every line is a valid pattern (scripts/sensitive-paths.sh --check, CL-678)" bash scripts/sensitive-paths.sh --check
 run "npm install scripts: every apps/web/package-lock.json entry with an install script is on scripts/npm-install-scripts.txt with its reason, and its built-in cases pass (CL-597)" python3 -I scripts/check_install_scripts.py
 run "image inputs: compose.yaml, the Dockerfiles and .dockerignore hold only forms scripts/image_inputs.py judges, and its built-in cases pass (--check, CL-608)" python3 -I scripts/image_inputs.py --check

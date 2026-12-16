@@ -22,6 +22,7 @@ def test_a_mac_setup_child_gets_the_users_own_names_and_homebrew_and_the_answer_
     settings = release_tree(tmp_path)
     lead = {"name": "crewhub-lead", "session": "default"}
     monkeypatch.setenv("TMPDIR", "/var/folders/ab/xyz/T/")
+    monkeypatch.setattr(assistant, "_is_darwin", lambda: False)
     linux = assistant._environment(settings, lead)
     assert not {"USER", "LOGNAME", "TMPDIR"} & set(linux) and "/opt/homebrew" not in linux["PATH"]
     monkeypatch.setattr(assistant, "_is_darwin", lambda: True)
