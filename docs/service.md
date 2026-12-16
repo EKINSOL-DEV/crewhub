@@ -194,7 +194,15 @@ Every change the update makes is fsynced together with its folder (the freshly b
 
 **The assistant's setup on a Mac (CL-536).** `Start my assistant` runs the release's own `crewhub setup` with an environment built from scratch; on macOS ONLY it also carries `USER` and `LOGNAME` (from the password database, for the service's own user), the service's own `TMPDIR` (launchd gives a user agent its own) and `/opt/homebrew/bin` after the system folders, so the agent software finds its login (Claude Code keeps it in the Keychain) as in your own shell; no shell rc file is read, and Linux and WSL are unchanged. The answer of the run is shown on the page (`What happened`: the step, and `The last start ended with "<word>": <sentence>`) and written to the service log as `assistant setup: finished, answer <word>: <sentence>`.
 
-**What the update claims, it has proved (CL-536).** After the stop the update waits (at most 30 s, polling) for the service's own job (launchd: not running or not loaded; systemd: inactive) AND its own main process to be gone, and only then checks that the ports are free: a service that is still closing is not a foreign program. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled for up to 95 seconds on macOS and 60 seconds on Linux); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
+**On macOS**, launchd can still be removing an agent after its process exits. The updater waits up to 30 seconds for the service and its three watchers to unload,
+the launcher to exit and the database lock to be free. It checks that launchd has loaded the agents again after starting them. The scheduled backup and team probe stay loaded.
+If the updater pauses during shutdown, check `crewhub service status` and run `crewhub service update` without arguments to recover.
+
+When upgrading from v2026.12.15.1 with an existing database, the incoming release also waits for the four agents to unload before migrating.
+The older updater skips that step if the database has never been created. In that case run `crewhub service stop` before updating.
+If a watcher is missing after an older updater reported success, run `crewhub service restart` and check `crewhub service status` again.
+
+**What the update checks.** The updater waits for shutdown before checking that the ports are free. On Linux it waits up to 30 seconds for the systemd service to be inactive and its main process to exit. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled for up to 95 seconds on macOS and 60 seconds on Linux); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
 
 **`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
 The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh
@@ -204,7 +212,7 @@ with size limits and at most three HTTPS redirects. It then runs the same verifi
 A download failure removes the temporary files and leaves the installation unchanged. On macOS the command also looks for `minisign` in
 `/opt/homebrew/bin` after the system directories. Linux and WSL search only `/usr/bin` and `/usr/local/bin`.
 
-If it is interrupted (a crash, a reboot, a power cut), run **`crewhub service update` with no argument** (`crewhub service start` does the same check first). It reads the pointer as the
+If it is interrupted (a crash, a reboot, a power cut), run **`crewhub service update` with no argument**. It reads the pointer as the
 disk has it:
 
 - the pointer still names the **old** release: the new one never started. If the migration had been reached, the snapshot is put back (what it replaces is moved aside into

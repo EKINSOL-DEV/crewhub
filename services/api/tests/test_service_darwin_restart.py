@@ -16,7 +16,8 @@ from test_service_status_probe import Mac
 ports = service_cmd.service_ports
 SERVER = "dev.crewhub.service"
 WATCH = "dev.crewhub.host-watch"
-HEALTH = {"ok": True, "installId": "id1", "releaseId": "v1"}
+INSTALL_ID = "0123456789abcdef0123"
+HEALTH = {"ok": True, "installId": INSTALL_ID, "releaseId": "v1"}
 HEADER = "Proto Recv-Q Send-Q  Local Address  Foreign Address  (state)\n"
 
 
@@ -191,6 +192,8 @@ def test_only_zero_bytes_on_both_streams_with_success_selects_the_fallback(
 class ClosingMac(Mac):
     """bootout returns at t=0. The label, launcher PID and inherited API lock go at distinct times."""
 
+    install_id = INSTALL_ID
+
     def __init__(self, path: Path, lock):
         super().__init__(path, {}, plists=(SERVER, WATCH))
         self.now = 0.0
@@ -209,7 +212,7 @@ class ClosingMac(Mac):
         self.lock.seek(0)
         self.lock.truncate()
         self.lock.write(
-            json.dumps({"road": "service", "install": "id1", "release": "v1", "pid": pid})
+            json.dumps({"road": "service", "install": INSTALL_ID, "release": "v1", "pid": pid})
         )
         self.lock.flush()
 

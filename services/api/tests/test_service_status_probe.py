@@ -4,6 +4,7 @@ else is `unknown` (or `NOT INSTALLED` / `not loaded`); it is never red and never
 (output and exit code). Linux asks `systemctl show`, macOS reads `launchctl print`; no real systemctl or launchctl."""
 
 import json
+import plistlib
 import subprocess
 from pathlib import Path
 
@@ -249,6 +250,8 @@ class Mac:
     """A macOS install on disk (a manifest, the launcher, a marked plist per agent) and a fake launchctl: `printed[base]` is what `launchctl print` answers for that agent as (exit code, text);
     an agent not in it is `113` (no such service)."""
 
+    install_id = "id1"
+
     def __init__(
         self,
         tmp_path: Path,
@@ -259,15 +262,24 @@ class Mac:
         self.home = tmp_path / "machome"
         self.lay = service_cmd.Layout(self.home, service_cmd.Names(True))
         self.lay.xc.mkdir(parents=True)
-        (self.lay.xc / "service.json").write_text(
-            json.dumps({"port": 8420, "install_id": "id1", "release": "v1"})
+        manifest = self.lay.xc / "service.json"
+        manifest.write_text(
+            json.dumps({"v": 1, "port": 8420, "install_id": self.install_id, "release": "v1"})
         )
+        manifest.chmod(0o600)
         (self.lay.xd / "bin").mkdir(parents=True)
         (self.lay.xd / "bin" / "crewhub-launch").write_text("#!/bin/sh\n")
         self.lay.units.mkdir(parents=True)
         for base in plists:
-            (self.lay.units / f"{base}.plist").write_text(
-                '<?xml version="1.0" encoding="UTF-8"?>\n<!-- crewhub-service: written by `crewhub service install` -->\n<plist version="1.0"><dict/></plist>\n'
+            body = {"Label": base}
+            if base == "dev.crewhub.service":
+                body.update(
+                    ProgramArguments=[str(self.lay.xd / "bin/crewhub-launch")],
+                    EnvironmentVariables={"HOME": str(self.home), "CREWHUB_LAB_SUFFIX": ""},
+                )
+            marker = b"<!-- crewhub-service: written by `crewhub service install` -->\n"
+            (self.lay.units / f"{base}.plist").write_bytes(
+                plistlib.dumps(body).replace(b"<plist ", marker + b"<plist ", 1)
             )
         self.printed: dict[str, tuple[int, str]] = printed
         self.foreign: set[str] = (
