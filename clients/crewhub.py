@@ -11456,7 +11456,11 @@ def run_doctor(kinds: Sequence[str] = KINDS, cwd: str | None = None, session: st
     for kind in kinds:
         if checks[2 + list(kinds).index(kind)].answer == "ok":
             checks.append(_look_login(kind, folder_of(kind), say_account))  # `crewhub doctor` names the account (setup's own doctor keeps its words)
-    checks += [_look_command(), _look_api()]
+    # Only an agent needs to run the bare command. A host report can come from the
+    # service's own Python when another program owns the name on PATH.
+    if key:
+        checks.append(_look_command())
+    checks.append(_look_api())
     if key:  # `--report` goes with the HOST key: no agent key file is looked at
         checks.append(_look_key())
     if cwd is not None:
@@ -11498,6 +11502,8 @@ def cmd_doctor(api: Api | None, args: argparse.Namespace) -> int:
     checks = run_doctor(kinds, args.cwd, args.session, key=not args.report, config_dir=account, say_account=True, program_dir=home, program_kind=program_kind, opencode_agents=True)
     final = next((c.answer for c in checks if c.answer != "ok"), "ok")
     notes = [n for n in (_look_homebrew(), _look_program_dirs(), _look_tailscale()) if n] + _look_herdr_integrations(kinds)  # CL-578.1: notes, never the answer
+    if args.report:
+        notes.append(Check("crewhub command", "unknown", "A host report does not run the crewhub command on PATH. Agent setup checks it separately."))
     if args.json:
         emit(args, {"answer": final, "checks": [c._asdict() for c in checks], "notes": [n._asdict() for n in notes]}, "")
     else:

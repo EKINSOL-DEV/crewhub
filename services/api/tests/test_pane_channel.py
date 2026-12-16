@@ -891,7 +891,7 @@ def test_the_process_proof_refuses_everything_that_is_not_this_agents_program_in
             "s", "w1:p1", "press-lead", kind,
             foreground=lambda s, p, t=3.0: pid,
             read=lambda n: cli.read_process(n, fs=fs),
-            which=lambda k: program, uid=lambda: uid, fs=fs,
+            which=lambda k: program, uid=lambda: uid, fs=fs, darwin=False,
         )  # fmt: skip
 
     fs.add(4242, "/opt/claude/claude", ["claude", "--model", "m"], me)

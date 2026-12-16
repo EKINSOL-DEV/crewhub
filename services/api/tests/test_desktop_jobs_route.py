@@ -474,8 +474,12 @@ def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
         {"step": "postman", "answer": "unknown"},
     ]
     file = c.tmp / "runtime" / "setup-run.json"  # type: ignore[attr-defined]
-    shown = json.dumps(c.get("/api/desktop/assistant").json()) + file.read_text()
-    assert "/Users" not in shown and SECRET not in shown  # the program's own text is never read
+    # Only the private status file keeps the approved absolute path for the trust check.
+    saved = json.loads(file.read_text())
+    folder = str(Path.home() / "crewhub-assistant")
+    assert saved.pop("folder") == folder
+    shown = json.dumps(c.get("/api/desktop/assistant").json()) + json.dumps(saved)
+    assert folder not in shown and "/Users" not in shown and SECRET not in shown
     assert oct(file.stat().st_mode & 0o777) == "0o600"
     audited = c.app.state.chl.db.query(
         "SELECT outcome, evidence FROM audit_entries WHERE action = 'desktop.assistant_setup'"
@@ -1281,10 +1285,11 @@ def test_the_trust_folder_is_ours_and_0700_a_link_on_the_way_falls_back_to_the_p
     ) == before
     # the sweep: only a regular file of ours named ^[0-9a-f]{16}\.command$ and older than 10 minutes
     old = _time.time() - 3600
+    # The uppercase example must have distinct digits even on a case-insensitive volume.
     planted = {
         "0123456789abcdef.command": "old file",
         "fedcba9876543210.command": "young file",
-        "0123456789ABCDEF.command": "uppercase",
+        "1123456789ABCDEF.command": "uppercase",
         "notes.command": "other name",
         "0123456789abcde.command": "short",
         "0123456789abcdef.command.bak": "a longer name",
@@ -1294,7 +1299,7 @@ def test_the_trust_folder_is_ours_and_0700_a_link_on_the_way_falls_back_to_the_p
         (w.trust / name).write_text(text)
     for name in (
         "0123456789abcdef.command",
-        "0123456789ABCDEF.command",
+        "1123456789ABCDEF.command",
         "notes.command",
         "0123456789abcde.command",
         "0123456789abcdef.command.bak",
@@ -1316,7 +1321,7 @@ def test_the_trust_folder_is_ours_and_0700_a_link_on_the_way_falls_back_to_the_p
     )  # the one old regular file of ours went
     assert {
         "fedcba9876543210.command",
-        "0123456789ABCDEF.command",
+        "1123456789ABCDEF.command",
         "notes.command",
         "0123456789abcde.command",
         "0123456789abcdef.command.bak",

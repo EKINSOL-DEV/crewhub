@@ -5,7 +5,7 @@
    its own step, so its row is not shown here. */
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { useDesktopCommand, useReplaceDesktopCommand } from "../../api/desktop";
+import { useReplaceDesktopCommand } from "../../api/desktop";
 import { useTools } from "../../api/tools";
 import type { CommandResponse } from "../../api/desktopTypes";
 import { onboardingKey } from "../../api/keys";
@@ -15,14 +15,13 @@ import { useSession } from "../../state/session";
 import { useNow, Row } from "../tools/HostCard";
 import { hostRows, isStale } from "../tools/toolsModel";
 import { thisComputer } from "../tools/computersModel";
-import { Button, Card, Chip, Field } from "../primitives";
+import { Button, Card, Chip } from "../primitives";
+import { DoctorCommand, useDoctorCommand } from "../tools/DoctorCommand";
 import { ClaudeInstallCard } from "./ClaudeInstallCard";
-import { CommandOnly, CommandsOnComputer, ComputerOnly } from "../../mobile/flow";
+import { CommandsOnComputer, ComputerOnly } from "../../mobile/flow";
 import { useOwnActionVariant } from "./ownAction";
 import type { StepBodyProps } from "./steps";
 import { formatAgo, formatMoment } from "../../lib/time";
-
-const DOCTOR = "crewhub doctor --report";
 
 /* CL-332 (desktop app): the `crewhub` command at ~/.local/bin/crewhub is not the app's own. A dead wrapper (its program is gone) is offered for replacing, by the owner's click; another
    command that works is left alone and named, with the one line that runs the app's doctor. */
@@ -45,15 +44,9 @@ function CommandNotice({ command }: { command: CommandResponse }) {
             {replace.isError ? <span role="alert">{t("onboarding.env.command.failed")}</span> : replace.data && replace.data.state !== "ours" ? <span role="alert">{replace.data.message ?? t("onboarding.env.command.failed")}</span> : null}
           </div>
         ) : null}
-        {command.line ? <CommandOnly><Field control="code" id="env-command-line" label={t("onboarding.env.run")} value={command.line} hint={t("onboarding.env.command.lineHint")} /></CommandOnly> : null}
       </Card.Body>
     </Card>
   );
-}
-
-function DoctorCommand({ id, hint }: { id: string; hint: string }) {
-  const { t } = useT();
-  return <><CommandOnly><Field control="code" id={id} label={t("onboarding.env.run")} value={DOCTOR} hint={hint} /></CommandOnly><CommandsOnComputer /></>;
 }
 
 function HostRows({ host, now }: { host: MachineToolsOut; now: number }) {
@@ -76,9 +69,9 @@ function HostRows({ host, now }: { host: MachineToolsOut; now: number }) {
 export function EnvironmentStep(_props: StepBodyProps) {
   const { t } = useT();
   const tools = useTools(true);
-  const { isAdmin, isOwner, isDesktop } = useSession();
-  const command = useDesktopCommand(isDesktop && isAdmin);
-  const unusual = command.data?.file === "ok" && (command.data.state === "dead_wrapper" || command.data.state === "foreign") ? command.data : null;
+  const { isOwner, isDesktop } = useSession();
+  const doctor = useDoctorCommand();
+  const unusual = doctor.command?.state === "dead_wrapper" || doctor.command?.state === "foreign" ? doctor.command : null;
   const now = useNow();
   const qc = useQueryClient();
   const [again, setAgain] = useState(false);
@@ -104,26 +97,28 @@ export function EnvironmentStep(_props: StepBodyProps) {
       ) : !tools.data ? (
         <p role="status">{t("common.loading")}</p>
       ) : reported.length === 0 ? (
-        <>
-          <Card variant="notice" role="status" data-testid="env-none">
-            <Card.Body>
-              <p className="notice-text">
-                <span className="notice-title">{t("onboarding.env.none.title")}</span>
-                <span className="notice-hint">{t("onboarding.env.none.text")}</span>
-              </p>
-            </Card.Body>
-          </Card>
-          <DoctorCommand id="env-doctor" hint={t("onboarding.env.runHint")} />
-        </>
+        <Card variant="notice" role="status" data-testid="env-none">
+          <Card.Body>
+            <p className="notice-text">
+              <span className="notice-title">{t("onboarding.env.none.title")}</span>
+              {doctor.line ? <span className="notice-hint">{t("onboarding.env.none.text")}</span> : null}
+            </p>
+          </Card.Body>
+        </Card>
       ) : (
         <>
           {reported.map((h) => <HostRows key={h.id} host={h} now={now} />)}
           <div>
-            <Button variant={own} expanded={again} aria-controls="env-again" onClick={() => { setAgain((v) => !v); void tools.refetch(); }}>{t("onboarding.env.again")}</Button>
+            <Button variant={own} expanded={unusual ? undefined : again} aria-controls={unusual ? undefined : "env-again"} onClick={() => { setAgain((v) => !v); void tools.refetch(); }}>{t("onboarding.env.again")}</Button>
           </div>
-          {again ? <div id="env-again"><DoctorCommand id="env-doctor" hint={t("onboarding.env.runHint")} /></div> : null}
         </>
       )}
+      {unusual || (tools.data && (!reported.length || again)) ? (
+        <div id="env-again">
+          <DoctorCommand doctor={doctor} id={unusual ? "env-command-line" : "env-doctor"} label={t("onboarding.env.run")} hint={t(unusual ? "onboarding.env.command.lineHint" : "onboarding.env.runHint")} />
+          <CommandsOnComputer />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -2,11 +2,12 @@
    Repos, Features, Rules, Labels, History, Danger zone. An archived project is shown read-only. The layout loads the project through
    GET /api/projects/{slug}, which resolves archived ones, and hands it to the item pages. */
 import { useMemo } from "react";
-import { useOutletContext, useParams } from "react-router-dom";
+import { useOutletContext, useParams, useSearchParams } from "react-router-dom";
+import { fromSetupQuery, projectSetupLink } from "../components/onboarding/projectLinks";
 import { ApiError } from "../api/client";
 import type { ProjectOut } from "../api/types";
 import { Crumbs } from "../components/Crumbs";
-import { Card } from "../components/primitives";
+import { Button, Card } from "../components/primitives";
 import AdminOnly from "../components/settings/AdminOnly";
 import { projectCrumbs } from "../components/settings/settingsCrumbs";
 import { DangerZone } from "../components/settings/projects/DangerZone";
@@ -39,7 +40,16 @@ export default function SettingsProjectPage() {
   const q = useProject(slug);
   const project = q.data?.project;
   const missing = q.error instanceof ApiError && q.error.status === 404;
-  const defs = useMemo(() => projectSide(slug), [slug]);
+  const [params] = useSearchParams();
+  const fromSetup = params.get("from") === "setup";
+  const defs = useMemo(() => {
+    const groups = projectSide(slug);
+    if (!fromSetup) return groups;
+    return groups.map((group) => ({
+      ...group,
+      items: group.items.map((item) => ({ ...item, to: item.to + fromSetupQuery(slug) })),
+    }));
+  }, [slug, fromSetup]);
   const ctx = useMemo(() => (project ? { project, readOnly: project.archivedAt !== null } : undefined), [project]);
   return (
     <AdminOnly>
@@ -56,7 +66,8 @@ export default function SettingsProjectPage() {
         ) : q.isError ? (
           <Card.State role="alert">{t("project.loadError")}</Card.State>
         ) : null}
-        {project && phone ? <ProjectFrame slug={slug} project={project} ctx={ctx} /> : null}
+        {fromSetup ? <div><Button to={projectSetupLink(slug)}>{t("onboarding.project.back")}</Button></div> : null}
+        {project && phone ? <ProjectFrame slug={slug} project={project} ctx={ctx} defs={defs} /> : null}
         {project && !phone ? (
           <>
             {project.archivedAt ? (

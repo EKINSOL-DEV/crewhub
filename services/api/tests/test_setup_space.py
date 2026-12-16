@@ -317,8 +317,9 @@ def test_a_second_run_starts_only_what_is_missing(
     ] == world.config()["panes"][LEAD].split(":")[0]
 
 
+@pytest.mark.parametrize("system", ["linux", "darwin"])
 def test_a_lead_with_a_lane_row_of_this_session_and_no_pane_is_restarted_by_setup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
 ) -> None:
     """CL-408: the lead is gone, its lane row (the shape GET /api/lanes serves) is of this session and complete:
     setup restarts it through the lead-start road and says so. Another session's row, or no key file, stays a stop."""
@@ -394,9 +395,18 @@ def test_a_lead_with_a_lane_row_of_this_session_and_no_pane_is_restarted_by_setu
     }
     world.api.lanes = [row, prow]
     puts = world.api.calls.count(("PUT", f"/api/agents/{POSTMAN}/lane"))
-    back = world.setup()
+    # A standalone Mac without the watcher also gets a separate setup reminder.
+    with monkeypatch.context() as patch:
+        patch.delenv("CHL_APP_DATA", raising=False)
+        patch.setattr(world.crewhub, "POSTMAN_WATCH_PLIST", str(tmp_path / "watcher.plist"))
+        # Keep the skill installer's native atomic rename and the interpreter unchanged.
+        patch.setattr(world.crewhub, "sys", SimpleNamespace(**(vars(sys) | {"platform": system})))
+        back = world.setup()
     assert world.config()["sessions"]["s1"].get(POSTMAN) is not None
-    assert [s["answer"] for s in back if "postman" in s["step"]] == ["restarted"]
+    expected = [("postman (claude haiku)", "restarted")]
+    if system == "darwin":
+        expected.append(("postman watcher", "ok"))
+    assert [(s["step"], s["answer"]) for s in back if "postman" in s["step"]] == expected
     assert world.api.calls.count(("PUT", f"/api/agents/{POSTMAN}/lane")) == puts + 1
     post_put = [
         b for m, p, b in world.api.bodies if (m, p) == ("PUT", f"/api/agents/{POSTMAN}/lane")

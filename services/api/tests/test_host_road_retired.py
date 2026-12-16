@@ -115,6 +115,8 @@ def test_a_backup_of_the_cut_program_is_accepted_by_crewhub_service_restore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = Path(os.path.realpath(tmp_path))
+    # This fixture has a host database. The legacy macOS container used a volume.
+    monkeypatch.setattr(host.hostpath, "state_in_volume", lambda *, platform=None: False)
     layout = _install_tree(root, monkeypatch)
     assert host.main(["backup"]) == 0, capsys.readouterr().err
     made = sorted((layout.state / "backup").glob("crewhub-backup-*.tar"))

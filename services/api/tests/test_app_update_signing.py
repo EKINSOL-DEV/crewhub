@@ -353,13 +353,21 @@ def test_the_offer_is_the_platform_and_the_pins_and_a_stale_digest_installs_noth
     assert w.ci.Release().team_id == "Q6L2SF6YDW"  # the build as shipped pins Anthropic's Team ID
 
 
-def test_the_install_route_is_the_owners_alone_and_a_server_has_none(tmp_path: Path) -> None:
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_the_install_route_is_the_owners_alone_and_a_server_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
     from crewhub_loops.auth.deps import Principal, current_principal
+    from crewhub_loops.domain import claude_install as ci
     from crewhub_loops.settings import Settings
 
+    # Neither the host's architecture nor an existing Claude installation decides the offer.
+    env = ci.Env(system=system, machine="arm64", home=tmp_path)
+    monkeypatch.setattr(ci, "Env", lambda: env)
+    monkeypatch.setattr(ci, "PROGRAM_DIRS", ("~/.local/bin",))
     root = Path(__file__).resolve().parents[3]
 
     def app_for(command_tool: Path) -> tuple[TestClient, str]:
@@ -395,19 +403,17 @@ def test_the_install_route_is_the_owners_alone_and_a_server_has_none(tmp_path: P
             )
         app.app.dependency_overrides[current_principal] = lambda: owner  # type: ignore[attr-defined]
         got = app.get("/api/desktop/claude-install")
-        assert (
-            got.status_code == 200
-            and got.json()["run"]["state"] == "idle"
-            and got.json()["why"] in ("unsupported", "present", "not_ready")
-        )
-        assert (
-            got.json()["offer"] is None
-        )  # no pinned Team ID in this build, or not a Mac: nothing is offered
+        assert got.status_code == 200 and got.json()["run"]["state"] == "idle"
+        if system == "linux":
+            assert got.json()["why"] == "unsupported" and got.json()["offer"] is None
+        else:
+            offer = got.json()["offer"]
+            assert got.json()["why"] is None and offer["platform"] == "darwin-arm64"
+            assert offer["fingerprint"] == ci.Release().fingerprint
+            assert len(offer["digest"]) == 64 and offer["digest"] != "0" * 64
         assert post().status_code == 409  # a digest that is not the offer's installs nothing
         assert not (tmp_path / "data" / "runtime" / "claude-install").exists()
         # the owner's Try again wipes the vendor's time-out word, and nothing else
-        from crewhub_loops.domain import claude_install as ci
-
         status = tmp_path / "data" / "runtime" / "claude-install.json"
         ci.write_state(status, "finished", 1_760_000_000, "timeout_vendor_may_run")
         retry = "/api/desktop/claude-install/retry"

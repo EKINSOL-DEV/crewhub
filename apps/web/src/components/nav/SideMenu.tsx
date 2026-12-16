@@ -1,7 +1,7 @@
 /* menu-side (CL-197): a section's own pages beside its content, in groups; below 40rem of the host one dropdown above the content.
    One route per item: the first item of a section is its index route (`end`). */
 import { useId } from "react";
-import { NavLink, Outlet, useLocation, matchPath } from "react-router-dom";
+import { NavLink, Outlet, useLocation, matchPath, parsePath } from "react-router-dom";
 import { CompactMenu } from "./CompactMenu";
 
 export interface SideItem {
@@ -21,7 +21,7 @@ export function SideMenu({ groups, label }: { groups: readonly SideGroup[]; labe
   const { pathname } = useLocation();
   const base = useId();
   const all = groups.flatMap((g) => g.items);
-  const open = all.find((i) => matchPath({ path: i.to, end: i.end ?? false }, pathname)) ?? all[0];
+  const open = all.find((i) => matchPath({ path: parsePath(i.to).pathname ?? "", end: i.end ?? false }, pathname)) ?? all[0];
   return (
     <nav className="menu-side" aria-label={label}>
       {groups.map((g) => (

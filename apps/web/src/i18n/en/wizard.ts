@@ -3,7 +3,7 @@ const wizard: Record<string, string> = {
   "chip.step.done": ", done",
   "chip.step.skipped": ", skipped",
   "chip.check.unchecked": "Not checked yet",
-  "chip.check.afterCreate": "Checked when the project is made",
+  "chip.check.afterCreate": "Check the folder after creating the project",
 
   "wizard.title": "New project",
   "wizard.sub": "A project holds tickets, a board and its agents.",
@@ -36,9 +36,9 @@ const wizard: Record<string, string> = {
   "wizard.slug.reserved": "{slug} is reserved. Choose another address name.",
   "wizard.root": "Root folder",
   "wizard.root.placeholder": "/home/me/Work/shop-web",
-  "wizard.root.hint": "Where this project's agents start. Use an absolute path on this computer. You can add it later.",
+  "wizard.root.hint": "Use the full path of a folder you own on this computer. You can leave this blank and set it later.",
   "wizard.root.bad": "Use an absolute path, for example /home/me/Work/shop-web.",
-  "wizard.root.hintHome": "Where this project's agents start. Use an absolute path inside {home}. A usual place is {path}. You can add it later.",
+  "wizard.root.hintHome": "Use a folder you own inside {home}. Saving the suggested path does not create it. You can clear this field and add a folder later.",
   "wizard.root.outside": "This folder is outside {home}, where agents can work. crewhub decides when you create the project.",
   "wizard.root.badHome": "Use an absolute path inside {home}, for example {path}.",
 
@@ -140,7 +140,7 @@ const wizard: Record<string, string> = {
   "wizard.done.title": "{name} was created",
   "wizard.done.project": "The project {name} exists",
   "wizard.done.lead": "{agent} leads it",
-  "wizard.done.root": "The root folder is saved",
+  "wizard.done.root": "The root folder path was saved",
   "wizard.done.open": "Open the board",
   "wizard.done.another": "Create another project",
 

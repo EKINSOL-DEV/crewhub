@@ -11,6 +11,7 @@ import pytest
 import service_extract
 import service_update
 
+from test_service_commands import fake_tools  # noqa: F401  (autouse, as in test_service_update)
 from test_service_update import WRAPPER, XC, XD, XS, World, service_cmd, wrapper_text
 
 BASE = "https://dl.test"

@@ -30,6 +30,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import time
 from pathlib import Path
 
@@ -108,16 +109,15 @@ def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bo
     return cmd.systemctl(deps, "start", lay.names.server, *[j for j in lay.names.jobs if j in ours]).returncode == 0
 
 
-HEALTH_WAIT_S = 60
 STOP_WAIT_S = 30
 DOWN = "the old release did not come back: crewhub is stopped. Start it, then look at it, with these:\n    crewhub service start\n    crewhub service status"
 
 
 def _answers(cmd, deps, lay, rid: str) -> bool:  # noqa: ANN001
-    """The proof that a release RUNS: a health GET on 127.0.0.1:<port>/api/health that names this install and release `rid`, polled until a real deadline of HEALTH_WAIT_S seconds (a monotonic
-    clock: one slow query uses up its share). systemd saying `started` is not it."""
+    """Wait for health to name this install and release within the same startup budget as `service start`.
+    Each slow query uses up its share of the monotonic deadline."""
     manifest = _man(deps, lay)
-    deadline = deps.monotonic() + HEALTH_WAIT_S
+    deadline = deps.monotonic() + cmd.startup_wait_s(deps)
     while True:
         ok, install, release = cmd.health_view(deps.health(manifest["port"]))
         if ok and install == manifest["install_id"] and release == rid:
@@ -136,17 +136,18 @@ def _capture_own(deps, lay) -> tuple[int, str | None] | None:  # noqa: ANN001
     return pid, deps.pid_identity(pid)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
 
 
-def _own_gone(deps, lay, own: tuple[int, str | None] | None) -> bool:  # noqa: ANN001
+def _own_gone(deps, lay, own: tuple[int, str | None] | None, *, deadline: float | None = None) -> bool:  # noqa: ANN001
     """The service's OWN job is no longer running (launchd: not running or not loaded; systemd: inactive) AND THAT process is gone: the OS says the pid does not exist, or an identity that was
     READ now differs from the one read before the stop (the pid was reused). An identity that cannot be read is UNKNOWN, not gone: the wait goes on."""
-    if deps.unit_state(lay.names.server) in ("active", "activating", "reloading", "deactivating"):
+    options = {"deadline": deadline} if deadline is not None else {}
+    if deps.unit_state(lay.names.server, **options) in ("active", "activating", "reloading", "deactivating"):
         return False
     if own is None:
         return True
     pid, who = own
     if not deps.pid_alive(pid):
         return True
-    now = deps.pid_identity(pid)
+    now = deps.pid_identity(pid, **options)
     return who is not None and now is not None and now != who
 
 
@@ -155,11 +156,15 @@ def _wait_own_gone(deps, lay, own: tuple[int, str | None] | None) -> bool:  # no
     holds its port for a moment. False: it did not stop in time."""
     deadline = deps.monotonic() + STOP_WAIT_S
     while True:
-        if _own_gone(deps, lay, own):
-            return True
-        if deps.monotonic() >= deadline:
+        try:
+            if _own_gone(deps, lay, own, deadline=deadline):
+                return True
+        except subprocess.TimeoutExpired:
             return False
-        deps.sleep(1)
+        remaining = deadline - deps.monotonic()
+        if remaining <= 0:
+            return False
+        deps.sleep(min(1, remaining))
 
 
 def _absolute(deps, given: str) -> Path:  # noqa: ANN001
@@ -681,15 +686,8 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     service_fs.d_flip(fs, lay.xd / "current", f"releases/{version}", lambda name: step(deps, name))
     journal_add(deps, lay, jid, "committed")
     step(deps, "committed-journaled")
-    if not _finish_forward(cmd, deps, lay, jid, begin, lock):
-        return cmd.EXIT_RED
-    for _ in range(60):
-        ok, install, release = cmd.health_view(deps.health(manifest["port"]))
-        if ok and install == manifest["install_id"] and release == new_rid:
-            return cmd.EXIT_OK
-        deps.sleep(1)
-    deps.out(f"RED: the new release {new_rid} was committed but does not answer yet; nothing is rolled back automatically: see `crewhub service status`/`logs`, fix forward, or `crewhub service restore`")
-    return cmd.EXIT_RED
+    # _finish_forward verifies the running release before it records "done".
+    return cmd.EXIT_OK if _finish_forward(cmd, deps, lay, jid, begin, lock) else cmd.EXIT_RED
 
 
 def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001

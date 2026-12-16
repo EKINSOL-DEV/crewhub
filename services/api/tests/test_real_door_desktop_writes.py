@@ -24,10 +24,14 @@ No secret is in an asserted expression."""
 # ruff: noqa: E731  (a one-line `send` per route reads better than a def each)
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from crewhub_loops.api import security
+from crewhub_loops.domain import claude_install, desktop_trust
 from door_checks import (
     Route,
     check_route,
@@ -79,6 +83,17 @@ NEVER_CALLED = (
     "http.client.HTTPSConnection.connect",
 )
 CALLS: list[str] = []
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _linux_service() -> Iterator[None]:
+    # This door matrix describes Linux. The gate captures the platform at app construction.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(security, "sys", SimpleNamespace(platform="linux"))
+        patch.setattr(desktop_trust, "PLATFORM", "linux")
+        env = claude_install.Env(system="linux")
+        patch.setattr(claude_install, "Env", lambda: env)
+        yield
 
 
 @pytest.fixture(autouse=True)

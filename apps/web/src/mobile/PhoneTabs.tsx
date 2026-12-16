@@ -3,7 +3,7 @@
    CL-610.10: the row scrolls sideways by itself to the pressed button when the page changes, so the tab a person is on is on the screen (eight tabs do not fit in 390 px). Only the
    row's own scroll position is set: the page is never scrolled. */
 import { useEffect, useRef } from "react";
-import { matchPath, useLocation, useNavigate } from "react-router-dom";
+import { matchPath, parsePath, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives";
 import "./pages/settings-phone.css";
 
@@ -24,7 +24,7 @@ export function PhoneTabs({ label, items, testId }: { label: string; items: read
   return (
     <div ref={row} className="segmented-scroll settings-pages" role="group" aria-label={label} data-testid={testId}>
       {items.map((i) => (
-        <Button key={i.key} variant="segmented" pressed={matchPath({ path: i.to, end: i.end ?? false }, pathname) !== null} onClick={() => navigate(i.to)}>{i.label}</Button>
+        <Button key={i.key} variant="segmented" pressed={matchPath({ path: parsePath(i.to).pathname ?? "", end: i.end ?? false }, pathname) !== null} onClick={() => navigate(i.to)}>{i.label}</Button>
       ))}
     </div>
   );

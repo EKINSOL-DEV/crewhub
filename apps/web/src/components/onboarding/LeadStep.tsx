@@ -65,6 +65,7 @@ export function LeadStep({ step }: StepBodyProps) {
   return (
     <div className="wizard-group" data-testid="step-body-lead" data-state={view}>
       <p className="wizard-lead">{t("onboarding.lead.text")}</p>
+      {!started ? <p className="hint">{t("onboarding.lead.optional")}</p> : null}
       {runs ? (
         <ul className="checklist-items" data-testid="lead-ready">
           <li data-state="done"><Icon name="check" /><span><span className="sr-only">{t("wizard.sr.done")}</span>{view === "ready" ? t("onboarding.lead.ready") : t("onboarding.lead.running")}</span></li>

@@ -285,7 +285,7 @@ class World:
             json.dumps(sorted((k, v.decode("latin1")) for k, v in files.items())).encode()
         ).hexdigest()
 
-    def unit_state(self, _unit: str) -> str:
+    def unit_state(self, _unit: str, *, deadline: float | None = None) -> str:
         return "active" if self.active else "inactive"
 
     def health(self, _port: int) -> dict:

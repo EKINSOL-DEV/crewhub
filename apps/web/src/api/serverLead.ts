@@ -4,7 +4,7 @@
    Hand-mirrored (camelCase JSON, services/api/.../contracts/leads.py). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
-import { claudeKeys } from "./keys";
+import { claudeKeys, onboardingKey } from "./keys";
 import type { LeadMade, LeadProblem } from "./desktopLead";
 import type { ClaudeAccountsResponse } from "./types";
 import { useAuthed } from "./session";
@@ -26,7 +26,10 @@ export function useCreateServerLead() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: ServerLeadBody & { planDigest: string }) => api.post<LeadMade>("/api/leads", body),
-    onSuccess: () => { for (const k of ["projects", "agents", "board"]) void qc.invalidateQueries({ queryKey: [k] }); },
+    onSuccess: () => {
+      for (const k of ["projects", "agents", "board"]) void qc.invalidateQueries({ queryKey: [k] });
+      void qc.invalidateQueries({ queryKey: onboardingKey });
+    },
   });
 }
 
