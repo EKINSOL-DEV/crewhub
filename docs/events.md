@@ -140,7 +140,9 @@ field as optional.
 
 ## Archive and release events (CL-21)
 
-Payloads carry ids and counts only, never titles, notes or bodies.
+Payloads carry ids and counts only, never titles, notes or bodies. Two exceptions carry release metadata: `release.published`
+carries the version, and the deletion of a tagged draft (an admin's, CL-835) adds `tagged: true`, the `version`, the `tagUrl`
+and `publishRequestWithdrawn` to `release.deleted`, as its audit.
 
 | Type | On | Payload |
 |---|---|---|

@@ -378,7 +378,7 @@ function useReleaseError() {
 /* The delete, at the bottom of the page and never where the main action sits (CL-610.11; the milestone page's pattern): the button and one sentence on what it does.
    A draft: anyone who may edit; tagged (frozen), an admin only (CL-835: an open publish request is withdrawn first). A published release: an admin only, and its
    page stays as a deleted record. */
-function DeleteRow({ release, slug }: { release: Release; slug: string }) {
+export function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   const { t } = useT();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -386,37 +386,41 @@ function DeleteRow({ release, slug }: { release: Release; slug: string }) {
   const remove = useDeleteRelease(slug, release.id);
   const confirm = useConfirm();
   const onError = useReleaseError();
-  // CL-835: the confirmation is bound to the revision it opened at; a change (a tag recorded meanwhile) closes it, and the delete sends that revision, so the
-  // server refuses a release that changed under an open question (409) instead of deleting what the person did not see.
-  const [askedAt, setAskedAt] = useState<number | null>(null);
+  // CL-835: the confirmation is bound to the release (id AND revision) it opened for, and to the right to delete it. Another release on screen (the page
+  // reuses this row when it moves between releases; it is also keyed by id), a change (a tag recorded meanwhile) or a lost admin role closes it; the delete
+  // sends the revision it was asked at, so the server refuses a release that changed under an open question (409).
+  const [asked, setAsked] = useState<{ id: string; revision: number } | null>(null);
+  const published = release.state === "published";
+  const tagged = !published && release.frozen;
+  const allowed = isAdmin || (!published && !tagged);
+  const current = asked !== null && asked.id === release.id && asked.revision === release.revision && allowed;
   const { open: confirmOpen, close: closeConfirm } = confirm;
   useEffect(() => {
-    if (confirmOpen && askedAt !== null && askedAt !== release.revision) closeConfirm();
-  }, [confirmOpen, askedAt, release.revision, closeConfirm]);
-  const published = release.state === "published";
+    if (confirmOpen && !current) closeConfirm();
+  }, [confirmOpen, current, closeConfirm]);
   if (release.deletedAt || (published && !isAdmin)) return null;
-  const tagged = !published && release.frozen;
   const frozen = tagged && !isAdmin;
   const ask = () => {
-    setAskedAt(release.revision);
+    setAsked({ id: release.id, revision: release.revision });
     confirm.ask();
   };
   return (
     <div className="cluster release-actions" role="group" aria-label={t("release.danger")} data-testid="release-danger">
-      {confirm.open ? (
+      {confirm.open && current ? (
         <ConfirmRow
           confirm={confirm}
           question={t(deleteAskKey(published, tagged))}
           disabled={remove.isPending}
-          onConfirm={() =>
-            remove.mutate(askedAt ?? release.revision, {
+          onConfirm={() => {
+            if (!current || asked === null) return;
+            remove.mutate(asked.revision, {
               onSuccess: () => {
                 toast(published ? t("release.tombstone.done") : t("release.delete.done"));
                 if (!published) navigate(releasesPath(slug));
               },
               onError,
-            })
-          }
+            });
+          }}
         />
       ) : (
         <>
@@ -524,7 +528,7 @@ function ReleaseBody({ phone }: { phone: boolean }) {
             <Notes release={release} slug={slug} />
             <Details release={release} slug={slug} />
             <TicketsFor phone={phone} release={release} />
-            <DeleteRow release={release} slug={slug} />
+            <DeleteRow key={release.id} release={release} slug={slug} />
           </div>
         ) : (
           <Card.State>{t("releases.make.loading")}</Card.State>

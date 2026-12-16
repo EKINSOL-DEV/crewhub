@@ -159,7 +159,9 @@ whether the code writes it (`never` means the type is accepted as a filter but n
 
 ### Releases
 
-Releases hang on a *carrier ticket*, so these events have a `ticket`. Payloads carry ids and counts only.
+Releases hang on a *carrier ticket*, so these events have a `ticket`. Payloads carry ids and counts only, with two exceptions:
+`release.published` carries the version, and the deletion of a tagged draft adds `tagged: true`, the `version`, the `tagUrl` and
+`publishRequestWithdrawn` to `release.deleted` (the audit of that deletion).
 
 | Type | Filter | Emitted | When | Actors | Payload | Recipients |
 |---|---|---|---|---|---|---|
