@@ -17,6 +17,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import table_sort, ticket_kind
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
     archive_ticket_tx,
@@ -534,7 +535,9 @@ def delete_release(
             )
             return
         tagged = release["tagged_at"] is not None
-        if tagged and not is_admin:
+        # the route's role is read before this transaction: read it again in it (an admin demoted
+        # or disabled since then is refused)
+        if tagged and not (is_admin and is_human_admin(tx, actor_id)):
             raise ApiError("forbidden", "Only an admin can delete a tagged release")
         withdrawn = tagged and withdraw_publish_request_tx(tx, release, actor_id)
         label = {
