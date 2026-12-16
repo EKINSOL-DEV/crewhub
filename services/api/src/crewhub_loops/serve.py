@@ -327,6 +327,17 @@ def main() -> None:
             if have is not None:
                 backup_gate.check(settings, have, len(discover()))  # say why BEFORE anything binds
             if args:
+                if sys.platform == "darwin" and settings.service_profile:
+                    from crewhub_loops import service_handoff  # noqa: PLC0415 - Mac updates only
+
+                    try:
+                        service_handoff.wait_for_launchd(settings)
+                    except service_handoff.HandoffError:
+                        log.error(
+                            "Could not confirm shutdown of this install's macOS agents. "
+                            "After rollback, run `crewhub service restart`."
+                        )
+                        sys.exit(EXIT_REFUSED)
                 migrate_only(settings)
                 return
         except backup_gate.BackupGateRefused as exc:

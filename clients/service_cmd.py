@@ -328,9 +328,12 @@ def _real_port_holder(port: int) -> str | None:
     return f"pid {found.group(2)} ({found.group(1)})" if found else None
 
 
-def _real_unit_pid(deps: "Deps", unit: str) -> int:
+def _real_unit_pid(deps: "Deps", unit: str, deadline: float | None = None) -> int:
     """The pid of the service's own main process (systemd `MainPID`; launchd `pid = N` of `launchctl print`), 0 when it has none or it cannot be read."""
-    done = systemctl(deps, "main-pid", unit) if deps.platform == "darwin" else systemctl(deps, "show", "-p", "MainPID", "--value", unit)
+    if deps.platform == "darwin":
+        done = systemctl(deps, "main-pid", unit, strict=deadline is not None, deadline=deadline)
+    else:
+        done = systemctl(deps, "show", "-p", "MainPID", "--value", unit, deadline=deadline)
     text = done.stdout.strip()
     return int(text) if done.returncode == 0 and text.isdigit() else 0
 
@@ -606,7 +609,7 @@ class Deps:
     download: Callable[..., None] = field(default=lambda fs, url, dest, max_bytes: _real_download(fs, url, dest, max_bytes))  # `update --latest`: (fs, url, dest, max bytes); a test brings its own
     release_base: str = field(default_factory=lambda: os.environ.get("CREWHUB_RELEASE_BASE") or RELEASE_BASE)
     unit_state: Callable[..., str] | None = None
-    unit_pid: Callable[[str], int] | None = None  # CL-536: the pid of the service's own main process (0: none); the update waits for it to be gone after the stop
+    unit_pid: Callable[..., int] | None = None  # CL-536: the pid of the service's own main process (0: none); the update waits for it to be gone after the stop
     pid_alive: Callable[[int], bool] = _real_pid_alive
     pid_identity: Callable[..., str | None] | None = None  # start time + command of a pid (None: unknown)
     monotonic: Callable[[], float] = time.monotonic  # the 30 s and 60 s waits are real deadlines on this clock, not counts of polls
@@ -624,7 +627,7 @@ class Deps:
         if self.unit_state is None:
             self.unit_state = lambda unit, deadline=None: systemctl(self, "is-active", unit, deadline=deadline).stdout.strip() or "unknown"
         if self.unit_pid is None:
-            self.unit_pid = lambda unit: _real_unit_pid(self, unit)
+            self.unit_pid = lambda unit, deadline=None: _real_unit_pid(self, unit, deadline)
         if self.pid_identity is None:
             self.pid_identity = lambda pid, deadline=None: _real_pid_identity(self, pid, deadline)
     isatty: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty()
@@ -690,6 +693,7 @@ def _tool(candidates: tuple[str, ...], what: str) -> str:
 # lists no exit codes: 113 is launchd's own "no such service" answer, the one the `show` branch below already reads as "not loaded" (CL-736). Any other
 # nonzero answer is NOT "not loaded" (CL-763).
 LAUNCHCTL_NO_SUCH_SERVICE = 113
+MAC_UPDATE_PROBE_S = 3  # one launchctl print within the update's shared stop or reload budget
 # CL-771 (the coordinator's narrow road): a stop or restart call that names the HOST-WATCH job (systemctl stop/restart, launchctl bootout of a stop) waits for its
 # drain (CL-544: its unit's TimeoutStopSec and its plist's ExitTimeOut are 960 s, above the runner's 900 s deadline), so its limit is above that. Every other unit and
 # call keeps 120 s (a disable, the install's rollback, the uninstall included).
@@ -715,6 +719,8 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False, deadline: float | N
         return f"{domain}/{lay.names.label(unit)}"
 
     def printed(unit: str) -> subprocess.CompletedProcess[str]:
+        if strict and deadline is not None:
+            return run("print", target(unit), limit=MAC_UPDATE_PROBE_S)
         return run("print", target(unit))
 
     if verb == "show-environment":
@@ -726,7 +732,7 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False, deadline: float | N
         nothing (another HOME's lab run, or an agent somebody else made with the same name). Else a refusal: nothing is started or stopped. A missing `path` line is a refusal too."""
         found = re.search(r"^\s*path = (.+?)\s*$", shown.stdout, re.M)
         want = lay.units / unit
-        if service_jobs.own_plist(shown.stdout, want) and lay.names.ours(want.read_text()):  # the ONE shared check (realpath on both sides), and this program's own mark rule
+        if not want.is_symlink() and want.is_file() and service_jobs.own_plist(shown.stdout, want) and lay.names.ours(want.read_text()):  # the ONE shared check (realpath on both sides), and this program's own mark rule
             return None
         return subprocess.CompletedProcess(["launchctl"], 1, "", f"launchd already runs an agent called {lay.names.label(unit)} that is not this install's own marked plist under this HOME ({found.group(1) if found else 'no path reported'}): nothing was started or stopped")
 
@@ -741,6 +747,8 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False, deadline: float | N
             else:
                 if strict and shown.returncode != LAUNCHCTL_NO_SUCH_SERVICE:
                     return subprocess.CompletedProcess(["launchctl"], 1, "", f"launchctl could not tell whether {lay.names.label(unit)} is loaded (exit {shown.returncode})")
+                if strict and deadline is not None and not _unit_is_ours(lay, unit):
+                    raise Refused(f"the agent file for {lay.names.label(unit)} changed before launchd could load it")
                 if strict and unit == lay.names.server and _mac_owner(lay) is not None:
                     raise Refused("the database owner lock is still held: the service was not started")
                 done = run("bootstrap", domain, str(lay.units / unit))
@@ -773,6 +781,8 @@ def _launchctl(deps: Deps, *args: str, strict: bool = False, deadline: float | N
     if verb == "main-pid":  # CL-536: the pid launchd shows for the agent ("pid = 123"), 0 when it is not running or is not this install's
         shown = printed(rest[0])
         text = shown.stdout if shown.returncode == 0 and not_ours(rest[0], shown) is None else ""
+        if strict and not text and shown.returncode != LAUNCHCTL_NO_SUCH_SERVICE:
+            raise Refused("launchd could not confirm the service's main process")
         found = re.search(r"^\s*pid = (\d+)\s*$", text, re.M)
         return subprocess.CompletedProcess(["launchctl"], 0, f"{found.group(1) if found else 0}\n", "")
     if verb in ("is-active", "is-failed"):
@@ -1591,29 +1601,42 @@ def _mac_loaded(deps: Deps, lay: Layout, unit: str, *, deadline: float | None = 
 
 def _mac_wait_stopped(
     deps: Deps, lay: Layout, units: list[str], own: tuple[int, str | None] | None, departing: dict | None = None,
+    *, deadline: float | None = None,
 ) -> None:
     """bootout is asynchronous. Wait for the marked jobs, the old launcher and its inherited API lock.
     A new lock holder belongs to a different operation. Never wait for it or start over it."""
     import service_update
 
-    deadline = deps.monotonic() + service_update.STOP_WAIT_S
+    # An update already spent part of this deadline on preflight and bootout.
+    # Ordinary service stop still begins its own wait after the host-watch drain.
+    updating = deadline is not None
+    if deadline is None:
+        deadline = deps.monotonic() + service_update.STOP_WAIT_S
+
+    def probe_deadline() -> float:
+        return min(deadline, deps.monotonic() + MAC_UPDATE_PROBE_S) if updating else deadline
+
     waiting = "launchd"
     while deps.monotonic() < deadline:
         try:
             for unit in units:
                 waiting = lay.names.label(unit)
-                if _mac_loaded(deps, lay, unit, deadline=deadline):
+                if _mac_loaded(deps, lay, unit, deadline=probe_deadline()):
                     break
             else:
                 waiting = "the previous launcher"
-                if service_update._own_gone(deps, lay, own, deadline=deadline):
+                if service_update._own_gone(deps, lay, own, deadline=probe_deadline()):
                     owner = _mac_owner(lay)
+                    if updating and deps.monotonic() >= deadline:
+                        break
                     if owner is None:
                         return
                     if owner != departing or owner.get("road") != "service" or own is None or owner.get("pid") != own[0]:
                         raise Refused("another or unidentified process holds the database owner lock")
                     waiting = "the database owner lock"
         except subprocess.TimeoutExpired:
+            if updating and deps.monotonic() < deadline:
+                raise Refused(f"launchd did not answer while checking {waiting}") from None
             break
         remaining = deadline - deps.monotonic()
         if remaining > 0:

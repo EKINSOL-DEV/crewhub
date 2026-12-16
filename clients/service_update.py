@@ -76,6 +76,10 @@ def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
     out = []
     for name in lay.names.units:
         try:
+            if lay.names.darwin:
+                info = deps.fs.lstat(lay.units / name)
+                if info is None or info.kind != "file":
+                    continue
             if lay.names.ours(deps.fs.read_bytes(lay.units / name, 4096).decode("utf-8", "replace")):
                 out.append(name)
         except (OSError, service_fs.UnsafePath):
@@ -83,11 +87,52 @@ def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
     return out
 
 
-def _units_stop(cmd, deps, lay) -> bool:  # noqa: ANN001
+def _mac_check_agents(cmd, deps, lay, *, deadline: float, started: list[str] | None = None) -> list[str]:  # noqa: ANN001
+    """Probe each expected label even when a plist cannot be read. An older install may
+    lack a watcher only if both its job and its file are absent."""
     ours = _our_units(cmd, deps, lay)
-    if lay.names.server not in ours:
-        return True
-    return cmd.systemctl(deps, "stop", *[j for j in lay.names.jobs if j in ours], lay.names.server).returncode == 0
+    units = []
+    try:
+        for unit in (*lay.names.jobs, lay.names.server):
+            probe = min(deadline, deps.monotonic() + cmd.MAC_UPDATE_PROBE_S)
+            loaded = cmd._mac_loaded(deps, lay, unit, deadline=probe)  # noqa: SLF001
+            if unit not in ours:
+                if loaded or unit == lay.names.server or deps.fs.lstat(lay.units / unit) is not None:
+                    raise cmd.Refused(f"cannot confirm this install's agent file for {lay.names.label(unit)}")
+            else:
+                units.append(unit)
+            if started is not None and (loaded != (unit in started) or loaded != (unit in ours)):
+                raise cmd.Refused(f"launchd could not confirm the requested start of {lay.names.label(unit)}")
+        if deps.monotonic() >= deadline:
+            raise cmd.Refused("launchd did not confirm the service agents before the deadline")
+    except (OSError, ValueError, service_fs.UnsafePath, subprocess.SubprocessError):
+        raise cmd.Refused("launchd could not confirm this install's agents") from None
+    return units
+
+
+def _units_stop(cmd, deps, lay, *, deadline: float | None = None) -> bool:  # noqa: ANN001
+    if not lay.names.darwin:
+        ours = _our_units(cmd, deps, lay)
+        units = [u for u in (*lay.names.jobs, lay.names.server) if u in ours]
+        return lay.names.server not in ours or cmd.systemctl(deps, "stop", *units).returncode == 0
+
+    # bootout returns while a watcher may still be closing. A kickstart of that
+    # departing job can succeed and then disappear, even with a healthy API.
+    # Use the same ownership checks and shared shutdown deadline as service stop.
+    try:
+        if deadline is None:  # recovery has no staging preflight
+            deadline = deps.monotonic() + STOP_WAIT_S
+        units = _mac_check_agents(cmd, deps, lay, deadline=deadline)
+        own = _capture_own(deps, lay, deadline=deadline)
+        departing = cmd._mac_owner(lay)  # noqa: SLF001
+        if cmd.systemctl(deps, "stop", *units, strict=True, deadline=deadline).returncode != 0:
+            raise cmd.Refused("launchd could not stop this install's agents")
+        expected = [*lay.names.jobs, lay.names.server]
+        cmd._mac_wait_stopped(deps, lay, expected, own, departing, deadline=deadline)  # noqa: SLF001
+    except (cmd.Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
+        why = str(exc) if isinstance(exc, cmd.Refused) else "could not confirm shutdown with launchd"
+        raise cmd.Refused(f"{why}. The update is paused. Check `crewhub service status`, then retry `crewhub service update` without arguments.") from None
+    return True
 
 
 def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bool:  # noqa: ANN001
@@ -96,13 +141,25 @@ def _units_start(cmd, deps, lay, placed: list[str] | tuple[str, ...] = ()) -> bo
     CL-776: `placed` are the units THIS update placed (`units-placed` in its journal): on Linux each one that is ours and enabled by an install is ENABLED after the reload and before
     the start (`systemctl enable` of an enabled unit changes nothing, so a run after a cut does it again safely); a refused enable is red and nothing is started. On macOS the start
     itself loads a placed agent, and launchd loads it at the next login from its folder."""
+    if lay.names.darwin:
+        deadline = deps.monotonic() + STOP_WAIT_S
+        try:
+            ours = _mac_check_agents(cmd, deps, lay, deadline=deadline)
+            units = [lay.names.server, *(j for j in lay.names.jobs if j in ours)]
+            if cmd.systemctl(deps, "start", *units, strict=True, deadline=deadline).returncode != 0:
+                return False
+            _mac_check_agents(cmd, deps, lay, deadline=deadline, started=units)
+        except (cmd.Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
+            deps.out(f"RED: {exc}" if isinstance(exc, cmd.Refused) else "RED: launchd could not confirm this install's agents")
+            return False
+        return True
     ours = _our_units(cmd, deps, lay)
     if lay.names.server not in ours:
         return False
     if cmd.systemctl(deps, "daemon-reload").returncode != 0:
         deps.out("RED: systemd could not re-read its unit files, so nothing was started; `crewhub service update` (no argument) or `crewhub service start` tries again")
         return False
-    enable = [u for u in lay.names.enable if u in placed and u in ours] if not lay.names.darwin else []
+    enable = [u for u in lay.names.enable if u in placed and u in ours]
     if enable and cmd.systemctl(deps, "enable", *enable).returncode != 0:
         deps.out(f"RED: systemd could not enable {', '.join(enable)}, which this update added, so nothing was started; `crewhub service update` (no argument) tries again")
         return False
@@ -127,13 +184,14 @@ def _answers(cmd, deps, lay, rid: str) -> bool:  # noqa: ANN001
         deps.sleep(1)
 
 
-def _capture_own(deps, lay) -> tuple[int, str | None] | None:  # noqa: ANN001
+def _capture_own(deps, lay, *, deadline: float | None = None) -> tuple[int, str | None] | None:  # noqa: ANN001
     """BEFORE the stop: the service's own main process and who it is (start time and command), or None when it has none (it is not running). Read first, because once launchd has unloaded the
     job nothing names the process any more while it may still be closing and holding its port."""
-    pid = deps.unit_pid(lay.names.server)
+    options = {"deadline": deadline} if deadline is not None else {}
+    pid = deps.unit_pid(lay.names.server, **options)
     if pid <= 0:
         return None
-    return pid, deps.pid_identity(pid)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
+    return pid, deps.pid_identity(pid, **options)  # an identity that cannot be read is None here: UNKNOWN, never "no process"
 
 
 def _own_gone(deps, lay, own: tuple[int, str | None] | None, *, deadline: float | None = None) -> bool:  # noqa: ANN001
@@ -603,6 +661,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     journal_add(deps, lay, jid, "staging", tag=tag)  # recorded BEFORE the folder is made, so that a cut leaves a leftover this program can recognise as its own
     work = _update_dir(lay) / f"assets-{jid}"
     made_new = False
+    stop_deadline = None
     try:
         service_fs.d_mkdir(fs, work)
         verified = service_extract.verify_assets(fs, deps.run, tarball, work, manifest.get("pubkey", ""), deps.minisign)
@@ -613,6 +672,11 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         deps.build(new_rel, uv)
         tree = deps.tree_hash(new_rel)
         service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
+        if lay.names.darwin:
+            # Keep the build outside the shutdown budget. Reject existing conflicts
+            # before creating IN-PROGRESS, then recheck before the first bootout.
+            stop_deadline = deps.monotonic() + STOP_WAIT_S
+            _mac_check_agents(cmd, deps, lay, deadline=stop_deadline)
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
             fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
@@ -631,13 +695,18 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     lock = None
     archive_name: str | None = None
     proof_name: str | None = None
+    # On a Mac leave IN-PROGRESS for recovery if shutdown cannot be proved.
+    # Even restarting the old release would race the outstanding bootout.
+    if lay.names.darwin:
+        _units_stop(cmd, deps, lay, deadline=stop_deadline)
     try:
-        own = _capture_own(deps, lay)  # who the service IS, read before the stop
-        if not _units_stop(cmd, deps, lay):
-            raise cmd.Refused("systemd could not stop the service")
+        if not lay.names.darwin:
+            own = _capture_own(deps, lay)  # who the service IS, read before the stop
+            if not _units_stop(cmd, deps, lay):
+                raise cmd.Refused("systemd could not stop the service")
         step(deps, "units-stopped")
         journal_add(deps, lay, jid, "stopped")
-        if not _wait_own_gone(deps, lay, own):  # the service's own job and process first: a closing service still holds its port for a moment
+        if not lay.names.darwin and not _wait_own_gone(deps, lay, own):  # a closing service still holds its port for a moment
             raise cmd.Refused(f"the service did not stop within {STOP_WAIT_S} s: nothing was changed")
         still = deps.ports_open(manifest["port"])
         if still:
