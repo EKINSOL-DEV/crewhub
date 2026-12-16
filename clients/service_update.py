@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import secrets
 import subprocess
@@ -87,13 +88,56 @@ def _our_units(cmd, deps, lay) -> list[str]:  # noqa: ANN001
     return out
 
 
+def _mac_installed_names(cmd, deps, lay):  # noqa: ANN001, ANN202
+    """The manifest selects the labels. Require the marked launcher and CLI to agree
+    before even a read-only launchctl call, including on recovery and reload."""
+    def read(path: Path, forbidden: int) -> bytes:
+        info = deps.fs.lstat(path)
+        if (info is None or info.kind != "file" or info.uid != os.getuid() or info.nlink != 1
+                or info.mode & forbidden or not 0 < info.size <= 65536):
+            raise cmd.Refused("cannot verify this install's macOS service files")
+        data = deps.fs.read_bytes(path, 65536)
+        if len(data) != info.size or deps.fs.lstat(path) != info:
+            raise cmd.Refused("the service configuration changed during the update")
+        return data
+
+    try:
+        manifest = json.loads(read(lay.xc / "service.json", 0o077))
+        if (not isinstance(manifest, dict) or manifest.get("v") != 1
+                or not isinstance(manifest.get("install_id"), str)
+                or not re.fullmatch(r"[a-f0-9]{16,64}", manifest["install_id"])
+                or not isinstance(manifest.get("port"), int) or not isinstance(manifest.get("release"), str)):
+            raise cmd.Refused("cannot verify this install's service manifest")
+        suffix = manifest.get("label_suffix", "")
+        if "label_suffix" in manifest and (not isinstance(suffix, str) or not cmd.LAB_SUFFIX.fullmatch(suffix) or "--" in suffix):
+            raise cmd.Refused("invalid service label suffix in the manifest")
+        names = cmd.Names(True, suffix)
+        if names != lay.names or names != cmd.names(deps):
+            raise cmd.Refused("CREWHUB_LAB_SUFFIX does not match the installed service")
+        raw = read(lay.units / names.server, 0o022)
+        if not names.ours(raw.decode("utf-8")):
+            raise cmd.Refused("the service agent file is not this install's")
+        agent = plistlib.loads(raw)
+    except cmd.Refused:
+        raise
+    except Exception:  # noqa: BLE001 - malformed service files must refuse without displaying their contents
+        raise cmd.Refused("cannot verify the service manifest and installed agent") from None
+    env = agent.get("EnvironmentVariables") if isinstance(agent, dict) else None
+    if (not isinstance(env, dict) or agent.get("Label") != names.label(names.server)
+            or agent.get("ProgramArguments") != [str(lay.xd / "bin/crewhub-launch")]
+            or env.get("HOME") != str(lay.home) or env.get("CREWHUB_LAB_SUFFIX") != suffix):
+        raise cmd.Refused("the installed service agent does not match the manifest")
+    return names
+
+
 def _mac_check_agents(cmd, deps, lay, *, deadline: float, started: list[str] | None = None) -> list[str]:  # noqa: ANN001
     """Probe each expected label even when a plist cannot be read. An older install may
     lack a watcher only if both its job and its file are absent."""
+    names = _mac_installed_names(cmd, deps, lay)
     ours = _our_units(cmd, deps, lay)
     units = []
     try:
-        for unit in (*lay.names.jobs, lay.names.server):
+        for unit in (*names.jobs, names.server):
             probe = min(deadline, deps.monotonic() + cmd.MAC_UPDATE_PROBE_S)
             loaded = cmd._mac_loaded(deps, lay, unit, deadline=probe)  # noqa: SLF001
             if unit not in ours:
@@ -200,11 +244,17 @@ def _own_gone(deps, lay, own: tuple[int, str | None] | None, *, deadline: float 
     options = {"deadline": deadline} if deadline is not None else {}
     if deps.unit_state(lay.names.server, **options) in ("active", "activating", "reloading", "deactivating"):
         return False
+    return _process_gone(deps, own, deadline=deadline)
+
+
+def _process_gone(deps, own: tuple[int, str | None] | None, *, deadline: float | None = None) -> bool:  # noqa: ANN001
+    """After the job check, prove that the captured launcher exited or its PID was reused."""
     if own is None:
         return True
     pid, who = own
     if not deps.pid_alive(pid):
         return True
+    options = {"deadline": deadline} if deadline is not None else {}
     now = deps.pid_identity(pid, **options)
     return who is not None and now is not None and now != who
 

@@ -4,6 +4,7 @@ Part 2: the own service still holds the port for a few seconds after the stop, t
 that stays held is named (pid and program) and the update restores the old release.
 Part 1: the restore says 'the old release is running again' only when its health GET names the old release; where it never answers, the sentence is the honest one and the exit is not 0."""
 
+import json
 import os
 import signal
 import subprocess
@@ -21,7 +22,10 @@ WATCHES = ("dev.crewhub.host-watch", "dev.crewhub.postman-watch", "dev.crewhub.l
 AGENTS = ("dev.crewhub.service", *WATCHES)
 PLIST = (
     b'<?xml version="1.0"?>\n<!-- crewhub-service: test -->\n'
-    b'<plist version="1.0"><dict><key>Label</key><string>@LABEL@</string></dict></plist>'
+    b'<plist version="1.0"><dict><key>Label</key><string>@LABEL@</string>'
+    b"<key>ProgramArguments</key><array><string>@XD@/bin/crewhub-launch</string></array>"
+    b"<key>EnvironmentVariables</key><dict><key>HOME</key><string>@HOME@</string>"
+    b"<key>CREWHUB_LAB_SUFFIX</key><string>@SUFFIX@</string></dict></dict></plist>"
 )
 MAC_TARBALL = tarball(
     {f"infra/service/launchd/{unit}": PLIST for unit in service_cmd.Names(True).units}
@@ -31,7 +35,7 @@ MAC_TARBALL = tarball(
 class UpdatingMac:
     """A booted-out agent can still be loaded with state 'not running' after the API exits."""
 
-    def __init__(self) -> None:
+    def __init__(self, suffix: str) -> None:
         self.world = World(MAC_TARBALL)
         fs = self.world.fs
 
@@ -48,12 +52,22 @@ class UpdatingMac:
             def is_symlink(self) -> bool:
                 return fs.readlink(self) is not None
 
-        self.lay = service_cmd.Layout(AgentPath(HOME), service_cmd.Names(True))
+        self.lay = service_cmd.Layout(AgentPath(HOME), service_cmd.Names(True, suffix))
+        if suffix:
+            manifest = {**self.world.manifest(), "label_suffix": suffix}
+            fs.put(self.lay.xc / "service.json", json.dumps(manifest))
+        template = (
+            PLIST.replace(b"@XD@", str(self.lay.xd).encode())
+            .replace(b"@HOME@", str(HOME).encode())
+            .replace(b"@SUFFIX@", suffix.encode())
+        )
         for unit in self.lay.names.units:
             label = self.lay.names.label(unit)
-            fs.put(self.lay.units / unit, PLIST.replace(b"@LABEL@", label.encode()))
+            fs.put(self.lay.units / unit, template.replace(b"@LABEL@", label.encode()))
         fs.sync_all()
-        self.printed = dict.fromkeys(AGENTS, "state = running")
+        self.printed = dict.fromkeys(
+            (f"{name}.{suffix}" if suffix else name for name in AGENTS), "state = running"
+        )
         self.foreign: set[str] = set()
         self.removing: set[str] = set()
         self.gone_at: dict[str, float] = {}
@@ -61,6 +75,8 @@ class UpdatingMac:
         self.dropped = ""
         self.calls: list[tuple[str, str, float, float]] = []
         self.latency = 0.0
+        self.stop_probes: list[str] = []
+        self.final_stop_code = 113
 
     def __call__(self, argv: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
         if argv[0] != "/bin/launchctl":
@@ -82,6 +98,13 @@ class UpdatingMac:
                 self.removing.remove(name)
                 self.printed.pop(name)
             if name not in self.printed:
+                if (
+                    "in-progress-written" in self.world.seen
+                    and "units-stopped" not in self.world.seen
+                ):
+                    self.stop_probes.append(name)
+                    if not self.printed:
+                        return subprocess.CompletedProcess(argv, self.final_stop_code, "", "")
                 return subprocess.CompletedProcess(argv, 113, "", "")
             path = (
                 "/elsewhere/other.plist"
@@ -105,7 +128,6 @@ class UpdatingMac:
             platform="darwin",
             home=self.lay.home,
             clients=self.lay.home / "clients",
-            label_suffix="",
             run=self,
             unit_state=None,
             unit_pid=None,
@@ -118,15 +140,83 @@ class UpdatingMac:
         assert self.world.pointer() == "v1" and self.world.snapshots == 0
         assert not self.world.fs.exists(XS / "update/IN-PROGRESS")
 
+    def assert_refused_without_launchctl(self) -> None:
+        before = self.printed.copy()
+        assert self.run_update() == service_cmd.EXIT_REFUSED
+        assert not self.calls and self.printed == before
+        assert self.world.pointer() == "v1" and self.world.snapshots == 0
+        assert not self.world.fs.exists(XS / "update/IN-PROGRESS")
+
 
 @pytest.fixture
-def updating_mac(monkeypatch: pytest.MonkeyPatch) -> UpdatingMac:
+def updating_mac(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> UpdatingMac:
     # All fake paths are absolute and canonical. Avoid realpath's host filesystem lookups.
     monkeypatch.setattr(
         service_cmd.service_jobs, "os", SimpleNamespace(path=SimpleNamespace(realpath=os.fspath))
     )
     monkeypatch.setattr(service_cmd, "_mac_owner", lambda _: None)
-    return UpdatingMac()
+    suffix = getattr(request, "param", "")
+    monkeypatch.setenv("CREWHUB_LAB_SUFFIX", suffix)
+    return UpdatingMac(suffix)
+
+
+@pytest.mark.parametrize("updating_mac", ["", "lab-27"], indirect=True)
+def test_mac_update_rejects_wrong_lab_suffix_before_any_probe(updating_mac, monkeypatch):
+    mac = updating_mac
+    assert len(mac.printed) == 4
+    if mac.lay.names.suffix:
+        # A stale but otherwise valid plist must not override the installed manifest.
+        service = mac.lay.units / mac.lay.names.server
+        stale = mac.lay.units / "dev.crewhub.service.other-lab.plist"
+        mac.world.fs.put(stale, mac.world.fs.read_bytes(service).replace(b"lab-27", b"other-lab"))
+    monkeypatch.setenv("CREWHUB_LAB_SUFFIX", "other-lab")
+    mac.assert_refused_without_launchctl()
+
+
+@pytest.mark.parametrize("updating_mac", ["lab-27"], indirect=True)
+def test_mac_update_targets_only_the_installed_lab(updating_mac):
+    mac = updating_mac
+    expected = {f"{name}.lab-27" for name in AGENTS}
+    assert mac.run_update() == service_cmd.EXIT_OK
+    assert {name for _, name, *_ in mac.calls} == set(mac.bootstrapped) == expected
+    assert mac.world.pointer() == "v2" and mac.world.manifest()["label_suffix"] == "lab-27"
+
+
+@pytest.mark.parametrize(
+    ("installed", "wrong"),
+    [
+        (b"dev.crewhub.service", b"dev.crewhub.service.other"),
+        (b"/bin/crewhub-launch", b"/bin/other"),
+        (b"<string>/home/u</string>", b"<string>/home/other</string>"),
+        (b"<string></string>", b"<string>other-lab</string>"),
+        (b"crewhub-service:", b"other:"),
+    ],
+)
+def test_mac_update_rejects_wrong_service_plist_before_any_probe(updating_mac, installed, wrong):
+    mac = updating_mac
+    path = mac.lay.units / mac.lay.names.server
+    original = mac.world.fs.read_bytes(path)
+    assert installed in original
+    mac.world.fs.put(path, original.replace(installed, wrong))
+    mac.assert_refused_without_launchctl()
+
+
+def test_mac_update_refuses_unknown_final_server_stop_status(updating_mac):
+    mac = updating_mac
+    mac.final_stop_code = 5  # launchctl failed to answer, unlike its explicit not-loaded exit 113
+    assert mac.run_update() == service_cmd.EXIT_REFUSED
+    assert mac.stop_probes == [*WATCHES, AGENTS[0]]
+    assert not mac.bootstrapped and mac.world.snapshots == 0
+    assert mac.world.pointer() == "v1" and mac.world.fs.exists(XS / "update/IN-PROGRESS")
+
+
+def test_mac_update_does_not_repeat_the_final_stop_probe_as_is_active(updating_mac):
+    mac = updating_mac
+    assert mac.run_update() == service_cmd.EXIT_OK
+    # Each agent was positively reported absent. A second is-active print could
+    # treat an unexpected status as inactive and silently lose that guarantee.
+    assert sorted(mac.stop_probes) == sorted(AGENTS)
+    assert mac.world.pointer() == "v2" and set(mac.bootstrapped) == set(AGENTS)
 
 
 @pytest.mark.parametrize("watch", AGENTS)
@@ -176,7 +266,7 @@ def test_mac_update_rejects_a_foreign_watch_before_any_bootout(updating_mac, wat
 def test_mac_update_missing_server_does_not_block_ordinary_start(updating_mac):
     mac = updating_mac
     mac.world.fs.unlink(mac.lay.units / mac.lay.names.server)
-    mac.assert_preflight_refused(AGENTS[0])
+    mac.assert_refused_without_launchctl()
 
 
 @pytest.mark.parametrize("watch", WATCHES)

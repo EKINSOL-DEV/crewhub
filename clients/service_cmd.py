@@ -1625,7 +1625,13 @@ def _mac_wait_stopped(
                     break
             else:
                 waiting = "the previous launcher"
-                if service_update._own_gone(deps, lay, own, deadline=probe_deadline()):
+                # Updates already confirmed every label absent. An is-active
+                # query would treat an unknown launchd response as inactive.
+                if updating:
+                    gone = service_update._process_gone(deps, own, deadline=probe_deadline())
+                else:
+                    gone = service_update._own_gone(deps, lay, own, deadline=deadline)
+                if gone:
                     owner = _mac_owner(lay)
                     if updating and deps.monotonic() >= deadline:
                         break

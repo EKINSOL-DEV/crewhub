@@ -131,5 +131,8 @@ def wait_for_launchd(settings: Settings) -> None:
             if status != _UNLOADED:
                 raise HandoffError(f"Cannot confirm that launchd unloaded {job} (exit {status})")
         else:
+            # Even a successful last print may return after its timeout budget.
+            if time.monotonic() >= deadline:
+                raise HandoffError("Timed out confirming the old agents unloaded")
             return
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))

@@ -214,6 +214,24 @@ def test_ambiguous_launchctl_result_is_not_confirmation_of_unload(candidate):
     assert candidate.events == ["locked", "released"]
 
 
+def test_late_final_unloaded_answer_cannot_authorize_migration(candidate, monkeypatch):
+    candidate.gone_at = {f"gui/{os.getuid()}/dev.crewhub.{job}": 0 for job in JOBS}
+    probe = service_handoff.subprocess.run
+
+    def late_answer(argv, **kwargs):
+        result = probe(argv, **kwargs)
+        if argv[-1].endswith(".lane-watch"):
+            candidate.now = 30.01
+        return result
+
+    monkeypatch.setattr(service_handoff.subprocess, "run", late_answer)
+    with pytest.raises(SystemExit) as exc:
+        serve.main()
+    assert exc.value.code == serve.EXIT_REFUSED
+    assert candidate.unloaded == set(candidate.gone_at)
+    assert candidate.events == ["locked", "released"]
+
+
 def test_hung_launchctl_refuses_with_recovery_advice(candidate, caplog):
     candidate.error = "timeout"
     with pytest.raises(SystemExit) as exc:
