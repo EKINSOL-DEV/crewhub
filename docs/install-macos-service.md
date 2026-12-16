@@ -11,7 +11,7 @@ the app now and at login. If you already have a
 [Updates and removal](#updates-and-removal) first. Both use the same directory.
 
 ```sh
-curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/ce9fee6ece219f00faed37debd238139aa4e6bb3/scripts/install-service.sh | sh
 ```
 
 The service entry point verifies the Bash installer's SHA-256 digest before
@@ -33,7 +33,7 @@ For a separate installation, run this from your home directory with a fresh
 folder and a free port. It uses `http://127.0.0.1:8092/setup` and owner `admin2`.
 
 ```sh
-curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh -s -- --dir ./crewhub-alt --owner admin2 --port 8092
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/ce9fee6ece219f00faed37debd238139aa4e6bb3/scripts/install-service.sh | sh -s -- --dir ./crewhub-alt --owner admin2 --port 8092
 ```
 
 Use the launcher in that directory for all commands below.

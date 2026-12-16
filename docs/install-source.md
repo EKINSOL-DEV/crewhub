@@ -56,7 +56,7 @@ If you already have a source installation, read the
 [migration instructions](install-macos-service.md#updates-and-removal) first.
 
 ```sh
-curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/ce9fee6ece219f00faed37debd238139aa4e6bb3/scripts/install-service.sh | sh
 ```
 
 Open [http://127.0.0.1:8091/setup](http://127.0.0.1:8091/setup) and use the
