@@ -121,7 +121,28 @@ See the [service guide](docs/service.md) for logs, backups, updates and removal.
 
 ## Install from source
 
-On **macOS or Linux** (Intel/AMD or ARM64), with Git and `curl` installed:
+With Git and `curl` installed, choose **one** of the following options.
+Both use `~/.local/share/crewhub-source` and port `8091` by default.
+
+### macOS background service
+
+For a new installation, sign in to the Mac desktop and open Terminal.
+The script checks the source installer against a pinned SHA-256 digest,
+builds the app and starts it now and at login. For an existing source installation,
+read the [migration instructions](docs/install-macos-service.md#updates-and-removal) first.
+
+```sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+```
+
+Open [http://127.0.0.1:8091/setup](http://127.0.0.1:8091/setup) and use the
+code from Terminal to set up **admin**. You can close Terminal afterwards.
+See the [macOS service guide](docs/install-macos-service.md) for service
+commands and removal.
+
+### Foreground on macOS or Linux
+
+To build and run the app in your terminal on Intel/AMD or ARM64, use this command.
 
 ```sh
 script=$(mktemp) && curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/develop/scripts/install-source.sh -o "$script" && bash "$script"

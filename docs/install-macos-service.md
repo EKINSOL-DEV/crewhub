@@ -4,10 +4,15 @@ Install the local CrewHub app/API and run it in the background as your logged-in
 macOS user. The installer requires Git and curl. It provisions missing runtimes
 and builds the web app on Intel and Apple Silicon.
 
-**One-line installation command pending.** The command will appear here once
-the installer is pinned to a reviewed commit on `develop`. In the meantime,
-use the [foreground source installer](install-source.md) or the
-[signed release](../README.md#install-the-signed-release-recommended).
+Sign in to the Mac desktop. For a new installation with port `8091` free,
+run this command in Terminal. It builds a fixed source revision and starts
+the app now and at login. If you already have a
+[foreground source installation](install-source.md), read
+[Updates and removal](#updates-and-removal) first. Both use the same directory.
+
+```sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh
+```
 
 The service entry point verifies the Bash installer's SHA-256 digest before
 running it. The installer then fetches and verifies the exact application commit. See
@@ -24,8 +29,14 @@ retrieve the code instead. The background process never prints setup codes.
 ~/.local/share/crewhub-source/crewhub setup-code
 ```
 
-Use `--dir`, `--owner` and `--port` to choose a different directory, owner or
-port on first install.
+For a separate installation, run this from your home directory with a fresh
+folder and a free port. It uses `http://127.0.0.1:8092/setup` and owner `admin2`.
+
+```sh
+curl -q -fsS --proto '=https' https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/c9ef239551a158923cdf696187fe3267fa642f0a/scripts/install-service.sh | sh -s -- --dir ./crewhub-alt --owner admin2 --port 8092
+```
+
+Use the launcher in that directory for all commands below.
 
 To test a reviewed revision, set both `CREWHUB_COMMIT` and
 `CREWHUB_INSTALLER_SHA256` for the service entry point. Use the full commit SHA
