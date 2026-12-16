@@ -1654,7 +1654,12 @@ def cmd_start(deps: Deps, _args: argparse.Namespace) -> int:
     lay, manifest = _installed(deps)
     import service_update
 
-    service_update.pending_start(sys.modules[__name__], deps, lay)  # an update that died between removing IN-PROGRESS and starting (or whose start failed) is finished first; the start below reports red if it still fails
+    if lay.names.darwin:
+        service_update._mac_installed_names(sys.modules[__name__], deps, lay)  # noqa: SLF001
+    # A failed recovery must not fall through to an ordinary launchctl start.
+    recovered = service_update.pending_start(sys.modules[__name__], deps, lay)
+    if lay.names.darwin and recovered is False:
+        raise Refused("could not finish the pending start. Check `crewhub service status`, then retry `crewhub service update` without arguments.")
     ours, n = _our_units(lay, deps.out), lay.names
     if n.server not in ours:
         raise Refused("the service's unit file is missing or is not the one this install wrote: install again")
@@ -1689,10 +1694,13 @@ def _start_timers(deps: Deps, n: Names, ours: list[str]) -> bool:
     return False
 
 
-def cmd_stop(deps: Deps, _args: argparse.Namespace) -> int:
+def cmd_stop(deps: Deps, _args: argparse.Namespace, *, restarting: bool = False) -> int:
     import service_update
 
     lay, _ = _installed(deps)
+    if restarting and lay.names.darwin:
+        # Validate before restart's first stop probe and again on the start side.
+        service_update._mac_installed_names(sys.modules[__name__], deps, lay)  # noqa: SLF001
     ours, n = _our_units(lay, deps.out), lay.names
     if n.darwin and n.server not in ours:
         raise Refused("the service's agent file is missing or is not the one this install wrote: nothing was stopped")
@@ -1721,7 +1729,7 @@ def cmd_stop(deps: Deps, _args: argparse.Namespace) -> int:
 
 
 def cmd_restart(deps: Deps, args: argparse.Namespace) -> int:
-    cmd_stop(deps, args)
+    cmd_stop(deps, args, restarting=True)
     return cmd_start(deps, args)
 
 

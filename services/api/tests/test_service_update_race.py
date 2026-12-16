@@ -10,6 +10,7 @@ import signal
 import subprocess
 from pathlib import Path, PosixPath
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import service_update
@@ -76,7 +77,8 @@ class UpdatingMac:
         self.calls: list[tuple[str, str, float, float]] = []
         self.latency = 0.0
         self.stop_probes: list[str] = []
-        self.final_stop_code = 113
+        self.fail_server_probe: int | None = None
+        self.server_probe_failed = False
 
     def __call__(self, argv: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
         if argv[0] != "/bin/launchctl":
@@ -103,8 +105,13 @@ class UpdatingMac:
                     and "units-stopped" not in self.world.seen
                 ):
                     self.stop_probes.append(name)
-                    if not self.printed:
-                        return subprocess.CompletedProcess(argv, self.final_stop_code, "", "")
+                    if (
+                        not self.printed
+                        and name == self.lay.names.label(self.lay.names.server)
+                        and len(self.stop_probes) == self.fail_server_probe
+                    ):
+                        self.server_probe_failed = True
+                        return subprocess.CompletedProcess(argv, 5, "", "launchctl failed")
                 return subprocess.CompletedProcess(argv, 113, "", "")
             path = (
                 "/elsewhere/other.plist"
@@ -122,16 +129,19 @@ class UpdatingMac:
             pytest.fail(f"unexpected launchctl {verb} for {name}")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
+    def overrides(self) -> dict[str, object]:
+        return {
+            "platform": "darwin",
+            "home": self.lay.home,
+            "clients": self.lay.home / "clients",
+            "run": self,
+            "unit_state": None,
+            "unit_pid": None,
+        }
+
     def run_update(self, *, recover: bool = False) -> int:
         update = self.world.update if recover else self.world.update_new
-        return update(
-            platform="darwin",
-            home=self.lay.home,
-            clients=self.lay.home / "clients",
-            run=self,
-            unit_state=None,
-            unit_pid=None,
-        )
+        return update(**self.overrides())
 
     def assert_preflight_refused(self, name: str) -> None:
         assert self.run_update() == service_cmd.EXIT_REFUSED
@@ -140,9 +150,13 @@ class UpdatingMac:
         assert self.world.pointer() == "v1" and self.world.snapshots == 0
         assert not self.world.fs.exists(XS / "update/IN-PROGRESS")
 
-    def assert_refused_without_launchctl(self) -> None:
+    def assert_refused_without_launchctl(self, verb: str = "update") -> None:
         before = self.printed.copy()
-        assert self.run_update() == service_cmd.EXIT_REFUSED
+        if verb == "update":
+            code = self.run_update()
+        else:
+            code = service_cmd.main(["service", verb], self.world.deps(**self.overrides()))
+        assert code == service_cmd.EXIT_REFUSED
         assert not self.calls and self.printed == before
         assert self.world.pointer() == "v1" and self.world.snapshots == 0
         assert not self.world.fs.exists(XS / "update/IN-PROGRESS")
@@ -160,8 +174,12 @@ def updating_mac(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
     return UpdatingMac(suffix)
 
 
-@pytest.mark.parametrize("updating_mac", ["", "lab-27"], indirect=True)
-def test_mac_update_rejects_wrong_lab_suffix_before_any_probe(updating_mac, monkeypatch):
+@pytest.mark.parametrize(
+    ("updating_mac", "verb"),
+    [("", "update"), ("lab-27", "update"), ("lab-27", "start"), ("lab-27", "restart")],
+    indirect=["updating_mac"],
+)
+def test_mac_update_rejects_wrong_lab_suffix_before_any_probe(updating_mac, monkeypatch, verb):
     mac = updating_mac
     assert len(mac.printed) == 4
     if mac.lay.names.suffix:
@@ -170,7 +188,15 @@ def test_mac_update_rejects_wrong_lab_suffix_before_any_probe(updating_mac, monk
         stale = mac.lay.units / "dev.crewhub.service.other-lab.plist"
         mac.world.fs.put(stale, mac.world.fs.read_bytes(service).replace(b"lab-27", b"other-lab"))
     monkeypatch.setenv("CREWHUB_LAB_SUFFIX", "other-lab")
-    mac.assert_refused_without_launchctl()
+    mac.assert_refused_without_launchctl(verb)
+
+
+def test_mac_start_refuses_after_failed_pending_start(updating_mac, monkeypatch, capsys):
+    pending = Mock(return_value=False)
+    monkeypatch.setattr(service_update, "pending_start", pending)
+    updating_mac.assert_refused_without_launchctl("start")
+    pending.assert_called_once()
+    assert "crewhub service update" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("updating_mac", ["lab-27"], indirect=True)
@@ -203,8 +229,9 @@ def test_mac_update_rejects_wrong_service_plist_before_any_probe(updating_mac, i
 
 def test_mac_update_refuses_unknown_final_server_stop_status(updating_mac):
     mac = updating_mac
-    mac.final_stop_code = 5  # launchctl failed to answer, unlike its explicit not-loaded exit 113
+    mac.fail_server_probe = 4
     assert mac.run_update() == service_cmd.EXIT_REFUSED
+    assert mac.server_probe_failed
     assert mac.stop_probes == [*WATCHES, AGENTS[0]]
     assert not mac.bootstrapped and mac.world.snapshots == 0
     assert mac.world.pointer() == "v1" and mac.world.fs.exists(XS / "update/IN-PROGRESS")
@@ -212,9 +239,11 @@ def test_mac_update_refuses_unknown_final_server_stop_status(updating_mac):
 
 def test_mac_update_does_not_repeat_the_final_stop_probe_as_is_active(updating_mac):
     mac = updating_mac
+    mac.fail_server_probe = 5
     assert mac.run_update() == service_cmd.EXIT_OK
     # Each agent was positively reported absent. A second is-active print could
     # treat an unexpected status as inactive and silently lose that guarantee.
+    assert not mac.server_probe_failed
     assert sorted(mac.stop_probes) == sorted(AGENTS)
     assert mac.world.pointer() == "v2" and set(mac.bootstrapped) == set(AGENTS)
 
