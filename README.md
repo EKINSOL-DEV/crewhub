@@ -46,12 +46,15 @@ You can skip the agent steps, try the tutorial and return via **Settings →
 Setup**. For your first project, choose an existing folder under your home
 directory or create the suggested folder and run the report again.
 
-On macOS, if `v2026.12.15.1` reports that `netstat` did not print a list of
-sockets, installation has stopped. If you have another Python 3.11 or newer
-available, you can use its full path in place of `python3` in the independent
-install below. If a restart fails after browser activity, close the local
-tabs, wait a minute and run `~/.local/bin/crewhub service start`. Check
-`~/.local/bin/crewhub service status` before reopening the app.
+On macOS, a restart after browser activity can take about a minute. If a
+background job fails just after setup or restart, give launchd 30 seconds to
+retry, then run `~/.local/bin/crewhub service status` again.
+
+**Upgrading from `v2026.12.15.1` on macOS?** If the service has never created
+its database, run `~/.local/bin/crewhub service stop` first. Then update with
+`~/.local/bin/crewhub service update --latest` and check the version with
+`~/.local/bin/crewhub service status`. See the [service guide](docs/service.md#updating-and-what-happens-if-it-is-interrupted)
+if a watcher is missing after the update.
 
 ### Verify without installing
 
@@ -73,14 +76,14 @@ without the trailing newline.
 <summary>Verify a specific version independently and install it</summary>
 
 From the root of a trusted checkout of this repository, verify the release with
-the public key in your checkout. This example installs `v2026.12.15.1` directly
+the public key in your checkout. This example installs `v2026.12.16.1` directly
 from the verified archive. The downloads and extracted files stay in the
 temporary directory printed below. You can remove it after installation.
 
 ```sh
 (
   set -eu
-  tag=v2026.12.15.1
+  tag=v2026.12.16.1
   key=$(cat signing/minisign.pub)
   work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-check.XXXXXXXX")
   printf 'Saving downloads in %s\n' "$work"
