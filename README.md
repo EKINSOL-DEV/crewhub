@@ -199,7 +199,7 @@ crewhub changes nothing for you.
 
 Follow the [build-from-source guide](docs/build-from-source.md) to set the owner ID, generate a one-time setup code and start the API and web server.
 
-The guide does not yet cover running the containers with Compose.
+To run the containers with Compose from a clone, follow [Run crewhub with Compose](docs/compose.md).
 
 ## The gate
 

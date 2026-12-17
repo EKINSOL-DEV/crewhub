@@ -25,8 +25,9 @@ services:
       CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
       CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:?set CHL_ALLOWED_ORIGINS in the env file}
       CHL_WORLD_ORIGIN: ${CHL_WORLD_ORIGIN:-}  # CL-494 step 4: empty = off; one loopback origin for CrewHub World's chat reads
-      # The root of the agents' folders (O6c): the installing user's home, written into the env file by the installer. Empty: the server's default.
-      CHL_AGENT_HOME: ${CHL_AGENT_HOME:-}
+      # The root of the agents' folders (O6c): your own home, from the env file. There is no built-in default: an empty or missing
+      # value would stop the api at boot, so Compose refuses it here, before anything starts.
+      CHL_AGENT_HOME: ${CHL_AGENT_HOME:?set CHL_AGENT_HOME=<your own home folder, an absolute path such as /home/you or /Users/you> in the env file}
     volumes:
       - type: bind
         source: ${CHL_STATE_HOME:?set CHL_STATE_HOME in the env file}/state
