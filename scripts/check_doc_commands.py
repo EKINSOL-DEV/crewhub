@@ -23,8 +23,17 @@ temporary folder, which is removed afterwards. Nothing reaches the network and n
 real installer runs: a line whose commands are not on ALLOWED_COMMANDS is not run
 and counts as a failure.
 
-A line passes when: zsh printed none of the messages in BAD_STDERR; the line exited
-0; the fake curl was called with every URL of the line; and, when the line pipes into
+What is refused before zsh starts (each a failure with file:line and its reason): a
+command not on ALLOWED_COMMANDS; a `#` word outside quotes (an interactive zsh has
+`interactivecomments` off, so it is no comment: it and the words after it reach the
+command); a command substitution, backticks or `$(...)`, except exactly `$(mktemp)`
+(ALLOWED_SUBSTITUTIONS); a shell run with `-c` (`sh -c`, `bash -ec`); and a variable
+in command position (`$cmd`, `"$x"`). ALLOWED_COMMANDS is a limit on what the docs may
+show, not a sandbox: the documented lines are this repository's own content, reviewed
+like code.
+
+A line passes when: nothing above refused it; zsh printed none of the messages in
+BAD_STDERR; the line exited 0; the fake curl was called with every URL of the line; and, when the line pipes into
 sh or bash, the marker line came out and the arguments after `-s --` reached the
 script.
 
@@ -68,6 +77,11 @@ ALLOWED_COMMANDS = {
     "true",
 }
 SHELLS = {"sh", "bash", "zsh"}
+# The one command substitution a documented line may use: `script=$(mktemp)` gives the
+# installer line a fresh temporary path, safer for the reader than a fixed name in the
+# current folder, and nothing else runs. Only this exact text is allowed; every other
+# substitution (`$(mktemp -d)`, `$(mktemp; id)`, `$(id)`, backticks) is refused.
+ALLOWED_SUBSTITUTIONS = ("$(mktemp)",)
 CONTROL = {"|", "||", "&&", ";", "&", "(", ")", "$("}
 TIMEOUT_SECONDS = 10
 
@@ -209,12 +223,107 @@ def refused_words(text: str) -> list[str]:
     return [w for w in words if w not in ALLOWED_COMMANDS and not w.startswith(("$", "./"))]
 
 
-def check(command: Command, zsh: str) -> list[str]:
-    """The reasons this command fails; empty when it passes."""
-    refused = refused_words(command.text)
+WORD_START = set(" \t|&;()<>")
+
+
+def unquoted_hazards(text: str) -> tuple[bool, list[str]]:
+    """Read the line as zsh does, quotes included: whether a `#` starts a word outside
+    quotes, and every command substitution outside single quotes (`$(mktemp)` as it is
+    allowed is not one of them)."""
+    comment = False
+    substitutions: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif char == "\\":
+            index += 1  # the next character is taken literally
+        elif char == "`":
+            substitutions.append("`")
+        elif text.startswith("$(", index):
+            allowed = next((a for a in ALLOWED_SUBSTITUTIONS if text.startswith(a, index)), None)
+            if allowed is None:
+                substitutions.append("$(")
+            else:
+                index += len(allowed) - 1
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in WORD_START):
+            comment = True
+        index += 1
+    return comment, substitutions
+
+
+def shell_with_c(text: str) -> bool:
+    """`sh -c`, `bash -ec`, `zsh -xc`: a shell in command position whose options, before
+    its first other word, include `c`."""
+    try:
+        parts = tokens(text)
+    except ValueError:
+        return False
+    at_start = True
+    in_shell = False
+    for token in parts:
+        if token in CONTROL or token.endswith("$"):
+            at_start, in_shell = True, False
+            continue
+        if at_start:
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+                continue  # an assignment before the command, as in command_words
+            at_start = False
+            in_shell = token in SHELLS
+            continue
+        if in_shell:
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
+                return True
+            if not token.startswith("-") or token == "--":
+                in_shell = False
+    return False
+
+
+def refusals(text: str) -> list[str]:
+    """Why a line is not run at all: each reason, before zsh starts."""
+    reasons: list[str] = []
+    comment, substitutions = unquoted_hazards(text)
+    if comment:
+        reasons.append(
+            "not run: a # word after a command is not a comment in an interactive zsh"
+            " (interactivecomments is off by default): it and the words after it reach the"
+            " command as arguments; put the comment on a line of its own"
+        )
+    if substitutions:
+        reasons.append(
+            "not run: a command substitution (backticks or $(...)) runs another command;"
+            " only $(mktemp) is allowed (ALLOWED_SUBSTITUTIONS)"
+        )
+    if shell_with_c(text):
+        reasons.append("not run: a shell with -c runs a string the reader cannot see as a command")
+    try:
+        variables = [w for w in command_words(text) if w.startswith("$")]
+    except ValueError:
+        variables = []
+    if variables:
+        reasons.append(
+            f"not run: a variable in command position ({', '.join(variables)}) runs whatever it holds"
+        )
+    refused = refused_words(text)
     if refused:
         names = ", ".join(refused)
-        return [f"not run: {names} is not a command this check runs (ALLOWED_COMMANDS)"]
+        reasons.append(f"not run: {names} is not a command this check runs (ALLOWED_COMMANDS)")
+    return reasons
+
+
+def check(command: Command, zsh: str) -> list[str]:
+    """The reasons this command fails; empty when it passes."""
+    refused = refusals(command.text)
+    if refused:
+        return refused
     with tempfile.TemporaryDirectory(prefix="chl-doc-check-") as temp:
         root = Path(temp)
         bin_dir, calls, work = root / "bin", root / "calls", root / "work"

@@ -70,6 +70,38 @@ class DocCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn(" 0 command(s)", out)
 
+    def test_refused_forms_fail_before_zsh_starts(self):
+        """Each form is refused with its reason; the zsh path does not exist, so a run would raise."""
+        rows = {
+            "a # word": ("curl https://dl.example.invalid/a # note", "not a comment in an interactive zsh"),
+            "backticks": ("curl `id` https://dl.example.invalid/a", "command substitution"),
+            "$(...)": ("curl $(id) https://dl.example.invalid/a", "command substitution"),
+            "sh -c": ("curl https://dl.example.invalid/a | sh -c 'cat'", "a shell with -c"),
+            "bash -c": ("curl https://dl.example.invalid/a | bash -ec x", "a shell with -c"),
+            "zsh -c": ("curl https://dl.example.invalid/a | zsh -c x", "a shell with -c"),
+            "$VAR as a command": ("$CURL https://dl.example.invalid/a", "variable in command position"),
+            "$(mktemp -d)": ('d=$(mktemp -d) && curl https://dl.example.invalid/a -o "$d/x"', "command substitution"),
+        }
+        for name, (line, reason) in rows.items():
+            with self.subTest(name):
+                reasons = checker.check(checker.Command(Path("x.md"), 1, line), "/nonexistent/zsh")
+                self.assertTrue(any(reason in r for r in reasons), reasons)
+
+    def test_mktemp_as_in_the_readme_is_the_one_allowed_substitution(self):
+        line = (
+            "script=$(mktemp) && curl -q -fsS --proto '=https' https://dl.example.invalid/install.sh"
+            ' -o "$script" && bash "$script"'
+        )
+        self.assertEqual(checker.refusals(line), [])
+
+    def test_a_hash_inside_quotes_is_no_comment(self):
+        for line in (
+            "curl -s -o /dev/null -w '%{http_code}\\n' https://dl.example.invalid/a",
+            "curl -d 'a # b' https://dl.example.invalid/a",
+        ):
+            with self.subTest(line):
+                self.assertEqual(checker.refusals(line), [])
+
     def test_missing_zsh_fails_loudly(self):
         with patch.object(checker.shutil, "which", return_value=None):
             rc, out = self.run_main()
