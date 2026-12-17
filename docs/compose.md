@@ -6,6 +6,12 @@ local overlay `compose.local.yaml`. You need Docker with Compose 2.39 or newer.
 For a local installation without containers, see [Install locally](install-source.md). For
 development with hot reload, see [Build from source](build-from-source.md).
 
+**If crewhub already runs on this machine with Compose**, read this first. Use your own project
+name, your own env file, your own `CHL_STATE_HOME` and your own port in every step below, never
+the existing ones. Otherwise the steps overwrite its env file, change the owner of its data, or
+rebuild and restart it. The commands below use the project name `crewhub-loops` and the paths of
+a first install: replace them.
+
 ## 1. Clone the repository
 
 ```sh
@@ -56,10 +62,6 @@ The first build takes a few minutes. The web app then answers on `127.0.0.1` at 
 ```sh
 curl -fsS http://127.0.0.1:8765/api/health
 ```
-
-**If a `crewhub-loops` project already runs on this machine**, choose your own project name
-instead, and use it in this and every later command. The files name the project
-`crewhub-loops`, so that name would act on the project that is already there.
 
 ## 5. Create the first admin
 

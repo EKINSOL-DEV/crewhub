@@ -6,6 +6,10 @@
 NOT part of check.sh: it BUILDS images and STARTS containers. Run it through your own job wrapper, and never on a machine whose
 `crewhub-loops` Compose project you care about without reading this file first.
 
+Docker must be LOCAL: the endpoint of the Docker context in use (`docker context inspect`), and `DOCKER_HOST` when it is set,
+must be a `unix://` socket, because the temporary folder and the port are checked on this machine. Every docker call runs with
+the same environment: the caller's, without its `COMPOSE_*` and `CHL_*` variables (a shell variable would win over the env file).
+
 What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and left in place for reading):
 - clones the repository at its HEAD commit (`git clone --no-local`; uncommitted changes are NOT in the proof);
 - writes `compose.env` from `.env.local.example`: a free loopback port (the argument, default 18791; a busy one is refused),
@@ -13,19 +17,22 @@ What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and
 - makes `state/`, `uploads/` and `run/` under `CHL_STATE_HOME`.
 It refuses to run as root, and on Linux unless the caller's uid is 1000 (the containers run as uid 1000 and write those folders).
 
-Every Compose call goes through `compose()`: always `--project-name crewhub-prove-compose`, `--project-directory <clone>`,
-`--env-file <temporary folder>/compose.env` and both files of the clone, with every `COMPOSE_*` and `CHL_*` variable of the caller's
-shell removed (a shell variable would win over the env file). An existing project of that name is refused (another run, or one
-left behind: look at it, then `down` it yourself). Before any build, `compose config --format json` must show: the project
-name, exactly one published port `127.0.0.1:<port>`, every bind source inside the temporary folder, and no project, volume,
-network, image or container name that starts with `crewhub-loops`.
+The project name is new for every run, `crewhub-prove-compose-<8 hex>`, and printed at the start (to find what a run left
+behind); an existing project of that exact name is refused. Every Compose call goes through `Run.compose()`: always that
+`--project-name`, `--project-directory <clone>`, `--env-file <temporary folder>/compose.env` and both files of the clone.
+Before any build, `compose config --format json` must show (`judge_config`): the project name; exactly one published port,
+`127.0.0.1:<port>`; every bind source inside the temporary folder; no service with its own `image`, `container_name` or
+`build.tags`; every top-level network and volume named `<project>_...`, none `external`, no volume with `driver_opts` or a
+driver other than `local`; and no name that starts with `crewhub-loops`.
 
 Then `build`, `up -d`, and at most WAIT_S seconds for: `/api/health` answering `ok: true`, the web `/` 200, and an anonymous
 `GET /api/auth/me` 401. The last line is `PROOF PASSED` or `PROOF FAILED: <reason>`; exit 0 only on PROOF PASSED.
 
-Always at the end (also on Ctrl-C or SIGTERM), once anything was built or started: on a failure FIRST the api and web logs and
-`docker inspect` of their containers (state, exit code, health log) into a 0600 file in the temporary folder, whose path is
-printed; then `down -v --rmi local` of this project, with the same files. Nothing is pruned or removed by pattern.
+Always at the end (also on Ctrl-C or SIGTERM), once anything was built or started, in processes of their own session (a
+terminal's Ctrl-C does not reach them): on a failure FIRST the api and web logs and `docker inspect` of their containers
+(state, exit code, health log) into a 0600 file in the temporary folder, whose path is printed; then `down -v --rmi local` of
+this project, with the same files. When that `down` fails, the exact command to run by hand is printed and the run fails.
+Nothing is pruned or removed by pattern.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import signal
 import socket
 import subprocess
@@ -45,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-PROJECT = "crewhub-prove-compose"
+PROJECT_PREFIX = "crewhub-prove-compose"
 FORBIDDEN_PREFIX = "crewhub-loops"
 DEFAULT_PORT = 18791
 WAIT_S = 180
@@ -55,6 +63,10 @@ STEP_TIMEOUT_S = 300
 
 class Failed(Exception):
     """A step that did not hold: its sentence is the PROOF FAILED reason."""
+
+
+def new_project() -> str:
+    return f"{PROJECT_PREFIX}-{secrets.token_hex(4)}"
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -75,10 +87,23 @@ def judge_config(config: dict[str, Any], project: str, port: int, folder: str) -
         for volume in service.get("volumes") or []:
             if volume.get("type") == "bind" and not _inside(str(volume.get("source", "")), folder):
                 problems.append(f"{service_name} binds {volume.get('source')!r}, outside the temporary folder")
-        names += [str(service.get("image", "")), str(service.get("container_name", ""))]
-    for section in ("volumes", "networks"):
+        if "image" in service:
+            problems.append(f"{service_name} names its own image {service['image']!r}")
+        if "container_name" in service:
+            problems.append(f"{service_name} names its own container {service['container_name']!r}")
+        if (service.get("build") or {}).get("tags"):
+            problems.append(f"{service_name} adds build tags {service['build']['tags']}")
+    for section in ("networks", "volumes"):
         for key, item in (config.get(section) or {}).items():
-            names += [str(key), str((item or {}).get("name", ""))]
+            item = item or {}
+            name = str(item.get("name", ""))
+            names.append(name)
+            if item.get("external"):
+                problems.append(f"the {section[:-1]} {key} is external")
+            if not name.startswith(f"{project}_"):
+                problems.append(f"the {section[:-1]} {key} is named {name!r}, outside the project")
+            if section == "volumes" and (item.get("driver_opts") or item.get("driver", "local") != "local"):
+                problems.append(f"the volume {key} sets a driver or driver_opts")
     if published != [f"127.0.0.1:{port}"]:
         problems.append(f"the published ports are {published}, not only 127.0.0.1:{port}")
     taken = sorted({n for n in names if n.startswith(FORBIDDEN_PREFIX)})
@@ -102,25 +127,37 @@ def env_text(example: str, values: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _clean_env() -> dict[str, str]:
+def clean_env() -> dict[str, str]:
+    """The environment of EVERY docker call: the caller's, without `COMPOSE_*` and `CHL_*`."""
     return {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "CHL_"))}
 
 
 class Run:
-    def __init__(self, folder: str, port: int) -> None:
+    def __init__(self, folder: str, port: int, project: str) -> None:
         self.folder = folder
         self.port = port
+        self.project = project
         self.clone = os.path.join(folder, "clone")
         self.env_file = os.path.join(folder, "compose.env")
+        self.env = clean_env()
         self.started = False
 
-    def compose(self, *args: str, timeout: int = STEP_TIMEOUT_S, check: bool = True) -> subprocess.CompletedProcess[str]:
-        """THE one way to call Compose: the project, the directory, the env file and both files, every time."""
-        argv = [
-            "docker", "compose", "--project-name", PROJECT, "--project-directory", self.clone, "--env-file", self.env_file,
+    def compose_argv(self, *args: str) -> list[str]:
+        return [
+            "docker", "compose", "--project-name", self.project, "--project-directory", self.clone, "--env-file", self.env_file,
             "-f", os.path.join(self.clone, "compose.yaml"), "-f", os.path.join(self.clone, "compose.local.yaml"), *args,
         ]  # fmt: skip
-        done = subprocess.run(argv, env=_clean_env(), capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+
+    def docker(self, argv: list[str], timeout: int = STEP_TIMEOUT_S, own_session: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            argv, env=self.env, capture_output=True, text=True, timeout=timeout, check=False, start_new_session=own_session
+        )
+
+    def compose(
+        self, *args: str, timeout: int = STEP_TIMEOUT_S, check: bool = True, own_session: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        """THE one way to call Compose: the project, the directory, the env file and both files, every time."""
+        done = self.docker(self.compose_argv(*args), timeout=timeout, own_session=own_session)
         if check and done.returncode != 0:
             raise Failed(f"compose {args[0]} exited {done.returncode}: {done.stderr.strip()[-400:]}")
         return done
@@ -166,14 +203,11 @@ def _save_failure(run: Run) -> None:
     path = os.path.join(run.folder, "failure.txt")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as out:
-        logs = run.compose("logs", "--no-color", "api", "web", check=False)
+        logs = run.compose("logs", "--no-color", "api", "web", check=False, own_session=True)
         out.write("== compose logs api web\n" + logs.stdout + logs.stderr)
-        ids = run.compose("ps", "-a", "-q", "api", "web", check=False).stdout.split()
+        ids = run.compose("ps", "-a", "-q", "api", "web", check=False, own_session=True).stdout.split()
         if ids:
-            inspect = subprocess.run(  # noqa: S603
-                ["docker", "inspect", "--format", "{{.Name}} {{json .State}}", *ids],
-                env=_clean_env(), capture_output=True, text=True, timeout=STEP_TIMEOUT_S, check=False,
-            )  # fmt: skip
+            inspect = run.docker(["docker", "inspect", "--format", "{{.Name}} {{json .State}}", *ids], own_session=True)
             out.write("== docker inspect (state, exit code, health log)\n" + inspect.stdout + inspect.stderr)
     print(f"the logs and the containers' state are in {path}")
 
@@ -182,21 +216,31 @@ def _stop(signum: int, _frame: object) -> None:
     raise Failed(f"stopped by signal {signum}")
 
 
+def require_local_docker(run: Run) -> None:
+    """The daemon must be this machine's: a unix socket, from DOCKER_HOST when it is set and from the context in use."""
+    host = run.env.get("DOCKER_HOST")
+    if host is not None and not host.startswith("unix://"):
+        raise Failed(f"DOCKER_HOST is {host!r}: this proof runs only against a local docker (unix://)")
+    endpoint = run.docker(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    if endpoint.returncode != 0:
+        raise Failed(f"docker context inspect exited {endpoint.returncode}: {endpoint.stderr.strip()[-400:]}")
+    if not endpoint.stdout.strip().startswith("unix://"):
+        raise Failed(f"the docker context in use points at {endpoint.stdout.strip()!r}, not a local unix:// socket")
+
+
 def prove(run: Run) -> None:
+    require_local_docker(run)
     if os.geteuid() == 0:
         raise Failed("refusing to run as root")
     if sys.platform.startswith("linux") and os.getuid() != 1000:
         raise Failed(f"the containers run as uid 1000 and write the state folders; run this as uid 1000 (you are {os.getuid()})")
     if _port_busy(run.port):
         raise Failed(f"127.0.0.1:{run.port} is busy: give a free port as the argument")
-    listed = subprocess.run(  # noqa: S603
-        ["docker", "compose", "ls", "-a", "--format", "json"], env=_clean_env(), capture_output=True, text=True,
-        timeout=STEP_TIMEOUT_S, check=False,
-    )  # fmt: skip
+    listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
     if listed.returncode != 0:
         raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
-    if any(p.get("Name") == PROJECT for p in json.loads(listed.stdout or "[]")):
-        raise Failed(f"a Compose project {PROJECT} exists already: look at it and take it down yourself first")
+    if any(p.get("Name") == run.project for p in json.loads(listed.stdout or "[]")):
+        raise Failed(f"a Compose project {run.project} exists already: look at it and take it down yourself first")
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # noqa: S603,S607
     subprocess.run(["git", "clone", "--quiet", "--no-local", str(ROOT), run.clone], check=True)  # noqa: S603,S607
     subprocess.run(["git", "-C", run.clone, "checkout", "--quiet", "--detach", head], check=True)  # noqa: S603,S607
@@ -215,10 +259,10 @@ def prove(run: Run) -> None:
     example = Path(run.clone, ".env.local.example").read_text(encoding="utf-8")
     Path(run.env_file).write_text(env_text(example, values), encoding="utf-8")
     rendered = json.loads(run.compose("config", "--format", "json").stdout)
-    problems = judge_config(rendered, PROJECT, run.port, run.folder)
+    problems = judge_config(rendered, run.project, run.port, run.folder)
     if problems:
         raise Failed("the configuration is refused: " + "; ".join(problems))
-    print(f"config ok: project {PROJECT}, only 127.0.0.1:{run.port}, every bind inside {run.folder}")
+    print(f"config ok: project {run.project}, only 127.0.0.1:{run.port}, every bind inside {run.folder}")
     run.started = True  # from here on the end takes the project down
     run.compose("build", timeout=BUILD_TIMEOUT_S)
     run.compose("up", "-d")
@@ -231,6 +275,22 @@ def prove(run: Run) -> None:
         wrong = _ready(run.port)
 
 
+def take_down(run: Run) -> str | None:
+    """`down -v --rmi local` of this project; None when it worked, else why (the exact command to run by hand is printed)."""
+    reason: str | None = None
+    try:
+        down = run.compose("down", "-v", "--rmi", "local", check=False, own_session=True)
+        if down.returncode != 0:
+            reason = f"compose down exited {down.returncode}: {down.stderr.strip()[-400:]}"
+    except (subprocess.SubprocessError, OSError) as error:
+        reason = f"compose down did not finish: {type(error).__name__}: {error}"
+    if reason is not None:
+        print(reason)
+        print("take the project down by hand:")
+        print("  " + shlex.join(run.compose_argv("down", "-v", "--rmi", "local")))
+    return reason
+
+
 def main(argv: list[str]) -> int:
     port = DEFAULT_PORT
     if argv:
@@ -239,8 +299,9 @@ def main(argv: list[str]) -> int:
             return 2
         port = int(argv[0])
     folder = os.path.realpath(tempfile.mkdtemp(prefix="crewhub-prove-compose."))
+    run = Run(folder, port, new_project())
+    print(f"project: {run.project}")
     print(f"temporary folder: {folder}")
-    run = Run(folder, port)
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
     failure: str | None = None
@@ -259,10 +320,8 @@ def main(argv: list[str]) -> int:
                     _save_failure(run)
                 except (subprocess.SubprocessError, OSError) as error:
                     print(f"could not save the logs: {error}")
-            down = run.compose("down", "-v", "--rmi", "local", check=False)
-            if down.returncode != 0:
-                failure = failure or f"compose down exited {down.returncode}"
-                print(f"compose down exited {down.returncode}: {down.stderr.strip()[-400:]}")
+            down_failure = take_down(run)
+            failure = failure or down_failure
     if failure is not None:
         print(f"PROOF FAILED: {failure}")
         return 1
