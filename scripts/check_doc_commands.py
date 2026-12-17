@@ -27,8 +27,10 @@ What is refused before zsh starts (each a failure with file:line and its reason)
 command not on ALLOWED_COMMANDS; a `#` word outside quotes (an interactive zsh has
 `interactivecomments` off, so it is no comment: it and the words after it reach the
 command); a command substitution, backticks or `$(...)`, except exactly `$(mktemp)`
-(ALLOWED_SUBSTITUTIONS); a process substitution, `<(...)` or `>(...)`; a shell run
-with `-c` (`sh -c`, `bash -ec`, `bash -o pipefail -c`); a variable in command position
+(ALLOWED_SUBSTITUTIONS); a process substitution, `<(...)`, `>(...)` or `=(...)`; a
+here-document or here-string (`<<`, `<<<`); a shell with a `-c` word anywhere in its
+command (`sh -c`, `bash -ec`, `bash 2>/dev/null -c`); a shell that reads its input
+from anything but a curl piped straight into it; a variable in command position
 (`$cmd`, `"$x"`); an operator the check does not know (`|&`, `;;`); and a line it cannot
 read for certain (unbalanced quotes, `$'...'`): such a line is refused, never passed.
 One exception stays: a command word that starts with `./` runs the fake's stub, as a
@@ -185,10 +187,21 @@ def command_words(text: str) -> list[str]:
 
 
 def runs_curl(text: str) -> bool:
+    """A line that runs curl. A line the reading cannot follow (unbalanced quotes, an
+    operator not in CONTROL) counts when the word `curl` appears in it at all, so that
+    `refusals` refuses it instead of the extractor skipping it."""
+    mentions = re.search(r"(?<![A-Za-z0-9_])curl(?![A-Za-z0-9_])", text) is not None
     try:
-        return "curl" in command_words(text)
-    except ValueError:  # unbalanced quotes: still a curl line, judged when it runs
-        return re.search(r"(^|[|&;(]\s*)curl\s", text) is not None
+        words, parts = command_words(text), tokens(text)
+    except ValueError:
+        return mentions
+    if any(unknown_operator(t) for t in parts):
+        return mentions
+    return "curl" in words
+
+
+def unknown_operator(token: str) -> bool:
+    return token != "" and set(token) <= set(PUNCTUATION) and token not in CONTROL
 
 
 def urls(text: str) -> list[str]:
@@ -238,6 +251,7 @@ class Hazards:
     comment: bool = False
     substitutions: list[str] = field(default_factory=list)
     process: bool = False
+    here: bool = False
     unreadable: bool = False
 
 
@@ -271,7 +285,9 @@ def unquoted_hazards(text: str) -> Hazards:
                 quote = ""
         elif text.startswith("$'", index):
             found.unreadable = True
-        elif text.startswith(("<(", ">("), index):
+        elif text.startswith("<<", index):
+            found.here = True
+        elif text.startswith(("<(", ">(", "=("), index):
             found.process = True
         elif char in "'\"":
             quote = char
@@ -284,33 +300,62 @@ def unquoted_hazards(text: str) -> Hazards:
     return found
 
 
-def shell_with_c(text: str) -> bool:
-    """`sh -c`, `bash -ec`, `zsh -xc`: a shell in command position whose options, before
-    its first other word, include `c`."""
-    parts = tokens(text)  # a ValueError goes up: `refusals` refuses the line
-    at_start = True
-    in_shell = False
-    takes_argument = False
+def simple_commands(parts: list[str]) -> list[tuple[str | None, list[str]]]:
+    """The line's simple commands: the CONTROL token before each (None for the first) and
+    its words, leading assignments dropped. `x=$(` counts as a `$(` boundary."""
+    commands: list[tuple[str | None, list[str]]] = []
+    before: str | None = None
+    words: list[str] = []
     for token in parts:
         if token in CONTROL or token.endswith("$"):
-            at_start, in_shell, takes_argument = True, False, False
+            commands.append((before, words))
+            before, words = (token if token in CONTROL else "$("), []
             continue
-        if takes_argument:  # the NAME of `-o NAME` and the like
-            takes_argument = False
+        if not words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
             continue
-        if at_start:
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
-                continue  # an assignment before the command, as in command_words
-            at_start = False
-            in_shell = token in SHELLS
-            continue
-        if in_shell:
-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
+        words.append(token)
+    commands.append((before, words))
+    return commands
+
+
+def shell_with_c(text: str) -> bool:
+    """`sh -c`, `bash -ec`, `bash 2>/dev/null -c`: a shell in command position with a word
+    like `-c` ANYWHERE in its simple command (after a redirection, an option's argument
+    or `--` too: refusing a script argument `-c` is the safe side)."""
+    for _, words in simple_commands(tokens(text)):  # a ValueError goes up: refused there
+        if words and words[0] in SHELLS:
+            if any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words[1:]):
                 return True
-            if re.fullmatch(r"[-+][A-Za-z]*[oO]", token):  # -o, +O, -euo: NAME follows
-                takes_argument = True
-            elif not token.startswith(("-", "+")) or token == "--":
-                in_shell = False
+    return False
+
+
+def shell_reads_stdin_not_from_curl(text: str) -> bool:
+    """A shell with no script operand (only options, or `-s`, before `--`) reads its input;
+    it may only read what curl pipes into it: `curl ... | sh` or `| sh -s -- ARGS`."""
+    commands = simple_commands(tokens(text))
+    for index, (before, words) in enumerate(commands):
+        if not words or words[0] not in SHELLS:
+            continue
+        operand = False
+        skip = False
+        for word in words[1:]:
+            if word == "--":
+                break
+            if skip:  # the argument of `-o NAME`, `--rcfile FILE` or a bare redirection
+                skip = False
+                continue
+            if re.fullmatch(r"[-+][A-Za-z]*[oO]|--rcfile|--init-file|\d*[<>]+&?", word):
+                skip = True
+                continue
+            if word.startswith(("-", "+")) or "<" in word or ">" in word:
+                continue
+            operand = True
+            break
+        if operand:
+            continue
+        fed_by_curl = before == "|" and index > 0 and commands[index - 1][1][:1] == ["curl"]
+        if not fed_by_curl:
+            return True
     return False
 
 
@@ -337,14 +382,25 @@ def refusals(text: str) -> list[str]:
             " only $(mktemp) is allowed (ALLOWED_SUBSTITUTIONS)"
         )
     if hazards.process:
-        reasons.append("not run: a process substitution (<(...) or >(...)) runs another command")
+        reasons.append(
+            "not run: a process substitution (<(...), >(...) or =(...)) runs another command"
+        )
+    if hazards.here:
+        reasons.append(
+            "not run: a here-document or here-string feeds a shell text the check cannot see"
+        )
     if parts is None:
         return reasons  # nothing below can read the line: it is refused as it is
-    unknown = sorted({t for t in parts if set(t) <= set(PUNCTUATION) and t not in CONTROL})
+    unknown = sorted({t for t in parts if unknown_operator(t)})
     for operator in unknown:
         reasons.append(f"not run: an operator this check does not know ({operator})")
     if shell_with_c(text):
         reasons.append("not run: a shell with -c runs a string the reader cannot see as a command")
+    if shell_reads_stdin_not_from_curl(text):
+        reasons.append(
+            "not run: a shell that reads its input may only run what curl pipes into it"
+            " (curl ... | sh)"
+        )
     variables = [w for w in command_words(text) if w.startswith("$")]
     if variables:
         reasons.append(
