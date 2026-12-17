@@ -307,7 +307,7 @@ def shell_with_c(text: str) -> bool:
         if in_shell:
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
                 return True
-            if token in ("-o", "+o", "-O", "+O"):
+            if re.fullmatch(r"[-+][A-Za-z]*[oO]", token):  # -o, +O, -euo: NAME follows
                 takes_argument = True
             elif not token.startswith(("-", "+")) or token == "--":
                 in_shell = False

