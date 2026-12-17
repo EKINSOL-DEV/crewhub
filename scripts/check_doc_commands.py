@@ -27,10 +27,14 @@ What is refused before zsh starts (each a failure with file:line and its reason)
 command not on ALLOWED_COMMANDS; a `#` word outside quotes (an interactive zsh has
 `interactivecomments` off, so it is no comment: it and the words after it reach the
 command); a command substitution, backticks or `$(...)`, except exactly `$(mktemp)`
-(ALLOWED_SUBSTITUTIONS); a shell run with `-c` (`sh -c`, `bash -ec`); and a variable
-in command position (`$cmd`, `"$x"`). ALLOWED_COMMANDS is a limit on what the docs may
-show, not a sandbox: the documented lines are this repository's own content, reviewed
-like code.
+(ALLOWED_SUBSTITUTIONS); a process substitution, `<(...)` or `>(...)`; a shell run
+with `-c` (`sh -c`, `bash -ec`, `bash -o pipefail -c`); a variable in command position
+(`$cmd`, `"$x"`); an operator the check does not know (`|&`, `;;`); and a line it cannot
+read for certain (unbalanced quotes, `$'...'`): such a line is refused, never passed.
+One exception stays: a command word that starts with `./` runs the fake's stub, as a
+downloaded file (`curl ... -o x.sh && ./x.sh`). ALLOWED_COMMANDS is a limit on what the
+docs may show, not a sandbox: the documented lines are this repository's own content,
+reviewed like code.
 
 A line passes when: nothing above refused it; zsh printed none of the messages in
 BAD_STDERR; the line exited 0; the fake curl was called with every URL of the line; and, when the line pipes into
@@ -50,7 +54,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -58,8 +62,8 @@ FENCE_LANGUAGES = {"sh", "bash", "zsh", "shell", "console"}
 MARKER = "CHL-DOC-CHECK-SCRIPT-RAN"
 BAD_STDERR = ("command not found", "not found", "no matches found")
 # Commands a checked line may run. Everything else (sudo, rm, an installer by name) is
-# refused before zsh starts. A word that names the downloaded file ($script, ./x.sh)
-# runs the fake's stub.
+# refused before zsh starts. A command word that starts with `./` (a downloaded file,
+# ./x.sh) runs the fake's stub; a variable in command position is refused.
 ALLOWED_COMMANDS = {
     "curl",
     "sh",
@@ -83,6 +87,7 @@ SHELLS = {"sh", "bash", "zsh"}
 # substitution (`$(mktemp -d)`, `$(mktemp; id)`, `$(id)`, backticks) is refused.
 ALLOWED_SUBSTITUTIONS = ("$(mktemp)",)
 CONTROL = {"|", "||", "&&", ";", "&", "(", ")", "$("}
+PUNCTUATION = "|&;()"  # what `tokens` splits on; a run of it not in CONTROL is refused
 TIMEOUT_SECONDS = 10
 
 FAKE_CURL = f"""#!/bin/sh
@@ -155,7 +160,7 @@ def extract(path: Path) -> list[Command]:
 
 
 def tokens(text: str) -> list[str]:
-    lexer = shlex.shlex(text, posix=True, punctuation_chars="|&;()")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
@@ -216,22 +221,34 @@ def piped_script_args(text: str) -> list[str] | None:
 
 
 def refused_words(text: str) -> list[str]:
-    try:
-        words = command_words(text)
-    except ValueError:
-        return []
+    """Raises ValueError on a line `tokens` cannot read; `refusals` refuses that line."""
+    words = command_words(text)
     return [w for w in words if w not in ALLOWED_COMMANDS and not w.startswith(("$", "./"))]
 
 
 WORD_START = set(" \t|&;()<>")
+UNREADABLE = (
+    "not run: the line cannot be read for certain (quotes); write it with plain single or"
+    " double quotes"
+)
 
 
-def unquoted_hazards(text: str) -> tuple[bool, list[str]]:
+@dataclass
+class Hazards:
+    comment: bool = False
+    substitutions: list[str] = field(default_factory=list)
+    process: bool = False
+    unreadable: bool = False
+
+
+def unquoted_hazards(text: str) -> Hazards:
     """Read the line as zsh does, quotes included: whether a `#` starts a word outside
-    quotes, and every command substitution outside single quotes (`$(mktemp)` as it is
-    allowed is not one of them)."""
+    quotes; every command substitution outside single quotes (`$(mktemp)` as it is
+    allowed is not one of them); a process substitution `<(` or `>(` outside quotes; and
+    `$'` outside quotes (ANSI-C quoting, which this reading does not follow)."""
+    found = Hazards()
     comment = False
-    substitutions: list[str] = []
+    substitutions = found.substitutions
     quote = ""
     index = 0
     while index < len(text):
@@ -252,26 +269,34 @@ def unquoted_hazards(text: str) -> tuple[bool, list[str]]:
         elif quote == '"':
             if char == '"':
                 quote = ""
+        elif text.startswith("$'", index):
+            found.unreadable = True
+        elif text.startswith(("<(", ">("), index):
+            found.process = True
         elif char in "'\"":
             quote = char
         elif char == "#" and (index == 0 or text[index - 1] in WORD_START):
             comment = True
         index += 1
-    return comment, substitutions
+    found.comment = comment
+    if quote:
+        found.unreadable = True  # a quote left open
+    return found
 
 
 def shell_with_c(text: str) -> bool:
     """`sh -c`, `bash -ec`, `zsh -xc`: a shell in command position whose options, before
     its first other word, include `c`."""
-    try:
-        parts = tokens(text)
-    except ValueError:
-        return False
+    parts = tokens(text)  # a ValueError goes up: `refusals` refuses the line
     at_start = True
     in_shell = False
+    takes_argument = False
     for token in parts:
         if token in CONTROL or token.endswith("$"):
-            at_start, in_shell = True, False
+            at_start, in_shell, takes_argument = True, False, False
+            continue
+        if takes_argument:  # the NAME of `-o NAME` and the like
+            takes_argument = False
             continue
         if at_start:
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
@@ -282,7 +307,9 @@ def shell_with_c(text: str) -> bool:
         if in_shell:
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
                 return True
-            if not token.startswith("-") or token == "--":
+            if token in ("-o", "+o", "-O", "+O"):
+                takes_argument = True
+            elif not token.startswith(("-", "+")) or token == "--":
                 in_shell = False
     return False
 
@@ -290,7 +317,14 @@ def shell_with_c(text: str) -> bool:
 def refusals(text: str) -> list[str]:
     """Why a line is not run at all: each reason, before zsh starts."""
     reasons: list[str] = []
-    comment, substitutions = unquoted_hazards(text)
+    hazards = unquoted_hazards(text)
+    try:
+        parts = tokens(text)
+    except ValueError:
+        parts = None
+    if parts is None or hazards.unreadable:
+        reasons.append(UNREADABLE)
+    comment, substitutions = hazards.comment, hazards.substitutions
     if comment:
         reasons.append(
             "not run: a # word after a command is not a comment in an interactive zsh"
@@ -302,12 +336,16 @@ def refusals(text: str) -> list[str]:
             "not run: a command substitution (backticks or $(...)) runs another command;"
             " only $(mktemp) is allowed (ALLOWED_SUBSTITUTIONS)"
         )
+    if hazards.process:
+        reasons.append("not run: a process substitution (<(...) or >(...)) runs another command")
+    if parts is None:
+        return reasons  # nothing below can read the line: it is refused as it is
+    unknown = sorted({t for t in parts if set(t) <= set(PUNCTUATION) and t not in CONTROL})
+    for operator in unknown:
+        reasons.append(f"not run: an operator this check does not know ({operator})")
     if shell_with_c(text):
         reasons.append("not run: a shell with -c runs a string the reader cannot see as a command")
-    try:
-        variables = [w for w in command_words(text) if w.startswith("$")]
-    except ValueError:
-        variables = []
+    variables = [w for w in command_words(text) if w.startswith("$")]
     if variables:
         reasons.append(
             f"not run: a variable in command position ({', '.join(variables)}) runs whatever it holds"

@@ -81,11 +81,26 @@ class DocCommandTests(unittest.TestCase):
             "zsh -c": ("curl https://dl.example.invalid/a | zsh -c x", "a shell with -c"),
             "$VAR as a command": ("$CURL https://dl.example.invalid/a", "variable in command position"),
             "$(mktemp -d)": ('d=$(mktemp -d) && curl https://dl.example.invalid/a -o "$d/x"', "command substitution"),
+            "$'...' quoting": ("curl -d $'it\\'s' https://dl.example.invalid/a && id", "cannot be read for certain"),
+            "bash -o NAME -c": ("curl https://dl.example.invalid/a | bash -o pipefail -c x", "a shell with -c"),
+            "|&": ("curl https://dl.example.invalid/a |& sh", "an operator this check does not know (|&)"),
+            "&&(": ('curl https://dl.example.invalid/a &&("$x")', "an operator this check does not know (&&()"),
+            "<(...)": ("bash <(curl https://dl.example.invalid/a)", "process substitution"),
         }
         for name, (line, reason) in rows.items():
             with self.subTest(name):
                 reasons = checker.check(checker.Command(Path("x.md"), 1, line), "/nonexistent/zsh")
                 self.assertTrue(any(reason in r for r in reasons), reasons)
+
+    def test_a_variable_command_is_extracted_and_refused(self):
+        class Notes:  # the markdown in memory: extract only reads the text
+            def read_text(self, encoding):
+                return '# Notes\n\n```sh\ncurl https://dl.example.invalid/a && "$x"\n```\n'
+
+        commands = checker.extract(Notes())
+        self.assertEqual([c.line for c in commands], [4])
+        reasons = checker.check(commands[0], "/nonexistent/zsh")
+        self.assertTrue(any("variable in command position" in r for r in reasons), reasons)
 
     def test_mktemp_as_in_the_readme_is_the_one_allowed_substitution(self):
         line = (
