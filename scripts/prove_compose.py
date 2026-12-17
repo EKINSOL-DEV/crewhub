@@ -59,6 +59,9 @@ DEFAULT_PORT = 18791
 WAIT_S = 180
 BUILD_TIMEOUT_S = 3600
 STEP_TIMEOUT_S = 300
+# The first path parts the api refuses in CHL_AGENT_HOME: a copy of SYSTEM_DIRS in
+# services/api/src/crewhub_loops/domain/agent_validation.py (validate_agent_home); keep the two in step.
+API_REFUSED_HOME_ROOTS = frozenset({"etc", "usr", "bin", "sbin", "lib", "lib64", "boot", "dev", "proc", "sys", "run", "root", "var"})
 
 
 class Failed(Exception):
@@ -110,6 +113,12 @@ def judge_config(config: dict[str, Any], project: str, port: int, folder: str) -
     if taken:
         problems.append(f"these names start with {FORBIDDEN_PREFIX}: {', '.join(taken)}")
     return problems
+
+
+def refused_home_root(folder: str) -> str | None:
+    """The first part of `folder` when the api would refuse a CHL_AGENT_HOME under it, else None."""
+    first = folder.lstrip("/").split("/", 1)[0]
+    return first if first in API_REFUSED_HOME_ROOTS else None
 
 
 def env_text(example: str, values: dict[str, str]) -> str:
@@ -226,6 +235,7 @@ def require_local_docker(run: Run) -> None:
         raise Failed(f"docker context inspect exited {endpoint.returncode}: {endpoint.stderr.strip()[-400:]}")
     if not endpoint.stdout.strip().startswith("unix://"):
         raise Failed(f"the docker context in use points at {endpoint.stdout.strip()!r}, not a local unix:// socket")
+    run.env["DOCKER_HOST"] = endpoint.stdout.strip()  # every later call uses this verified socket, whatever the context does
 
 
 def prove(run: Run) -> None:
@@ -236,6 +246,11 @@ def prove(run: Run) -> None:
         raise Failed(f"the containers run as uid 1000 and write the state folders; run this as uid 1000 (you are {os.getuid()})")
     if _port_busy(run.port):
         raise Failed(f"127.0.0.1:{run.port} is busy: give a free port as the argument")
+    refused = refused_home_root(run.folder)
+    if refused is not None:
+        raise Failed(
+            f"the temporary folder {run.folder} is under {refused}, which the api refuses as a home; set TMPDIR to a folder under your home"
+        )
     listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
     if listed.returncode != 0:
         raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
@@ -282,7 +297,7 @@ def take_down(run: Run) -> str | None:
         down = run.compose("down", "-v", "--rmi", "local", check=False, own_session=True)
         if down.returncode != 0:
             reason = f"compose down exited {down.returncode}: {down.stderr.strip()[-400:]}"
-    except (subprocess.SubprocessError, OSError) as error:
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
         reason = f"compose down did not finish: {type(error).__name__}: {error}"
     if reason is not None:
         print(reason)
@@ -315,12 +330,15 @@ def main(argv: list[str]) -> int:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if run.started:
-            if failure is not None:
-                try:
-                    _save_failure(run)
-                except (subprocess.SubprocessError, OSError) as error:
-                    print(f"could not save the logs: {error}")
-            down_failure = take_down(run)
+            down_failure: str | None = None
+            try:
+                if failure is not None:
+                    try:
+                        _save_failure(run)
+                    except Exception as error:  # noqa: BLE001 - the take-down below must run whatever went wrong here
+                        print(f"could not save the logs: {type(error).__name__}: {error}")
+            finally:
+                down_failure = take_down(run)
             failure = failure or down_failure
     if failure is not None:
         print(f"PROOF FAILED: {failure}")

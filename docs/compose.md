@@ -12,6 +12,13 @@ the existing ones. Otherwise the steps overwrite its env file, change the owner 
 rebuild and restart it. The commands below use the project name `crewhub-loops` and the paths of
 a first install: replace them.
 
+Run every command in a shell where no `CHL_` variable is set: an exported value wins over the
+env file. This prints nothing in such a shell:
+
+```sh
+env | grep '^CHL_'
+```
+
 ## 1. Clone the repository
 
 ```sh
@@ -33,7 +40,9 @@ cp .env.local.example ~/.config/crewhub/compose.env
   to start without it.
 - `CHL_HTTP_PORT`: the loopback port of the web app. Use the same port in `CHL_ALLOWED_ORIGINS`.
 - `CHL_OWNER_USER_ID`: the user name of the first admin, which you create in step 5. Use 2–32
-  lowercase letters, digits or hyphens, starting with a letter or digit.
+  lowercase English letters, digits or hyphens, starting with a letter or digit. Avoid reserved
+  IDs (`system`, `legacy-import`, `owner-unset`) and agent names (`crewhub-lead`, `postman`,
+  `team-probe`, `builder`).
 
 ## 3. Make the state folders
 

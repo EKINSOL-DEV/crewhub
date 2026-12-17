@@ -84,6 +84,12 @@ class ConfigCheckTests(unittest.TestCase):
                 problems = prove.judge_config(config, PROJECT, PORT, FOLDER)
                 self.assertTrue(any(reason in p for p in problems), problems)
 
+    def test_a_temporary_folder_the_api_refuses_as_a_home_is_refused(self):
+        self.assertEqual(prove.refused_home_root("/var/tmp/crewhub-prove-compose.x"), "var")
+        self.assertEqual(prove.refused_home_root("/run/user/1000/crewhub-prove-compose.x"), "run")
+        self.assertIsNone(prove.refused_home_root("/tmp/crewhub-prove-compose.x"))
+        self.assertIsNone(prove.refused_home_root("/home/x/tmp/crewhub-prove-compose.x"))
+
 
 if __name__ == "__main__":
     unittest.main()
