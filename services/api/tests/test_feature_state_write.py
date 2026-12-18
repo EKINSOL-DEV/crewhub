@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import record_in_memory_for_module_app
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.permission_observer import Observer
@@ -21,26 +22,39 @@ LEAD = Principal(id="a", kind="agent", display_name="a", via="key", agent_role="
 URL = "/api/projects/crewhub-loops"
 
 
-@pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    # the app's permission observer would open its own file on disk: no worker, no file here
-    monkeypatch.setattr(Observer, "start", lambda self: None)
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=Path(__file__).resolve().parents[3] / "config",
-        watchdog_mode="off",
-    )
-    with TestClient(
-        create_app(settings), base_url="http://localhost", headers={"origin": settings.public_url}
-    ) as c:
-        yield c
-
-
-def _entry(client: TestClient, feature_id: str) -> dict[str, Any]:
-    rows = client.get(f"{URL}/feature-states").json()["entries"]
-    return next(r for r in rows if r["id"] == feature_id)
+@pytest.fixture(scope="module")
+def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    """One app for the module: the setup is paid once. The two tests keep to file order (the last
+    one archives the project)."""
+    tmp_path = tmp_path_factory.mktemp("feature-write")
+    with pytest.MonkeyPatch.context() as mp, record_in_memory_for_module_app():
+        # the app's permission observer would open its own file on disk: no worker, no file here
+        mp.setattr(Observer, "start", lambda self: None)
+        settings = Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=Path(__file__).resolve().parents[3] / "config",
+            watchdog_mode="off",
+        )
+        with TestClient(
+            create_app(settings),
+            base_url="http://localhost",
+            headers={"origin": settings.public_url},
+        ) as c:
+            assert c.app is not None
+            chl = c.app.state.chl  # type: ignore[attr-defined]
+            with chl.db.write() as conn:
+                for sql in (
+                    "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('ada', 'user', 'ada', 't')",
+                    "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'admin', 't')",
+                    "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('bob', 'user', 'bob', 't')",
+                    "INSERT INTO users (principal_id, role, updated_at) VALUES ('bob', 'member', 't')",
+                ):
+                    conn.execute(sql)
+            manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+            chl.services["plugins"].installed["hello"] = Installed(manifest, Path("."))
+            yield c
 
 
 def _legacy(client: TestClient, feature_id: str) -> tuple[Any, int]:
@@ -59,56 +73,41 @@ def _legacy(client: TestClient, feature_id: str) -> tuple[Any, int]:
     return row["enabled"], row["version"]
 
 
-def test_one_request_switches_each_system_and_the_refusals_stay(client: TestClient) -> None:
+def test_a_member_and_an_agent_are_refused(client: TestClient) -> None:
     assert client.app is not None
-    chl = client.app.state.chl  # type: ignore[attr-defined]
-    with chl.db.write() as conn:
-        for sql in (
-            "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('ada', 'user', 'ada', 't')",
-            "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'admin', 't')",
-            "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('bob', 'user', 'bob', 't')",
-            "INSERT INTO users (principal_id, role, updated_at) VALUES ('bob', 'member', 't')",
-        ):
-            conn.execute(sql)
-    manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
-    chl.services["plugins"].installed["hello"] = Installed(manifest, Path("."))
     overrides = client.app.dependency_overrides  # type: ignore[attr-defined]
+    off = {"enabled": False, "revision": 0}
     overrides[current_principal] = lambda: BOB
     # a member is refused in each system: at the door (a feature) and inside the write (a plugin)
     for feature_id in ("deploy", "hello"):
-        member = client.put(f"{URL}/features/{feature_id}", json={"enabled": True, "revision": 0})
-        assert (feature_id, member.status_code) == (feature_id, 403)
-    assert _legacy(client, "hello") == (False, 0)  # nothing changed
-    overrides[current_principal] = lambda: ADA
+        assert client.put(f"{URL}/features/{feature_id}", json=off).status_code == 403, feature_id
+    overrides[current_principal] = lambda: LEAD  # an agent is refused at the door
+    assert client.put(f"{URL}/features/deploy", json=off).status_code == 403
+
+
+def test_one_request_switches_each_system_and_the_other_refusals_stay(client: TestClient) -> None:
+    assert client.app is not None
+    off = {"enabled": False, "revision": 0}
+    client.app.dependency_overrides[current_principal] = lambda: ADA  # type: ignore[attr-defined]
     for feature_id in ("milestones", "automations", "scheduled-tasks", "hello"):
-        before = _entry(client, feature_id)
-        r = client.put(
-            f"{URL}/features/{feature_id}",
-            json={"enabled": True, "revision": before["revision"]},
-        )
+        # a feature never set: revision 0, and the write makes it 1
+        r = client.put(f"{URL}/features/{feature_id}", json={"enabled": True, "revision": 0})
         assert r.status_code == 200, (feature_id, r.text)
-        assert (r.json()["id"], r.json()["value"]) == (feature_id, True)
-        assert r.json()["revision"] == before["revision"] + 1
-        # the system's own reader says the same value and revision (the other screens see it too); the answer is the catalogue's entry
-        assert _legacy(client, feature_id) == (True, before["revision"] + 1)
-    # the refusals: a stale revision, an unknown feature, a body that is not the shape, an agent
-    stale = client.put(f"{URL}/features/automations", json={"enabled": False, "revision": 0})
-    assert stale.status_code == 409
-    assert _entry(client, "automations")["value"] is True  # nothing changed
-    assert (
-        client.put(f"{URL}/features/nope", json={"enabled": True, "revision": 0}).status_code == 404
-    )
+        assert (r.json()["id"], r.json()["value"], r.json()["revision"]) == (feature_id, True, 1)
+        # the system's own reader says the same value and revision (the other screens see it too)
+        assert _legacy(client, feature_id) == (True, 1)
+    # a stale revision, an unknown feature and a body that is not the shape; nothing changes
+    assert client.put(f"{URL}/features/automations", json=off).status_code == 409
+    assert _legacy(client, "automations") == (True, 1)
+    assert client.put(f"{URL}/features/nope", json=off).status_code == 404
     for bad in (
         {"enabled": 1, "revision": 0},
         {"enabled": True, "revision": True},
         {"enabled": True},
     ):
         assert client.put(f"{URL}/features/deploy", json=bad).status_code == 400, bad
-    # an archived project is refused by the service, and the table is read back unchanged
-    with chl.db.write() as conn:
+    # an archived project is refused by the service (last: it changes the project)
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
         conn.execute("UPDATE projects SET archived_at = 't' WHERE slug = 'crewhub-loops'")
-    archived = client.put(f"{URL}/features/deploy", json={"enabled": True, "revision": 0})
+    archived = client.put(f"{URL}/features/deploy", json=off)
     assert (archived.status_code, archived.json()["error"]["code"]) == (409, "project_archived")
-    overrides[current_principal] = lambda: LEAD
-    agent = client.put(f"{URL}/features/deploy", json={"enabled": True, "revision": 0})
-    assert agent.status_code == 403
