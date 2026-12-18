@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain import feature_enablement, features
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -14,7 +15,8 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry
 from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins.loader import _switched_on
+from crewhub_loops.plugins import loader
+from crewhub_loops.plugins.loader import _enforced, _switched_on
 
 
 def manifest(plugin_id: str, **requires: Any) -> PluginManifest:
@@ -192,6 +194,19 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
 
     monkeypatch.setattr(state.feature_states, "plugin_switch", broken)
     assert not on()  # an unreadable state is off: the route says 409 `plugin_off`
+
+    # the dependency itself: a project that is not there keeps its 404; a read that fails is 409
+    guard: Any = _enforced("hello", "Hello").dependency
+    request = SimpleNamespace(
+        path_params={"slug": "nope"}, app=SimpleNamespace(state=SimpleNamespace(chl=state))
+    )
+    with pytest.raises(ApiError) as missing:
+        guard(request, None)
+    assert missing.value.code == "not_found"
+    monkeypatch.setattr(loader, "get_project", broken)
+    with pytest.raises(ApiError) as unreadable:
+        guard(request, None)
+    assert (unreadable.value.code, unreadable.value.status) == ("plugin_off", 409)
 
 
 def test_the_dispatcher_takes_enablement_from_the_callers_reader_and_a_reader_cannot_isolate(
