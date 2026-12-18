@@ -703,13 +703,14 @@ def _keyed(source: bytes) -> bool:
 
 
 def _dispatches(source: bytes) -> list[str]:
-    """The `.session(...)` and `.call(...)` calls of a source: how a dispatcher is used."""
+    """The `.session(...)`, `.call(...)`, `.commands(...)` and `.execute(...)` calls of a source: how
+    a dispatcher is used, and how a feature's command is run."""
     return [
         f"line {n.lineno}: .{n.func.attr}("
         for n in ast.walk(ast.parse(source))
         if isinstance(n, ast.Call)
         and isinstance(n.func, ast.Attribute)
-        and n.func.attr in ("session", "call")
+        and n.func.attr in ("session", "call", "commands", "execute")
     ]
 
 
@@ -756,6 +757,8 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     assert not _keyed(b'x = state.services["plugins"]\ny = {"hooks": 1}\n')
     assert _dispatches(b"def f(s):\n    return s.session(ctx).call('x')\n") != []
     assert _dispatches(b"def f(s):\n    return s.list()\n") == []
+    assert _dispatches(b"def f(s):\n    return s.commands('a', x, 'p').execute('audit.record')\n")
+    assert len(_dispatches(b"def f(c):\n    c.commands('a', x, 'p')\n    c.execute('x')\n")) == 2
     root = SRC.parents[3]
     callers: set[str] = set()
     helper_importers: set[str] = set()

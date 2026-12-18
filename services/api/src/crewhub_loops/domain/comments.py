@@ -78,6 +78,25 @@ def thread_root(
     return str(parent["root_id"])
 
 
+def plugin_text_envelope(text: str) -> tuple[dict[str, Any], str]:
+    """The stored envelope and plain text of a comment whose text a plugin COMPOSED (CL-624: a
+    plugin copies stored text into it): redacted first, one paragraph, sanitised. Raises the
+    `validation_error` when the text cannot be a comment."""
+    from crewhub_loops.domain.agent_validation import redact_copied
+    from crewhub_loops.richtext.sanitize import sanitize_doc
+
+    text = redact_copied(text)  # never longer (characters, bytes): no sanitiser limit can trip
+    clean = sanitize_doc(
+        {
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
+        }
+    )
+    if clean.envelope is None:
+        raise ApiError("validation_error", "This text cannot be a comment")
+    return clean.envelope, clean.body_text
+
+
 def create_comment(
     db: Database,
     bus: Bus | None,

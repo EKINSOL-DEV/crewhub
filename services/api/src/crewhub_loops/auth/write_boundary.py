@@ -31,6 +31,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -409,6 +410,29 @@ def _enforce(
         log.warning("write boundary: could not judge %s %s", method, template, exc_info=True)
         if mode in (None, "on"):
             raise _unavailable() from None
+
+
+def enforce_comment_write(
+    reader: Any, principal: Principal, ticket: sqlite3.Row, owner_user_id: str | None
+) -> None:
+    """The comment route's own boundary for a write made OUTSIDE a request (a feature's
+    `comment.create` command): the same `_enforce`, the same mode, verdict and refusal (the road's
+    404 in `on`), on the caller's `reader` (a transaction sees its own uncommitted rows). A person
+    is not held to it, as on the route. The record of hits is the request path's: none here."""
+    if principal.kind != "agent":
+        return
+    if owner_user_id is None:  # the owner is unknown: the mode cannot be read, so fail closed
+        raise _unavailable()
+    state = SimpleNamespace(
+        db=reader, settings=SimpleNamespace(owner_user_id=owner_user_id), services={}
+    )
+
+    def locate() -> tuple[str, str, sqlite3.Row | None] | None:
+        project_id = str(ticket["project_id"])
+        project = reader.query_one("SELECT slug FROM projects WHERE id = ?", (project_id,))
+        return None if project is None else (project_id, str(project["slug"]), ticket)
+
+    _enforce(state, principal, "POST", "/api/tickets/{ref}/comments", "ticket", locate)
 
 
 def write_boundary(request: Request, principal: PrincipalDep) -> None:

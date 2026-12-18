@@ -63,6 +63,30 @@ class Tx:
         # CL-424: the quiet job's deadline (time.monotonic): the hook starts no event after it; an
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
+        self._savepoints = 0
+        self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """A nested unit inside this transaction: a failure inside rolls back everything the unit
+        wrote AND the bookkeeping a rollback does not cover (`max_seq`, the automation candidates),
+        then re-raises THE SAME exception. Success keeps it all, for the outer transaction."""
+        if self.ended:
+            raise RuntimeError("this transaction has ended")
+        self._savepoints += 1
+        name = f"tx_sp_{self._savepoints}"
+        max_seq = self.max_seq
+        candidates = list(self.automation_candidates)
+        self.conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            self.conn.execute(f"ROLLBACK TO {name}")
+            self.conn.execute(f"RELEASE {name}")
+            self.max_seq = max_seq
+            self.automation_candidates[:] = candidates
+            raise
+        self.conn.execute(f"RELEASE {name}")
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -348,15 +372,18 @@ def write_tx(
     outcome: dict[str, bool] = {}
     with db.write(outcome) as conn:
         tx = Tx(conn)
-        yield tx
-        if (
-            tx.automation_candidates
-        ):  # CL-312 S4: the ONE hook: after the body, before COMMIT, same transaction
-            from crewhub_loops.domain import (
-                automation_run,  # noqa: PLC0415 - only when an event qualified
-            )
+        try:
+            yield tx
+            if (
+                tx.automation_candidates
+            ):  # CL-312 S4: the ONE hook: after the body, before COMMIT, same transaction
+                from crewhub_loops.domain import (
+                    automation_run,  # noqa: PLC0415 - only when an event qualified
+                )
 
-            automation_run.run(tx)
+                automation_run.run(tx)
+        finally:
+            tx.ended = True  # whatever follows is the commit or the rollback of this block
     if outcome.get("dropped"):
         return  # rolled back by a commit guard: no after_commit, no bus notification
     # Committed (the block above raised nothing).
