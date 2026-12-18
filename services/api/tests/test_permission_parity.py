@@ -941,9 +941,12 @@ def _release_delete(w: World, who: Any, good: bool) -> Any:
 
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 # A cell is VERIFIED only when a probe shows the real guard giving the letter's answer, with a refusal that comes from
-# THAT guard: the favourable and the unfavourable state are ALWAYS both sent, the letter is derived from the two outcomes
+# THAT guard: the favourable and the unfavourable state are both sent, the letter is derived from the two outcomes
 # (allowed twice: Y; allowed then refused: C, or O when the probe says the condition is authorship; refused twice: -), and
-# compared with the catalogue. A refusal counts only with the guard's own error code (`Meta.codes`), never any 403 or 404.
+# compared with the catalogue. The one exception: a probe that builds one state for both (`states=1`) sends it once and
+# uses its outcome twice (it can only show Y or -), except as the admin, whose second request, as the second admin
+# (`ADMIN2`), is always sent. A refusal counts only when it is the cell's pinned refusal in `permission_parity_refusals.txt`
+# (status, code and the guard's own sentence), never any 403 or 404.
 def principal_kinds(kind: str) -> tuple[str, ...]:
     """The catalogue kinds of the world's principal, through the central check's own resolver."""
     return permission_check.caller_kinds(WHO[kind], designated_lead=kind == "designated_lead")
