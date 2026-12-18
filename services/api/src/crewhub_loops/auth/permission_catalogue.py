@@ -24,7 +24,7 @@ letters by position.
 
 THE CEILINGS ARE NOT YET VERIFIED: they become so only through the row-by-row parity test of
 step 5 (CL-850). Until then no code and no UI reads them as truth (the boot check reads the road
-table, and the agent, router and lead letters only to refuse an agent-open action on a road that
+table, and the agent, router, designated-lead and operator letters only to refuse an agent-open action on a road that
 only people reach).
 
 A ceiling is one letter per caller kind:
@@ -150,7 +150,14 @@ ACTIONS: tuple[Action, ...] = (
     ),
     _a("ticket.move_plan", "ticket", "Move between Backlog and Planned", "YYYYY----"),
     _a("ticket.move_work", "ticket", "Move into and out of In Progress and Review", "YYYYY----"),
-    _a("ticket.reorder", "ticket", "Reorder inside a column", "YYYYY----", note="Done: a person"),
+    _a(
+        "ticket.reorder",
+        "ticket",
+        "Reorder inside a column",
+        "YYCCC----",
+        note="inside Done only a person reorders (human_only_done, domain/board.py); in any "
+        "other column an agent may (CL-850 parity)",
+    ),
     _a("ticket.close", "ticket", "Move to Done", "YY-------", note="people only"),
     _a("ticket.reject", "ticket", "Reject (Done, resolution rejected, with a reason)", "YY-------"),
     _a(
@@ -1069,7 +1076,7 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
             if classify(method, route.path, route.dependant) == "person-only":
                 for a in found:
                     if a in _BY_ID and any(
-                        _BY_ID[a].ceilings[k] != "-" for k in ("agent", "router", "lead")
+                        _BY_ID[a].ceilings[k] != "-" for k in ("agent", "router", "designated_lead", "operator")
                     ):
                         problems.append(
                             f"{method} {route.path}: only people reach this road, but {a} is "
