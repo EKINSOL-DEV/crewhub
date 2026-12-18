@@ -1039,6 +1039,11 @@ OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def roads_of(action_id: str) -> tuple[tuple[str, str], ...]:
+    """The roads (method, route template) of an action, sorted: the inverse of `ROADS`."""
+    return tuple(sorted(road for road, actions in ROADS.items() if action_id in actions))
+
+
 def is_plugin_route(app: FastAPI, route: Any) -> bool:
     """True only for a route OBJECT the plugin loader registered (it records them on
     `app.state.plugin_routes` as it adds them). A core route under `/api/plugins/...` is never
