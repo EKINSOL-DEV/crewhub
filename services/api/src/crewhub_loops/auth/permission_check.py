@@ -1,4 +1,4 @@
-"""CL-850 (part A): the central actor-aware check, read from the catalogue, called by nothing.
+"""CL-850 (part A): the central actor-aware check, read from the catalogue; no request calls it.
 
 `decide` answers what the catalogue (`permission_catalogue.py`) says a caller may do. It enforces
 nothing and no request path calls it: today's guards alone decide every request. It becomes
@@ -10,8 +10,10 @@ catalogue row with the real guard in memory and lists the rows it could not prob
   predicate extraction that would let this module answer those too is deferred, not dropped: the
   owner's preview (part C) needs today's answer for them from the real guards, not from letters.
 * An unknown action or kind fails closed (`deny`).
-* `ENFORCING` is False and stays False while the parity test has any action in its explicit
-  not-yet-probed list: the test asserts that.
+* `ENFORCING` is False and stays False while the parity test has any cell of an existing action
+  that is `unprobed` or `smoke_only` (`auth/permission_verification.py`), or any listed variant:
+  the test asserts that (a planned action without a route and a credential the door refuses are
+  proved apart and do not block it).
 """
 
 from __future__ import annotations
