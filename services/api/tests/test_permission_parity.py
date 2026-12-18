@@ -1343,15 +1343,30 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
     assert not justified(has_route, "builder", "credential_door", performed, open_door)
 
 
-def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified() -> None:
-    """THE GATE. Enforcement needs zero cells that are `unprobed` or `smoke_only`, and no listed variant. The three
-    other statuses are asserted above (planned: no road; credential_door: every letter `-` and the door refuses every
-    road), so they cannot hide a gap. Fixing the set of gate statuses here means weakening the gate fails this test."""
+def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world: World) -> None:
+    """THE GATE. Enforcement needs zero cells that are `unprobed` or `smoke_only`, and no listed variant.
+    The cells it counts are derived HERE, independently of the module's statuses: the catalogue's cells, minus the
+    verified ones (the probes), minus the proven exemptions (a planned action no route of the built app performs; a
+    door kind whose every road the real door refuses). Both sets are pinned, so exempting a new kind or widening the
+    gate fails this test instead of silently emptying it. The other two statuses are proved above."""
+    app = world.client.app
     assert verification.GATE_STATUSES == {"unprobed", "smoke_only"}
-    open_cells = [
-        (a, k) for a, k, s, _ in verification.UNVERIFIED if s in verification.GATE_STATUSES
-    ]
-    assert not (permission_check.ENFORCING and (open_cells or VARIANTS_LISTED))
+    assert DOOR_KINDS == (
+        "reader",
+        "builder",
+    )  # a kind is exempt only with a door probe (DOOR_PRINCIPALS)
+    assert set(DOOR_PRINCIPALS) == set(DOOR_KINDS)
+    performed, leaks = performed_actions(app), door_leaks(app)
+    exempt_kinds = {
+        k for k in DOOR_KINDS if not leaks[k] and all(a.ceilings[k] == "-" for a in cat.ACTIONS)
+    }
+    expected = {
+        (a, k)
+        for a, k in (c.split() for c in unprobed_cells())
+        if k not in exempt_kinds and not (cat.action(a).status == "planned" and a not in performed)
+    }
+    assert set(verification.open_cells()) == expected
+    assert not (permission_check.ENFORCING and (expected or verification.VARIANTS))
 
 
 if __name__ == "__main__":  # `uv run python tests/test_permission_parity.py --write`
