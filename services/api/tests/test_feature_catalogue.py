@@ -9,14 +9,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops import semver
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import automations, features, scheduled_tasks
+from crewhub_loops.domain import automations, feature_inventory, features, scheduled_tasks
 from crewhub_loops.domain import feature_catalogue as catalogue
 from crewhub_loops.domain import plugins as plugin_service
-from crewhub_loops.plugins.loader import Installed, PluginRegistry
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import Installed, PluginRegistry, discover_plugins
 from crewhub_loops.settings import Settings
 
 ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
@@ -134,7 +136,7 @@ def test_the_catalogue_values_equal_their_sources(
     assert paused[("features", features.GATE_SLOTS)].kind == "setting"
     flag = paused[("features", features.SCHEDULED_TASKS_PAUSED)]
     assert flag.revision is not None
-    assert (flag.value, flag.kind, flag.revision > 0) == (True, "switch", True)
+    assert (flag.value, flag.kind, flag.revision > 0) == (True, "setting", True)  # a control
     brake = paused[("scheduledTasks", "brake")]
     assert (brake.value, brake.kind, brake.default, brake.revision) == (True, "fact", None, None)
     plugin = paused[("plugins", "hello")]
@@ -147,8 +149,15 @@ def test_the_catalogue_values_equal_their_sources(
     # metadata is on every switch and no setting or brake has it
     for entry in [*paused.values(), *got.values()]:
         assert (entry.meta is not None) == (entry.kind == "switch" or entry.system == "plugins")
-    assert got[("features", "releases")].meta is not None
-    assert got[("features", "releases")].meta.version == "1.0.0"
+    releases = got[("features", "releases")].meta
+    assert releases is not None
+    assert (releases.version, releases.channel, releases.dependencies) == ("1.0.0", "stable", [])
+    # Release Report needs Releases (`domain/reports.py`), met by the real built-in version
+    report = got[("features", "release_report")].meta
+    assert report is not None
+    assert [(d.id, d.range, d.satisfied) for d in report.dependencies] == [
+        ("releases", ">=1.0.0 <2.0.0", True)
+    ]
     # the operator's brake alone stops it too
     features.set_global_feature(
         project_db,
@@ -195,3 +204,86 @@ def test_a_person_reads_the_catalogue_and_no_key_does(client: TestClient) -> Non
     for who, principal in keys.items():
         client.app.dependency_overrides[current_principal] = lambda p=principal: p
         assert [client.get(p).status_code for p in paths] == [403, 403], who
+
+
+def test_versions_and_ranges() -> None:
+    assert semver.compare("1.0.0-alpha", "1.0.0-alpha.1") < 0  # a shorter list is lower
+    assert semver.compare("1.0.0-alpha.9", "1.0.0-alpha.10") < 0  # numbers compare as numbers
+    assert semver.compare("1.0.0-9", "1.0.0-alpha") < 0  # numeric below text
+    assert semver.compare("1.0.0-rc.1", "1.0.0") < 0  # a prerelease is below its release
+    assert semver.compare("1.0.0+a", "1.0.0+b") == 0  # build metadata is ignored
+    assert semver.compare("9" * 5000 + ".0.0", "1.0.0") > 0  # no number is converted
+    assert semver.normalise("01.2.3") == "1.2.3"  # a legacy manifest version
+    assert semver.normalise("1.2.3+b.7") == "1.2.3+b.7"
+    for bad in ("1.0", "01.0.0", "1.0.0-01", "1.0.0-", "1.2.3-1\u0662", "v1.0.0"):
+        with pytest.raises(ValueError):
+            semver.parse(bad)
+    one = ">=1.0.0 <2.0.0"
+    assert semver.satisfies("1.4.2", one) and not semver.satisfies("2.0.0", one)
+    assert not semver.satisfies("2.0.0-beta.1", one)  # the upper bound excludes its prerelease
+    assert not semver.satisfies("1.5.0-beta.1", one)  # a prerelease only where the range names it
+    assert semver.satisfies("1.3.0-beta.2", ">=1.3.0-beta.1 <2.0.0")
+    with pytest.raises(ValueError):
+        PluginManifest(id="abc", version="1.0.0", title="x", sdk=1, requires={"hooks": "nope"})  # type: ignore[arg-type]
+
+
+def test_dependencies_meet_the_real_versions(project_db: Database) -> None:
+    legacy = PluginManifest(
+        id="needy",
+        version="01.2.3",
+        title="Needy",
+        sdk=1,
+        channel="beta",
+        requires={  # type: ignore[arg-type]
+            "features": {"releases": ">=1.0.0 <2.0.0", "gone": ">=1.0.0", "hello": ">=2.0.0"},
+            "hooks": ">=2.0.0",
+        },
+    )
+    hello = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+    registry = PluginRegistry(
+        installed={"needy": Installed(legacy, Path(".")), "hello": Installed(hello, Path("."))}
+    )
+    for rows in (
+        catalogue.project_catalogue(project_db, registry, "pr_1"),
+        catalogue.installation_catalogue(project_db, registry),
+    ):
+        needy = _by_key(rows)[("plugins", "needy")].meta
+        assert needy is not None
+        assert (needy.version, needy.channel) == ("1.2.3", "beta")  # normalised for comparison
+        assert needy.compatibility.model_dump() == {
+            "sdk": 1,
+            "hooks": ">=2.0.0",
+            "compatible": False,
+        }
+        # matching, missing and out of range, in ID order
+        assert [(d.id, d.satisfied) for d in needy.dependencies] == [
+            ("gone", False),
+            ("hello", False),
+            ("releases", True),
+        ]
+    assert legacy.version == "01.2.3"  # the plugin list keeps the string as written
+
+
+def test_a_taken_id_stops_the_start(tmp_path: Path) -> None:
+    for plugin_id in ("releases", "agent-limit", "scheduled-tasks-brake"):
+        folder = tmp_path / plugin_id
+        folder.mkdir()
+        (folder / "plugin.json").write_text(
+            f'{{"id": "{plugin_id}", "version": "0.1.0", "title": "X", "sdk": 1}}'
+        )
+        (folder / "plugin.py").write_text("")
+        with pytest.raises(PluginError) as caught:
+            discover_plugins(tmp_path)
+        assert caught.value.reason == "reserved_id"
+        assert plugin_id in str(caught.value)
+        (folder / "plugin.json").unlink()
+        (folder / "plugin.py").unlink()
+        folder.rmdir()
+    # a feature without an inventory row, and a row without a feature, are refused too
+    rows = dict(feature_inventory.BUILT_IN)
+    del rows["deploy"]
+    with pytest.raises(RuntimeError, match="deploy"):
+        feature_inventory.check_inventory(rows)
+    rows = {**feature_inventory.BUILT_IN, "ghost": feature_inventory.BuiltIn("1.0.0", "stable")}
+    with pytest.raises(RuntimeError, match="ghost"):
+        feature_inventory.check_inventory(rows)
