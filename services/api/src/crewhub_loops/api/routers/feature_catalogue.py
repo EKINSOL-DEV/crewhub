@@ -23,17 +23,6 @@ MOUNT_ORDER = 710  # after the assistant router (700)
 router = APIRouter(prefix="/api", dependencies=[Depends(require_human)])
 
 
-def _with_can_change(row: CatalogueEntryOut, principal: Principal) -> CatalogueEntryOut:
-    """Read each source route's own rule for this caller (the routes still decide): the plugin
-    switch asks a signed-in person (this router's rule); the project features, the automations
-    and the scheduled-tasks switches ask an admin (a lead's delegation is an agent's, and agents
-    do not reach this route)."""
-    if row.kind != "switch":
-        return row
-    allowed = True if row.system == "plugins" else principal.is_admin
-    return row.model_copy(update={"can_change": allowed})
-
-
 def _out(rows: list[CatalogueEntryOut]) -> FeatureCatalogueResponse:
     return FeatureCatalogueResponse(entries=rows)
 
@@ -48,5 +37,5 @@ def get_project_catalogue(
     slug: str, state: StateDep, principal: Annotated[Principal, Depends(require_human)]
 ) -> FeatureCatalogueResponse:
     project_id = str(get_project(state.db, slug)["id"])
-    rows = catalogue.project_catalogue(state.db, _registry(state), project_id)
-    return _out([_with_can_change(r, principal) for r in rows])
+    view = catalogue.ProjectView(principal=principal, watchdog_mode=state.settings.watchdog_mode)
+    return _out(catalogue.project_catalogue(state.db, _registry(state), project_id, view))

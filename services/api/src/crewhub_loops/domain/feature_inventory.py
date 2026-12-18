@@ -84,27 +84,28 @@ def check_inventory(built_in: Mapping[str, BuiltIn] = BUILT_IN) -> None:
 
 def check_unique_ids() -> None:
     """Raise `RuntimeError` when two core sources of one scope normalise to the same ID (a set
-    would collapse them silently). Each source is named in the error."""
+    would collapse them silently). The error names both keys and their sources."""
     scopes: dict[str, list[tuple[str, list[str]]]] = {
         "project": [
-            ("features.REGISTRY", [feature_id(k) for k in features.REGISTRY]),
-            ("automations and scheduled tasks", [AUTOMATIONS_ID, SCHEDULED_TASKS_ID]),
+            ("features.REGISTRY", list(features.REGISTRY)),
+            ("the automations and scheduled-tasks switches", [AUTOMATIONS_ID, SCHEDULED_TASKS_ID]),
         ],
         "installation": [
-            ("features.GLOBAL_REGISTRY", [feature_id(k) for k in features.GLOBAL_REGISTRY]),
+            ("features.GLOBAL_REGISTRY", list(features.GLOBAL_REGISTRY)),
             ("the scheduled-tasks brake", [BRAKE_ID]),
         ],
     }
     for scope, sources in scopes.items():
         seen: dict[str, str] = {}
-        for source, ids in sources:
-            for entry_id in ids:
+        for source, keys in sources:
+            for key in keys:
+                entry_id = feature_id(key)
                 if entry_id in seen:
                     raise RuntimeError(
                         f"feature inventory: the {scope} ID {entry_id!r} comes from both"
-                        f" {seen[entry_id]} and {source}"
+                        f" {seen[entry_id]} and {source} key {key!r}"
                     )
-                seen[entry_id] = source
+                seen[entry_id] = f"{source} key {key!r}"
 
 
 check_inventory()

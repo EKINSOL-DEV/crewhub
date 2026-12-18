@@ -15,8 +15,18 @@ CatalogueScope = Literal["installation", "project"]
 # own store; a fact (an installed plugin, the effective brake) is read, not switched: it has
 # neither a default nor a revision
 CatalogueKind = Literal["switch", "setting", "fact"]
-# why a switch that is ON cannot work now (CL-849); the only reason the catalogue can tell today
-CatalogueReason = Literal["dependency_off"]
+# why a switch that is ON does not work now (CL-849; CL-844 analysis 2.5). The saved decision stays;
+# only an existing condition that really stops the feature is a reason. One reason per entry, in
+# this order of precedence: the project is archived, the installation stops it, it is incompatible,
+# a dependency is unavailable, a dependency is not effectively on.
+CatalogueReason = Literal[
+    "project_archived",
+    "installation_paused",  # the scheduled-tasks brake (the operator's or the owner's)
+    "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
+    "incompatible",
+    "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
+    "dependency_off",  # a dependency is off, or is itself on but not working
+]
 
 
 class FeatureCompatibility(Response):
@@ -69,6 +79,7 @@ class CatalogueEntryOut(Response):
     # null when not told (installation scope, a setting, a fact).
     can_change: bool | None = None
     reason: CatalogueReason | None = None
+    blocked_by: list[str] = []  # the feature IDs behind a dependency reason; empty otherwise
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:

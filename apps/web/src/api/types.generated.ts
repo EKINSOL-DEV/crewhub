@@ -292,7 +292,7 @@ type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'watchdog_not_nudging' | 'incompatible' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -1586,6 +1586,8 @@ export interface CatalogueEntryOut {
   /** CL-849, project scope: whether the CALLER may use `write_route` (the route's own rule, read here for the screen; the route still decides) and why an ON switch is not effective. Both null when not told (installation scope, a setting, a fact). */
   canChange: boolean | null
   reason: CatalogueReason | null
+  /** the feature IDs behind a dependency reason; empty otherwise */
+  blockedBy: string[]
 }
 
 export interface FeatureCatalogueResponse {
