@@ -142,10 +142,6 @@ VARIANTS = {
     "project.reports:comment-road": (
         "a comment on a report is its own road; only creating a report is probed"
     ),
-    "settings.templates:template-and-type-roads": (
-        "the ten other ticket-template and project-type roads; "
-        "only installing the starters is probed"
-    ),
     "automation.propose:scheduled-task-road": (
         "proposing a scheduled task is its own road; only an automation proposal is probed"
     ),
@@ -161,6 +157,18 @@ VARIANTS = {
         "naming the lead while creating a project is its own road; only the PATCH is probed"
     ),
 }
+
+# The allowed cells shown on ONE road of their action, the action's other roads swept (the
+# coordinator's rule for a Y cell whose guard is a FastAPI dependency): every refused caller kind
+# is sent to every road and must give the guard's real, pinned refusal there; the allowed kind's
+# success is shown on the probed road only. Verified, and marked here for the part C preview, which
+# does not read it yet.
+# The parity test asserts this is exactly what its road table derives.
+ALLOW_ONE_ROAD: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("settings.templates", "admin"),
+    }
+)
 
 # BEGIN GENERATED
 UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (

@@ -19,6 +19,7 @@ import functools
 import hashlib
 import inspect
 import itertools
+import re
 import textwrap
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -35,7 +36,7 @@ from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import permission_catalogue as cat
 from crewhub_loops.auth import permission_check
 from crewhub_loops.auth import permission_verification as verification
-from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.deps import Principal, current_principal, require_admin
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -984,13 +985,21 @@ def test_every_world_principal_is_the_kind_it_stands_for() -> None:
         assert principal_kinds(kind) == (kind,), kind
 
 
-def load_refusals() -> dict[tuple[str, str], tuple[str, str]]:
-    """The ONE refusal each (action, caller kind) cell must give: status, code and the guard's own sentence (a prefix)."""
-    out: dict[tuple[str, str], tuple[str, str]] = {}
+Road = tuple[str, str]
+
+
+def load_refusals() -> dict[tuple[str, str, Road | None], tuple[str, str]]:
+    """The ONE refusal each (action, caller kind) cell must give: status, code and the guard's own sentence (a prefix).
+    A line that also names a road (`action kind METHOD template`) pins that road's refusal; any other road of the
+    cell, a swept road included, must give the cell's own pin."""
+    out: dict[tuple[str, str, Road | None], tuple[str, str]] = {}
     for line in REFUSALS_FILE.read_text().splitlines():
         cell, status_code, sentence = (x.strip() for x in line.split(" | ", 2))
-        action_id, kind = cell.split()
-        out[(action_id, kind)] = (status_code, sentence)
+        action_id, kind, *road = cell.split()
+        assert len(road) in (0, 2), line
+        key = (action_id, kind, (road[0], road[1]) if road else None)
+        assert key not in out, line  # one refusal per cell and road
+        out[key] = (status_code, sentence)
     return out
 
 
@@ -998,13 +1007,14 @@ REFUSALS_FILE = Path(__file__).with_name("permission_parity_refusals.txt")
 REFUSALS = load_refusals()
 
 
-def classify(response: Any, action_id: str, kind: str) -> str:
-    """allowed, refused (exactly the pinned refusal of this cell: status, code, the guard's sentence) or inconclusive."""
+def classify(response: Any, action_id: str, kind: str, road: Road | None = None) -> str:
+    """allowed, refused (exactly the pinned refusal of this cell, or of this road of it: status, code, the guard's
+    sentence) or inconclusive."""
     if response.status_code < 300:
         return "allowed"
     error = response.json().get("error", {}) if response.content else {}
     got = (f"{response.status_code} {error.get('code')}", str(error.get("message", "")))
-    pinned = REFUSALS.get((action_id, kind))
+    pinned = REFUSALS.get((action_id, kind, road)) or REFUSALS.get((action_id, kind, None))
     if pinned and got[0] == pinned[0] and got[1].startswith(pinned[1]):
         return "refused"
     return f"inconclusive {got[0]} {got[1][:60]}"
@@ -1044,14 +1054,9 @@ ROW_CELLS = sorted(
 )
 
 
-def roads_of(action_id: str) -> tuple[tuple[str, str], ...]:
-    """The roads (method, route template) of an action, from the catalogue's `ROADS`."""
-    return tuple(sorted(road for road, actions in cat.ROADS.items() if action_id in actions))
-
-
 def declared_roads(action_id: str) -> tuple[tuple[str, str], ...]:
     """The roads a probe sends: its declared `roads`, or the action's only road."""
-    roads = roads_of(action_id)
+    roads = cat.roads_of(action_id)
     return META[action_id].roads or (roads if len(roads) == 1 else ())
 
 
@@ -1084,6 +1089,23 @@ def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
     return meta.states if len(meta.states) == 1 and letter(action_id, kind) in "CO" else ()
 
 
+SWEEP = "sweep"  # a road of `ROAD_COVERAGE` that every refused kind is sent to (the row test)
+# The FastAPI dependency that refuses on every swept road of an action: the sweep's premise (a dependency refuses before
+# any lookup or body), read from each swept route's dependencies by a test, not taken from the docs.
+SWEPT_BY: dict[str, Any] = {
+    "settings.templates": require_admin,
+}
+
+
+def swept_roads(action_id: str) -> list[Road]:
+    return sorted(road for road, how in ROAD_COVERAGE.get(action_id, {}).items() if how == SWEEP)
+
+
+def fill(template: str) -> str:
+    """A road's path with a dummy value for each parameter: a dependency guard refuses before any lookup or body."""
+    return re.sub(r"\{[^}]+\}", "1", template)
+
+
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
     names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
@@ -1111,7 +1133,7 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
             kind,
             road,
         )  # the road it says it sends
-        seen.append(classify(response, action_id, kind))
+        seen.append(classify(response, action_id, kind, road))
     if len(seen) == 1:
         seen.append(seen[0])  # one state: a second request would only repeat the first
     assert observed_letter(seen[:-1], seen[-1], meta) == letter(action_id, kind), (
@@ -1120,6 +1142,14 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
         seen,
         letter(action_id, kind),
     )
+    if (
+        letter(action_id, kind) == "-"
+    ):  # refused on every swept road too, with the guard's real refusal there
+        for road in swept_roads(action_id):
+            response = world.send(WHO[kind], road[0], fill(road[1]), json={})
+            assert sent_road(world.client.app, response) == road, (action_id, kind, road)
+            got = classify(response, action_id, kind, road)
+            assert got == "refused", (action_id, kind, road, got)
 
 
 def _body(fn: Probe) -> Any:
@@ -1599,117 +1629,203 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 
 # -- the alternate paths of an action: named variants, each probed or listed (never silent) --------------
 # Split an action only where its guard differs AND the variant is probed; until then it is listed here.
-# The required set is written out independently of what is probed or listed; a variant dropped silently fails.
-REQUIRED_VARIANTS = frozenset(
+# The variants inside one road (`IN_ROAD_VARIANTS`) are written out independently; the road variants' names are read
+# from `ROAD_COVERAGE`, so a road variant dropped from the table and the module together is caught by the road equality.
+# Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
+# reason in the module, which keeps the gate shut and the preview honest) or SWEEP (every refused kind is sent there and
+# must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
+# candidate B): the names of the road variants are read from it, so a road variant is written here and in the module.
+ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
+    "automation.propose": {
+        (
+            "POST",
+            "/api/projects/{slug}/scheduled-tasks/proposals",
+        ): "automation.propose:scheduled-task-road",
+    },
+    "card.answer": {
+        ("POST", "/api/tickets/{ref}/grill/send"): "card.answer:send-road",
+    },
+    "comment.create": {  # a mounted plugin write road (PLUGIN_WRITE_ACTIONS), its own human-only guard
+        (
+            "POST",
+            "/api/plugins/hello/tickets/{ref}/say-hello",
+        ): "comment.create:plugin-hello-say-hello-person-only",
+    },
+    "milestone.handoff": {
+        (
+            "POST",
+            "/api/milestones/{ref}/handoffs/{handoff_id}/withdraw",
+        ): "milestone.handoff:handoff-and-withdraw",
+    },
+    "milestone.members": {
+        ("POST", "/api/milestones/{ref}/detach"): "milestone.members:held-creation-detach",
+        ("POST", "/api/milestones/{ref}/tickets/new"): "milestone.members:held-creation-detach",
+        ("POST", "/api/tickets"): "milestone.members:held-creation-detach",
+    },
+    "project.create_archive": {
+        ("POST", "/api/projects/{slug}/archive"): "project.create_archive:archive-and-restore",
+        ("POST", "/api/projects/{slug}/restore"): "project.create_archive:archive-and-restore",
+    },
+    "project.lead": {
+        ("POST", "/api/projects"): "project.lead:create-road",
+    },
+    "project.links": {
+        ("DELETE", "/api/projects/{slug}/links/{link_id}"): "project.links:change-and-delete-roads",
+        ("PATCH", "/api/projects/{slug}/links/{link_id}"): "project.links:change-and-delete-roads",
+    },
+    "project.reports": {
+        ("POST", "/api/projects/{slug}/reports/{number}/comments"): "project.reports:comment-road",
+    },
+    "project.reports_bulk": {
+        (
+            "POST",
+            "/api/projects/{slug}/reports/archive/{batch}/undo",
+        ): "project.reports_bulk:undo-road",
+    },
+    "release.draft": {
+        (
+            "DELETE",
+            "/api/releases/{release_id}/publish-request",
+        ): "release.draft:create-and-withdraw-roads",
+        ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
+    },
+    "settings.templates": {
+        ("DELETE", "/api/project-types/{type_id}"): SWEEP,
+        ("DELETE", "/api/ticket-templates/{name}"): SWEEP,
+        ("POST", "/api/project-types"): SWEEP,
+        ("POST", "/api/project-types/import"): SWEEP,
+        (
+            "POST",
+            "/api/project-types/{type_id}/restore",
+        ): SWEEP,
+        ("POST", "/api/ticket-templates"): SWEEP,
+        (
+            "POST",
+            "/api/ticket-templates/{name}/restore",
+        ): SWEEP,
+        ("PUT", "/api/project-types/{type_id}"): SWEEP,
+        (
+            "PUT",
+            "/api/project-types/{type_id}/templates",
+        ): SWEEP,
+        ("PUT", "/api/ticket-templates/{name}"): SWEEP,
+    },
+    "settings.users": {
+        ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
+    },
+    "settings.users_admin": {
+        ("PATCH", "/api/users/{user_id}"): "settings.users_admin:promote-disable-password",
+    },
+    "ticket.archive": {
+        ("POST", "/api/projects/{slug}/archive-done"): "ticket.archive:archive-done-road",
+    },
+    "ticket.link": {
+        ("DELETE", "/api/tickets/{ref}/blockers/{other}"): "ticket.link:links-and-blockers-roads",
+        ("DELETE", "/api/tickets/{ref}/links/{link_id}"): "ticket.link:links-and-blockers-roads",
+        ("POST", "/api/tickets/{ref}/links"): "ticket.link:links-and-blockers-roads",
+    },
+    "ticket.set_wait": {
+        ("POST", "/api/tickets/{ref}/move"): "ticket.set_wait:move-road",
+    },
+    "ticket.subtask": {
+        ("PATCH", "/api/tickets/{ref}"): "ticket.subtask:patch-assignee-road",
+    },
+}
+# The variants inside one road (a transfer, a PATCH field): written out independently, as before.
+IN_ROAD_VARIANTS = frozenset(
     {
-        "ticket.create:fields-assignee-wait-links",
-        "ticket.set_wait:replace-person-wait",
-        "ticket.mark_ready:generic-patch-label",
-        "milestone.handoff:handoff-and-withdraw",
-        "ticket.link:links-and-blockers-roads",
-        "project.create_archive:archive-and-restore",
-        "settings.users_admin:promote-disable-password",
-        "ticket.milestone:transfer-and-clear",
-        "milestone.members:held-creation-detach",
         "milestone.members:transfer-source-check",
         "release.delete:published",
-        "release.draft:create-and-withdraw-roads",
-        "comment.create:plugin-hello-say-hello-person-only",
-        "ticket.archive:archive-done-road",
-        "ticket.set_wait:move-road",
-        "project.links:change-and-delete-roads",
-        "settings.users:change-road",
-        "ticket.subtask:patch-assignee-road",
-        "project.reports:comment-road",
-        "settings.templates:template-and-type-roads",
-        "automation.propose:scheduled-task-road",
-        "card.answer:send-road",
-        "project.reports_bulk:undo-road",
-        "project.lead:create-road",
+        "ticket.create:fields-assignee-wait-links",
+        "ticket.mark_ready:generic-patch-label",
+        "ticket.milestone:transfer-and-clear",
+        "ticket.set_wait:replace-person-wait",
     }
 )
-VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
-# The ROADS a variant stands for (the PR 47 architecture review, candidate 2): every road of a probed action
-# is sent by its probe or named here.
-# A variant inside one road (a transfer, a PATCH field) names no road and is not in this table.
-VARIANT_ROADS: dict[str, tuple[tuple[str, str], ...]] = {
-    "ticket.link:links-and-blockers-roads": (
-        ("POST", "/api/tickets/{ref}/links"),
-        ("DELETE", "/api/tickets/{ref}/links/{link_id}"),
-        ("DELETE", "/api/tickets/{ref}/blockers/{other}"),
-    ),
-    "milestone.handoff:handoff-and-withdraw": (
-        ("POST", "/api/milestones/{ref}/handoffs/{handoff_id}/withdraw"),
-    ),
-    "milestone.members:held-creation-detach": (
-        ("POST", "/api/tickets"),
-        ("POST", "/api/milestones/{ref}/detach"),
-        ("POST", "/api/milestones/{ref}/tickets/new"),
-    ),
-    "release.draft:create-and-withdraw-roads": (
-        ("POST", "/api/projects/{slug}/releases"),
-        ("DELETE", "/api/releases/{release_id}/publish-request"),
-    ),
-    "project.create_archive:archive-and-restore": (
-        ("POST", "/api/projects/{slug}/archive"),
-        ("POST", "/api/projects/{slug}/restore"),
-    ),
-    "settings.users_admin:promote-disable-password": (("PATCH", "/api/users/{user_id}"),),
-    "ticket.archive:archive-done-road": (("POST", "/api/projects/{slug}/archive-done"),),
-    "ticket.set_wait:move-road": (("POST", "/api/tickets/{ref}/move"),),
-    "project.links:change-and-delete-roads": (
-        ("PATCH", "/api/projects/{slug}/links/{link_id}"),
-        ("DELETE", "/api/projects/{slug}/links/{link_id}"),
-    ),
-    "settings.users:change-road": (("PATCH", "/api/users/{user_id}"),),
-    "ticket.subtask:patch-assignee-road": (("PATCH", "/api/tickets/{ref}"),),
-    "project.reports:comment-road": (("POST", "/api/projects/{slug}/reports/{number}/comments"),),
-    "settings.templates:template-and-type-roads": (
-        ("DELETE", "/api/project-types/{type_id}"),
-        ("DELETE", "/api/ticket-templates/{name}"),
-        ("POST", "/api/project-types"),
-        ("POST", "/api/project-types/import"),
-        ("POST", "/api/project-types/{type_id}/restore"),
-        ("POST", "/api/ticket-templates"),
-        ("POST", "/api/ticket-templates/{name}/restore"),
-        ("PUT", "/api/project-types/{type_id}"),
-        ("PUT", "/api/project-types/{type_id}/templates"),
-        ("PUT", "/api/ticket-templates/{name}"),
-    ),
-    "automation.propose:scheduled-task-road": (
-        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals"),
-    ),
-    "card.answer:send-road": (("POST", "/api/tickets/{ref}/grill/send"),),
-    "project.reports_bulk:undo-road": (
-        ("POST", "/api/projects/{slug}/reports/archive/{batch}/undo"),
-    ),
-    "project.lead:create-road": (("POST", "/api/projects"),),
+REQUIRED_VARIANTS = IN_ROAD_VARIANTS | {
+    name for roads in ROAD_COVERAGE.values() for name in roads.values() if name != SWEEP
 }
+VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
 
-def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_a_named_variant() -> None:
-    """A cell counts as verified through ONE road of its action; every other road of that action must be a named
-    variant (which keeps the gate shut and the preview honest), so a road no probe sends is never silent."""
-    named: dict[str, set[tuple[str, str]]] = {}
-    for name, roads in VARIANT_ROADS.items():
-        action_id = name.split(":")[0]
-        assert name in REQUIRED_VARIANTS, name
-        assert roads and set(roads) <= set(roads_of(action_id)), name
-        assert not named.get(action_id, set()) & set(roads), name  # a road is named once
-        named.setdefault(action_id, set()).update(roads)
-    assert set(named) <= set(PROBES)  # an unprobed action keeps all its cells listed already
+def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None:
+    """A cell counts as verified through ONE road of its action; every other road of that action (its mounted plugin
+    write roads included) is in `ROAD_COVERAGE`, under a variant of that action or swept, so a road no probe sends is
+    never silent. A swept road serves its own action alone, and every caller kind of a swept action is probed, at
+    least one of them refused: a sweep with no refused row would send nothing and still count."""
+    assert set(ROAD_COVERAGE) <= set(
+        PROBES
+    )  # an unprobed action keeps all its cells listed already
     for action_id in PROBES:
         # a probe sends ONE request and the row checks that one response, so it declares exactly one road: a second
         # declared road would count as sent without any request reaching it (a multi-road probe needs a per-road record)
         assert len(declared_roads(action_id)) == 1, (
             f"{action_id}: declares {len(declared_roads(action_id))} roads; a probe declares exactly one"
         )
-        declared, other = set(declared_roads(action_id)), named.get(action_id, set())
-        assert declared <= set(roads_of(action_id)), action_id
-        assert not declared & other, action_id  # sent and named at once
-        assert set(roads_of(action_id)) == declared | other, (
+        declared, covered = set(declared_roads(action_id)), ROAD_COVERAGE.get(action_id, {})
+        assert not declared & set(covered), action_id  # sent and covered at once
+        roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
+        assert roads == declared | set(covered), (
             action_id,
-            sorted(set(roads_of(action_id)) - declared - other),
+            sorted(roads - declared - set(covered)),
+            sorted(set(covered) - roads),
+        )
+        for road, how in covered.items():
+            assert how == SWEEP or how.startswith(f"{action_id}:"), (action_id, road, how)
+        if swept_roads(action_id):  # a sweep proves refusals only: the action's rows are all Y or -
+            rows = {k: letter(a, k) for a, k in ROW_CELLS if a == action_id}
+            assert set(rows.values()) <= set("Y-"), action_id
+            assert set(PROBED) <= set(rows) and "-" in rows.values(), (action_id, sorted(rows))
+            for road in swept_roads(action_id):
+                assert cat.ROADS.get(road) == (action_id,), (action_id, road, cat.ROADS.get(road))
+    assert set(SWEPT_BY) == {a for a in ROAD_COVERAGE if swept_roads(a)}
+
+
+def plugin_roads(action_id: str) -> set[tuple[str, str]]:
+    """The mounted plugin write roads that perform the action (`PLUGIN_WRITE_ACTIONS`)."""
+    return {road for road, actions in PLUGIN_WRITE_ACTIONS.items() if action_id in actions}
+
+
+def test_every_swept_road_is_guarded_by_its_dependency(world: World) -> None:
+    """The sweep's premise, read from the built app: each swept road's route depends on the action's refusing
+    dependency (`SWEPT_BY`). A guard in the handler or the domain would answer a dummy path differently from a real
+    one, so its roads stay named variants."""
+    routes = {
+        (method, route.path): route
+        for route in iter_api_routes(world.client.app)
+        for method in route.methods or ()
+    }
+    for action_id, guard in SWEPT_BY.items():
+        for road in swept_roads(action_id):
+            assert road in routes, (action_id, road)
+            assert _depends_on(routes[road].dependant, guard), (action_id, road, guard.__name__)
+
+
+def test_the_cells_allowed_on_one_road_are_exactly_the_marked_ones() -> None:
+    """An allowed cell of an action whose other roads are swept is shown on one road only: the module marks it."""
+    derived = {(a, k) for a, k in ROW_CELLS if swept_roads(a) and letter(a, k) == "Y"}
+    assert verification.ALLOW_ONE_ROAD == derived
+
+
+def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
+    """A pin is read only where a row expects a refusal: a cell pin on a cell whose unfavourable request is refused
+    (`C`, `O` or `-`), a road pin on the probe's own road of such a cell or on a swept road of a `-` cell. A pin for a
+    request no row sends (another kind, a variant's road, a `Y` cell) would pin nothing, and so would a cell pin
+    whose every road (the probe's own, and the swept ones of a `-` cell) has its own road pin: each pin line is the one
+    compared for some request. A validation error is never a guard's refusal: an empty or wrong body must not pass
+    as one."""
+    for (a, k, road), (status_code, _) in REFUSALS.items():
+        refused = (a, k) in set(ROW_CELLS) and letter(a, k) in "CO-"
+        assert refused, (a, k, road)
+        reached = set(declared_roads(a)) | (set(swept_roads(a)) if letter(a, k) == "-" else set())
+        if road is not None:
+            assert road in reached, (a, k, road)
+        else:  # the cell pin applies on the roads without a pin of their own: at least one
+            assert any((a, k, r) not in REFUSALS for r in reached), (a, k, "shadowed on every road")
+        assert not status_code.startswith("422") and status_code != "400 validation_error", (
+            a,
+            k,
+            road,
         )
 
 
