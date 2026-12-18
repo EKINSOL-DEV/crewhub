@@ -242,11 +242,17 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
         path = request.path_params
         state: AppState = request.app.state.chl
         projects: list[str] = []
-        if "slug" in path:
-            projects.append(str(get_project(state.db, str(path["slug"]))["id"]))
-        if "ref" in path:  # resolved from the ticket, here; a route with BOTH checks both
-            projects.append(str(get_ticket(state.db, str(path["ref"]))["project_id"]))
-        if not all(_switched_on(state, pid, plugin_id) for pid in projects):
+        try:
+            if "slug" in path:
+                projects.append(str(get_project(state.db, str(path["slug"]))["id"]))
+            if "ref" in path:  # resolved from the ticket, here; a route with BOTH checks both
+                projects.append(str(get_ticket(state.db, str(path["ref"]))["project_id"]))
+        except ApiError:
+            raise  # a project or ticket that is not there: the 404 it always gave
+        except Exception as exc:  # noqa: BLE001
+            _warn_once(plugin_id, type(exc).__name__)
+            projects = [""]  # unreadable: refused like an off switch, never a 500
+        if not all(pid and _switched_on(state, pid, plugin_id) for pid in projects):
             raise ApiError(
                 "plugin_off",
                 f"The {title} plugin is off for this project:"
@@ -258,16 +264,23 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
     return depends
 
 
+_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_once(plugin_id: str, kind: str) -> None:
+    if (plugin_id, kind) not in _WARNED:
+        _WARNED.add((plugin_id, kind))
+        log.warning("plugin %s: its project switch could not be read (%s)", plugin_id, kind)
+
+
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
-    """CL-852 (S3): the project switch, read through the feature state store (a project that is not
-    clean is read from the old tables, as the store decides). A state that cannot be read is off:
-    the route answers 409 `plugin_off`, never "on"."""
+    """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
+    the step that moves authority to the store; the mirror is compared and a drift is logged. A
+    state that cannot be read is off: the route answers 409 `plugin_off`, never "on"."""
     try:
-        found = state.feature_states.get(state.db, project_id, plugin_id, {plugin_id})
+        found = state.feature_states.plugin_switch(state.db, project_id, plugin_id)
     except Exception as exc:  # noqa: BLE001
-        log.warning(
-            "plugin %s: its project switch could not be read (%s)", plugin_id, type(exc).__name__
-        )
+        _warn_once(plugin_id, type(exc).__name__)
         return False
     return found is not None and found.enabled
 

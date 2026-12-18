@@ -44,7 +44,6 @@ from crewhub_loops.domain.feature_state_legacy import read_legacy
 from crewhub_loops.domain.feature_state_store import (
     FeatureStateRow,
     missing_triggers,
-    read_feature_rows,
     read_table,
 )
 
@@ -71,9 +70,11 @@ def _plain(rows: dict[str, FeatureStateRow]) -> dict[str, FeatureState] | None:
     return out
 
 
-def _fields(r: FeatureStateRow) -> tuple[bool, int, str, str]:
-    assert r.enabled is not None  # the caller checked it is plain
-    return (r.enabled, r.revision, r.updated_by, r.updated_at)
+@dataclass(frozen=True)
+class _Switch:
+    project_id: str
+    old: FeatureState | None  # the row of `project_plugins`
+    same: bool  # the mirror row says the same (or both have none)
 
 
 def _what(c: Comparison) -> str:
@@ -122,40 +123,76 @@ class FeatureStateStore:
     ) -> FeatureState | None:
         return self.read(reader, project_id, installed_plugins).get(feature_id)
 
+    def plugin_switch(self, reader: Reader, project_id: str, plugin_id: str) -> FeatureState | None:
+        """A plugin's switch in one project: what `project_plugins` says (None: never set). Until
+        the step that moves authority to the store, the OLD row decides, always, even for a project
+        the store holds as clean (the mirror can drift after the check). The mirror row is read
+        in the same statement; when it differs, the project is marked not clean, loudly, and
+        the old row still answers."""
+        rows = self._switches(reader, plugin_id, project_id, live_only=False)
+        if not rows:
+            return None
+        found = rows[0]
+        self._compare_switch(found)
+        return found.old
+
     def enabled_in(
-        self, reader: Reader, feature_id: str, limit: int
+        self, reader: Reader, plugin_id: str, limit: int
     ) -> list[tuple[str, FeatureState]]:
-        """The live (not archived) projects where `feature_id` is ON, by project ID, at most
-        `limit`, with the state. Same answer as `read` project by project: a clean project from the
-        table (one query for the feature's rows), a project that is not clean from the old tables
-        (one reading of that project, only for this ID). A feature with no row is not on here (the
-        default of a built-in is the catalogue's, as for `read`)."""
-        if limit <= 0:
+        """The live (not archived) projects a plugin is switched ON for, by project ID, at most
+        `limit`, with the state: the answer of the old query on `project_plugins`, one statement
+        (0 gives nothing; a negative limit is no limit, as SQLite's `LIMIT` was). The mirror is
+        read in the same statement and compared; a project where it differs is marked not clean.
+        A failure on one project is logged by class and counts that project as off."""
+        if limit == 0:
             return []
-        live = [
-            str(r["id"])
-            for r in reader.query("SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")
-        ]
-        rows: dict[str, FeatureStateRow] | None = None
         out: list[tuple[str, FeatureState]] = []
-        for project_id in live:
-            state: FeatureState | None
-            if self._is_clean(reader, project_id):
-                if rows is None:
-                    rows = read_feature_rows(reader, feature_id)
-                row = rows.get(project_id)
-                if row is not None and row.enabled is None:
-                    self._mark_unclean(project_id, "a table row is not plain")
-                    state = self.get(reader, project_id, feature_id, {feature_id})
-                else:
-                    state = None if row is None else FeatureState(*_fields(row))
-            else:
-                state = self.get(reader, project_id, feature_id, {feature_id})
-            if state is not None and state.enabled:
-                out.append((project_id, state))
+        for found in self._switches(reader, plugin_id, None, live_only=True):
+            try:
+                self._compare_switch(found)
+            except Exception as exc:  # noqa: BLE001 - one project never stops the listing
+                log.warning(
+                    "feature state: project %s plugin switch not compared (%s)",
+                    found.project_id,
+                    type(exc).__name__,
+                )
+            if found.old is not None and found.old.enabled:
+                out.append((found.project_id, found.old))
                 if len(out) == limit:
                     break
         return out
+
+    @staticmethod
+    def _switches(
+        reader: Reader, plugin_id: str, project_id: str | None, live_only: bool
+    ) -> list["_Switch"]:
+        params = (plugin_id, plugin_id, int(live_only), project_id, project_id)
+        rows = reader.query(
+            "SELECT p.id, pp.enabled AS oe, pp.revision AS orv, pp.updated_by AS ob,"
+            " pp.updated_at AS oa, pfs.enabled AS ne, pfs.revision AS nrv, pfs.updated_by AS nb"
+            " FROM projects p"
+            " LEFT JOIN project_plugins pp ON pp.project_id = p.id AND pp.plugin_id = ?"
+            " LEFT JOIN project_feature_state pfs ON pfs.project_id = p.id AND pfs.feature_id = ?"
+            " WHERE (? = 0 OR p.archived_at IS NULL) AND (? IS NULL OR p.id = ?) ORDER BY p.id",
+            params,
+        )
+        out: list[_Switch] = []
+        for r in rows:
+            old = (
+                None
+                if r["oe"] is None
+                else FeatureState(bool(r["oe"]), int(r["orv"]), str(r["ob"]), str(r["oa"]))
+            )
+            mirror = None if r["ne"] is None else (r["ne"], r["nrv"], r["nb"])
+            same = (old is None and mirror is None) or (
+                old is not None and mirror == (r["oe"], r["orv"], r["ob"]) and mirror is not None
+            )
+            out.append(_Switch(str(r["id"]), old, same))
+        return out
+
+    def _compare_switch(self, found: "_Switch") -> None:
+        if not found.same:
+            self._mark_unclean(found.project_id, "plugin switch differs from the mirror")
 
     def unclean(self) -> list[str]:
         """The projects whose last check was not clean, by ID."""

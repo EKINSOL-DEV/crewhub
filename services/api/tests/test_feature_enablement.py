@@ -47,7 +47,7 @@ def switch_plugin(db: Any, project_id: str, plugin_id: str, enabled: bool, by: s
 def drift(db: Any, project_id: str, plugin_id: str) -> None:
     """The table says the opposite of the old tables (a writer the triggers missed)."""
     db.conn.execute(
-        "UPDATE project_feature_state SET enabled = 1 - enabled WHERE project_id = ?"
+        "UPDATE project_feature_state SET enabled = 1 - enabled, updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = ?"
         " AND feature_id = ?",
         (project_id, plugin_id),
     )
@@ -109,8 +109,13 @@ def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -
     for n in (2, 4):
         add_project(project_db, n)
     add_project(project_db, 3, archived=True)
-    for pid, on in (("pr_1", True), ("pr_2", True), ("pr_3", True), ("pr_4", False)):
-        switch_plugin(project_db, pid, "hello", on)
+    for pid, on, by in (
+        ("pr_1", True, "ada"),
+        ("pr_2", True, "leader"),
+        ("pr_3", True, "ada"),
+        ("pr_4", False, "ada"),
+    ):
+        switch_plugin(project_db, pid, "hello", on, by)
     switch_plugin(project_db, "pr_1", "other", True)  # another plugin's row is not this plugin's
 
     def new(store: FeatureStateStore, limit: int) -> list[tuple[str, str]]:
@@ -118,19 +123,24 @@ def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -
         return [(r.project_id, r.updated_by) for r in found]
 
     store = FeatureStateStore()
-    for limit in (0, 1, 2, 10):  # archived and switched-off projects are left out, in ID order
+    for limit in (-1, 0, 1, 2, 10):  # a negative limit is no limit, as in SQLite
         assert new(store, limit) == old_enabled_projects(project_db, "hello", limit)
-    assert new(store, 10) == [("pr_1", "ada"), ("pr_2", "ada")]
-    drift(project_db, "pr_2", "hello")  # a project that is not clean reads the old tables
-    drifted = FeatureStateStore()
-    assert new(drifted, 10) == old_enabled_projects(project_db, "hello", 10)
-    assert drifted.unclean() == ["pr_2"]
+    assert new(store, 10) == [("pr_1", "ada"), ("pr_2", "leader")]
+    assert new(store, -1) == [("pr_1", "ada"), ("pr_2", "leader")]
+    drift(project_db, "pr_2", "hello")  # the mirror drifts AFTER the store knew it clean
+    assert new(store, 10) == old_enabled_projects(project_db, "hello", 10)  # the old rows answer
+    assert store.unclean() == ["pr_2"]
+    project_db.conn.execute(  # repaired while the store still holds it as not clean
+        "UPDATE project_feature_state SET enabled = 1 - enabled,"
+        " updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = 'pr_2' AND feature_id = 'hello'"
+    )
+    assert new(store, 10) == old_enabled_projects(project_db, "hello", 10)
 
 
 def test_enabled_by_returns_what_the_old_query_returned(project_db: Any) -> None:
     add_project(project_db, 2)
     add_project(project_db, 3)
-    switch_plugin(project_db, "pr_1", "hello", True)
+    switch_plugin(project_db, "pr_1", "hello", True, "leader")
     switch_plugin(project_db, "pr_2", "hello", False)  # a row that is off still names who
 
     def old(project_id: str) -> str | None:
@@ -143,9 +153,9 @@ def test_enabled_by_returns_what_the_old_query_returned(project_db: Any) -> None
     store = FeatureStateStore()
     for pid in ("pr_1", "pr_2", "pr_3"):  # on, off, never set
         assert feature_enablement.enabled_by(project_db, store, pid, "hello") == old(pid)
-    assert old("pr_2") == "ada" and old("pr_3") is None
-    drift(project_db, "pr_1", "hello")
-    assert feature_enablement.enabled_by(project_db, FeatureStateStore(), "pr_1", "hello") == "ada"
+    assert (old("pr_1"), old("pr_2"), old("pr_3")) == ("leader", "ada", None)
+    drift(project_db, "pr_1", "hello")  # after the store knew it clean: the old row still names
+    assert feature_enablement.enabled_by(project_db, store, "pr_1", "hello") == "leader"
 
 
 def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
@@ -164,15 +174,23 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
     switch_plugin(project_db, "pr_1", "hello", False)
     assert not on()  # a row that is off
     switch_plugin(project_db, "pr_1", "hello", True)
-    drift(project_db, "pr_1", "hello")  # the table says off, the old tables say on
-    state.feature_states = FeatureStateStore()
-    assert on()  # the project is not clean: the old tables answer
+    state.feature_states.verify(project_db, "pr_1")  # clean: the store has trusted the mirror
+    assert state.feature_states.unclean() == []
+    drift(project_db, "pr_1", "hello")  # the mirror says off AFTER the check; same store
+    assert on()  # the old row still answers: on
     assert state.feature_states.unclean() == ["pr_1"]
+    switch_plugin(project_db, "pr_1", "hello", False)
+    state.feature_states.verify(project_db, "pr_1")
+    project_db.conn.execute(  # OFF in the old table, the mirror turned ON by a stray writer
+        "UPDATE project_feature_state SET enabled = 1 WHERE project_id = 'pr_1'"
+        " AND feature_id = 'hello'"
+    )
+    assert not on()  # never opens a route the old switch keeps shut
 
     def broken(*_: Any, **__: Any) -> None:
         raise RuntimeError("unreadable")
 
-    monkeypatch.setattr(state.feature_states, "get", broken)
+    monkeypatch.setattr(state.feature_states, "plugin_switch", broken)
     assert not on()  # an unreadable state is off: the route says 409 `plugin_off`
 
 

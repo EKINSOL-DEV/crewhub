@@ -6,7 +6,9 @@ reads `project_plugins` or any of the four old tables.
 A feature is effective in a project when it is ON there (the store's decision; a built-in with no
 row follows its default, a plugin with no row is off) AND every feature it requires is effective
 and at a version its range allows. The walk is `feature_graph.dependency_ranks`, the same one the
-plugin loader uses, so the two cannot disagree on the order.
+plugin loader uses, so the two cannot disagree on the order. This is meant: hooks follow the
+EFFECTIVE state (the switch and what it requires), routes and `enabled_projects` follow the
+switch alone, as they always did (an SDK 1 plugin's `requires` is information there).
 
 `ReaderContext` is the hook dispatcher's `Context` for a unit of work that only reads (a request, a
 job): `enabled` is `effective_ids` on THAT reader, so a call made inside a write transaction (the
@@ -19,29 +21,16 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.domain import feature_graph, features
+from crewhub_loops.domain import feature_graph
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
-    AUTOMATIONS_ID,
     BUILT_IN,
-    SCHEDULED_TASKS_ID,
     available_versions,
+    default_of,
     evaluate,
-    feature_id,
 )
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.semver import normalise
-
-
-def _built_in_default(entry_id: str) -> bool:
-    """What a built-in is when no row says: the registry default of a project feature; the two
-    switches of their own systems are off until set (the catalogue's `default=False`)."""
-    if entry_id in (AUTOMATIONS_ID, SCHEDULED_TASKS_ID):
-        return False
-    for key, feature in features.REGISTRY.items():
-        if feature.type == "bool" and feature_id(key) == entry_id:
-            return feature.default is True
-    return False
 
 
 def effective_ids(
@@ -63,7 +52,7 @@ def effective_ids(
         if state is not None:
             on = state.enabled
         else:
-            on = entry_id in BUILT_IN and _built_in_default(entry_id)
+            on = default_of(entry_id)
         if on and all(
             d.satisfied and d.id in effective for d in evaluate(requires[entry_id], versions)
         ):
@@ -90,7 +79,7 @@ def enabled_by(
 ) -> str | None:
     """Who switched the plugin on (or last changed it) for the project, enabled or not; None when
     it was never set there."""
-    state = store.get(reader, project_id, plugin_id, {plugin_id})
+    state = store.plugin_switch(reader, project_id, plugin_id)
     return None if state is None else state.updated_by
 
 

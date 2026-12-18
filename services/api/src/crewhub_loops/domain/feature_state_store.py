@@ -57,24 +57,6 @@ def read_table(reader: Reader, project_id: str) -> dict[str, FeatureStateRow]:
     return out
 
 
-def read_feature_rows(reader: Reader, feature_id: str) -> dict[str, FeatureStateRow]:
-    """One feature's rows by project ID (the table side of `FeatureStateStore.enabled_in`)."""
-    out: dict[str, FeatureStateRow] = {}
-    for r in reader.query(
-        "SELECT project_id, enabled, revision, updated_by, updated_at, typeof(enabled) AS et,"
-        " typeof(revision) AS rt FROM project_feature_state WHERE feature_id = ?",
-        (feature_id,),
-    ):
-        canonical = r["et"] == "integer" and r["enabled"] in (0, 1) and r["rt"] == "integer"
-        out[str(r["project_id"])] = FeatureStateRow(
-            bool(r["enabled"]) if canonical else None,
-            int(r["revision"]) if r["rt"] == "integer" else -1,
-            str(r["updated_by"]),
-            str(r["updated_at"]),
-        )
-    return out
-
-
 def missing_triggers(reader: Reader) -> list[str]:
     """The triggers of migration 113 that are not in the database (empty = all twelve are there)."""
     present = {

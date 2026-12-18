@@ -37,6 +37,15 @@ SCHEDULED_TASKS_ID = "scheduled-tasks"
 BRAKE_ID = "scheduled-tasks-brake"
 
 
+def default_of(entry_id: str) -> bool:
+    """What a switch is when no row says: the registry default of a project feature; off for the
+    two systems and for a plugin. The one place that says it."""
+    for feature in features.REGISTRY.values():
+        if feature.type == "bool" and feature_id(feature.key) == entry_id:
+            return feature.default is True
+    return False
+
+
 def feature_id(key: str) -> str:
     return FEATURE_IDS.get(key, key.replace("_", "-"))
 
