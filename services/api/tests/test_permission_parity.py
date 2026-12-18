@@ -1202,8 +1202,15 @@ def test_the_builder_door_refuses_every_catalogue_road() -> None:
         )
 
 
-def test_nothing_enforces_while_a_cell_is_unprobed() -> None:
-    assert not (permission_check.ENFORCING and (unprobed_cells() or VARIANTS_LISTED))
+def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified() -> None:
+    """THE GATE. Enforcement needs zero cells that are `unprobed` or `smoke_only`, and no listed variant. The three
+    other statuses are asserted above (planned: no road; credential_door: every letter `-` and the door refuses every
+    road), so they cannot hide a gap. Fixing the set of gate statuses here means weakening the gate fails this test."""
+    assert verification.GATE_STATUSES == {"unprobed", "smoke_only"}
+    open_cells = [
+        (a, k) for a, k, s, _ in verification.UNVERIFIED if s in verification.GATE_STATUSES
+    ]
+    assert not (permission_check.ENFORCING and (open_cells or VARIANTS_LISTED))
 
 
 if __name__ == "__main__":  # `uv run python tests/test_permission_parity.py --write`
