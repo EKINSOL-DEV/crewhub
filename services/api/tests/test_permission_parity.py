@@ -72,7 +72,7 @@ PROBES: dict[str, Probe] = {}
 
 @dataclass(frozen=True)
 class Meta:
-    """What a probe's two states are, as data (rv47 candidate 3).
+    """What a probe's two states are, as data (the PR 47 architecture review, candidate 3).
 
     `cond`: what the unfavourable state is: `author` (the caller is not the author) or `state` (anything else, a
     standing included). `states`: 2 when the probe builds a favourable and an unfavourable state (it reads `good`),
@@ -81,7 +81,8 @@ class Meta:
     kind whose catalogue letter is `C` or `O`, what the favourable state grants it (`assignee`, `milestone_owner`,
     `owner`, ...), so a role or a guard change can be mapped to the probes that rest on it without reading them.
     `roads`: the (method, route template) the probe sends, needed when its action has more than one road in
-    `ROADS` (rv47 candidate 2); every other road of the action is a named variant (`VARIANT_ROADS`)."""
+    `ROADS` (the PR 47 architecture review, candidate 2); every other road of the action is a named variant
+    (`VARIANT_ROADS`)."""
 
     cond: str = "state"
     states: int = 2
@@ -1421,7 +1422,8 @@ REQUIRED_VARIANTS = frozenset(
     }
 )
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
-# The ROADS a variant stands for (rv47 candidate 2): every road of a probed action is sent by its probe or named here.
+# The ROADS a variant stands for (the PR 47 architecture review, candidate 2): every road of a probed action
+# is sent by its probe or named here.
 # A variant inside one road (a transfer, a PATCH field) names no road and is not in this table.
 VARIANT_ROADS: dict[str, tuple[tuple[str, str], ...]] = {
     "ticket.link:links-and-blockers-roads": (
