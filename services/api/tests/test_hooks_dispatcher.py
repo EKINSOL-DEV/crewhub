@@ -314,6 +314,26 @@ def test_a_wrapper_surrounds_the_call_and_cannot_swallow_or_replace_a_veto() -> 
     assert seen == ["outer-ended"]  # the outer wrapper was ended although an inner one failed
 
 
+def test_a_wrapper_that_yields_twice_at_call_time_is_an_error_that_never_replaces_a_veto() -> None:
+    @hookimpl("guard", wrapper=True)
+    def loops(log: list[str]) -> Iterator[None]:  # one yield instruction, run twice
+        for _ in range(2):
+            yield
+
+    @hookimpl("guard")
+    def no(log: list[str]) -> None:
+        raise Refusal("held")
+
+    _, _, session = setup(
+        feature("core", loops, core=True), feature("a", logger("guard", "a")), on={"p": {"a"}}
+    )
+    with pytest.raises(HookError, match="yields once"):
+        session.call("guard", project_id="p", log=[])
+    _, _, session = setup(feature("core", loops, core=True), feature("a", no), on={"p": {"a"}})
+    with pytest.raises(Refusal):
+        session.call("guard", project_id="p", log=[])
+
+
 def test_a_disabled_feature_is_never_called_and_a_project_that_cannot_be_read_fails_closed() -> (
     None
 ):
@@ -609,29 +629,21 @@ def test_the_hooks_package_imports_nothing_of_the_server() -> None:
                 assert parts[:2] == ["crewhub_loops", "hooks"] and len(parts) >= 2, (path, parts)
 
 
-# every statement that imports: `from X import ...` (a bracketed list over several lines) or
-# `import ...`. Only a statement that holds the word is parsed: parsing every file would take
-# longer than a test may.
-_IMPORTS = re.compile(
-    rb"^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:\([^)]*\)|[^\n]*)|import[ \t]+[^\n]*)", re.M
-)
+BIG = 200_000  # bytes: parsing one 968 KB client file alone takes about 230 ms (the 50 ms rule)
 
 
 def _calls_hooks(source: bytes, package: list[str] | None) -> bool:
-    for found in _IMPORTS.finditer(source):
-        if b"hooks" not in found.group():
-            continue
-        try:
-            names = list(_named(found.group().lstrip(), package))
-        except SyntaxError:  # a line of prose that starts like an import
-            continue
-        if any(parts[:2] == ["crewhub_loops", "hooks"] for parts in names):
-            return True
-    return False
+    """Parse the WHOLE file and look at every import. A file that does not parse raises
+    `SyntaxError`: the scan fails closed, it never skips a file. A file over BIG bytes is not
+    parsed; it fails if the word `hooks` follows `crewhub_loops` within 400 bytes (too wide on
+    purpose: it may refuse a harmless file, it never lets an import pass)."""
+    if len(source) > BIG:
+        return re.search(rb"crewhub_loops.{0,400}?hooks", source, re.S) is not None
+    return any(parts[:2] == ["crewhub_loops", "hooks"] for parts in _named(source, package))
 
 
 def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
-    """Every import statement that names the package, in the server, the plugins and the clients:
+    """Every import that names the package (each file that holds the word `hooks` is parsed whole), in the server, the plugins and the clients:
     absolute, aliased, over several lines, and relative forms resolved against the importing
     file. Calling `importlib` with a string is out of the threat model."""
     # the scan itself, on invented sources: what it must catch and what it must leave alone
@@ -646,6 +658,12 @@ def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
         b"from .hooks import x\n", ["git"]
     )  # a plugin's own module of that name
     assert not _calls_hooks(b"from crewhub_loops import domain\nhooks = []\n", None)
+    # a comment inside the bracket, and a file that does not parse (a failure, never a skip)
+    assert _calls_hooks(
+        b"from crewhub_loops.hooks import (\n    Dispatcher,  # session(ctx)\n)\n", None
+    )
+    with pytest.raises(SyntaxError):
+        _calls_hooks(b"from crewhub_loops.hooks import (\n", None)
     root = SRC.parents[3]
     scanned = 0
     for top in (SRC, root / "plugins", root / "clients"):
