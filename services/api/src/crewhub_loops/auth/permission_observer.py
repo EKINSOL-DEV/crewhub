@@ -143,7 +143,7 @@ class Event:
     @property
     def day(self) -> str:
         """The UTC date of the request, derived here, in the worker, never on the request path."""
-        return datetime.fromtimestamp(self.at_ns / 1e9, tz=UTC).strftime("%Y-%m-%d")
+        return datetime.fromtimestamp(self.at_ns // 1_000_000_000, tz=UTC).strftime("%Y-%m-%d")
 
 
 @dataclass(frozen=True)
@@ -367,8 +367,18 @@ def _same_file(first: Path | None, second: Path) -> bool:
 
 
 def _family(base: Path) -> list[Path]:
-    """The file and the side files SQLite makes for it."""
-    return [base, *(Path(f"{base}{suffix}") for suffix in ("-wal", "-shm", "-journal"))]
+    """The file and the side files SQLite makes for it, from BOTH the configured and the resolved
+    base path: SQLite opens the resolved file, so a symlink moves where its side files are."""
+    bases = [base]
+    try:
+        resolved = base.resolve()
+        if resolved != base:
+            bases.append(resolved)
+    except OSError:
+        pass  # a doubt is handled by `_same_file`, which fails closed
+    return [
+        Path(f"{each}{suffix}") for each in bases for suffix in ("", "-wal", "-shm", "-journal")
+    ]
 
 
 def collision(path: Path, main_db: Path | None, boundary: Path | None) -> str:
