@@ -161,7 +161,8 @@ VARIANTS = {
 # The allowed cells shown on ONE road of their action, the action's other roads swept (the
 # coordinator's rule for a Y cell whose guard is a FastAPI dependency): every refused caller kind
 # is sent to every road and must give the guard's real, pinned refusal there; the allowed kind's
-# success is shown on the probed road only. Verified, and marked here so the preview can say so.
+# success is shown on the probed road only. Verified, and marked here for the part C preview, which
+# does not read it yet.
 # The parity test asserts this is exactly what its road table derives.
 ALLOW_ONE_ROAD: frozenset[tuple[str, str]] = frozenset(
     {

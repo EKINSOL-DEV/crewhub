@@ -36,7 +36,7 @@ from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import permission_catalogue as cat
 from crewhub_loops.auth import permission_check
 from crewhub_loops.auth import permission_verification as verification
-from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.deps import Principal, current_principal, require_admin
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -997,7 +997,9 @@ def load_refusals() -> dict[tuple[str, str, Road | None], tuple[str, str]]:
         cell, status_code, sentence = (x.strip() for x in line.split(" | ", 2))
         action_id, kind, *road = cell.split()
         assert len(road) in (0, 2), line
-        out[(action_id, kind, (road[0], road[1]) if road else None)] = (status_code, sentence)
+        key = (action_id, kind, (road[0], road[1]) if road else None)
+        assert key not in out, line  # one refusal per cell and road
+        out[key] = (status_code, sentence)
     return out
 
 
@@ -1088,6 +1090,11 @@ def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
 
 
 SWEEP = "sweep"  # a road of `ROAD_COVERAGE` that every refused kind is sent to (the row test)
+# The FastAPI dependency that refuses on every swept road of an action: the sweep's premise (a dependency refuses before
+# any lookup or body), read from each swept route's dependencies by a test, not taken from the docs.
+SWEPT_BY: dict[str, Any] = {
+    "settings.templates": require_admin,
+}
 
 
 def swept_roads(action_id: str) -> list[Road]:
@@ -1126,7 +1133,7 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
             kind,
             road,
         )  # the road it says it sends
-        seen.append(classify(response, action_id, kind))
+        seen.append(classify(response, action_id, kind, road))
     if len(seen) == 1:
         seen.append(seen[0])  # one state: a second request would only repeat the first
     assert observed_letter(seen[:-1], seen[-1], meta) == letter(action_id, kind), (
@@ -1622,7 +1629,8 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 
 # -- the alternate paths of an action: named variants, each probed or listed (never silent) --------------
 # Split an action only where its guard differs AND the variant is probed; until then it is listed here.
-# The required set is written out independently of what is probed or listed; a variant dropped silently fails.
+# The variants inside one road (`IN_ROAD_VARIANTS`) are written out independently; the road variants' names are read
+# from `ROAD_COVERAGE`, so a road variant dropped from the table and the module together is caught by the road equality.
 # Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
 # reason in the module, which keeps the gate shut and the preview honest) or SWEEP (every refused kind is sent there and
 # must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
@@ -1636,6 +1644,12 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     },
     "card.answer": {
         ("POST", "/api/tickets/{ref}/grill/send"): "card.answer:send-road",
+    },
+    "comment.create": {  # a mounted plugin write road (PLUGIN_WRITE_ACTIONS), its own human-only guard
+        (
+            "POST",
+            "/api/plugins/hello/tickets/{ref}/say-hello",
+        ): "comment.create:plugin-hello-say-hello-person-only",
     },
     "milestone.handoff": {
         (
@@ -1720,7 +1734,6 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
 # The variants inside one road (a transfer, a PATCH field): written out independently, as before.
 IN_ROAD_VARIANTS = frozenset(
     {
-        "comment.create:plugin-hello-say-hello-person-only",
         "milestone.members:transfer-source-check",
         "release.delete:published",
         "ticket.create:fields-assignee-wait-links",
@@ -1736,8 +1749,10 @@ VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview re
 
 
 def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None:
-    """A cell counts as verified through ONE road of its action; every other road of that action is in
-    `ROAD_COVERAGE` under a variant of that action, so a road no probe sends is never silent."""
+    """A cell counts as verified through ONE road of its action; every other road of that action (its mounted plugin
+    write roads included) is in `ROAD_COVERAGE`, under a variant of that action or swept, so a road no probe sends is
+    never silent. A swept road serves its own action alone, and every caller kind of a swept action is probed, at
+    least one of them refused: a sweep with no refused row would send nothing and still count."""
     assert set(ROAD_COVERAGE) <= set(
         PROBES
     )  # an unprobed action keeps all its cells listed already
@@ -1749,28 +1764,65 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None
         )
         declared, covered = set(declared_roads(action_id)), ROAD_COVERAGE.get(action_id, {})
         assert not declared & set(covered), action_id  # sent and covered at once
-        assert set(cat.roads_of(action_id)) == declared | set(covered), (
+        roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
+        assert roads == declared | set(covered), (
             action_id,
-            sorted(set(cat.roads_of(action_id)) - declared - set(covered)),
-            sorted(set(covered) - set(cat.roads_of(action_id))),
+            sorted(roads - declared - set(covered)),
+            sorted(set(covered) - roads),
         )
         for road, how in covered.items():
             assert how == SWEEP or how.startswith(f"{action_id}:"), (action_id, road, how)
         if swept_roads(action_id):  # a sweep proves refusals only: the action's rows are all Y or -
-            assert {letter(a, k) for a, k in ROW_CELLS if a == action_id} <= set("Y-"), action_id
+            rows = {k: letter(a, k) for a, k in ROW_CELLS if a == action_id}
+            assert set(rows.values()) <= set("Y-"), action_id
+            assert set(PROBED) <= set(rows) and "-" in rows.values(), (action_id, sorted(rows))
+            for road in swept_roads(action_id):
+                assert cat.ROADS.get(road) == (action_id,), (action_id, road, cat.ROADS.get(road))
+    assert set(SWEPT_BY) == {a for a in ROAD_COVERAGE if swept_roads(a)}
+
+
+def plugin_roads(action_id: str) -> set[tuple[str, str]]:
+    """The mounted plugin write roads that perform the action (`PLUGIN_WRITE_ACTIONS`)."""
+    return {road for road, actions in PLUGIN_WRITE_ACTIONS.items() if action_id in actions}
+
+
+def test_every_swept_road_is_guarded_by_its_dependency(world: World) -> None:
+    """The sweep's premise, read from the built app: each swept road's route depends on the action's refusing
+    dependency (`SWEPT_BY`). A guard in the handler or the domain would answer a dummy path differently from a real
+    one, so its roads stay named variants."""
+    routes = {
+        (method, route.path): route
+        for route in iter_api_routes(world.client.app)
+        for method in route.methods or ()
+    }
+    for action_id, guard in SWEPT_BY.items():
+        for road in swept_roads(action_id):
+            assert road in routes, (action_id, road)
+            assert _depends_on(routes[road].dependant, guard), (action_id, road, guard.__name__)
 
 
 def test_the_cells_allowed_on_one_road_are_exactly_the_marked_ones() -> None:
     """An allowed cell of an action whose other roads are swept is shown on one road only: the module marks it."""
     derived = {(a, k) for a, k in ROW_CELLS if swept_roads(a) and letter(a, k) == "Y"}
     assert verification.ALLOW_ONE_ROAD == derived
-    pinned_roads = {(a, k, r) for a, k, r in REFUSALS if r is not None}
-    for (
-        a,
-        k,
-        road,
-    ) in pinned_roads:  # a road pin is for a road of the cell's action that is sent there
-        assert (a, k) in set(ROW_CELLS) and road in cat.roads_of(a), (a, k, road)
+
+
+def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
+    """A pin is read only where a row expects a refusal: a cell pin on a cell whose unfavourable request is refused
+    (`C`, `O` or `-`), a road pin on the probe's own road of such a cell or on a swept road of a `-` cell. A pin for a
+    request no row sends (another kind, a variant's road, a `Y` cell) would pin nothing. A validation error is never
+    a guard's refusal: an empty or wrong body must not pass as one."""
+    for (a, k, road), (status_code, _) in REFUSALS.items():
+        refused = (a, k) in set(ROW_CELLS) and letter(a, k) in "CO-"
+        assert refused, (a, k, road)
+        if road is not None:
+            sent = road in declared_roads(a) or (road in swept_roads(a) and letter(a, k) == "-")
+            assert sent, (a, k, road)
+        assert not status_code.startswith("422") and status_code != "400 validation_error", (
+            a,
+            k,
+            road,
+        )
 
 
 def test_every_required_variant_is_listed_with_a_reason() -> None:
