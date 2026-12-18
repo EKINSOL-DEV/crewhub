@@ -17,7 +17,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
 from pydantic import ValidationError
@@ -392,6 +392,12 @@ def _load_one(  # type: ignore[no-untyped-def]
     finally:
         ctx.in_register = False
     _refuse_routes_without_a_project(manifest, router)
+    # CL-847: the route objects THIS loader registers, by identity: the permission catalogue's
+    # boot check exempts exactly these (a core route is never among them)
+    registered: list[Any] | None = getattr(app.state, "plugin_routes", None)
+    if registered is None:
+        registered = app.state.plugin_routes = []
+    registered.extend(router.routes)
     app.include_router(router)
     installed.context = ctx
     registry.installed[manifest.id] = installed

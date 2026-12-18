@@ -11,8 +11,8 @@ time, so it comes with step 5 (CL-850, central actor-aware write checks), and th
 
 **The ceilings are NOT yet verified.** Each row was read against its guard (the guard is named in the row's note where it was fixed),
 but they become verified only through the row-by-row parity test of step 5 (CL-850). Until then **no code and no UI reads them as truth**:
-the only reader is the boot check (which uses the road table and the person-only rows, never the letters of an agent kind), and the one
-admin read. The owner's preview of gains and losses comes only from CL-850.
+the only reader is the boot check (which uses the road table, and reads the agent, router and lead letters only to refuse an agent-open
+action on a road that only people reach), and the one admin read. The owner's preview of gains and losses comes only from CL-850.
 
 ## What it adds
 

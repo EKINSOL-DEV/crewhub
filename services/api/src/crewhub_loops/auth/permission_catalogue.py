@@ -23,8 +23,9 @@ The interface is `action`, `actions`, `ceiling`, `kinds` and `actions_for`: no c
 letters by position.
 
 THE CEILINGS ARE NOT YET VERIFIED: they become so only through the row-by-row parity test of
-step 5 (CL-850). Until then no code and no UI reads them as truth (only the road table and the
-person-only rows feed the boot check).
+step 5 (CL-850). Until then no code and no UI reads them as truth (the boot check reads the road
+table, and the agent, router and lead letters only to refuse an agent-open action on a road that
+only people reach).
 
 A ceiling is one letter per caller kind:
   Y allowed   C conditional (a state, a standing or a flag decides)   O the author only   - refused
@@ -996,9 +997,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/api/team/snapshot"): "system_role",
 }
 
-# The routes the PLUGIN LOADER registers (`is_plugin_route`) are the only open-ended family: a
-# plugin declares its own permission actions in a later step (CL-845 step 9). A core route under
-# the same prefix (a plugin's secrets) is NOT covered: it is declared in `ROADS`.
+# The route objects the PLUGIN LOADER registers (`is_plugin_route`) are the only open-ended
+# family: a plugin declares its own permission actions in a later step (CL-845 step 9). A core
+# route under the same prefix (a plugin's secrets) is NOT covered: it is declared in `ROADS`.
 OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"^/api/plugins/.*$"),
@@ -1007,27 +1008,19 @@ OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def is_plugin_route(route: Any) -> bool:
-    """True for a route the PLUGIN LOADER registered: its router carries the loader's own
-    `_enforced` dependency. A core route under `/api/plugins/...` does not."""
-    stack = list(route.dependant.dependencies)
-    while stack:
-        dep = stack.pop()
-        call = getattr(dep, "call", None)
-        if (
-            getattr(call, "__module__", "") == "crewhub_loops.plugins.loader"
-            and getattr(call, "__qualname__", "") == "_enforced.<locals>.dependency"
-        ):
-            return True
-        stack.extend(dep.dependencies)
-    return False
+def is_plugin_route(app: FastAPI, route: Any) -> bool:
+    """True only for a route OBJECT the plugin loader registered (it records them on
+    `app.state.plugin_routes` as it adds them). A core route under `/api/plugins/...` is never
+    among them, whatever dependency it uses; before the plugins are loaded nothing is."""
+    return any(route is r for r in getattr(app.state, "plugin_routes", ()))
 
 
 def actions_for(
     method: str, template: str, *, plugin_route: bool = False
 ) -> tuple[str, ...] | None:
     """The actions a write route performs: `()` for a road that is out of scope, None for a road
-    nobody classified. `plugin_route`: the plugin loader registered it (see `is_plugin_route`)."""
+    nobody classified. `plugin_route`: the plugin loader registered that route object
+    (`is_plugin_route`)."""
     found = ROADS.get((method, template))
     if found is not None:
         return found
@@ -1065,7 +1058,7 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
     for route in iter_api_routes(app):
         for method in sorted((route.methods or set()) & WRITE_METHODS):
             mounted.add((method, route.path))
-            found = actions_for(method, route.path, plugin_route=is_plugin_route(route))
+            found = actions_for(method, route.path, plugin_route=is_plugin_route(app, route))
             if found is None:
                 problems.append(f"{method} {route.path}: a write road with no catalogue action")
                 continue
