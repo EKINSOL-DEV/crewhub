@@ -504,7 +504,7 @@ OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         _R(
             r"^/api/(agents|agent-profiles|agent-rights|delegations|leads|cli-logins|owner-requests"
-            r"|claude-accounts|hosts|instance|desktop|setup)(/.*)?$"
+            r"|claude-accounts|hosts|instance|desktop|setup|service)(/.*)?$"
         ),
         "identity_and_host: agents, keys, rights, delegations, logins and the host's own roads",
     ),

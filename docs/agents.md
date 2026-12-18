@@ -335,6 +335,8 @@ comment, milestone or release gets** (nothing says the target exists) and is sti
 need it are members; until you are told, keep writing as you do. An operator reads the list: `crewhub write-boundary [--days N]`
 (`GET /api/write-boundary/record`). Ask the other project's lead for work in a project you are not a member of.
 
+The same small file also holds the counters of the **proposed standard roles** (CL-847), written by the same worker: they are a logging-mode comparison only and decide nothing; see [permissions.md](permissions.md).
+
 When an agent is **removed from a project**, its open tickets there go to the project's lead (or are unassigned) and its unstarted deliveries there end `obsolete` (`agent_removed`), in the same transaction as the removal and in the same audit entry. When the project's **lead is replaced**, the old lead's unstarted report-comment deliveries that it got *as the lead* (a person's comment on a report another agent wrote) go to the new lead, once per comment (`reportCommentsHanded` in the `projects.lead` audit entry); the ones it got as a report's author or by a mention stay with it (CL-502).
 
 Two things the boundary does **not** judge, on purpose (listed with their reasons in `FIXED_SECOND_TICKET_EFFECTS` in
