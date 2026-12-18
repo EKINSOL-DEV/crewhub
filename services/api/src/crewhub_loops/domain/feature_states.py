@@ -70,6 +70,28 @@ def _plain(rows: dict[str, FeatureStateRow]) -> dict[str, FeatureState] | None:
     return out
 
 
+@dataclass(frozen=True)
+class _Switch:
+    project_id: str
+    old: FeatureState | None  # the row of `project_plugins`
+    same: bool  # the mirror row says the same (or both have none)
+
+
+def _sql_limit(limit: object) -> int:
+    """The number SQLite's `LIMIT ?` made of the bound value: an integer, a whole float or a text
+    that reads as a whole number (a plugin's configuration string); anything else it refused."""
+    if isinstance(limit, bool | int):
+        return int(limit)
+    if isinstance(limit, float | str):
+        try:
+            number = float(limit)
+        except ValueError:
+            number = 0.5
+        if number.is_integer():
+            return int(number)
+    raise ValueError("a limit is a whole number")
+
+
 def _what(c: Comparison) -> str:
     if c.problem is not None:
         return f"{c.feature_id}:{c.problem}"
@@ -115,6 +137,80 @@ class FeatureStateStore:
         installed_plugins: Container[str] | None = None,
     ) -> FeatureState | None:
         return self.read(reader, project_id, installed_plugins).get(feature_id)
+
+    def plugin_switch(self, reader: Reader, project_id: str, plugin_id: str) -> FeatureState | None:
+        """A plugin's switch in one project: what `project_plugins` says (None: never set). Until
+        the step that moves authority to the store, the OLD row decides, always, even for a project
+        the store holds as clean (the mirror can drift after the check). The mirror row is read
+        in the same statement; when it differs, the project is marked not clean, loudly, and
+        the old row still answers."""
+        if not isinstance(project_id, str):
+            return None  # the old `project_id = ?` matched no row for a None or a non-id
+        rows = self._switches(reader, plugin_id, project_id, live_only=False)
+        if not rows:
+            return None
+        found = rows[0]
+        self._compare_switch(found)
+        return found.old
+
+    def enabled_in(
+        self, reader: Reader, plugin_id: str, limit: int
+    ) -> list[tuple[str, FeatureState]]:
+        """The live (not archived) projects a plugin is switched ON for, by project ID, at most
+        `limit`, with the state: the answer of the old query on `project_plugins`, one statement
+        (0 gives nothing; a negative limit is no limit, as SQLite's `LIMIT` was). The mirror is
+        read in the same statement and compared; a project where it differs is marked not clean.
+        A failure on one project is logged by class and counts that project as off."""
+        limit = _sql_limit(limit)
+        if limit == 0:
+            return []
+        out: list[tuple[str, FeatureState]] = []
+        for found in self._switches(reader, plugin_id, None, live_only=True):
+            try:
+                self._compare_switch(found)
+            except Exception as exc:  # noqa: BLE001 - one project never stops the listing
+                log.warning(
+                    "feature state: project %s plugin switch not compared (%s)",
+                    found.project_id,
+                    type(exc).__name__,
+                )
+            if found.old is not None and found.old.enabled:
+                out.append((found.project_id, found.old))
+                if len(out) == limit:
+                    break
+        return out
+
+    @staticmethod
+    def _switches(
+        reader: Reader, plugin_id: str, project_id: str | None, live_only: bool
+    ) -> list["_Switch"]:
+        params = (plugin_id, plugin_id, int(live_only), project_id, project_id)
+        rows = reader.query(
+            "SELECT p.id, pp.enabled AS oe, pp.revision AS orv, pp.updated_by AS ob,"
+            " pp.updated_at AS oa, pfs.enabled AS ne, pfs.revision AS nrv, pfs.updated_by AS nb"
+            " FROM projects p"
+            " LEFT JOIN project_plugins pp ON pp.project_id = p.id AND pp.plugin_id = ?"
+            " LEFT JOIN project_feature_state pfs ON pfs.project_id = p.id AND pfs.feature_id = ?"
+            " WHERE (? = 0 OR p.archived_at IS NULL) AND (? IS NULL OR p.id = ?) ORDER BY p.id",
+            params,
+        )
+        out: list[_Switch] = []
+        for r in rows:
+            old = (
+                None
+                if r["oe"] is None
+                else FeatureState(bool(r["oe"]), int(r["orv"]), str(r["ob"]), str(r["oa"]))
+            )
+            mirror = None if r["ne"] is None else (r["ne"], r["nrv"], r["nb"])
+            same = (old is None and mirror is None) or (
+                old is not None and mirror == (r["oe"], r["orv"], r["ob"]) and mirror is not None
+            )
+            out.append(_Switch(str(r["id"]), old, same))
+        return out
+
+    def _compare_switch(self, found: "_Switch") -> None:
+        if not found.same:
+            self._mark_unclean(found.project_id, "plugin switch differs from the mirror")
 
     def unclean(self) -> list[str]:
         """The projects whose last check was not clean, by ID."""

@@ -24,11 +24,6 @@ def switch_row(reader: Reader, project_id: str, plugin_id: str) -> sqlite3.Row |
     )
 
 
-def plugin_enabled(reader: Reader, project_id: str, plugin_id: str) -> bool:
-    row = switch_row(reader, project_id, plugin_id)
-    return row is not None and bool(row["enabled"])
-
-
 def state_of(reader: Reader, project_id: str, plugin_id: str) -> tuple[bool, int]:
     """(enabled, revision): revision 0 = never set."""
     row = switch_row(reader, project_id, plugin_id)

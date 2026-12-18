@@ -6,7 +6,7 @@ of a project the store cannot vouch for.
 One reader per source:
 - the five on/off project features: `features.list_features` (type `bool`);
 - automations: `automations.settings`; scheduled tasks: `scheduled_tasks.settings`;
-- plugins: the columns `plugins.state_of` and `plugin_enabled` read, for every plugin ID that has a
+- plugins: the columns `plugins.state_of` reads, for every plugin ID that has a
   row in `project_plugins` (one query here: the plugin service has no lister, and a plugin that is
   no longer installed still keeps its row).
 

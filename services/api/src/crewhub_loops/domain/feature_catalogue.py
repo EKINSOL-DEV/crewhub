@@ -39,6 +39,7 @@ from crewhub_loops.domain.feature_inventory import (
     SCHEDULED_TASKS_ID,
     available_versions,
     built_in_meta,
+    default_of,
     feature_id,
 )
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
@@ -182,7 +183,7 @@ def _project_switches(
         s = states.get(feature_id(feature.key))
         shown = features.FeatureState(
             feature,
-            feature.default if s is None else s.enabled,
+            default_of(feature_id(feature.key)) if s is None else s.enabled,
             0 if s is None else s.revision,
             None if s is None else s.updated_at,
             None if s is None else s.updated_by,

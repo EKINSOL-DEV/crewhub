@@ -44,11 +44,27 @@ def register(ctx):
 
 
 def plugin(
-    directory: Path, plugin_id: str, code: str, sdk: int = 2, sql: str = "", **manifest: Any
+    directory: Path,
+    plugin_id: str,
+    code: str,
+    sdk: int = 2,
+    sql: str = "",
+    no_hooks: bool = False,
+    **manifest: Any,
 ) -> Path:
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
-    body = {"id": plugin_id, "version": "0.1.0", "title": plugin_id.title(), "sdk": sdk, **manifest}
+    requires = dict(manifest.pop("requires", {}))
+    if sdk == 2 and "hooks" not in requires and not no_hooks:  # an SDK 2 manifest names its API
+        requires["hooks"] = ">=2.0.0 <3.0.0"
+    body = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id.title(),
+        "sdk": sdk,
+        "requires": requires,
+        **manifest,
+    }
     (folder / "plugin.json").write_text(json.dumps(body))
     (folder / "plugin.py").write_text(code)
     if sql:
@@ -77,14 +93,32 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
     assert (manifest.sdk, manifest.requires.hooks) == (2, ">=2.0.0 <3.0.0")
     assert adapt(manifest, {}).compatibility.compatible  # the range holds for 2.0.0
     cases = [
-        (plugin(tmp_path, "future", SDK2_PLUGIN, requires={"hooks": ">=3.0.0"}), "hook API"),
-        (plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3), "this server speaks sdk 1 and 2"),
-        (plugin(tmp_path, "keyed", SDK2_PLUGIN, secrets=["k"], hosts=["a.com"]), "declares no"),
+        (
+            plugin(tmp_path, "future", SDK2_PLUGIN, requires={"hooks": ">=3.0.0"}),
+            "hook API",
+            "invalid_manifest",
+        ),
+        (
+            plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3),
+            "this server speaks sdk 1 and 2",
+            "invalid_manifest",
+        ),
+        (
+            plugin(tmp_path, "keyed", SDK2_PLUGIN, secrets=["k"], hosts=["a.com"]),
+            "declares no",
+            "invalid_manifest",
+        ),
+        # an SDK 2 manifest must name its hook API: the field is left out, not null
+        (
+            plugin(tmp_path, "norange", SDK2_PLUGIN, no_hooks=True),
+            "requires.hooks",
+            "hooks_invalid",
+        ),
     ]
-    for folder, why in cases:
+    for folder, why, reason in cases:
         with pytest.raises(PluginError, match=why) as stopped:
             read_manifest(folder)
-        assert stopped.value.reason == "invalid_manifest"
+        assert stopped.value.reason == reason
     # an SDK 1 plugin keeps its answer: a range of hooks is not one it can meet
     old = PluginManifest.model_validate(
         {
