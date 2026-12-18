@@ -11,7 +11,8 @@ the door":
 * `credential_door`: the kind is a credential that the authentication door refuses before any route
   runs (`reader`, `builder`). The tests assert that every catalogue letter of the kind is `-`, that
   every write route of the BUILT app (plugin routes included) is refused through the real
-  `deps.current_principal` (`test_the_door_refuses_every_route_of_every_action_through_current_principal`)
+  `deps.current_principal`
+  (`test_the_door_refuses_every_route_of_every_action_through_current_principal`)
   and that every plugin write route is declared or exempt
   (`test_every_plugin_write_route_is_declared_or_exempt`), so a route probe could show
   nothing more.
