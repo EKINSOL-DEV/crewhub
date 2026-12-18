@@ -7,13 +7,10 @@ dependencies, so every plugin installed before CL-848 is `stable`, compatible, d
 
 from collections.abc import Mapping
 
-from crewhub_loops.contracts.feature_catalogue import (
-    FeatureCompatibility,
-    FeatureDependency,
-    FeatureMeta,
-)
+from crewhub_loops.contracts.feature_catalogue import FeatureCompatibility, FeatureMeta
 from crewhub_loops.contracts.plugins import SDK_VERSION, PluginManifest
-from crewhub_loops.semver import normalise, satisfies
+from crewhub_loops.domain.feature_inventory import evaluate
+from crewhub_loops.semver import normalise
 
 
 def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
@@ -29,13 +26,5 @@ def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta
             # asks for a range of it cannot be met
             compatible=manifest.sdk == SDK_VERSION and hooks is None,
         ),
-        dependencies=[
-            FeatureDependency(
-                id=feature_id,
-                range=version_range,
-                satisfied=feature_id in available
-                and satisfies(available[feature_id], version_range),
-            )
-            for feature_id, version_range in sorted(manifest.requires.features.items())
-        ],
+        dependencies=evaluate(manifest.requires.features, available),
     )

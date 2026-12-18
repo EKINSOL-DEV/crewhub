@@ -18,17 +18,19 @@ CatalogueKind = Literal["switch", "setting", "fact"]
 
 
 class FeatureCompatibility(Response):
-    """Whether this server can run the feature (CL-848)."""
+    """What a feature asks of this server, and whether it is met (CL-848)."""
 
     sdk: int | None  # the plugin SDK version it is written for; null for a built-in feature
     hooks: str | None  # the range of the hook API it asks for (SDK 2 and later); null = none
-    compatible: bool  # SDK 1 only today: a hooks range is unmet, there is no hook API yet
+    compatible: (
+        bool  # its SDK and hook-API requirements are met (no hook API yet: a range is unmet)
+    )
 
 
 class FeatureDependency(Response):
     id: str  # the feature ID it needs
     range: str  # the versions it accepts, as the manifest says
-    satisfied: bool  # a feature of that ID is available here at such a version
+    satisfied: bool  # a feature of that ID is installed here at such a version, on or off
 
 
 class FeatureMeta(Response):

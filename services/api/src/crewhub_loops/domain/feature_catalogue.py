@@ -2,32 +2,41 @@
 own reader (`features`, `plugins`, `automations.settings`, `scheduled_tasks.settings`); this module
 holds no SQL and writes nothing.
 
-CL-848: one adapter per source. Each adapter reads its source and returns typed `CatalogueEntry`
-rows; a source's mapping, default and write route sit next to the reader it wraps. The two public
-functions only concatenate the adapters of a scope.
+CL-848: one adapter per source. Each adapter reads its source and returns `CatalogueEntryOut` rows
+(the contract's one entry type; its validator holds the shape); a source's mapping, default and
+write route sit next to the reader it wraps. The two public functions only concatenate the
+adapters of a scope.
 
 An entry is identified by its feature `id` (the target ID of the CL-844 plan; `system` and `key`
 say where the value is read from). Its `kind` is:
-- `switch`: on or off, with a default and a revision of its own;
-- `setting`: a number or an option (a limit, a mode), kept in its own store;
+- `switch`: a project's on/off choice for a feature (the built-in features of
+  `domain/feature_inventory.py` and the plugins), with a default and a revision of its own, and
+  the feature's `meta`;
+- `setting`: a number or an option, and every installation control, kept in its own store; no
+  `meta`;
 - `fact`: read, not switched (an installed plugin, the effective scheduled-tasks brake): no default
   and no revision, both null."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 from crewhub_loops.contracts.feature_catalogue import (
+    CatalogueEntryOut,
     CatalogueKind,
     CatalogueScope,
     CatalogueSystem,
-    FeatureCompatibility,
-    FeatureMeta,
 )
-from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.domain import automations, features, scheduled_tasks
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.feature_inventory import (
+    AUTOMATIONS_ID,
+    BRAKE_ID,
+    SCHEDULED_TASKS_ID,
+    available_versions,
+    built_in_meta,
+    feature_id,
+)
 from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 from crewhub_loops.semver import normalise
@@ -39,75 +48,23 @@ _PLUGIN_ROUTE = "PUT /api/projects/{slug}/plugins/{plugin_id}"
 _AUTOMATIONS_ROUTE = "PUT /api/projects/{slug}/automations/settings"
 _SCHEDULED_ROUTE = "PUT /api/projects/{slug}/scheduled-tasks-settings"
 
-# the feature IDs of the plan (CL-844 analysis 4.4), written once here. A project feature that is
-# not listed keeps its key, with `_` as `-`.
-FEATURE_IDS = {
-    features.RELEASE_REPORT: "release-report",
-    features.WATCHDOG_NUDGE: "watchdog-nudge",
-}
-AUTOMATIONS_ID = "automations"
-SCHEDULED_TASKS_ID = "scheduled-tasks"
-BRAKE_ID = "scheduled-tasks-brake"
+# one entry type: the contract's. Its validator holds the shape, so an adapter that builds a wrong
+# entry fails here, not at the router.
+CatalogueEntry = CatalogueEntryOut
 
 
-def feature_id(key: str) -> str:
-    return FEATURE_IDS.get(key, key.replace("_", "-"))
-
-
-# CL-848: the built-in features are reviewed with the release, so their version and channel are
-# declared here, once: all at 1.0.0 and stable (CL-844 decision: they are in the release and in use
-# today). A new on/off feature has to be added, or the catalogue refuses to build.
-BUILT_IN: dict[str, tuple[str, Channel]] = {
-    feature_id(features.RELEASES): ("1.0.0", "stable"),
-    feature_id(features.MILESTONES): ("1.0.0", "stable"),
-    feature_id(features.RELEASE_REPORT): ("1.0.0", "stable"),
-    feature_id(features.WATCHDOG_NUDGE): ("1.0.0", "stable"),
-    feature_id(features.DEPLOY): ("1.0.0", "stable"),
-    feature_id(features.BUBBLES): ("1.0.0", "stable"),
-    feature_id(features.SCHEDULED_TASKS_PAUSED): ("1.0.0", "stable"),
-    AUTOMATIONS_ID: ("1.0.0", "stable"),
-    SCHEDULED_TASKS_ID: ("1.0.0", "stable"),
-}
-
-
-def _built_in_meta(entry_id: str) -> FeatureMeta:
-    version, channel = BUILT_IN[entry_id]
-    return FeatureMeta(
-        version=version,
-        channel=channel,
-        compatibility=FeatureCompatibility(sdk=None, hooks=None, compatible=True),
-        dependencies=[],
+def _available(registry: PluginRegistry) -> Mapping[str, str]:
+    return available_versions(
+        {i.manifest.id: normalise(i.manifest.version) for i in registry.list()}
     )
 
 
-def available_versions(registry: PluginRegistry) -> Mapping[str, str]:
-    """Every feature ID this installation has, with its version: the built-ins and the plugins."""
-    out = {entry_id: version for entry_id, (version, _) in BUILT_IN.items()}
-    out.update({item.manifest.id: normalise(item.manifest.version) for item in registry.list()})
-    return out
-
-
-@dataclass(frozen=True)
-class CatalogueEntry:
-    id: str
-    system: CatalogueSystem
-    key: str
-    label: str
-    scope: CatalogueScope
-    kind: CatalogueKind
-    value: bool | int | str | None
-    default: bool | int | str | None
-    revision: int | None
-    updated_at: str | None = None
-    updated_by: str | None = None
-    meta: FeatureMeta | None = None  # a switch or an installed plugin; not a setting or the brake
-    write_route: str | None = None
-
-
 def _feature_entry(
-    state: features.FeatureState, scope: CatalogueScope, route: str
+    state: features.FeatureState, scope: CatalogueScope, route: str, available: Mapping[str, str]
 ) -> CatalogueEntry:
-    is_switch = state.feature.type == "bool"
+    """A project on/off feature is a switch of a built-in feature; every other entry of the
+    features system (a number or an option, and every installation control) is a setting."""
+    is_switch = scope == "project" and state.feature.type == "bool"
     kind: CatalogueKind = "switch" if is_switch else "setting"
     entry_id = feature_id(state.feature.key)
     return CatalogueEntry(
@@ -122,7 +79,7 @@ def _feature_entry(
         revision=state.revision,
         updated_at=state.updated_at,
         updated_by=state.updated_by,
-        meta=_built_in_meta(entry_id) if is_switch else None,
+        meta=built_in_meta(entry_id, available) if is_switch else None,
         write_route=route,
     )
 
@@ -133,8 +90,9 @@ def _feature_entry(
 def _project_features(
     reader: Reader, registry: PluginRegistry, project_id: str
 ) -> list[CatalogueEntry]:
+    available = _available(registry)
     return [
-        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE)
+        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE, available)
         for state in features.list_features(reader, project_id)
     ]
 
@@ -143,7 +101,7 @@ def _project_plugins(
     reader: Reader, registry: PluginRegistry, project_id: str
 ) -> list[CatalogueEntry]:
     out = []
-    available = available_versions(registry)
+    available = _available(registry)
     for item in registry.list():
         enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
         out.append(
@@ -170,6 +128,7 @@ def _settings_entry(
     label: str,
     row: dict[str, Any],
     route: str,
+    available: Mapping[str, str],
 ) -> CatalogueEntry:
     return CatalogueEntry(
         id=entry_id,
@@ -183,7 +142,7 @@ def _settings_entry(
         revision=row["version"],
         updated_at=row["updatedAt"],
         updated_by=row["updatedBy"],
-        meta=_built_in_meta(entry_id),
+        meta=built_in_meta(entry_id, available),
         write_route=route,
     )
 
@@ -192,7 +151,16 @@ def _project_automations(
     reader: Reader, registry: PluginRegistry, project_id: str
 ) -> list[CatalogueEntry]:
     row = automations.settings(reader, project_id)
-    return [_settings_entry(AUTOMATIONS_ID, "automations", "Automations", row, _AUTOMATIONS_ROUTE)]
+    return [
+        _settings_entry(
+            AUTOMATIONS_ID,
+            "automations",
+            "Automations",
+            row,
+            _AUTOMATIONS_ROUTE,
+            _available(registry),
+        )
+    ]
 
 
 def _project_scheduled_tasks(
@@ -201,7 +169,12 @@ def _project_scheduled_tasks(
     row = scheduled_tasks.settings(reader, project_id)
     return [
         _settings_entry(
-            SCHEDULED_TASKS_ID, "scheduledTasks", "Scheduled tasks", row, _SCHEDULED_ROUTE
+            SCHEDULED_TASKS_ID,
+            "scheduledTasks",
+            "Scheduled tasks",
+            row,
+            _SCHEDULED_ROUTE,
+            _available(registry),
         )
     ]
 
@@ -221,7 +194,7 @@ def _installation_flags(reader: Reader, registry: PluginRegistry) -> list[Catalo
     (the operator's variable OR the stored flag; `features.scheduled_tasks_paused` would read it a
     second time)."""
     states = {key: features.get_global_feature(reader, key) for key in features.GLOBAL_REGISTRY}
-    out = [_feature_entry(s, "installation", _GLOBAL_FEATURE_ROUTE) for s in states.values()]
+    out = [_feature_entry(s, "installation", _GLOBAL_FEATURE_ROUTE, {}) for s in states.values()]
     stored = states[features.SCHEDULED_TASKS_PAUSED].value is True
     out.append(
         CatalogueEntry(
@@ -240,7 +213,7 @@ def _installation_flags(reader: Reader, registry: PluginRegistry) -> list[Catalo
 
 
 def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[CatalogueEntry]:
-    available = available_versions(registry)
+    available = _available(registry)
     return [
         CatalogueEntry(
             id=item.manifest.id,

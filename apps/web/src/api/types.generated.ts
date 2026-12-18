@@ -1536,13 +1536,12 @@ export interface EventsResponse {
   lastSeq: number
 }
 
-/** Whether this server can run the feature (CL-848). */
+/** What a feature asks of this server, and whether it is met (CL-848). */
 interface FeatureCompatibility {
   /** the plugin SDK version it is written for; null for a built-in feature */
   sdk: number | null
   /** the range of the hook API it asks for (SDK 2 and later); null = none */
   hooks: string | null
-  /** SDK 1 only today: a hooks range is unmet, there is no hook API yet */
   compatible: boolean
 }
 
@@ -1551,7 +1550,7 @@ interface FeatureDependency {
   id: string
   /** the versions it accepts, as the manifest says */
   range: string
-  /** a feature of that ID is available here at such a version */
+  /** a feature of that ID is installed here at such a version, on or off */
   satisfied: boolean
 }
 

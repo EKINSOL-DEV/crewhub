@@ -8,8 +8,6 @@ rule; the automations and scheduled-tasks routes refuse admin-scope keys only, s
 stricter than those two sources.
 No write route, no audit action."""
 
-from dataclasses import fields
-
 from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.routers.plugins import _registry
@@ -23,10 +21,8 @@ MOUNT_ORDER = 710  # after the assistant router (700)
 router = APIRouter(prefix="/api", dependencies=[Depends(require_human)])
 
 
-def _out(rows: list[catalogue.CatalogueEntry]) -> FeatureCatalogueResponse:
-    return FeatureCatalogueResponse(
-        entries=[CatalogueEntryOut(**{f.name: getattr(r, f.name) for f in fields(r)}) for r in rows]
-    )
+def _out(rows: list[CatalogueEntryOut]) -> FeatureCatalogueResponse:
+    return FeatureCatalogueResponse(entries=rows)
 
 
 @router.get("/feature-catalogue")
