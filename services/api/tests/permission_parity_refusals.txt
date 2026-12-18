@@ -14,7 +14,6 @@ card.answer operator | 403 forbidden | Only a person answers a grill
 card.answer router | 403 forbidden | Only a person answers a grill
 card.ask admin | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
-card.ask designated_lead | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask member | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 comment.delete agent | 403 forbidden | Only the author or an admin can delete a comment
@@ -37,7 +36,6 @@ milestone.handoff designated_lead | 403 forbidden | Humans only
 milestone.handoff operator | 403 forbidden | Humans only
 milestone.handoff router | 403 forbidden | Humans only
 milestone.members agent | 403 forbidden | You may not organise this milestone
-milestone.members designated_lead | 403 forbidden | You may not organise this milestone
 milestone.members operator | 403 forbidden | You may not organise this milestone
 milestone.members router | 403 forbidden | Only a person or a lead agent can do this
 project.create_archive agent | 403 forbidden | Admin only
@@ -113,17 +111,17 @@ settings.templates designated_lead | 403 forbidden | Admin only
 settings.templates member | 403 forbidden | Admin only
 settings.templates operator | 403 forbidden | Admin only
 settings.templates router | 403 forbidden | Admin only
+settings.users agent | 403 forbidden | Admin only
+settings.users designated_lead | 403 forbidden | Admin only
+settings.users member | 403 forbidden | Admin only
+settings.users operator | 403 forbidden | Admin only
+settings.users router | 403 forbidden | Admin only
 settings.users_admin admin | 403 owner_only | Only the owner may do this
 settings.users_admin agent | 403 forbidden | Admin only
 settings.users_admin designated_lead | 403 forbidden | Admin only
 settings.users_admin member | 403 forbidden | Admin only
 settings.users_admin operator | 403 forbidden | Admin only
 settings.users_admin router | 403 forbidden | Admin only
-settings.users agent | 403 forbidden | Admin only
-settings.users designated_lead | 403 forbidden | Admin only
-settings.users member | 403 forbidden | Admin only
-settings.users operator | 403 forbidden | Admin only
-settings.users router | 403 forbidden | Admin only
 ticket.archive agent | 403 forbidden | Humans only
 ticket.archive designated_lead | 403 forbidden | Humans only
 ticket.archive operator | 403 forbidden | Humans only
@@ -150,7 +148,6 @@ ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead ma
 ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.milestone agent | 403 forbidden | You may not organise this milestone
-ticket.milestone designated_lead | 403 forbidden | You may not organise this milestone
 ticket.milestone operator | 403 forbidden | You may not organise this milestone
 ticket.milestone router | 403 forbidden | You may not organise this milestone
 ticket.override_rules agent | 403 forbidden | Admin only
