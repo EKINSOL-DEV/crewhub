@@ -2,7 +2,7 @@
 # The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed.
 #
 # "A fresh start" (the owner, 6/10): every test was removed from the repo and tests come back from zero under new rules.
-# The test steps are the API's in-memory pytest set (services/api/tests, 3 xdist workers, whole files per worker: CL-635, CL-680) and the web's vitest (CL-328); there is no
+# The test steps are the API's in-memory pytest set (services/api/tests, 4 xdist workers from 6 cores up, else 3, whole files per worker: CL-635, CL-680) and the web's vitest (CL-328); there is no
 # Playwright or smoke step.
 #
 # Usage: scripts/check.sh
@@ -11,7 +11,7 @@
 # Steps: web install (only when node_modules is stale), web lint (oxlint), web typecheck (tsc), web build (vite), web unit tests (vitest);
 #   the plugin import guard (CL-261); the npm install-script list (CL-597); api sync, lint (ruff, plugins/ too), typecheck (mypy strict, plugins/*/plugin.py too); clients py_compile; bash -n on scripts/*.sh and scripts/lead/*.sh; the guards (secrets,
 #   hex colours, pinned base images, the design-files mirror).
-# Env: UV. Temp files go to .tmp/ of this checkout (never /tmp), wiped at the start and after a green run.
+# Env: UV, CHL_API_TEST_WORKERS (optional: the API test workers, a positive integer). Temp files go to .tmp/ of this checkout (never /tmp), wiped at the start and after a green run.
 set -euo pipefail
 # CL-628: the check is not meant to be traced: `bash -x scripts/check.sh` would print the expanded checkout and temp paths of its own statements. `set +x` first (the line itself carries no path).
 set +x
@@ -72,8 +72,10 @@ run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $
 # the tests (the owner, 6/10: few, in memory, under 30 s; one per bug he saw on prod): none yet outside services/api/tests. CL-635 (the coordinator): pytest-xdist workers, one
 # test FILE at a time per worker (`--dist loadfile`, so a module's shared fixtures live in one process). The nightly's serial reversed and seeded runs are separate
 # (`pytest -p no:xdist` run directly, not through this script): they catch the order bugs that parallel workers can hide.
-# The worker count is the LITERAL 3 (CL-680, the coordinator 12/11: quiet medians 28.0 s with 2, 20.3 s with 3, 16.9 s with 4; not 4, because 6 gate slots x 4 = 24 workers on
-# this host's 32 cores), never read from PYTEST_WORKERS (ekinsol-gate-slot exports 5 for its heavy pool: 6 slots x 5 workers is too much memory) and never `-n auto`.
+# The worker count comes from the core count (CL-680, then route 1 of the coordinator, 18/12): 4 workers from 6 cores (`nproc`) up, else 3. Quiet medians on a 32-core
+# host: 30.77 s with 3, 24.87 s with 4; on a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). The step's name shows the count and the core count.
+# The only override is CHL_API_TEST_WORKERS: unset by default, a positive integer only (anything else fails the step), and named in the step when used.
+# Never read from PYTEST_WORKERS (ekinsol-gate-slot exports 5 for its heavy pool: 6 slots x 5 workers is too much memory) and never `-n auto`.
 # Match tests/public_copy.py and show pytest's reasons for the public copy's skips.
 is_private_copy() { [ -f scripts/lead/merge.sh ]; }
 pytest_report=
@@ -84,7 +86,24 @@ report_public_skip() {
     echo "skipped $2 because the public copy omits $1"
   fi
 }
-run "api: tests (in memory, 3 workers, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -n 3 --dist loadfile tests"
+api_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
+case $api_cores in '' | *[!0-9]*) api_cores=0 ;; esac
+if [ "$api_cores" -ge 6 ]; then api_workers=4; else api_workers=3; fi
+api_workers_note="of nproc $api_cores"
+api_workers_ok=1
+if [ -n "${CHL_API_TEST_WORKERS+set}" ]; then
+  case $CHL_API_TEST_WORKERS in
+    '' | 0* | *[!0-9]*) api_workers_ok=0 ;;
+    *) api_workers=$CHL_API_TEST_WORKERS; api_workers_note="$api_workers_note, override CHL_API_TEST_WORKERS=$CHL_API_TEST_WORKERS" ;;
+  esac
+fi
+if [ "$api_workers_ok" -eq 1 ]; then
+  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -n $api_workers --dist loadfile tests"
+else
+  step "api: tests (in memory, loadfile)"
+  echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to pick the workers from the core count)"
+  mark "api: tests (CHL_API_TEST_WORKERS is not a positive integer)"
+fi
 # CL-610.7: every GENERATED file goes through one step: its generator renders it again and `gen_lib.emit` diffs that with the committed file (a short diff and the
 # command that fixes it). CL-592.2: the web's mirror of the server contracts (types.generated.ts); a contract changed without regenerating is
 # red here. CL-592.1: docs/route-access.txt, the one reviewed picture of who may reach which route (a changed line is a changed door). The design system's files
