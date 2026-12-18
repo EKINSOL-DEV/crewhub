@@ -6,7 +6,9 @@ switch. EVERYTHING HERE IS PROPOSED: the report and the docs say so. Nothing enf
 
 A role is a set of catalogue actions (`permission_catalogue.py`, project-scoped ones only: an
 installation-level action stays with the owner, an admin or a delegation, whatever role anyone
-holds in a project). The presets follow CL-845 §3.2; the exact sets are a proposal.
+holds in a project). The presets follow CL-845 §3.2; the exact sets are a proposal. A role never
+widens a credential: what a role gives is cut to the caller kind's ceiling (`within_ceiling`), so a
+human-only action stays human-only whatever role an agent holds.
 """
 
 from __future__ import annotations
@@ -56,7 +58,6 @@ CONTRIBUTOR = _role(
     "comment.delete",
     "card.answer",
     "project.reports",
-    "project.links",
 )
 PLANNER = _role(
     "planner",
@@ -95,6 +96,7 @@ LEAD_AGENT = _role(
     "card.ask",
     "ticket.unarchive",
     "ticket.mark_ready",
+    "project.links",
     "intake.classify",
     "intake.escalate",
     "intake.ask",
@@ -146,6 +148,13 @@ def held(roles: tuple[Role, ...]) -> frozenset[str]:
     return frozenset().union(*(r.actions for r in roles)) if roles else frozenset()
 
 
+def within_ceiling(kind: str, roles: tuple[Role, ...]) -> frozenset[str]:
+    """What the roles give a caller kind AFTER the credential ceiling: a role never widens what the
+    kind's credential could do (CL-845 §3.5: keys restrict further, human-only stays human-only)."""
+    column = _index(kind)
+    return frozenset(a for a in held(roles) if ACTION_BY_ID[a].ceilings[column] != "-")
+
+
 def propose(kind: str, actions: tuple[str, ...], roles: tuple[Role, ...]) -> str:
     """The proposed decision for a road: `allow` (every project action of the road is held),
     `deny` (none is), `partial` (the body decides: some are, some are not), `ceiling` (the road's
@@ -157,7 +166,7 @@ def propose(kind: str, actions: tuple[str, ...], roles: tuple[Role, ...]) -> str
     judged = [a for a in actions if ACTION_BY_ID[a].scope == PROJECT]
     if not judged:
         return "ceiling"
-    have = held(roles)
+    have = within_ceiling(kind, roles)
     inside = sum(1 for a in judged if a in have)
     if inside == len(judged):
         return "allow"

@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from crewhub_loops.auth.permission_catalogue import CALLERS
-from crewhub_loops.auth.permission_roles import held, project_actions, roles_for
+from crewhub_loops.auth.permission_roles import project_actions, roles_for, within_ceiling
 
 _CEILING_ONLY_AGENT_ROLES = ("router", "probe")
 
@@ -42,7 +42,7 @@ def _today(kind: str) -> tuple[set[str], set[str]]:
 
 def _entry(kind: str, member: bool) -> tuple[list[str], list[str], list[str], list[str]]:
     roles = roles_for(kind, member=member)
-    under = held(roles) & set(project_actions())
+    under = within_ceiling(kind, roles) & set(project_actions())
     plain, conditional = _today(kind)
     return (
         [r.id for r in roles],
@@ -121,17 +121,20 @@ def build_preview(db: Any, observed: dict[tuple[str, str], int]) -> dict[str, An
                     "changes": 0,
                     "observedWrites": 0,
                     "lostActions": set(),
+                    "maybeLostActions": set(),
                     "gainedActions": set(),
                 },
             )
             g["changes"] += 1
             g["observedWrites"] += e["observedWrites"]
-            g["lostActions"] |= set(e["lost"]) | set(e["maybeLost"])
+            g["lostActions"] |= set(e["lost"])
+            g["maybeLostActions"] |= set(e["maybeLost"])
             g["gainedActions"] |= set(e["gained"])
         return [
             {
                 **g,
                 "lostActions": sorted(g["lostActions"]),
+                "maybeLostActions": sorted(g["maybeLostActions"]),
                 "gainedActions": sorted(g["gainedActions"]),
             }
             for g in sorted(
