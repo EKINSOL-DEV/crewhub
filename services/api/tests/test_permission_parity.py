@@ -116,16 +116,14 @@ class Meta:
     takes one of them, or None for the unfavourable state. A probe with no names builds one state for both: it can
     only show `Y` or `-`, except for the `admin` kind, whose unfavourable request is always the second admin
     (`ADMIN2`, the owner-only rows). `standing`: per caller kind whose catalogue letter is `C` or `O`, the favourable
-    states it is shown in (each must be allowed; the unfavourable one refused). `roads`: the (method, route template)
+    states it is shown in (each must be allowed; the unfavourable one refused). Written only where it is not the
+    probe's one state: with one state, every `C` or `O` cell is shown in it (`standing_of`). `roads`: the (method, route template)
     the probe sends, needed when its action has more than one road in `ROADS`."""
 
     cond: str = "state"
     states: tuple[str, ...] = ()
     standing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     roads: tuple[tuple[str, str], ...] = ()
-
-    def standing_of(self, kind: str) -> tuple[str, ...]:
-        return dict(self.standing).get(kind, ())
 
 
 META: dict[str, Meta] = {}
@@ -189,12 +187,6 @@ def give(w: World, key: str, who: Any) -> None:
 
 @probe(
     "ticket.reorder",
-    standing={
-        "agent": "outside_done",
-        "designated_lead": "outside_done",
-        "operator": "outside_done",
-        "router": "outside_done",
-    },
     states=("outside_done",),
 )
 def _reorder(w: World, who: Any, state: str | None) -> Any:
@@ -210,12 +202,6 @@ def _reject(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "ticket.reopen",
-    standing={
-        "agent": "not_rejected",
-        "designated_lead": "not_rejected",
-        "operator": "not_rejected",
-        "router": "not_rejected",
-    },
     states=("not_rejected",),
 )
 def _reopen(w: World, who: Any, state: str | None) -> Any:
@@ -253,9 +239,7 @@ def _mark_ready(w: World, who: Any, state: str | None) -> Any:
     )
 
 
-@probe(
-    "ticket.edit_text", standing={"agent": "assignee", "router": "assignee"}, states=("assignee",)
-)
+@probe("ticket.edit_text", states=("assignee",))
 def _edit_text(w: World, who: Any, state: str | None) -> Any:
     good = state == "assignee"
     key = w.ticket()
@@ -272,7 +256,6 @@ def _assign(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "ticket.set_wait",
     roads=(("PATCH", "/api/tickets/{ref}"),),
-    standing={"agent": "assignee", "router": "assignee"},
     states=("assignee",),
 )
 def _set_wait(w: World, who: Any, state: str | None) -> Any:
@@ -285,11 +268,6 @@ def _set_wait(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "ticket.park",
-    standing={
-        "agent": "not_assignee",
-        "designated_lead": "not_assignee",
-        "operator": "not_assignee",
-    },
     states=("not_assignee",),
 )
 def _park(w: World, who: Any, state: str | None) -> Any:
@@ -356,14 +334,6 @@ def _comment(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "comment.edit_own",
     cond="author",
-    standing={
-        "member": "author",
-        "admin": "author",
-        "agent": "author",
-        "designated_lead": "author",
-        "operator": "author",
-        "router": "author",
-    },
     states=("author",),
 )
 def _comment_edit(w: World, who: Any, state: str | None) -> Any:
@@ -379,13 +349,6 @@ def _comment_edit(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "comment.delete",
     cond="author",
-    standing={
-        "member": "author",
-        "agent": "author",
-        "designated_lead": "author",
-        "operator": "author",
-        "router": "author",
-    },
     states=("author",),
 )
 def _comment_delete(w: World, who: Any, state: str | None) -> Any:
@@ -396,7 +359,7 @@ def _comment_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/comments/{cid}")
 
 
-@probe("ticket.progress", standing={"agent": "assignee"}, states=("assignee",))
+@probe("ticket.progress", states=("assignee",))
 def _progress(w: World, who: Any, state: str | None) -> Any:
     """A question card: an ordinary agent may ask it only as the ticket's assignee (the lead and an operator always)."""
     good = state == "assignee"
@@ -480,7 +443,6 @@ def _users_admin(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "ticket.subtask",
     roads=(("POST", "/api/tickets"),),
-    standing={"agent": "parent_assignee", "router": "parent_assignee"},
     states=("parent_assignee",),
 )
 def _subtask(w: World, who: Any, state: str | None) -> Any:
@@ -609,7 +571,6 @@ SHA = "0123456789abcdef0123456789abcdef01234567"  # a fixed 40-hex test value, n
 
 @probe(
     "release.tag",
-    standing={"designated_lead": "open_publish_request"},
     states=("open_publish_request",),
 )
 def _release_tag(w: World, who: Any, state: str | None) -> Any:
@@ -688,7 +649,6 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
 @probe(
     "automation.propose",
     roads=(("POST", "/api/projects/{slug}/automations/proposals"),),
-    standing={"agent": "project_member", "operator": "project_member"},
     states=("project_member",),
 )
 def _propose(w: World, who: Any, state: str | None) -> Any:
@@ -722,13 +682,6 @@ def _propose(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "attachment.delete",
     cond="author",
-    standing={
-        "member": "uploader",
-        "agent": "uploader",
-        "designated_lead": "uploader",
-        "operator": "uploader",
-        "router": "uploader",
-    },
     states=("uploader",),
 )
 def _attachment_delete(w: World, who: Any, state: str | None) -> Any:
@@ -806,7 +759,6 @@ def _project_create(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "project.lead",
     roads=(("PATCH", "/api/projects/{slug}"),),
-    standing={"admin_key": "crewhub_lead"},
     states=("crewhub_lead",),
 )
 def _project_lead(w: World, who: Any, state: str | None) -> Any:
@@ -876,10 +828,6 @@ def _milestone_delete(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "milestone.members",
     roads=(("POST", "/api/milestones/{ref}/attach"),),
-    standing={
-        "agent": "milestone_owner",
-        "operator": "milestone_owner",
-    },
     states=("milestone_owner",),
 )
 def _milestone_members(w: World, who: Any, state: str | None) -> Any:
@@ -895,10 +843,6 @@ def _milestone_members(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "ticket.milestone",
-    standing={
-        "agent": "milestone_owner",
-        "operator": "milestone_owner",
-    },
     states=("milestone_owner",),
 )
 def _ticket_milestone(w: World, who: Any, state: str | None) -> Any:
@@ -934,10 +878,6 @@ def _milestone_handoff(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "card.ask",
-    standing={
-        "agent": "assignee",
-        "router": "assignee",
-    },
     states=("assignee",),
 )
 def _card_ask(w: World, who: Any, state: str | None) -> Any:
@@ -999,7 +939,7 @@ def _release_draft(w: World, who: Any, state: str | None) -> Any:
     )
 
 
-@probe("release.delete", standing={"member": "untagged"}, states=("untagged",))
+@probe("release.delete", states=("untagged",))
 def _release_delete(w: World, who: Any, state: str | None) -> Any:
     good = state == "untagged"
     r = release(w, request=not good)
@@ -1131,6 +1071,16 @@ def sent_road(app: Any, response: Any) -> tuple[str, str] | None:
     return None
 
 
+def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
+    """The favourable states a cell is shown in: its written standing, or the probe's one state for a `C` or `O`
+    cell (a kind of another letter is sent in the probe's first state, never shown in one)."""
+    meta = META[action_id]
+    written = dict(meta.standing).get(kind)
+    if written:
+        return written
+    return meta.states if len(meta.states) == 1 and letter(action_id, kind) in "CO" else ()
+
+
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
     names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
@@ -1138,7 +1088,9 @@ def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     bad = ADMIN2 if kind == "admin" else who
     if not meta.states:  # one state
         return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
-    return [(who, state) for state in meta.standing_of(kind) or meta.states[:1]] + [(bad, None)]
+    return [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]] + [
+        (bad, None)
+    ]
 
 
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
@@ -1220,11 +1172,15 @@ def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind(
                 not meta.states and kind == "admin" and names == ("owner",)
             )  # the second admin, built by the row
             assert own or set(names) <= set(meta.states), (action_id, kind, names)
+            assert not (len(meta.states) == 1 and names == meta.states), (
+                action_id,
+                kind,
+            )  # the default, repeated
         for kind in cells:
             if not meta.states and kind != "admin":
                 assert letter(action_id, kind) in "Y-", (action_id, kind)
             if letter(action_id, kind) in "CO":
-                assert meta.standing_of(kind), (action_id, kind)
+                assert standing_of(action_id, kind), (action_id, kind)
 
 
 # The clauses a conditional row's catalogue note names, written out independently of the probes (the PR 47 and PR 51
@@ -1338,9 +1294,8 @@ def test_every_clause_of_a_conditional_row_is_shown_or_listed() -> None:
     assert all(CLAUSES_LISTED.values())
     for action_id, clauses in CLAUSES.items():
         assert set(clauses) <= set(STANDINGS) | set(CONDITIONS), action_id
-        meta = META[action_id]
         sent = {k for a, k in ROW_CELLS if a == action_id}
-        shown = {name for kind in sent for name in meta.standing_of(kind)}
+        shown = {name for kind in sent for name in standing_of(action_id, kind)}
         assert shown <= set(clauses), (
             action_id,
             shown - set(clauses),
