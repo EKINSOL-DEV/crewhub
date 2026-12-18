@@ -24,4 +24,5 @@ def permissions_observed(
 ) -> dict[str, object]:
     found = state.services.get("permission_observer")
     live = found if isinstance(found, Observer) else None
-    return read_observed(state.settings.state_dir / FILE_NAME, iso_after(-days * 86400)[:10], live)
+    since = iso_after(-(days - 1) * 86400)[:10]  # `days` UTC dates, today included
+    return read_observed(state.settings.state_dir / FILE_NAME, since, live)

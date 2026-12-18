@@ -301,7 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state.services["write_boundary_recorder"] = recorder
         recorder.start()
         # CL-865: the roles shadow's own worker and file (shares nothing with the record above)
-        observer = Observer(settings.state_dir / OBSERVER_FILE, settings.db_path)
+        observer = Observer(settings.state_dir / OBSERVER_FILE, settings.db_path, recorder.path)
         state.services["permission_observer"] = observer
         observer.start()
         sweeper = asyncio.create_task(

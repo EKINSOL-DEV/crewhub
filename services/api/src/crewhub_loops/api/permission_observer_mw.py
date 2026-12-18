@@ -2,9 +2,12 @@
 
 A pure ASGI middleware. It forwards every message unchanged (a streaming body, a client that
 disconnects), remembers only the status of `http.response.start`, and after the app has finished
-builds a small event and puts it on the observer's queue. It adds no `await` but the wrapped app's,
-reads attributes only (no lookup, no regex, no database) and cannot raise from its `finally`: the
-observer never changes a result, a status or the time a request takes.
+builds a small event and hands it to the observer (`Observer.submit`: no lock, no wait). It adds no
+`await` but the wrapped app's, reads attributes only (the route template, the status, a few facts of
+the principal and the path's slug and ticket reference, each capped in length, kept in memory only
+and validated by the worker before any lookup; no lookup, no regex, no database here) and cannot
+raise from its `finally`: the observer never changes a result, a status or the time a request
+takes.
 """
 
 from __future__ import annotations
@@ -15,9 +18,8 @@ from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from crewhub_loops.auth.permission_observer import Event, Observer, who_of
-
-WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+from crewhub_loops.api.refusals import WRITES
+from crewhub_loops.auth.permission_observer import MAX_SEGMENT, Event, Observer, who_of
 
 
 class PermissionObserver:
@@ -62,8 +64,8 @@ class PermissionObserver:
                     template=route,
                     status=status,
                     who=who_of(principal),
-                    slug=slug if isinstance(slug, str) else None,
-                    ref=ref if isinstance(ref, str) else None,
+                    slug=slug if isinstance(slug, str) and len(slug) <= MAX_SEGMENT else None,
+                    ref=ref if isinstance(ref, str) and len(ref) <= MAX_SEGMENT else None,
                 )
             )
         except Exception:  # noqa: BLE001 - the observer never touches a request
