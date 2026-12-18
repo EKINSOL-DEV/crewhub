@@ -160,7 +160,7 @@ def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Ro
         return ROLES
     if kind == "member":
         return (CONTRIBUTOR, PLANNER, REVIEWER, TRIAGER)
-    if kind == "lead":
+    if kind in ("designated_lead", "operator"):
         base: tuple[Role, ...] = (CONTRIBUTOR, PLANNER, LEAD_AGENT)
     elif kind == "router":
         base = (CONTRIBUTOR,)
@@ -180,7 +180,7 @@ def as_json() -> dict[str, object]:
             "human admin": [r.id for r in roles_for("admin", member=True)],
             "person (member)": [r.id for r in roles_for("member", member=True)],
             "designated lead agent or operator agent": [
-                r.id for r in roles_for("lead", member=True)
+                r.id for r in roles_for("designated_lead", member=True)
             ],
             "router": [r.id for r in roles_for("router", member=False)],
             "agent (member of the project)": [r.id for r in roles_for("agent", member=True)],

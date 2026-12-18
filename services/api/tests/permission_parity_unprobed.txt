@@ -1,0 +1,560 @@
+attachment.delete admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+attachment.delete builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+attachment.delete reader # reader is judged in current_principal, which the in-memory test replaces
+attachment.delete service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+automation.propose admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+automation.propose builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+automation.propose reader # reader is judged in current_principal, which the in-memory test replaces
+automation.propose service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+card.answer admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+card.answer builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+card.answer reader # reader is judged in current_principal, which the in-memory test replaces
+card.answer service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+card.ask admin # no probe for this row yet (part A2)
+card.ask admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+card.ask agent # no probe for this row yet (part A2)
+card.ask builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+card.ask designated_lead # no probe for this row yet (part A2)
+card.ask member # no probe for this row yet (part A2)
+card.ask operator # no probe for this row yet (part A2)
+card.ask reader # reader is judged in current_principal, which the in-memory test replaces
+card.ask router # no probe for this row yet (part A2)
+card.ask service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.create admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.create builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+comment.create reader # reader is judged in current_principal, which the in-memory test replaces
+comment.create service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.delete admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.delete builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+comment.delete reader # reader is judged in current_principal, which the in-memory test replaces
+comment.delete service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.edit_own admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+comment.edit_own builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+comment.edit_own reader # reader is judged in current_principal, which the in-memory test replaces
+comment.edit_own service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+deploy.manage admin # no probe for this row yet (part A2)
+deploy.manage admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+deploy.manage agent # no probe for this row yet (part A2)
+deploy.manage builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+deploy.manage designated_lead # no probe for this row yet (part A2)
+deploy.manage member # no probe for this row yet (part A2)
+deploy.manage operator # no probe for this row yet (part A2)
+deploy.manage reader # reader is judged in current_principal, which the in-memory test replaces
+deploy.manage router # no probe for this row yet (part A2)
+deploy.manage service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+intake.admit admin # no probe for this row yet (part A2)
+intake.admit admin_key # no probe for this row yet (part A2)
+intake.admit agent # no probe for this row yet (part A2)
+intake.admit builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.admit designated_lead # no probe for this row yet (part A2)
+intake.admit member # no probe for this row yet (part A2)
+intake.admit operator # no probe for this row yet (part A2)
+intake.admit reader # reader is judged in current_principal, which the in-memory test replaces
+intake.admit router # no probe for this row yet (part A2)
+intake.admit service # no probe for this row yet (part A2)
+intake.ask admin # no probe for this row yet (part A2)
+intake.ask admin_key # no probe for this row yet (part A2)
+intake.ask agent # no probe for this row yet (part A2)
+intake.ask builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.ask designated_lead # no probe for this row yet (part A2)
+intake.ask member # no probe for this row yet (part A2)
+intake.ask operator # no probe for this row yet (part A2)
+intake.ask reader # reader is judged in current_principal, which the in-memory test replaces
+intake.ask router # no probe for this row yet (part A2)
+intake.ask service # no probe for this row yet (part A2)
+intake.classify admin # no probe for this row yet (part A2)
+intake.classify admin_key # no probe for this row yet (part A2)
+intake.classify agent # no probe for this row yet (part A2)
+intake.classify builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.classify designated_lead # no probe for this row yet (part A2)
+intake.classify member # no probe for this row yet (part A2)
+intake.classify operator # no probe for this row yet (part A2)
+intake.classify reader # reader is judged in current_principal, which the in-memory test replaces
+intake.classify router # no probe for this row yet (part A2)
+intake.classify service # no probe for this row yet (part A2)
+intake.correct admin # no probe for this row yet (part A2)
+intake.correct admin_key # no probe for this row yet (part A2)
+intake.correct agent # no probe for this row yet (part A2)
+intake.correct builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.correct designated_lead # no probe for this row yet (part A2)
+intake.correct member # no probe for this row yet (part A2)
+intake.correct operator # no probe for this row yet (part A2)
+intake.correct reader # reader is judged in current_principal, which the in-memory test replaces
+intake.correct router # no probe for this row yet (part A2)
+intake.correct service # no probe for this row yet (part A2)
+intake.decline admin # no probe for this row yet (part A2)
+intake.decline admin_key # no probe for this row yet (part A2)
+intake.decline agent # no probe for this row yet (part A2)
+intake.decline builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.decline designated_lead # no probe for this row yet (part A2)
+intake.decline member # no probe for this row yet (part A2)
+intake.decline operator # no probe for this row yet (part A2)
+intake.decline reader # reader is judged in current_principal, which the in-memory test replaces
+intake.decline router # no probe for this row yet (part A2)
+intake.decline service # no probe for this row yet (part A2)
+intake.escalate admin # no probe for this row yet (part A2)
+intake.escalate admin_key # no probe for this row yet (part A2)
+intake.escalate agent # no probe for this row yet (part A2)
+intake.escalate builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.escalate designated_lead # no probe for this row yet (part A2)
+intake.escalate member # no probe for this row yet (part A2)
+intake.escalate operator # no probe for this row yet (part A2)
+intake.escalate reader # reader is judged in current_principal, which the in-memory test replaces
+intake.escalate router # no probe for this row yet (part A2)
+intake.escalate service # no probe for this row yet (part A2)
+intake.lead_delivery admin # no probe for this row yet (part A2)
+intake.lead_delivery admin_key # no probe for this row yet (part A2)
+intake.lead_delivery agent # no probe for this row yet (part A2)
+intake.lead_delivery builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.lead_delivery designated_lead # no probe for this row yet (part A2)
+intake.lead_delivery member # no probe for this row yet (part A2)
+intake.lead_delivery operator # no probe for this row yet (part A2)
+intake.lead_delivery reader # reader is judged in current_principal, which the in-memory test replaces
+intake.lead_delivery router # no probe for this row yet (part A2)
+intake.lead_delivery service # no probe for this row yet (part A2)
+intake.policy_publish admin # no probe for this row yet (part A2)
+intake.policy_publish admin_key # no probe for this row yet (part A2)
+intake.policy_publish agent # no probe for this row yet (part A2)
+intake.policy_publish builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.policy_publish designated_lead # no probe for this row yet (part A2)
+intake.policy_publish member # no probe for this row yet (part A2)
+intake.policy_publish operator # no probe for this row yet (part A2)
+intake.policy_publish reader # reader is judged in current_principal, which the in-memory test replaces
+intake.policy_publish router # no probe for this row yet (part A2)
+intake.policy_publish service # no probe for this row yet (part A2)
+intake.submit admin # no probe for this row yet (part A2)
+intake.submit admin_key # no probe for this row yet (part A2)
+intake.submit agent # no probe for this row yet (part A2)
+intake.submit builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+intake.submit designated_lead # no probe for this row yet (part A2)
+intake.submit member # no probe for this row yet (part A2)
+intake.submit operator # no probe for this row yet (part A2)
+intake.submit reader # reader is judged in current_principal, which the in-memory test replaces
+intake.submit router # no probe for this row yet (part A2)
+intake.submit service # no probe for this row yet (part A2)
+milestone.admin admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+milestone.admin designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.admin router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.delete admin # no probe for this row yet (part A2)
+milestone.delete admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.delete agent # no probe for this row yet (part A2)
+milestone.delete builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+milestone.delete designated_lead # no probe for this row yet (part A2)
+milestone.delete member # no probe for this row yet (part A2)
+milestone.delete operator # no probe for this row yet (part A2)
+milestone.delete reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.delete router # no probe for this row yet (part A2)
+milestone.delete service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.handoff admin # no probe for this row yet (part A2)
+milestone.handoff admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.handoff agent # no probe for this row yet (part A2)
+milestone.handoff builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+milestone.handoff designated_lead # no probe for this row yet (part A2)
+milestone.handoff member # no probe for this row yet (part A2)
+milestone.handoff operator # no probe for this row yet (part A2)
+milestone.handoff reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.handoff router # no probe for this row yet (part A2)
+milestone.handoff service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.members admin # no probe for this row yet (part A2)
+milestone.members admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+milestone.members agent # no probe for this row yet (part A2)
+milestone.members builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+milestone.members designated_lead # no probe for this row yet (part A2)
+milestone.members member # no probe for this row yet (part A2)
+milestone.members operator # no probe for this row yet (part A2)
+milestone.members reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.members router # no probe for this row yet (part A2)
+milestone.members service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+plugin.secrets admin # no probe for this row yet (part A2)
+plugin.secrets admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+plugin.secrets agent # no probe for this row yet (part A2)
+plugin.secrets builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+plugin.secrets designated_lead # no probe for this row yet (part A2)
+plugin.secrets member # no probe for this row yet (part A2)
+plugin.secrets operator # no probe for this row yet (part A2)
+plugin.secrets reader # reader is judged in current_principal, which the in-memory test replaces
+plugin.secrets router # no probe for this row yet (part A2)
+plugin.secrets service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+plugin.switch admin # no probe for this row yet (part A2)
+plugin.switch admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+plugin.switch agent # no probe for this row yet (part A2)
+plugin.switch builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+plugin.switch designated_lead # no probe for this row yet (part A2)
+plugin.switch member # no probe for this row yet (part A2)
+plugin.switch operator # no probe for this row yet (part A2)
+plugin.switch reader # reader is judged in current_principal, which the in-memory test replaces
+plugin.switch router # no probe for this row yet (part A2)
+plugin.switch service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.admin_fields admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.admin_fields designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields reader # reader is judged in current_principal, which the in-memory test replaces
+project.admin_fields router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.automations admin # no probe for this row yet (part A2)
+project.automations admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.automations agent # no probe for this row yet (part A2)
+project.automations builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.automations designated_lead # no probe for this row yet (part A2)
+project.automations member # no probe for this row yet (part A2)
+project.automations operator # no probe for this row yet (part A2)
+project.automations reader # reader is judged in current_principal, which the in-memory test replaces
+project.automations router # no probe for this row yet (part A2)
+project.automations service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.configure admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.configure designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure reader # reader is judged in current_principal, which the in-memory test replaces
+project.configure router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.create_archive admin_key # the admin key needs an owner-confirmed delegation (not built)
+project.create_archive builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.create_archive reader # reader is judged in current_principal, which the in-memory test replaces
+project.create_archive service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.create_setup admin # no probe for this row yet (part A2)
+project.create_setup admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.create_setup agent # no probe for this row yet (part A2)
+project.create_setup builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.create_setup designated_lead # no probe for this row yet (part A2)
+project.create_setup member # no probe for this row yet (part A2)
+project.create_setup operator # no probe for this row yet (part A2)
+project.create_setup reader # reader is judged in current_principal, which the in-memory test replaces
+project.create_setup router # no probe for this row yet (part A2)
+project.create_setup service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.features admin_key # the admin key needs an owner-confirmed delegation (not built)
+project.features builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.features reader # reader is judged in current_principal, which the in-memory test replaces
+project.features service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.image admin # no probe for this row yet (part A2)
+project.image admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.image agent # no probe for this row yet (part A2)
+project.image builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.image designated_lead # no probe for this row yet (part A2)
+project.image member # no probe for this row yet (part A2)
+project.image operator # no probe for this row yet (part A2)
+project.image reader # reader is judged in current_principal, which the in-memory test replaces
+project.image router # no probe for this row yet (part A2)
+project.image service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.labels admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.labels designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels reader # reader is judged in current_principal, which the in-memory test replaces
+project.labels router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.lead agent # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
+project.lead builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.lead designated_lead # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
+project.lead operator # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
+project.lead reader # reader is judged in current_principal, which the in-memory test replaces
+project.lead router # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
+project.lead service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.links admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.links builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.links reader # reader is judged in current_principal, which the in-memory test replaces
+project.links service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.members_add admin # no probe for this row yet (part A2)
+project.members_add admin_key # no probe for this row yet (part A2)
+project.members_add agent # no probe for this row yet (part A2)
+project.members_add builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.members_add designated_lead # no probe for this row yet (part A2)
+project.members_add member # no probe for this row yet (part A2)
+project.members_add operator # no probe for this row yet (part A2)
+project.members_add reader # reader is judged in current_principal, which the in-memory test replaces
+project.members_add router # no probe for this row yet (part A2)
+project.members_add service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.members_remove admin # no probe for this row yet (part A2)
+project.members_remove admin_key # no probe for this row yet (part A2)
+project.members_remove agent # no probe for this row yet (part A2)
+project.members_remove builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.members_remove designated_lead # no probe for this row yet (part A2)
+project.members_remove member # no probe for this row yet (part A2)
+project.members_remove operator # no probe for this row yet (part A2)
+project.members_remove reader # reader is judged in current_principal, which the in-memory test replaces
+project.members_remove router # no probe for this row yet (part A2)
+project.members_remove service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.repo_admin admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.repo_admin designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin member # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin reader # reader is judged in current_principal, which the in-memory test replaces
+project.repo_admin router # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.report_comment_edit admin # no probe for this row yet (part A2)
+project.report_comment_edit admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.report_comment_edit agent # no probe for this row yet (part A2)
+project.report_comment_edit builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.report_comment_edit designated_lead # no probe for this row yet (part A2)
+project.report_comment_edit member # no probe for this row yet (part A2)
+project.report_comment_edit operator # no probe for this row yet (part A2)
+project.report_comment_edit reader # reader is judged in current_principal, which the in-memory test replaces
+project.report_comment_edit router # no probe for this row yet (part A2)
+project.report_comment_edit service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.reports reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_bulk admin # a report old enough to archive is not built: no success to assert
+project.reports_bulk admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_bulk builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.reports_bulk reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_bulk service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_change admin # no probe for this row yet (part A2)
+project.reports_change admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_change agent # no probe for this row yet (part A2)
+project.reports_change builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.reports_change designated_lead # no probe for this row yet (part A2)
+project.reports_change member # no probe for this row yet (part A2)
+project.reports_change operator # no probe for this row yet (part A2)
+project.reports_change reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_change router # no probe for this row yet (part A2)
+project.reports_change service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_export admin # no probe for this row yet (part A2)
+project.reports_export admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.reports_export agent # no probe for this row yet (part A2)
+project.reports_export builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.reports_export designated_lead # no probe for this row yet (part A2)
+project.reports_export member # no probe for this row yet (part A2)
+project.reports_export operator # no probe for this row yet (part A2)
+project.reports_export reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_export router # no probe for this row yet (part A2)
+project.reports_export service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.repos admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.repos designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos reader # reader is judged in current_principal, which the in-memory test replaces
+project.repos router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.rules admin # no probe for this row yet (part A2)
+project.rules admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.rules agent # no probe for this row yet (part A2)
+project.rules builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.rules designated_lead # no probe for this row yet (part A2)
+project.rules member # no probe for this row yet (part A2)
+project.rules operator # no probe for this row yet (part A2)
+project.rules reader # reader is judged in current_principal, which the in-memory test replaces
+project.rules router # no probe for this row yet (part A2)
+project.rules service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.app_note admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.app_note builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.app_note reader # reader is judged in current_principal, which the in-memory test replaces
+release.app_note service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.delete admin # no probe for this row yet (part A2)
+release.delete admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.delete agent # no probe for this row yet (part A2)
+release.delete builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.delete designated_lead # no probe for this row yet (part A2)
+release.delete member # no probe for this row yet (part A2)
+release.delete operator # no probe for this row yet (part A2)
+release.delete reader # reader is judged in current_principal, which the in-memory test replaces
+release.delete router # no probe for this row yet (part A2)
+release.delete service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.draft admin # no probe for this row yet (part A2)
+release.draft admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.draft agent # no probe for this row yet (part A2)
+release.draft builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.draft designated_lead # no probe for this row yet (part A2)
+release.draft member # no probe for this row yet (part A2)
+release.draft operator # no probe for this row yet (part A2)
+release.draft reader # reader is judged in current_principal, which the in-memory test replaces
+release.draft router # no probe for this row yet (part A2)
+release.draft service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.edit admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.edit builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.edit reader # reader is judged in current_principal, which the in-memory test replaces
+release.edit service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.publish admin # no probe for this row yet (part A2)
+release.publish admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.publish agent # no probe for this row yet (part A2)
+release.publish builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.publish designated_lead # no probe for this row yet (part A2)
+release.publish member # no probe for this row yet (part A2)
+release.publish operator # no probe for this row yet (part A2)
+release.publish reader # reader is judged in current_principal, which the in-memory test replaces
+release.publish router # no probe for this row yet (part A2)
+release.publish service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.tag admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+release.tag builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+release.tag reader # reader is judged in current_principal, which the in-memory test replaces
+release.tag service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.assistant admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.assistant builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.assistant reader # reader is judged in current_principal, which the in-memory test replaces
+settings.assistant service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.global_feature admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.global_feature builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.global_feature reader # reader is judged in current_principal, which the in-memory test replaces
+settings.global_feature service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.instance_brand admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.instance_brand builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.instance_brand reader # reader is judged in current_principal, which the in-memory test replaces
+settings.instance_brand service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.project_order admin # no probe for this row yet (part A2)
+settings.project_order admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.project_order agent # no probe for this row yet (part A2)
+settings.project_order builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.project_order designated_lead # no probe for this row yet (part A2)
+settings.project_order member # no probe for this row yet (part A2)
+settings.project_order operator # no probe for this row yet (part A2)
+settings.project_order reader # reader is judged in current_principal, which the in-memory test replaces
+settings.project_order router # no probe for this row yet (part A2)
+settings.project_order service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.templates admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.templates builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.templates reader # reader is judged in current_principal, which the in-memory test replaces
+settings.templates service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.users admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.users builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.users reader # reader is judged in current_principal, which the in-memory test replaces
+settings.users service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.users_admin admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+settings.users_admin builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+settings.users_admin reader # reader is judged in current_principal, which the in-memory test replaces
+settings.users_admin service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.archive admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.archive builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.archive reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.archive service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.assign admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.assign builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.assign reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.assign service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.checklist admin # a real checklist line needs an automation: no success to assert
+ticket.checklist admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.checklist builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.checklist member # a real checklist line needs an automation: no success to assert
+ticket.checklist reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.checklist service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.close admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.close builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.close reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.close service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.create reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create_done admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create_done builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.create_done reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create_done service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create_override_rules admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.create_override_rules builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.create_override_rules reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create_override_rules service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.edit_text admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.edit_text builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.edit_text reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.edit_text service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.link admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.link builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.link reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.link service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.mark_ready admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.mark_ready builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.mark_ready reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.mark_ready service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.milestone admin # no probe for this row yet (part A2)
+ticket.milestone admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.milestone agent # no probe for this row yet (part A2)
+ticket.milestone builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.milestone designated_lead # no probe for this row yet (part A2)
+ticket.milestone member # no probe for this row yet (part A2)
+ticket.milestone operator # no probe for this row yet (part A2)
+ticket.milestone reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.milestone router # no probe for this row yet (part A2)
+ticket.milestone service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.move_plan admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.move_plan builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.move_plan reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.move_plan service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.move_work admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.move_work builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.move_work reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.move_work service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.override_rules admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.override_rules builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.override_rules reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.override_rules service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.park admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.park builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.park reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.park service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.progress admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.progress builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.progress reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.progress service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.quick_ask admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.quick_ask builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.quick_ask reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.quick_ask service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reject admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reject builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.reject reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.reject service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.release_held admin # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.release_held agent # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.release_held designated_lead # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held member # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held operator # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.release_held router # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reopen admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reopen builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.reopen reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.reopen service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reorder admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.reorder builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.reorder reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.reorder service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.set_fields admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.set_fields builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.set_fields reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.set_fields service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.set_wait admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.set_wait builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.set_wait reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.set_wait service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.subtask admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.subtask builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.subtask reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.subtask service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.unarchive admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.unarchive builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.unarchive reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.unarchive service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.unpark admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.unpark builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.unpark reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.unpark service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.withdraw_wait admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+ticket.withdraw_wait builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+ticket.withdraw_wait reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.withdraw_wait service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
