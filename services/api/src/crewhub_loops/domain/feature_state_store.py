@@ -1,7 +1,9 @@
-"""CL-851 (6a, 6b): the feature state store, read side. One row per (project, feature ID) in
-`project_feature_state` (migration 113): the on/off choice of a project for a feature, with its
-revision, actor and time. Nothing reads it yet; the old tables stay the truth, and triggers (113)
-copy every write of the four sources into it. A feature without a row has never been set.
+"""CL-851 (6a, 6b, 6c): the TABLE adapter of `feature_states.FeatureStateStore`: one row per
+(project, feature ID) in `project_feature_state` (migration 113), the on/off choice of a project for
+a feature, with its revision, actor and time. Triggers (113) copy every write of the four old
+sources into it. A feature without a row has never been set. A caller reads feature state ONLY
+through `FeatureStateStore` (`read_table` is its table side, and the compare's); reading the table
+here would answer without the clean flag that says whether the table can be trusted.
 
 THE MEANING OF "ON" is defined once, in the SQL view `legacy_feature_state` (migration 113): the
 truthiness of the catalogue's own reader (`features._state`, `bool(json.loads(value))`), stored as
@@ -32,7 +34,7 @@ class FeatureStateRow:
     updated_at: str
 
 
-def read(reader: Reader, project_id: str) -> dict[str, FeatureStateRow]:
+def read_table(reader: Reader, project_id: str) -> dict[str, FeatureStateRow]:
     """The project's rows by feature ID; a feature never set is absent."""
     out: dict[str, FeatureStateRow] = {}
     for r in reader.query(
