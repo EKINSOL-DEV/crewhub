@@ -81,7 +81,8 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 
 
 def make_client(tmp: Path) -> Iterator[TestClient]:
-    key = tmp / "plugin-secrets.key"  # generated here: a plugin secret is stored under it (never a real key)
+    # generated here: a plugin secret is stored under it (never a real key)
+    key = tmp / "plugin-secrets.key"
     key.write_bytes(os.urandom(32))
     key.chmod(0o400)
     settings = Settings(
