@@ -163,12 +163,12 @@ because that right opens it today.
   the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
 - Every cell that no probe verified is listed in `auth/permission_verification.py` with ONE status and a reason, and the parity test asserts the
   list both ways (a generated block, rewritten with `--write`):
-  - `planned_no_route`: the action is planned and no route performs it. Asserted per cell from the catalogue; it leaves the status the day it gets a road.
+  - `planned_no_route`: the action is planned and no route performs it. Asserted on the BUILT app (`test_a_planned_action_has_no_route_in_the_built_app`): no route of the app, plugin routes included, performs it; it leaves the status the day it gets a road.
   - `credential_door`: `reader` and `builder`. The authentication door refuses them before any route runs. Asserted: every catalogue letter of the kind
-    is `-`, the door functions refuse every catalogue road, and the door's tables are reads only; the one write exception (two scheduled-run routes of the
+    is `-`, and every write route of the BUILT app, plugin routes included, is sent through the real `deps.current_principal` with the real credential dispatch and refused (`test_the_door_refuses_every_route_of_every_action_through_current_principal`); every plugin write route is declared as a road or exempt with a reason (`test_every_plugin_write_route_is_declared_or_exempt`), and the door's tables are reads only; the one write exception (two scheduled-run routes of the
     builder key) has no catalogue action.
   - `smoke_only`: one refused request, not a verification. `unprobed`: no probe yet, with the reason.
   **Enforcement never starts while a cell of an existing action is `unprobed` or `smoke_only`.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
   asserted: each is probed or listed with a reason, and for the doubted caller kinds per kind. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
   setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet; listed variants block enforcement like listed cells.
-- `reader` and `builder` are judged in the authentication layer, which the in-memory test replaces by a principal: the door tests above call the real door functions.
+- `reader` and `builder` are judged in the authentication layer, which the in-memory test replaces by a principal: the three tests named above send fresh requests through `deps.current_principal` over the routes of the built app.
