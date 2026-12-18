@@ -22,6 +22,10 @@ a request path:
 The interface is `action`, `actions`, `ceiling`, `kinds` and `actions_for`: no caller reads the
 letters by position.
 
+THE CEILINGS ARE NOT YET VERIFIED: they become so only through the row-by-row parity test of
+step 5 (CL-850). Until then no code and no UI reads them as truth (only the road table and the
+person-only rows feed the boot check).
+
 A ceiling is one letter per caller kind:
   Y allowed   C conditional (a state, a standing or a flag decides)   O the author only   - refused
 """
@@ -179,16 +183,28 @@ ACTIONS: tuple[Action, ...] = (
         "ticket.withdraw_wait",
         "ticket",
         "Withdraw a wait",
-        "YYCY----",
-        note="the person asked, an admin, the assignee, the lead, an operator or the original "
-        "asker",
+        "CYCY----",
+        note="a person only for a wait addressed to them, an admin any; an agent: the assignee, "
+        "the lead, an operator, or the original asker while still a member of the project "
+        "(domain/waits.py:303-327)",
     ),
     _a(
         "ticket.park",
         "ticket",
-        "Park and unpark Planned or In Progress work",
-        "YYCY----",
-        note="a person or a lead-role agent that is not the assignee",
+        "Park Planned or In Progress work",
+        "YYCC----",
+        router="-",
+        note="a person, or a lead-role agent that is NOT the ticket's assignee; a router never "
+        "(domain/park.py:62-82)",
+    ),
+    _a(
+        "ticket.unpark",
+        "ticket",
+        "Unpark a parked ticket",
+        "YYYY----",
+        router="-",
+        note="a person or any lead-role agent, the assignee included; a router never "
+        "(domain/park.py:180-191)",
     ),
     _a("ticket.archive", "ticket", "Archive Done tickets, one or in bulk", "YY------"),
     _a(
@@ -208,8 +224,18 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "ticket.milestone",
         "ticket",
-        "Set or clear a ticket's milestone through the ticket",
-        "YYCY----",
+        "Set, clear or transfer a ticket's milestone through the ticket",
+        "YYCC----",
+        router="-",
+        note="a person, the project's lead agent or the milestone's owner agent; a transfer "
+        "needs standing on the source AND the target (domain/milestone_members.py:54-79)",
+    ),
+    _a(
+        "ticket.release_held",
+        "ticket",
+        "Release a prepared (held) ticket",
+        "YY------",
+        note="a person only (domain/tickets.py:541-545)",
     ),
     _a(
         "ticket.checklist",
@@ -245,10 +271,18 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "card.ask",
         "comment",
-        "Ask a Grill round or a progress question",
+        "Ask a Grill round",
         "--CC----",
-        note="a lead-role agent (progress needs the agent role lead); asking a person adds "
-        "the ask checks",
+        note="an agent that is the ticket's assignee, the project's lead or an operator "
+        "(an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)",
+    ),
+    _a(
+        "ticket.progress",
+        "ticket",
+        "Post a progress update or a question card as a lead agent",
+        "--CC----",
+        router="-",
+        note="an agent with the role lead only; a router never (api/routers/tickets.py:559)",
     ),
     _a(
         "card.answer",
@@ -263,14 +297,25 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Edit name, description, colour and icon",
         "-YCC--C-",
-        note="an agent: a project_admin right; the admin key: a delegation",
+        note="a human admin or an agent with a project_admin right; the admin key: a delegation "
+        "(domain/projects.py:451-458)",
+    ),
+    _a(
+        "project.admin_fields",
+        "project",
+        "Change a project's key, folders, session, type, app-note setting or release target "
+        "fields on edit",
+        "-Y----C-",
+        note="a human admin, or a delegation; a project_admin right does not reach these "
+        "(domain/projects.py:459-465)",
     ),
     _a(
         "project.repos",
         "project",
         "Add and edit a project's repositories",
         "-YCC--C-",
-        note="a human admin or an agent with a project_admin right; the admin key: a delegation",
+        note="a human admin or an agent with a project_admin right; the admin key or another "
+        "delegated admin credential needs a delegation",
     ),
     _a(
         "project.repo_admin",
@@ -387,23 +432,34 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "milestone.handoff",
         "project",
-        "Preview, hand off and withdraw a milestone handoff",
+        "Hand off and withdraw a milestone handoff",
         "YY------",
         note="human-only routes",
     ),
     _a(
         "milestone.members",
         "project",
-        "Attach or detach tickets and create one inside a milestone",
+        "Attach, detach or prepare tickets in a milestone (including creating a held ticket)",
         "YYCC----",
-        note="a person, the project's lead, or the milestone's own owner agent (an enabled "
-        "lead-role agent)",
+        router="-",
+        note="a person, the project's lead agent or the milestone's owner agent; a transfer "
+        "needs standing on the source AND the target (domain/milestone_members.py:54-79; "
+        "domain/tickets.py:206-214)",
     ),
     _a(
         "release.draft",
         "project",
-        "Draft, delete and request the publication of a release",
+        "Draft a release and request or withdraw its publication",
         "YY------",
+        note="human-only routes (require_human)",
+    ),
+    _a(
+        "release.delete",
+        "project",
+        "Delete a release",
+        "CY------",
+        note="any person for a draft that is not tagged; a published or tagged release only "
+        "an admin (domain/releases.py:519,541)",
     ),
     _a(
         "release.edit",
@@ -440,7 +496,13 @@ ACTIONS: tuple[Action, ...] = (
         router="-",
         note="an admin or the designated lead agent",
     ),
-    _a("deploy.manage", "project", "Start, cancel and force-release a deploy", "YY------"),
+    _a(
+        "deploy.manage",
+        "project",
+        "Start, cancel and force-release a deploy",
+        "-C------",
+        note="the owner only (domain/deploys.py:172,434,489)",
+    ),
     _a(
         "plugin.switch",
         "project",
@@ -456,6 +518,22 @@ ACTIONS: tuple[Action, ...] = (
         "-Y----C-",
         scope=INSTALLATION,
         note="a human admin or a verified delegation",
+    ),
+    _a(
+        "project.create_setup",
+        "project",
+        "Install the type's draft rules or start a project from a repo while creating it",
+        "-Y------",
+        scope=INSTALLATION,
+        note="a human admin (api/routers/projects.py:205-217)",
+    ),
+    _a(
+        "plugin.secrets",
+        "settings",
+        "Set or remove a plugin's declared secret",
+        "-Y------",
+        scope=INSTALLATION,
+        note="a human admin, audited without the value (api/routers/plugins.py:121,135)",
     ),
     # -- settings ---------------------------------------------------------------------------------
     _a(
@@ -477,10 +555,19 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "settings.users",
         "settings",
-        "Create and change people",
+        "Create and change ordinary people (not admins)",
         "-Y------",
         scope=INSTALLATION,
-        note="a human admin",
+        note="a human admin (domain/user_access.py:38,65-78)",
+    ),
+    _a(
+        "settings.users_admin",
+        "settings",
+        "Create an admin, promote to admin, change or disable another admin or the owner",
+        "-C------",
+        scope=INSTALLATION,
+        note="the owner only; an admin changes only their own password and display name "
+        "(domain/user_access.py:38,65-78)",
     ),
     _a(
         "settings.assistant",
@@ -616,6 +703,7 @@ _R = "/api/releases/{release_id}"
 _M = "/api/milestones/{ref}"
 _REP = "/api/projects/{slug}/reports"
 _MOVES = (
+    "ticket.set_wait",
     "ticket.move_plan",
     "ticket.move_work",
     "ticket.reorder",
@@ -629,9 +717,11 @@ _PATCH_TICKET = (
     "ticket.assign",
     "ticket.set_wait",
     "ticket.milestone",
+    "ticket.release_held",
     "ticket.subtask",
 )
 _CREATE = (
+    "milestone.members",
     "ticket.create",
     "ticket.create_done",
     "ticket.create_override_rules",
@@ -649,7 +739,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_T}/unarchive"): ("ticket.unarchive",),
     ("POST", f"{_T}/ready-for-deploy"): ("ticket.mark_ready",),
     ("PUT", f"{_T}/park"): ("ticket.park",),
-    ("DELETE", f"{_T}/park"): ("ticket.park",),
+    ("DELETE", f"{_T}/park"): ("ticket.unpark",),
     ("POST", f"{_T}/withdraw"): ("ticket.withdraw_wait",),
     ("POST", f"{_T}/links"): ("ticket.link",),
     ("DELETE", f"{_T}/links/{{link_id}}"): ("ticket.link",),
@@ -663,7 +753,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", "/api/comments/{comment_id}"): ("comment.edit_own",),
     ("DELETE", "/api/comments/{comment_id}"): ("comment.delete",),
     ("POST", f"{_T}/grill"): ("card.ask",),
-    ("POST", f"{_T}/progress"): ("card.ask",),
+    ("POST", f"{_T}/progress"): ("ticket.progress",),
     ("POST", f"{_T}/grill/send"): ("card.answer",),
     ("POST", f"{_T}/grill/{{position}}/answer"): ("card.answer",),
     # milestones
@@ -680,7 +770,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_M}/tickets/new"): ("milestone.members",),
     # releases and deploys
     ("POST", f"{_P}/releases"): ("release.draft",),
-    ("DELETE", _R): ("release.draft",),
+    ("DELETE", _R): ("release.delete",),
     ("POST", f"{_R}/publish-request"): ("release.draft",),
     ("DELETE", f"{_R}/publish-request"): ("release.draft",),
     ("PATCH", _R): ("release.edit",),
@@ -706,8 +796,8 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", f"{_P}/links/{{link_id}}"): ("project.links",),
     ("DELETE", f"{_P}/links/{{link_id}}"): ("project.links",),
     # project configuration
-    ("POST", "/api/projects"): ("project.create_archive", "project.lead"),
-    ("PATCH", _P): ("project.configure", "project.lead"),
+    ("POST", "/api/projects"): ("project.create_archive", "project.create_setup", "project.lead"),
+    ("PATCH", _P): ("project.configure", "project.admin_fields", "project.lead"),
     ("POST", f"{_P}/archive"): ("project.create_archive",),
     ("POST", f"{_P}/restore"): ("project.create_archive",),
     ("PUT", f"{_P}/image"): ("project.image",),
@@ -758,11 +848,13 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", "/api/project-types/{type_id}"): ("settings.templates",),
     ("POST", "/api/project-types/{type_id}/restore"): ("settings.templates",),
     ("PUT", "/api/project-types/{type_id}/templates"): ("settings.templates",),
-    ("POST", "/api/users"): ("settings.users",),
-    ("PATCH", "/api/users/{user_id}"): ("settings.users",),
+    ("POST", "/api/users"): ("settings.users", "settings.users_admin"),
+    ("PATCH", "/api/users/{user_id}"): ("settings.users", "settings.users_admin"),
     ("PUT", "/api/assistant"): ("settings.assistant",),
     ("PUT", "/api/projects/order"): ("settings.project_order",),
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),
+    ("PUT", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
+    ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
 }
 
 # Read-only POSTs (a validator, a preview): they write no domain data, so they are no action.
@@ -904,8 +996,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/api/team/snapshot"): "system_role",
 }
 
-# Routes a plugin registers on its own are the only open-ended family: a plugin declares its own
-# permission actions in a later step (CL-845 step 9).
+# The routes the PLUGIN LOADER registers (`is_plugin_route`) are the only open-ended family: a
+# plugin declares its own permission actions in a later step (CL-845 step 9). A core route under
+# the same prefix (a plugin's secrets) is NOT covered: it is declared in `ROADS`.
 OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"^/api/plugins/.*$"),
@@ -914,28 +1007,50 @@ OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def actions_for(method: str, template: str) -> tuple[str, ...] | None:
+def is_plugin_route(route: Any) -> bool:
+    """True for a route the PLUGIN LOADER registered: its router carries the loader's own
+    `_enforced` dependency. A core route under `/api/plugins/...` does not."""
+    stack = list(route.dependant.dependencies)
+    while stack:
+        dep = stack.pop()
+        call = getattr(dep, "call", None)
+        if (
+            getattr(call, "__module__", "") == "crewhub_loops.plugins.loader"
+            and getattr(call, "__qualname__", "") == "_enforced.<locals>.dependency"
+        ):
+            return True
+        stack.extend(dep.dependencies)
+    return False
+
+
+def actions_for(
+    method: str, template: str, *, plugin_route: bool = False
+) -> tuple[str, ...] | None:
     """The actions a write route performs: `()` for a road that is out of scope, None for a road
-    nobody classified."""
+    nobody classified. `plugin_route`: the plugin loader registered it (see `is_plugin_route`)."""
     found = ROADS.get((method, template))
     if found is not None:
         return found
     if (method, template) in READ_ONLY or (method, template) in EXEMPT:
         return ()
-    if any(pattern.match(template) for pattern, _ in OUT_OF_SCOPE):
+    if plugin_route and any(pattern.match(template) for pattern, _ in OUT_OF_SCOPE):
         return ()
     return None
 
 
 def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
     """(what stops the start, what is only stale). A road with no action, an unknown action, an
-    out-of-scope pattern that covers a declared road, a road that only people may reach whose
+    road declared twice or empty, a road that only people may reach whose
     action is open to an agent kind, and a pattern without a reason are refusals."""
     from crewhub_loops.api.security import iter_api_routes
     from crewhub_loops.auth.write_boundary import classify
 
     problems: list[str] = []
     for key, acts in ROADS.items():
+        if not acts:
+            problems.append(f"{key[0]} {key[1]}: a road with no action")
+        if key in READ_ONLY:
+            problems.append(f"{key[0]} {key[1]}: declared as a road and also read-only")
         problems += [f"{key[0]} {key[1]}: unknown action {a}" for a in acts if a not in _BY_ID]
     for key, reason in EXEMPT.items():
         if not reason:
@@ -945,16 +1060,12 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
     for pattern, reason in OUT_OF_SCOPE:
         if ":" not in reason:
             problems.append(f"out-of-scope pattern {pattern.pattern}: no reason")
-        problems += [
-            f"{m} {p}: a declared road matches the out-of-scope pattern {pattern.pattern}"
-            for m, p in ROADS
-            if pattern.match(p)
-        ]
+
     mounted: set[tuple[str, str]] = set()
     for route in iter_api_routes(app):
         for method in sorted((route.methods or set()) & WRITE_METHODS):
             mounted.add((method, route.path))
-            found = actions_for(method, route.path)
+            found = actions_for(method, route.path, plugin_route=is_plugin_route(route))
             if found is None:
                 problems.append(f"{method} {route.path}: a write road with no catalogue action")
                 continue
@@ -993,6 +1104,9 @@ def assert_permission_catalogue(app: FastAPI) -> None:
 
 def as_json() -> dict[str, Any]:
     return {
+        "verified": False,
+        "note": "The ceilings are NOT yet verified: they become so only through the row-by-row "
+        "parity test of step 5 (CL-850). Nothing reads them as truth until then.",
         "callers": list(KINDS),
         "legend": {"Y": "allowed", "C": "conditional", "O": "author only", "-": "refused"},
         "actions": [

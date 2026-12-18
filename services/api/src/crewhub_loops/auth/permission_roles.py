@@ -45,6 +45,7 @@ CONTRIBUTOR = _role(
     "ticket.set_wait",
     "ticket.withdraw_wait",
     "ticket.park",
+    "ticket.unpark",
     "ticket.link",
     "ticket.milestone",
     "ticket.checklist",
@@ -64,6 +65,7 @@ PLANNER = _role(
     "Schedules, returns work to Backlog, reorders, organises milestones",
     "ticket.move_plan",
     "ticket.reorder",
+    "ticket.release_held",
     "milestone.admin",
 )
 REVIEWER = _role(
@@ -79,6 +81,7 @@ REVIEWER = _role(
     "milestone.delete",
     "milestone.handoff",
     "release.draft",
+    "release.delete",
     "release.edit",
     "release.publish",
     "release.tag",
@@ -99,6 +102,7 @@ LEAD_AGENT = _role(
     "lead_agent",
     "A designated lead agent: asks cards, proposes automations, keeps the lead-only actions",
     "card.ask",
+    "ticket.progress",
     "automation.propose",
     "ticket.unarchive",
     "ticket.mark_ready",
@@ -116,6 +120,7 @@ PROJECT_ADMIN = _role(
     "Project configuration, repositories, labels, features, rules, automations, milestones, "
     "membership and lead",
     "project.configure",
+    "project.admin_fields",
     "project.repos",
     "project.repo_admin",
     "project.image",
