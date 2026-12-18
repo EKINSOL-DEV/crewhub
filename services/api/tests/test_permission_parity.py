@@ -1476,10 +1476,12 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     exempt_kinds = {
         k for k in DOOR_KINDS if not leaks[k] and all(a.ceilings[k] == "-" for a in cat.ACTIONS)
     }
+    # candidates on their own (no helper the generator uses): every catalogue cell that no probe row sends
+    candidates = {(a.id, k) for a in cat.ACTIONS for k in cat.kinds()} - set(ROW_CELLS)
     expected = {
         (a, k)
-        for a, k in (c.split() for c in unprobed_cells())
-        if k not in exempt_kinds and not (cat.action(a).status == "planned" and a not in performed)
+        for a, k in candidates
+        if k not in exempt_kinds and not (a in planned_ids() and a not in performed)
     }
     assert set(verification.open_cells()) == expected
     assert not (permission_check.ENFORCING and (expected or verification.VARIANTS))
