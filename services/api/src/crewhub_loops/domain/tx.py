@@ -219,7 +219,10 @@ class Tx:
         except Exception:  # noqa: BLE001 - observing never disturbs a write
             self.observer_errors += 1
             if self.observer_errors == 1:
-                logger.warning("event observation failed", exc_info=True)
+                try:
+                    logger.warning("event observation failed", exc_info=True)
+                except BaseException:  # noqa: BLE001, S110 - not even the log call may leave emit
+                    pass
 
     def dispatch_open(self) -> bool:
         """`meta.dispatch_enabled` is not `0` (O1a). A missing row is open: only the generic

@@ -14,6 +14,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts import events as contract_events
 from crewhub_loops.contracts.events import ADMIN_EVENT_TYPES, EVENT_TYPES, FEED_TYPES
 from crewhub_loops.domain import automations
+from crewhub_loops.domain import tx as tx_module
 from crewhub_loops.domain.feature_enablement import Graph
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -175,7 +176,9 @@ def test_a_load_installs_the_observer_for_the_core_and_a_later_load_with_none_cl
         create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")
 
 
-def test_an_observer_that_fails_never_reaches_the_write(project_db: Any) -> None:
+def test_an_observer_that_fails_never_reaches_the_write(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class Broken(Observation):  # the recorder AND its own error count both raise
         def would_call(self, *args: Any) -> None:
             raise RuntimeError("record")
@@ -199,6 +202,14 @@ def test_an_observer_that_fails_never_reaches_the_write(project_db: Any) -> None
         create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Two")
         assert tx.observer_errors >= 1
     assert seen and _count(project_db, "tickets") == 2
+
+    def broken_log(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the log call itself fails")
+
+    monkeypatch.setattr(tx_module.logger, "warning", broken_log)  # the fallback is guarded too
+    with write_tx(project_db, None) as tx:
+        create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Three")
+    assert _count(project_db, "tickets") == 3
 
 
 def test_an_isolated_subscriber_that_fails_restores_max_seq_and_the_candidates_and_the_lock_rule(
