@@ -36,8 +36,13 @@ EVENT_HOOKS = (ON_EVENT, AFTER_EVENT)
 
 @dataclass(frozen=True)
 class EventDecl:
-    """One declared event type and who may see it (as the closed lists say)."""
+    """One declared event type, with what the closed lists say about it: whether it is on the admin
+    event list (`ADMIN_EVENT_TYPES`; NOT the whole visibility, which `domain/event_visibility.py`
+    decides, e.g. onboarding state is for admins too), whether it is an activity-feed row, and the
+    NAME of its payload schema in `contracts/events.py` (None when that module has no model for
+    it). A name only, so this package stays free of the server."""
 
     type: str
-    admin_only: bool
+    in_admin_list: bool
     in_feed: bool
+    payload: str | None = None

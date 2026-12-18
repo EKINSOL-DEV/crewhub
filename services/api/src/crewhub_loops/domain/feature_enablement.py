@@ -15,9 +15,10 @@ job): `enabled` is `effective_ids` on THAT reader, so a call made inside a write
 reader is the transaction) sees its own uncommitted switch; `isolated` refuses, because a reader
 has nothing to roll back. The dispatcher is not bound to enablement at app start."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import NoReturn
 
 from crewhub_loops.contracts.plugins import PluginManifest
@@ -40,14 +41,32 @@ class Graph:
     by ID. A requirement cycle is not refused here, only unmet (fail closed): its members are
     never effective."""
 
-    def __init__(self, plugins: Mapping[str, PluginManifest]) -> None:
+    def __init__(
+        self, plugins: Mapping[str, PluginManifest], refuse_for: Collection[str] = ()
+    ) -> None:
+        """`refuse_for`: the plugin IDs whose requirement cycle stops the start (the loader's
+        rule, `FeatureCycleError`); none for enablement, which only fails closed. Every
+        requirement is COPIED (a manifest's own list may change after the plugin loaded; the walk
+        order was computed once)."""
         self.plugin_ids = frozenset(plugins)
         self.versions = available_versions({i: normalise(m.version) for i, m in plugins.items()})
-        requires: dict[str, Mapping[str, str]] = {i: b.requires for i, b in BUILT_IN.items()}
-        requires.update({i: m.requires.features for i, m in plugins.items() if i not in BUILT_IN})
-        ranks = feature_graph.dependency_ranks(requires, ())
-        self.order = tuple(sorted(requires, key=lambda i: (ranks[i], i)))
-        self.requires = requires
+        requires: dict[str, Mapping[str, str]] = {
+            i: MappingProxyType(dict(b.requires)) for i, b in BUILT_IN.items()
+        }
+        requires.update(
+            {
+                i: MappingProxyType(dict(m.requires.features))
+                for i, m in plugins.items()
+                if i not in BUILT_IN
+            }
+        )
+        # ONE ranking of the plugins and the built-ins together, for the loader (hook order) and
+        # for enablement (the walk order)
+        self.ranks: Mapping[str, int] = MappingProxyType(
+            feature_graph.dependency_ranks(requires, refuse_for)
+        )
+        self.order = tuple(sorted(requires, key=lambda i: (self.ranks[i], i)))
+        self.requires: Mapping[str, Mapping[str, str]] = MappingProxyType(requires)
 
 
 def effective_ids(

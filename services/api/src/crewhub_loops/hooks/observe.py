@@ -61,6 +61,8 @@ class Observation:
         with self._lock:
             if event_type in self.undeclared or len(self.undeclared) < self._max_keys:
                 self.undeclared[event_type] = self.undeclared.get(event_type, 0) + 1
+            else:
+                self.dropped += 1
 
     def failure(self, record: Failure) -> None:
         with self._lock:

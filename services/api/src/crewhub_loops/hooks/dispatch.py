@@ -109,41 +109,51 @@ class Dispatcher:
 
     @property
     def has_event_subscribers(self) -> bool:
-        """Any feature registered `on_event` or `after_event`. Without one, nothing observes."""
+        """Any feature registered `on_event` or `after_event` (a wrapper is not a subscriber)."""
         impls = self.registry.table.impls
-        return any(impls.get(h.name) for h in EVENT_HOOKS)
+        return any(not i.wrapper for h in EVENT_HOOKS for i in impls.get(h.name, ()))
+
+    def observing(self, ctx: Context) -> "Session":
+        """The session an observer keeps for one unit of work (its events share one enablement)."""
+        return Session(self, ctx)
 
     def observe_event(
         self,
-        ctx: Context,
+        session: "Session",
         event_type: str,
         project_id: str | None,
         hardwired: Mapping[str, bool],
     ) -> None:
-        """OBSERVATION of one emitted event, never an execution and never an exception: record the
-        features whose `on_event`/`after_event` WOULD run in the project (registered, and
-        effective there), and compare with `hardwired`, what the old code path did for the
-        features it serves by hand (`{"automations": True}`: it acted): a feature with a
-        registered subscriber whose answer differs is a mismatch, counted and logged once per
-        (hook, feature, project). Whatever fails here is counted in `observation.errors`."""
+        """OBSERVATION of one emitted event, never an execution and never an exception. For each
+        event hook, the subscribers EXECUTION WOULD CALL are chosen by the session's own rule (the
+        same filter: effective in the project, core ones always, every implementation, wrappers
+        left out) and recorded as `would_call`. `hardwired` is what the old code path decided, by
+        feature ID (`{"automations": True}`: it is on there): a feature with a subscriber whose
+        answer differs is a mismatch, counted and logged once per (hook, feature, project).
+        Whatever fails here is counted in `observation.errors`, whatever the recorder does."""
         try:
             if event_type not in self._events:
                 self.observation.undeclared_event(event_type)
             if project_id is None:
                 return  # an installation-wide event has no project to filter by
-            effective = Session(self, ctx).effective(project_id)
+            impls = self.registry.table.impls
             for hook in EVENT_HOOKS:
-                subscribers = {i.feature_id for i in self.registry.table.impls.get(hook.name, ())}
-                for feature_id in sorted(subscribers & effective):
-                    self.observation.would_call(hook.name, feature_id, project_id)
+                every = impls.get(hook.name, ())
+                chosen = session._filter(hook, every, project_id)
+                session._observe(hook, chosen, project_id)
                 if hook is not ON_EVENT:
-                    continue  # the hard-wired path ran before the commit: compare that hook
+                    continue  # the old path ran before the commit: compare that hook
+                would = {i.feature_id for i in chosen if not i.wrapper}
+                subscribers = {i.feature_id for i in every if not i.wrapper}
                 for feature_id, did in sorted(hardwired.items()):
-                    if feature_id in subscribers and (feature_id in effective) != did:
+                    if feature_id in subscribers and (feature_id in would) != did:
                         if self.observation.mismatch(hook.name, feature_id, project_id):
                             self.warn_once(hook.name, f"mismatch for {feature_id} in {project_id}")
         except Exception:  # noqa: BLE001 - observing never reaches the write
-            self.observation.error()
+            try:
+                self.observation.error()
+            except Exception:  # noqa: BLE001 - nor does a recorder that is itself broken
+                log.warning("hooks: the observation record failed")
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)

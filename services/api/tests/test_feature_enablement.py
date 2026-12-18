@@ -106,6 +106,9 @@ def test_a_feature_is_effective_when_it_is_on_and_everything_it_requires_is(
         )
         inside = feature_enablement.effective_ids(tx, FeatureStateStore(), "pr_1", graph)
     assert sorted(inside) == ["releases"]
+    # the graph is a SNAPSHOT: a manifest's list changed after the load changes nothing in it
+    plugins["base"].requires.features["needy"] = ">=0.1.0"
+    assert dict(graph.requires["base"]) == {} and graph.ranks["needy"] > graph.ranks["base"]
 
 
 def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -> None:

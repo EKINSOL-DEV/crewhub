@@ -211,7 +211,8 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
         data = dispatcher.registry.describe()
         # it requires `old` (SDK 1): the rank comes from the whole graph, so it is 1
         assert [(i["feature"], i["spec"], i["rank"]) for i in data["impls"]] == [
-            ("new", "on_state_changed", 1)
+            ("automations", "on_event", 0),  # the core's own, in observation (S5)
+            ("new", "on_state_changed", 1),
         ]
         assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
             ("old", "job", "every 120s"),
