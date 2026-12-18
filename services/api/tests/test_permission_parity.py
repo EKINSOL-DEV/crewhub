@@ -432,16 +432,11 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
     if own_note:
         revision = w.admin("GET", base).json()["project"]["revision"]
         ok(w.admin("PATCH", base, json={"appNote": "own", "revision": revision}), 200)
-    made = ok(w.admin("POST", "/api/tickets", json={"project": slug, "title": "Ship"}), 201)
+    made = ok(
+        w.admin("POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}),
+        201,
+    )  # an admin creates it already Done: one request instead of four
     ticket = made.json()["ticket"]
-    for status in ("planned", "in_progress", "done"):
-        moved = w.admin(
-            "POST",
-            f"/api/tickets/{ticket['key']}/move",
-            json={"status": status, "afterId": None, "version": ticket["version"]},
-        )
-        ok(moved, 200)
-        ticket["version"] = moved.json()["ticket"]["version"]
     created = ok(
         w.admin(
             "POST",
@@ -453,18 +448,14 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
         ),
         201,
     ).json()["release"]
-    rid = created["id"]
-    shown = lambda: w.admin("GET", f"/api/releases/{rid}").json()["release"]  # noqa: E731
+    rid, revision = created["id"], created["revision"]
     if request:
-        ok(
-            w.admin(
-                "POST",
-                f"/api/releases/{rid}/publish-request",
-                json={"revision": shown()["revision"]},
-            ),
+        asked = ok(
+            w.admin("POST", f"/api/releases/{rid}/publish-request", json={"revision": revision}),
             200,
         )
-    return {"id": rid, "slug": slug, "repo": slug, "revision": shown()["revision"]}
+        revision = asked.json()["release"]["revision"]
+    return {"id": rid, "slug": slug, "repo": slug, "revision": revision}
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"  # a fixed 40-hex test value, no secret
