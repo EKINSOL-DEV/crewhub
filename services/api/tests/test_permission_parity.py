@@ -1246,6 +1246,8 @@ def why_unprobed(action_id: str, kind: str) -> str:
 
 
 def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
+    # planned comes before the door kinds: a reader or builder cell of a planned action is still
+    # planned_no_route, so the planned count stays the same when a door kind changes
     if cat.action(action_id).status == "planned":
         assert not any(action_id in acts for acts in cat.ROADS.values()), action_id  # no road yet
         return "planned_no_route", "planned"
@@ -1319,8 +1321,6 @@ class _Request:
 
 
 def _refused(call: Any, *args: Any, **kwargs: Any) -> bool:
-    from crewhub_loops.api.errors import ApiError
-
     try:
         call(*args, **kwargs)
     except ApiError as err:

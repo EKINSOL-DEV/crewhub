@@ -6,11 +6,16 @@ is listed here with one of four statuses, so "not yet" is never mixed with "no r
 the door":
 
 * `planned_no_route`: the action is `planned` in the catalogue and no route performs it. It joins
-  the unprobed cells the day it gets a road (the test asserts both directions).
+  the unprobed cells the day it gets a road (asserted on the BUILT app by
+  `test_a_planned_action_has_no_route_in_the_built_app`, both directions).
 * `credential_door`: the kind is a credential that the authentication door refuses before any route
-  runs (`reader`, `builder`). The test asserts that every catalogue letter of the kind is `-` and
-  that the real door functions refuse every catalogue road, so a route probe could show nothing
-  more.
+  runs (`reader`, `builder`). The tests assert that every catalogue letter of the kind is `-`, that
+  every write route of the BUILT app (plugin routes included) is refused through the real
+  `deps.current_principal`
+  (`test_the_door_refuses_every_route_of_every_action_through_current_principal`)
+  and that every plugin write route is declared or exempt
+  (`test_every_plugin_write_route_is_declared_or_exempt`), so a route probe could show
+  nothing more.
 * `smoke_only`: one refused request with the catalogue letter as expectation. NOT a verification.
 * `unprobed`: no probe yet; the reason says what is missing.
 
