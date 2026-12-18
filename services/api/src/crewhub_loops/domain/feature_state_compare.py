@@ -4,7 +4,7 @@ for a project it has not seen, and after a write of the one write route) and kee
 a per-project clean flag; nothing runs it on a read.
 
 The LEGACY side is `feature_state_legacy.read_legacy` (the old readers of the four sources); the
-TABLE side is `feature_state_store.read` (`project_feature_state`, migration 113).
+TABLE side is `feature_state_store.read_table` (`project_feature_state`, migration 113).
 
 A row differs when its value, revision, actor or time differs, or when only one side has it. A
 plugin row whose ID is one the catalogue uses for something else (`reserved_ids()`, the loader's
@@ -20,8 +20,9 @@ for drift between two writers of truth, and deleting it would remove that net, n
 from dataclasses import dataclass
 
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.feature_inventory import BUILT_IN
 from crewhub_loops.domain.feature_state_legacy import read_legacy
-from crewhub_loops.domain.feature_state_store import FeatureStateRow, read
+from crewhub_loops.domain.feature_state_store import FeatureStateRow, read_table
 
 
 @dataclass(frozen=True)
@@ -39,15 +40,16 @@ class Comparison:
 def compare(reader: Reader, project_id: str) -> list[Comparison]:
     """One row per feature ID that either side has, in ID order."""
     old, reserved = read_legacy(reader, project_id)
-    return diff(old, reserved, read(reader, project_id))
+    return diff(old, reserved, read_table(reader, project_id))
 
 
 def diff(
     old: dict[str, FeatureStateRow], reserved: list[str], new: dict[str, FeatureStateRow]
 ) -> list[Comparison]:
     """The pure part: the two sides already read."""
-    # an ID that only a reserved plugin row holds is reported once, as the problem it is
-    ids = [i for i in old.keys() | new.keys() if i in old or i not in reserved]
+    # an ID that only a reserved plugin row holds is reported once, as the problem it is. A built-in
+    # ID is ALWAYS compared: a reserved plugin row never makes a built-in's drift look clean
+    ids = [i for i in old.keys() | new.keys() if i in old or i in BUILT_IN or i not in reserved]
     rows = [Comparison(i, old.get(i), new.get(i)) for i in ids]
     rows += [Comparison(i, None, new.get(i), "reserved_plugin_id") for i in reserved]
     return sorted(rows, key=lambda c: (c.feature_id, c.problem or ""))

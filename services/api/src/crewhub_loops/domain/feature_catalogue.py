@@ -169,7 +169,7 @@ def _project_switches(
     the installed plugins. What each says (value, revision, actor, time) comes from the ONE store
     read; label, default, meta, route and who may switch come from the inventory, the registry and
     the predicates. A switch with no state was never set: its default, revision 0, no actor."""
-    states = store.read(reader, project_id)
+    states = store.read(reader, project_id, {i.manifest.id for i in registry.list()})
     available = _available(registry)
     out: list[CatalogueEntry] = []
     may = _may_switch_feature(reader, view, project_id)

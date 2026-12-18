@@ -12,11 +12,22 @@ When the compare runs (never on a read of a project whose flag is set):
 - `verify`, for a project the flag has not seen, on its first read (a project made after the start);
 - `verify`, by the caller, after a write that the triggers should have mirrored.
 
+A trigger missing is ONE fact for the whole app, not one per project: found at any check, it makes
+every project unclean and every read use the legacy side until a later check finds the triggers
+again. It is looked for once per start pass and once per later `verify`, never per project.
+
 What is logged: one ERROR when a project goes from clean to not clean (its ID, the feature IDs and
 the NAMES of the differing fields, never a value), one INFO when it is clean again, one ERROR when
 a trigger is missing (then every project is not clean), one WARNING for a plugin row with a
 built-in ID (it changes no screen). With triggers a not-clean project is a bug to fix, not a state
-to live in; the log line is how it is seen. A check that fails is not clean (it fails closed).
+to live in; the log line is how it is seen. A check that fails is not clean (it fails closed). A
+compare that finds a difference is run once more before the flag is set: a real drift is stable, a
+read torn by a write in between is not. A project that is not clean stays so until a later
+`verify` (the write route of part 6d) or a restart.
+
+WHEN THIS MODULE SHRINKS (steps 14 to 18, see `feature_state_compare`): `verify`, `verify_all`,
+the flag and the fallback branch of `read` go with the compare and the legacy reader, as do their
+calls in `main.py` and in the write route; `read` is then the table side alone.
 
 The meaning of "on" is the one of the table (see `feature_state_store`). The default for a feature
 never set (analysis 2.5) is NOT here: a feature with no row is absent, and the catalogue applies the
@@ -24,12 +35,17 @@ feature's default."""
 
 import logging
 import threading
+from collections.abc import Container
 from dataclasses import dataclass
 
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_state_compare import Comparison, compare
 from crewhub_loops.domain.feature_state_legacy import read_legacy
-from crewhub_loops.domain.feature_state_store import FeatureStateRow, missing_triggers, read
+from crewhub_loops.domain.feature_state_store import (
+    FeatureStateRow,
+    missing_triggers,
+    read_table,
+)
 
 log = logging.getLogger(__name__)
 
@@ -69,23 +85,35 @@ class FeatureStateStore:
     def __init__(self) -> None:
         self._clean: dict[str, bool] = {}
         self._warned: set[str] = set()
+        self._missing: list[str] = []  # the triggers the last check did not find
         self._triggers_logged = False
         self._lock = threading.Lock()
+        self._project_locks: dict[str, threading.Lock] = {}
 
     # ---- the interface ------------------------------------------------------------------------
 
-    def read(self, reader: Reader, project_id: str) -> dict[str, FeatureState]:
-        """The project's decisions by feature ID; a feature never set is absent."""
+    def read(
+        self, reader: Reader, project_id: str, installed_plugins: Container[str] | None = None
+    ) -> dict[str, FeatureState]:
+        """The project's decisions by feature ID; a feature never set is absent.
+        `installed_plugins`: when the project is read from the old tables, only these plugin IDs
+        are decoded (the catalogue asks for the installed ones)."""
         if self._is_clean(reader, project_id):
-            plain = _plain(read(reader, project_id))
+            plain = _plain(read_table(reader, project_id))
             if plain is not None:
                 return plain
-            self.verify(reader, project_id)  # the table changed under the flag: it says so now
-        legacy, _ = read_legacy(reader, project_id)
+            self._mark_unclean(project_id, "a table row is not plain")  # no compare: it is known
+        legacy, _ = read_legacy(reader, project_id, installed_plugins)
         return _plain(legacy) or {}
 
-    def get(self, reader: Reader, project_id: str, feature_id: str) -> FeatureState | None:
-        return self.read(reader, project_id).get(feature_id)
+    def get(
+        self,
+        reader: Reader,
+        project_id: str,
+        feature_id: str,
+        installed_plugins: Container[str] | None = None,
+    ) -> FeatureState | None:
+        return self.read(reader, project_id, installed_plugins).get(feature_id)
 
     def unclean(self) -> list[str]:
         """The projects whose last check was not clean, by ID."""
@@ -95,20 +123,100 @@ class FeatureStateStore:
     # ---- the check ----------------------------------------------------------------------------
 
     def verify(self, reader: Reader, project_id: str) -> bool:
-        """Run the compare now, set the flag, log a change. True = clean."""
-        problems: list[str] = []
-        reserved = False
+        """Run the check now, set the flag, log a change. True = clean. The triggers are looked
+        for first (once for this call); a project is verified by one caller at a time."""
+        self._check_triggers(reader)
+        with self._project_lock(project_id):
+            return self._verify(reader, project_id)
+
+    def verify_all(self, reader: Reader) -> dict[str, bool]:
+        """The start-up pass: the triggers once, then every project."""
+        self._check_triggers(reader)
+        out: dict[str, bool] = {}
+        for r in reader.query("SELECT id FROM projects"):
+            pid = str(r["id"])
+            with self._project_lock(pid):
+                out[pid] = self._verify(reader, pid)
+        return out
+
+    # ---- inside -------------------------------------------------------------------------------
+
+    def _project_lock(self, project_id: str) -> threading.Lock:
+        with self._lock:
+            return self._project_locks.setdefault(project_id, threading.Lock())
+
+    def _is_clean(self, reader: Reader, project_id: str) -> bool:
+        with self._lock:
+            seen = None if self._missing else self._clean.get(project_id, None)
+            missing = bool(self._missing)
+        if missing:
+            return False  # one fact for the app: no project reads the table
+        if seen is not None:
+            return seen
+        with self._project_lock(project_id):  # two first reads: one check, the other waits
+            with self._lock:
+                seen = self._clean.get(project_id)
+            return self._verify(reader, project_id) if seen is None else seen
+
+    def _check_triggers(self, reader: Reader) -> None:
+        """Look for the twelve triggers. Missing: every flag is false and stays so while they are
+        missing; found again: every flag is forgotten, so each project is checked afresh."""
         try:
-            if self._triggers_missing(reader):
-                problems.append("triggers missing")
-            for c in compare(reader, project_id):
-                if c.problem == "reserved_plugin_id":
-                    reserved = True
-                elif not c.same:
-                    problems.append(_what(c))
+            missing = missing_triggers(reader)
         except Exception:  # noqa: BLE001 - a check that fails is not clean
-            log.exception("feature state check failed for project %s", project_id)
-            problems.append("check failed")
+            log.exception("feature state: the trigger check failed")
+            missing = ["check failed"]
+        with self._lock:
+            was = self._missing
+            self._missing = missing
+            if missing:
+                for pid in self._clean:
+                    self._clean[pid] = False
+            elif was:
+                self._clean.clear()
+            first = bool(missing) and not self._triggers_logged
+            if missing:
+                self._triggers_logged = True
+        if first:
+            log.error(
+                "feature state triggers are missing, every project reads the old tables: %s",
+                ", ".join(missing),
+            )
+
+    def _problems(self, reader: Reader, project_id: str) -> tuple[list[str], bool]:
+        """(what differs, a plugin row has a built-in ID). Run twice when it finds a difference:
+        a real drift is the same twice, a read torn by a write in between is not."""
+        for _ in (1, 2):
+            problems: list[str] = []
+            reserved = False
+            try:
+                for c in compare(reader, project_id):
+                    if c.problem == "reserved_plugin_id":
+                        reserved = True
+                    elif not c.same:
+                        problems.append(_what(c))
+            except Exception:  # noqa: BLE001 - a check that fails is not clean
+                log.exception("feature state check failed for project %s", project_id)
+                problems = ["check failed"]
+            if not problems:
+                break
+        return problems, reserved
+
+    def _verify(self, reader: Reader, project_id: str) -> bool:
+        """The compare and the flag; the caller holds this project's lock."""
+        with self._lock:
+            missing = list(self._missing)
+        if missing:
+            problems, reserved = ["triggers missing"], False
+        else:
+            problems, reserved = self._problems(reader, project_id)
+        self._set(project_id, problems, reserved)
+        return not problems
+
+    def _mark_unclean(self, project_id: str, why: str) -> None:
+        self._set(project_id, [why], False)
+
+    def _set(self, project_id: str, problems: list[str], reserved: bool) -> None:
         clean = not problems
         with self._lock:
             before = self._clean.get(project_id)
@@ -118,7 +226,7 @@ class FeatureStateStore:
                 self._warned.add(project_id)
         if warn:
             log.warning("project %s: a plugin row has a built-in feature ID (ignored)", project_id)
-        if not clean and before is not False:
+        if not clean and before is not False and problems != ["triggers missing"]:
             log.error(
                 "feature state of project %s is NOT clean, it reads the old tables: %s",
                 project_id,
@@ -126,31 +234,3 @@ class FeatureStateStore:
             )
         elif clean and before is False:
             log.info("feature state of project %s is clean again", project_id)
-        return clean
-
-    def verify_all(self, reader: Reader) -> dict[str, bool]:
-        """The start-up pass: every project."""
-        return {
-            str(r["id"]): self.verify(reader, str(r["id"]))
-            for r in reader.query("SELECT id FROM projects")
-        }
-
-    # ---- inside -------------------------------------------------------------------------------
-
-    def _is_clean(self, reader: Reader, project_id: str) -> bool:
-        with self._lock:
-            seen = self._clean.get(project_id)
-        return self.verify(reader, project_id) if seen is None else seen
-
-    def _triggers_missing(self, reader: Reader) -> bool:
-        missing = missing_triggers(reader)
-        if missing:
-            with self._lock:
-                first = not self._triggers_logged
-                self._triggers_logged = True
-            if first:
-                log.error(
-                    "feature state triggers are missing, every project reads the old tables: %s",
-                    ", ".join(missing),
-                )
-        return bool(missing)

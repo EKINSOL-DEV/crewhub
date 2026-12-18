@@ -9,7 +9,7 @@ import pytest
 
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.domain import automations, feature_state_legacy, features
+from crewhub_loops.domain import automations, feature_states, features
 from crewhub_loops.domain import feature_catalogue as catalogue
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -49,19 +49,45 @@ def test_a_drifted_table_never_reaches_the_screen(
     assert "releases:enabled" in caplog.text  # the loud line names the feature and the field
 
 
-def test_a_clean_project_reads_the_table_not_the_old_tables(
+def test_a_reserved_plugin_row_does_not_hide_a_stale_built_in_row(project_db: Any) -> None:
+    """A legacy plugin row named `releases`, no built-in `releases` row, and a stale enabled
+    `releases` row in the table: the screen shows the old tables (off), the project is not clean."""
+    registry = _world(project_db)
+    project_db.conn.execute(
+        "INSERT INTO project_plugins (project_id, plugin_id, enabled, revision, updated_at,"
+        " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
+    )
+    project_db.conn.execute("DELETE FROM project_feature_state WHERE feature_id = 'releases'")
+    project_db.conn.execute(
+        "DELETE FROM project_features WHERE key = 'releases' AND project_id = 'pr_1'"
+    )
+    project_db.conn.execute(
+        "INSERT INTO project_feature_state (project_id, feature_id, enabled, revision, updated_at,"
+        " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
+    )
+    store = FeatureStateStore()
+    rows = {e.id: e for e in catalogue.project_catalogue(project_db, registry, "pr_1", None, store)}
+    assert rows["releases"].value is False and rows["releases"].revision == 0
+    assert store.unclean() == ["pr_1"]
+
+
+def test_a_clean_project_reads_the_table_and_never_compares(
     project_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry = _world(project_db)
     store = FeatureStateStore()
     store.verify_all(project_db)
+    assert store.unclean() == []
 
-    def refuse(*_: Any) -> Any:
-        raise AssertionError("a clean project's read went to the old tables")
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a clean project's read compared or went to the old tables")
 
-    monkeypatch.setattr("crewhub_loops.domain.feature_states.read_legacy", refuse)
-    monkeypatch.setattr(feature_state_legacy, "read_legacy", refuse)
-    got = {e.id: e for e in catalogue.project_catalogue(project_db, registry, "pr_1", None, store)}
+    monkeypatch.setattr(feature_states, "compare", refuse)
+    monkeypatch.setattr(feature_states, "read_legacy", refuse)
+    for _ in range(3):
+        got = {
+            e.id: e for e in catalogue.project_catalogue(project_db, registry, "pr_1", None, store)
+        }
     assert (got["releases"].value, got["automations"].value, got["hello"].value) == (
         True,
         True,
