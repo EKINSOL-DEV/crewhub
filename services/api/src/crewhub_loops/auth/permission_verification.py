@@ -92,6 +92,10 @@ VARIANTS = {
         "held creation through POST /api/tickets (domain/milestone_members.py:328-366) and "
         "detach call the organiser check from their own roads; only attach is probed"
     ),
+    "milestone.members:transfer-source-check": (
+        "attaching a ticket that sits in another milestone also needs standing on that source "
+        "(domain/milestone_members.py:267 -> 132); only a ticket without a milestone is probed"
+    ),
     "release.delete:published": (
         "deleting a published release has its own admin-only refusal (domain/releases.py:519); "
         "only the tagged-draft refusal is probed"

@@ -1200,6 +1200,7 @@ REQUIRED_VARIANTS = frozenset(
         "settings.users_admin:promote-disable-password",
         "ticket.milestone:transfer-and-clear",
         "milestone.members:held-creation-detach",
+        "milestone.members:transfer-source-check",
         "release.delete:published",
         "release.draft:create-and-withdraw-roads",
         "comment.create:plugin-hello-say-hello-person-only",
