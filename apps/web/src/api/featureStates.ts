@@ -1,11 +1,11 @@
-/* CL-849: the project's one table of features. It reads `GET /api/projects/{slug}/feature-states` and writes through the route each row names
-   (`system`): the four existing writes, with their own permissions, revision checks, audit and disable guards. There is no write of its own.
-   Every other screen keeps reading its own source, so a switch refreshes those caches too. */
+/* CL-849: the project's one table of features. It reads `GET /api/projects/{slug}/feature-states`. CL-851: it writes through one route,
+   `PUT /api/projects/{slug}/features/{id}`; the server calls the system that owns the feature, with its own permissions, revision check, audit
+   and disable guards. Every other screen keeps reading its own source, so a switch refreshes those caches too. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
 import { automationKeys, featureKeys, featureStateKeys, scheduledKeys } from "./keys";
 import { pluginKeys } from "./plugins";
-import type { CatalogueEntryOut, FeatureCatalogueResponse } from "./types.generated";
+import type { CatalogueEntryOut, FeatureCatalogueResponse, PutFeatureStateRequest } from "./types.generated";
 
 const enc = encodeURIComponent;
 
@@ -19,19 +19,10 @@ export function useFeatureStates(slug: string) {
   });
 }
 
-/** One switch, written through its own system's route with the revision the row showed (a stale one is the server's 409). */
+/** One switch, written through the ONE route with the revision the row showed (a stale one is the server's 409). The server finds the system that owns the feature. */
 function write(slug: string, entry: CatalogueEntryOut, enabled: boolean): Promise<unknown> {
-  const revision = entry.revision ?? 0;
-  switch (entry.system) {
-    case "features":
-      return api.put(`/api/projects/${enc(slug)}/features`, { key: entry.key, value: enabled, revision });
-    case "plugins":
-      return api.put(`/api/projects/${enc(slug)}/plugins/${enc(entry.key)}`, { enabled, revision });
-    case "automations":
-      return api.put(`/api/projects/${enc(slug)}/automations/settings`, { enabled, version: revision });
-    case "scheduledTasks":
-      return api.put(`/api/projects/${enc(slug)}/scheduled-tasks-settings`, { enabled, version: revision });
-  }
+  const body: PutFeatureStateRequest = { enabled, revision: entry.revision ?? 0 };
+  return api.put(`/api/projects/${enc(slug)}/features/${enc(entry.id)}`, body);
 }
 
 export function useSwitchFeatureState(slug: string) {

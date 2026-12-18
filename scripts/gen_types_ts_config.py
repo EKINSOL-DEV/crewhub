@@ -274,6 +274,7 @@ MIRRORED: tuple[str, ...] = (
     "PublishRequestRequest",
     "PutClaudeAccountRequest",
     "PutFeatureRequest",
+    "PutFeatureStateRequest",
     "PutGlobalFeatureRequest",
     "PutRulesRequest",
     "PutSidebarRequest",

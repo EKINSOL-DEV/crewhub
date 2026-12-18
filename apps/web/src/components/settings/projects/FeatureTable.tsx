@@ -1,5 +1,5 @@
 /* CL-849: Project settings → Features, the one table (CL-844 analysis 7.1): every switch of the project, from the four systems, with its version, channel, state, default and revision.
-   A switch is written through the route of its own system (api/featureStates.ts), so each keeps its permission, its revision check and its disable guard; a refusal shows the server's
+   A switch is written through the one route (api/featureStates.ts), which calls the system that owns the feature, so each keeps its permission, its revision check and its disable guard; a refusal shows the server's
    own sentence (`ApiError.message`; only this table does so, the shared `toastError` is unchanged). Chips are the existing variants: `chip-model` (version), `chip-label` (channel), `chip-dot` (state). */
 import type { CatalogueEntryOut } from "../../../api/types.generated";
 import { useT } from "../../../i18n";

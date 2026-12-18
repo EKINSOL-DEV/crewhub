@@ -1,12 +1,13 @@
-"""CL-846: the read-only catalogue of the four switch systems (project features, plugins,
-automations, scheduled tasks), per installation and per project. It only reports what each
-system's own reader says; nothing is written through it."""
+"""CL-846: the catalogue of the four switch systems (project features, plugins, automations,
+scheduled tasks), per installation and per project. It only reports what each system's own reader
+says. CL-851 (6d) adds the one write request of a switch, `PutFeatureStateRequest`; the catalogue
+itself writes nothing."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, StrictBool, StrictInt, model_validator
 
-from crewhub_loops.contracts.common import Response
+from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.contracts.plugins import Channel, SemVer
 
 CatalogueSystem = Literal["features", "plugins", "automations", "scheduledTasks"]
@@ -95,3 +96,11 @@ class CatalogueEntryOut(Response):
 
 class FeatureCatalogueResponse(Response):
     entries: list[CatalogueEntryOut]
+
+
+class PutFeatureStateRequest(Request):
+    """CL-851 (6d): switch one feature of a project through the one write route. `revision` is the
+    one the caller saw (0 for a feature never set), as in each of the four writes it calls."""
+
+    enabled: StrictBool  # a real boolean: 1 and "on" are refused, as the old routes refuse them
+    revision: Annotated[StrictInt, Field(ge=0)]  # a real integer, not a boolean or a string

@@ -390,6 +390,14 @@ ACTIONS: tuple[Action, ...] = (
         note="the admin key needs an owner-confirmed, single-use delegation; releases and "
         "watchdog nudges stay human-only",
     ),
+    _a(
+        "project.feature_switch",
+        "project",
+        "Switch one feature of a project through the one write route",
+        "-Y-------",
+        note="a human admin; the four writers keep their own checks; a lead keeps "
+        "`PUT /features` (project.features)",
+    ),
     _a("project.rules", "project", "Change the project rules", "-Y-------", note="a human admin"),
     _a(
         "project.automations",
@@ -839,6 +847,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", f"{_P}/labels/{{label_id}}"): ("project.labels",),
     ("DELETE", f"{_P}/labels/{{label_id}}"): ("project.labels",),
     ("PUT", f"{_P}/features"): ("project.features",),
+    ("PUT", f"{_P}/features/{{feature_id}}"): ("project.feature_switch",),
     ("PUT", f"{_P}/rules"): ("project.rules",),
     ("PUT", f"{_P}/plugins/{{plugin_id}}"): ("plugin.switch",),
     # automations and scheduled tasks

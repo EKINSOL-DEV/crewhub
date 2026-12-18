@@ -14,7 +14,7 @@ Two checks, both a refusal at start (a plain error naming the ID):
   already uses, because two entries of one scope would share it and a dependency on it would be
   ambiguous."""
 
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field
 
 from crewhub_loops.contracts.feature_catalogue import (
@@ -39,6 +39,23 @@ BRAKE_ID = "scheduled-tasks-brake"
 
 def feature_id(key: str) -> str:
     return FEATURE_IDS.get(key, key.replace("_", "-"))
+
+
+def writer_for(entry_id: str, installed_plugins: Container[str]) -> tuple[str, str] | None:
+    """Which existing write service switches a feature ID (CL-851 6d), derived from the tables
+    above, never listed again: (`features`, the project feature's key), (`automations`, ""),
+    (`scheduledTasks`, ""), (`plugins`, the plugin ID), or None when the ID is no switch of a
+    project. A built-in ID is never a plugin (the loader refuses such a plugin)."""
+    for key, feature in features.REGISTRY.items():
+        if feature.type == "bool" and feature_id(key) == entry_id:
+            return ("features", key)
+    if entry_id == AUTOMATIONS_ID:
+        return ("automations", "")
+    if entry_id == SCHEDULED_TASKS_ID:
+        return ("scheduledTasks", "")
+    if entry_id in installed_plugins and entry_id not in BUILT_IN:
+        return ("plugins", entry_id)
+    return None
 
 
 @dataclass(frozen=True)

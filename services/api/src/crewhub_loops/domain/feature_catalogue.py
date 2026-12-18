@@ -48,7 +48,9 @@ from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 from crewhub_loops.semver import normalise
 
-# the templates as the routers mount them (information for the settings table of a later step)
+# the templates as the routers mount them: where each system's own write lives (information). The
+# Features screen now writes through the one route, `PUT /api/projects/{slug}/features/{feature_id}`
+# (CL-851 6d), which calls these services; the field still names the system's own road.
 _PROJECT_FEATURE_ROUTE = "PUT /api/projects/{slug}/features"
 _GLOBAL_FEATURE_ROUTE = "PUT /api/features/global/{key}"
 _PLUGIN_ROUTE = "PUT /api/projects/{slug}/plugins/{plugin_id}"
@@ -73,7 +75,8 @@ class ProjectView:
 # Each is the rule its write applies, in the same terms, plus "the project is not archived" (every
 # one of the four writes ends in `require_active_project`, which asks `project_is_archived`). The
 # route still decides; these only let the screen say it first. A change to a write's rule is made
-# in the write AND in its predicate here, until step 6's one write takes both over.
+# in the write AND in its predicate here (the one write of 6d calls the same services, so it does
+# not change this: a later step moves the rule to data).
 
 
 def _archived(reader: Reader, project_id: str) -> bool:

@@ -130,6 +130,7 @@ PROJECT_ADMIN = _role(
     "project.members_remove",
     "project.labels",
     "project.features",
+    "project.feature_switch",
     "project.rules",
     "project.automations",
     "project.reports_bulk",
