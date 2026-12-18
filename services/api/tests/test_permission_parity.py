@@ -14,12 +14,16 @@ the test asserts, so a new row never joins it silently, and enforcement never st
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
 from conftest import record_in_memory_for_module_app
+from crewhub_loops.auth import permission_catalogue as cat
+from crewhub_loops.auth import permission_check
 from permission_parity_world import (
     ADMIN2,
     OUTSIDER,
@@ -27,13 +31,9 @@ from permission_parity_world import (
     WHO,
     Probe,
     World,
-    as_,
     make_client,
     refused,
 )
-
-from crewhub_loops.auth import permission_catalogue as cat
-from crewhub_loops.auth import permission_check
 
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
 # refused by the central dependencies before any route code: one test sends all of them to every road.
@@ -53,6 +53,7 @@ def soon() -> str:
     return (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+COUNTER = itertools.count(1)
 PROBES: dict[str, Probe] = {}
 # A row whose letter is Y or - but whose probe also builds an UNFAVOURABLE state: the guard must give the same
 # answer in both states, or the letter hides a condition (a doubtful row of the step 2 reviews).
@@ -100,7 +101,6 @@ def _close(w: World, who: Any, good: bool) -> Any:
 @probe("ticket.set_fields")
 def _set_fields(w: World, who: Any, good: bool) -> Any:
     return w.patch(w.ticket(), who, priority="high")
-
 
 
 def give(w: World, key: str, who: Any) -> None:
@@ -220,7 +220,6 @@ def _create_override(w: World, who: Any, good: bool) -> Any:
     )
 
 
-
 # -- comments and cards ---------------------------------------------------------------------------
 def comment_by(w: World, author: Any, key: str) -> str:
     made = w.send(author, "POST", f"/api/tickets/{key}/comments", json={"bodyMarkdown": "hello"})
@@ -280,7 +279,6 @@ def _withdraw(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/withdraw")
 
 
-
 # -- settings and project administration (people and the owner) -----------------------------------
 @probe("project.links")
 def _project_links(w: World, who: Any, good: bool) -> Any:
@@ -294,17 +292,18 @@ def _project_links(w: World, who: Any, good: bool) -> Any:
 
 @probe("settings.instance_brand")
 def _brand(w: World, who: Any, good: bool) -> Any:
-    return w.send(who, "PUT", "/api/instance/brand", json={"subtitle": "Acme", "markColour": "#112233"})
+    return w.send(
+        who, "PUT", "/api/instance/brand", json={"subtitle": "Acme", "markColour": "#112233"}
+    )
 
 
 @probe("settings.users")
 def _users(w: World, who: Any, good: bool) -> Any:
-    n = len(w.client.app.state.chl.services)  # any changing suffix
     return w.send(
         who,
         "POST",
         "/api/users",
-        json={"id": f"u-{id(object())}", "displayName": "U", "role": "member"},
+        json={"id": f"u-{next(COUNTER)}", "displayName": "U", "role": "member"},
     )
 
 
@@ -314,7 +313,7 @@ def _users_admin(w: World, who: Any, good: bool) -> Any:
         who,
         "POST",
         "/api/users",
-        json={"id": f"a-{id(object())}", "displayName": "A", "role": "admin"},
+        json={"id": f"a-{next(COUNTER)}", "displayName": "A", "role": "admin"},
     )
 
 
@@ -366,6 +365,7 @@ def _global_feature(w: World, who: Any, good: bool) -> Any:
         "/api/features/global/agent_write_boundary",
         json={"value": "log", "revision": got["revision"]},
     )
+
 
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 def expected(action_id: str, kind: str, good: bool) -> bool:
@@ -422,7 +422,9 @@ MODE_CELLS = [
     (a, k)
     for a in AGENT_Y_FAMILY
     for k in ("agent", "router", "designated_lead", "operator")
-    if not (a == "ticket.unpark" and k == "router")  # a router never unparks (a role), in every mode
+    if not (
+        a == "ticket.unpark" and k == "router"
+    )  # a router never unparks (a role), in every mode
 ]
 
 
@@ -474,7 +476,8 @@ CENTRAL_CELLS = sorted(
     for a in cat.actions(status="existing")
     if first_road(a.id) is not None
     for k in CENTRAL
-    if cat.ceiling(a.id, k) == "-"  # an admin key's conditional rows (a delegation) are not built here
+    if cat.ceiling(a.id, k)
+    == "-"  # an admin key's conditional rows (a delegation) are not built here
 )
 
 

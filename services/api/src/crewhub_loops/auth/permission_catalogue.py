@@ -22,10 +22,14 @@ a request path:
 The interface is `action`, `actions`, `ceiling`, `kinds` and `actions_for`: no caller reads the
 letters by position.
 
-THE CEILINGS ARE NOT YET VERIFIED: they become so only through the row-by-row parity test of
-step 5 (CL-850). Until then no code and no UI reads them as truth (the boot check reads the road
-table, and the agent, router, designated-lead and operator letters only to refuse an agent-open action on a road that
-only people reach).
+THE CEILINGS ARE VERIFIED ONLY WHERE THE PARITY TEST SAYS SO (CL-850, part A):
+`tests/test_permission_parity.py` sends the real request of each probed row, as each caller
+kind, and fails on any difference; the cells it could not probe are listed in
+`tests/permission_parity_unprobed.txt` and asserted. The letters describe the agent write
+boundary modes `off` and `log`; in `on` an agent also needs standing in the project. Until a
+cell is probed no code and no UI reads it as truth (the boot check reads the road table, and the
+agent, router, designated-lead and operator letters only to refuse an agent-open action on a
+road that only people reach).
 
 A ceiling is one letter per caller kind:
   Y allowed   C conditional (a state, a standing or a flag decides)   O the author only   - refused
@@ -42,9 +46,10 @@ from fastapi import FastAPI
 
 log = logging.getLogger(__name__)
 
-# The caller kinds. `designated_lead` is the agent a project designates as its lead (`projects.lead_id`)
-# and `operator` an agent with the operator flag (`agents.is_operator`): two kinds, because several
-# guards let the one pass and not the other (CL-850; an agent can be both); `agent` any
+# The caller kinds. `designated_lead` is the agent a project designates as its lead
+# (`projects.lead_id`) and `operator` an agent with the operator flag (`agents.is_operator`): two
+# kinds, because several guards let the one pass and not the other (CL-850; an agent can be both);
+# `agent` any
 # other ordinary writing agent; `router` the delivery agents (their own class, with the ordinary
 # agent ceilings); `admin_key` the admin-scope agent key; `builder` the shared read-only builder
 # key; `reader` an external reader or viewer key; `service` host, probe and the other system
@@ -1076,7 +1081,8 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
             if classify(method, route.path, route.dependant) == "person-only":
                 for a in found:
                     if a in _BY_ID and any(
-                        _BY_ID[a].ceilings[k] != "-" for k in ("agent", "router", "designated_lead", "operator")
+                        _BY_ID[a].ceilings[k] != "-"
+                        for k in ("agent", "router", "designated_lead", "operator")
                     ):
                         problems.append(
                             f"{method} {route.path}: only people reach this road, but {a} is "
