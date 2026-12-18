@@ -156,10 +156,14 @@ because that right opens it today.
   condition is authorship; refused twice: `-`), then compares it with the catalogue. A refusal counts only with the guard's own error code, never
   any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
   varies (for example no open publish request on `release.tag`).
+- Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
+  refusal is inconclusive and fails.
+- Builder cells are listed (the principal override skips the real builder authentication). The service and admin-key cells that only read or
+  serve are one refusal-only smoke request each: they are **not** verification and stay in the not-yet-probed list.
 - The agent-open rows are also probed per agent kind (an ordinary member, an ordinary NON-member, a router, the designated lead, an operator) under
   the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
 - **Not yet probed** cells are listed with a reason in `tests/permission_parity_unprobed.txt` and asserted both ways. **Enforcement never starts
   while that list is not empty.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
-  asserted: each is probed or listed with a reason. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
-  setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet.
+  asserted: each is probed or listed with a reason, and for the doubted caller kinds per kind. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
+  setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet; listed variants block enforcement like listed cells.
 - `reader` is judged in the authentication layer, which the in-memory test replaces by a principal: the real-door tests cover it.
