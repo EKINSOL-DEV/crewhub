@@ -22,11 +22,12 @@ dispatcher is called inside the thread that owns the transaction.
 
 import inspect
 import logging
-from collections.abc import Collection, Generator
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from crewhub_loops.hooks.commands import Capabilities, CommandActor, Commands
 from crewhub_loops.hooks.errors import HookError, classify
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
@@ -83,6 +84,19 @@ class Dispatcher:
         if self.registry.spec(spec) is None:
             raise HookError(f"there is no hook named {spec!r}")
         self._modes[spec] = Mode(mode)  # a string is read through the enum; an unknown word fails
+
+    def commands(
+        self,
+        feature_id: str,
+        tx: Any,
+        actor: CommandActor,
+        table: Mapping[str, Callable[..., Any]],
+    ) -> Commands:
+        """The commands `feature_id` declared, in the caller's unit of work `tx`, as `actor`. A
+        feature that declared none (or is not registered) reaches none. `table` is the core's
+        wrappers (`domain/hook_commands.COMMANDS`): this package imports no server code."""
+        caps = self.registry.table.capabilities.get(feature_id, Capabilities())
+        return Commands(feature_id, caps, table, tx, actor)
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)

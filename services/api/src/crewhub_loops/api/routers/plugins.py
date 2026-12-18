@@ -38,6 +38,8 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     "plugins.secret.remove": {"name", "plugin"},
     # CL-259 step 3: a human admin sets or removes a plugin's secret (target: the plugin, no value)
     "plugins.secret.set": {"name", "plugin"},
+    # CL-852 S4: a feature's `audit.record` command (target: what the caller names, by the actor)
+    "plugins.feature.command": {"command", "feature"},
 }
 router = APIRouter(prefix="/api")
 

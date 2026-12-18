@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from crewhub_loops.hooks.commands import COMMAND_NAMES, Capabilities
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
@@ -47,6 +48,8 @@ class Registration:
     rank: int = 0
     core: bool = False
     declared: tuple[Declaration, ...] = ()
+    commands: tuple[str, ...] = ()  # the commands of `hooks.commands` this feature may ask for
+    host_tasks: tuple[str, ...] = ()  # the host tasks `host_task.ask` may ask for
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,9 @@ class Table:
 
     impls: Mapping[str, tuple[Impl, ...]] = field(default_factory=lambda: MappingProxyType({}))
     declared: tuple[tuple[str, Declaration], ...] = ()  # (feature ID, declaration), sorted
+    capabilities: Mapping[str, Capabilities] = field(
+        default_factory=lambda: MappingProxyType({})
+    )  # only the features that declared a command
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -97,6 +103,7 @@ class Registry:
         regs = tuple(registrations)
         built: dict[str, list[Impl]] = {}
         declared: list[tuple[str, Declaration]] = []
+        capabilities: dict[str, Capabilities] = {}
         features: set[str] = set()
         for reg in regs:
             try:
@@ -108,6 +115,9 @@ class Registry:
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
                 declared.extend((reg.feature_id, d) for d in _declarations(reg))
+                caps = _capabilities(reg)
+                if caps.commands:
+                    capabilities[reg.feature_id] = caps
                 seen: set[tuple[str, str]] = set()
                 for fn in reg.impls:
                     impl = self._impl(reg, fn, reg.rank)
@@ -125,6 +135,7 @@ class Registry:
                 {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
             ),
             declared=tuple(sorted(declared, key=lambda p: (p[0], p[1].kind, p[1].name))),
+            capabilities=MappingProxyType(dict(sorted(capabilities.items()))),
         )
         self._table = table  # one reference swap: a reader sees the old table or the new one
         return table
@@ -200,6 +211,14 @@ class Registry:
             "declared": [
                 {"feature": fid, "kind": d.kind, "name": d.name} for fid, d in self._table.declared
             ],
+            "capabilities": [
+                {
+                    "feature": fid,
+                    "commands": sorted(c.commands),
+                    "host_tasks": sorted(c.host_tasks),
+                }
+                for fid, c in self._table.capabilities.items()
+            ],
         }
 
 
@@ -236,6 +255,25 @@ def _params(where: str, fn: Callable[..., object], spec: HookSpec) -> frozenset[
             raise HookRegistrationError(f"{where}: {p.name!r} is not an argument of the hook")
         names.add(p.name)
     return frozenset(names)
+
+
+def _capabilities(reg: Registration) -> Capabilities:
+    """The declared commands, checked against the closed table; host tasks only with
+    `host_task.ask`. A task's name is checked when the command runs, against the core's own list."""
+    where = f"feature {reg.feature_id}"
+    for label, names in (("commands", reg.commands), ("host_tasks", reg.host_tasks)):
+        if not isinstance(names, tuple) or not all(isinstance(n, str) and n for n in names):
+            raise HookRegistrationError(f"{where}: {label} is a tuple of names")
+        if len(set(names)) != len(names):
+            raise HookRegistrationError(f"{where}: {label} names one twice")
+    unknown = sorted(set(reg.commands) - COMMAND_NAMES)
+    if unknown:
+        raise HookRegistrationError(f"{where}: no such command {unknown[0]!r}")
+    if reg.host_tasks and "host_task.ask" not in reg.commands:
+        raise HookRegistrationError(f"{where}: host_tasks need the command host_task.ask")
+    if "host_task.ask" in reg.commands and not reg.host_tasks:
+        raise HookRegistrationError(f"{where}: host_task.ask needs the host tasks it may ask")
+    return Capabilities(frozenset(reg.commands), frozenset(reg.host_tasks))
 
 
 def _declarations(reg: Registration) -> tuple[Declaration, ...]:

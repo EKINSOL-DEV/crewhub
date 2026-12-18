@@ -50,7 +50,6 @@ from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments, feature_enablement, host_tasks
-from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.hosts import working_host
@@ -61,7 +60,6 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_TASKS
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
-from crewhub_loops.richtext.sanitize import sanitize_doc
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -257,22 +255,9 @@ class PluginContext:
         """One comment on a ticket, as `actor_id`, through the comment function (never a table
         write). CL-624: a plugin's text is COMPOSED by its code (the hello plugin copies a stored
         greeting into it): redacted first (`agent_validation.redact_copied`)."""
-        text = redact_copied(text)  # never longer (characters, bytes): no sanitiser limit can trip
-        clean = sanitize_doc(
-            {
-                "type": "doc",
-                "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
-            }
-        )
-        if clean.envelope is None:
-            raise ApiError("validation_error", "This text cannot be a comment")
+        body, body_text = comments.plugin_text_envelope(text)
         return comments.create_comment(
-            self._db,
-            self._bus,
-            ref,
-            actor_id=actor_id,
-            body=clean.envelope,
-            body_text=clean.body_text,
+            self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text
         )
 
     def twg_installed(self, host_id: str) -> bool | None:
