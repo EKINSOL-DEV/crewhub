@@ -1076,12 +1076,7 @@ def someone_else(who: Any) -> Any:
     return WHO["admin"] if who is not WHO["admin"] else WHO["member"]
 
 
-AUTHORS = {
-    k: "author" for k in ("member", "admin", "agent", "designated_lead", "operator", "router")
-}
-
-
-@probe("project.report_comment_edit", cond="author", standing=AUTHORS, states=("author",))
+@probe("project.report_comment_edit", cond="author", states=("author",))
 def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
     number = report_by(w, WHO["admin"])
     base = f"/api/projects/{PROJECT}/reports/{number}/comments"
@@ -1096,7 +1091,6 @@ def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
     "project.reports_change",
     cond="author",
     roads=(("PATCH", "/api/projects/{slug}/reports/{number}"),),
-    standing={k: v for k, v in AUTHORS.items() if k != "admin"},
     states=("author",),
 )
 def _reports_change(w: World, who: Any, state: str | None) -> Any:
@@ -1106,11 +1100,7 @@ def _reports_change(w: World, who: Any, state: str | None) -> Any:
     )
 
 
-@probe(
-    "project.reports_export",
-    standing={"agent": "project_member", "router": "project_member"},
-    states=("project_member",),
-)
+@probe("project.reports_export", states=("project_member",))
 def _reports_export(w: World, who: Any, state: str | None) -> Any:
     ordinary = who.id in (WHO["agent"].id, WHO["router"].id)
     if ordinary:
@@ -1249,16 +1239,22 @@ def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
     return meta.states if len(meta.states) == 1 and letter(action_id, kind) in "CO" else ()
 
 
-SWEEP = "sweep"  # a road of `ROAD_COVERAGE` that every refused kind is sent to (the row test)
-# The FastAPI dependency that refuses on every swept road of an action: the sweep's premise (a dependency refuses before
-# any lookup or body), read from each swept route's dependencies by a test, not taken from the docs.
+# The swept actions, each with the FastAPI dependency that refuses on every swept road of it: the sweep's premise (a
+# dependency refuses before any lookup or body), read from each swept route's dependencies by a test, not taken from
+# the docs. A swept action's swept roads are not written out: they are every road of it in `ROADS` (and its mounted
+# plugin write roads) that its probe does not send and `ROAD_COVERAGE` does not name (the PR 55 architecture review,
+# candidate 3). A new road of a swept action is therefore swept at once, and checked like the others.
 SWEPT_BY: dict[str, Any] = {
+    "project.automations": require_admin,
     "settings.templates": require_admin,
 }
 
 
 def swept_roads(action_id: str) -> list[Road]:
-    return sorted(road for road, how in ROAD_COVERAGE.get(action_id, {}).items() if how == SWEEP)
+    if action_id not in SWEPT_BY:
+        return []
+    roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
+    return sorted(roads - set(declared_roads(action_id)) - set(ROAD_COVERAGE.get(action_id, {})))
 
 
 def fill(template: str) -> str:
@@ -1396,7 +1392,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "project.members_remove": ("delegation",),
     "project.report_comment_edit": ("author",),
     "project.reports_change": ("author",),
-    "project.reports_export": ("project_member",),
+    "project.reports_export": ("project_member", "project_lead"),
     "release.delete": ("untagged",),
     "release.edit": ("requested_lead", "no_lead_change", "no_member_change", "draft"),
     "release.publish": ("requested_lead", "open_publish_request"),
@@ -1416,6 +1412,9 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "ticket.withdraw_wait": ("assignee", "wait_addressed_to_them", "original_asker"),
 }
 CLAUSES_LISTED: dict[tuple[str, str], str] = {
+    ("project.reports_export", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y); the agent and router rows are not the lead"
+    ),
     (
         "card.ask",
         "asks_a_person",
@@ -1458,8 +1457,14 @@ CLAUSES_READ: dict[str, str] = {
     "milestone.members": "86b8d3f7835e",
     "project.create_archive": "50c394d7d88e",
     "project.features": "14cc735bacc4",
+    "project.image": "7f42aa55681a",
     "project.lead": "854ec0342ab3",
     "project.links": "9e2cd2c279ba",
+    "project.members_add": "b1b7143714a7",
+    "project.members_remove": "f55db65248c6",
+    "project.report_comment_edit": "556e38490c48",
+    "project.reports_change": "0dc102594982",
+    "project.reports_export": "ded94753804c",
     "release.delete": "ab3ab22a3d77",
     "release.edit": "e228a6cb1513",
     "release.publish": "d47f772d86c9",
@@ -1800,27 +1805,13 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # The variants inside one road (`IN_ROAD_VARIANTS`) are written out independently; the road variants' names are read
 # from `ROAD_COVERAGE`, so a road variant dropped from the table and the module together is caught by the road equality.
 # Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
-# reason in the module, which keeps the gate shut and the preview honest) or SWEEP (every refused kind is sent there and
-# must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
-# candidate B): the names of the road variants are read from it, so a road variant is written here and in the module.
+# reason in the module, which keeps the gate shut and the preview honest), unless its action is swept (`SWEPT_BY`): a
+# swept action's other roads are read from `ROADS` and every refused kind is sent there (the allowed kinds are then
+# `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review, candidate B): the names of the road
+# variants are read from it, so a road variant is written here and in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "plugin.secrets": {
-        ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): SWEEP,
-    },
-    "project.automations": {
-        ("DELETE", "/api/projects/{slug}/automations/{automation_id}"): SWEEP,
-        ("DELETE", "/api/projects/{slug}/scheduled-tasks/{task_id}"): SWEEP,
-        ("POST", "/api/projects/{slug}/automations"): SWEEP,
-        ("POST", "/api/projects/{slug}/automations/drafts/install"): SWEEP,
-        ("POST", "/api/projects/{slug}/automations/proposals/{proposal_id}/decline"): SWEEP,
-        ("POST", "/api/projects/{slug}/automations/proposals/{proposal_id}/open"): SWEEP,
-        ("POST", "/api/projects/{slug}/scheduled-tasks"): SWEEP,
-        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals/{proposal_id}/decline"): SWEEP,
-        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals/{proposal_id}/open"): SWEEP,
-        ("PUT", "/api/projects/{slug}/automations/layout"): SWEEP,
-        ("PUT", "/api/projects/{slug}/automations/{automation_id}"): SWEEP,
-        ("PUT", "/api/projects/{slug}/scheduled-tasks-settings"): SWEEP,
-        ("PUT", "/api/projects/{slug}/scheduled-tasks/{task_id}"): SWEEP,
+        ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
     },
     "project.image": {
         ("PUT", "/api/projects/{slug}/image"): "project.image:upload-road",
@@ -1896,27 +1887,6 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ): "release.draft:create-and-withdraw-roads",
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
-    "settings.templates": {
-        ("DELETE", "/api/project-types/{type_id}"): SWEEP,
-        ("DELETE", "/api/ticket-templates/{name}"): SWEEP,
-        ("POST", "/api/project-types"): SWEEP,
-        ("POST", "/api/project-types/import"): SWEEP,
-        (
-            "POST",
-            "/api/project-types/{type_id}/restore",
-        ): SWEEP,
-        ("POST", "/api/ticket-templates"): SWEEP,
-        (
-            "POST",
-            "/api/ticket-templates/{name}/restore",
-        ): SWEEP,
-        ("PUT", "/api/project-types/{type_id}"): SWEEP,
-        (
-            "PUT",
-            "/api/project-types/{type_id}/templates",
-        ): SWEEP,
-        ("PUT", "/api/ticket-templates/{name}"): SWEEP,
-    },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
     },
@@ -1950,7 +1920,7 @@ IN_ROAD_VARIANTS = frozenset(
     }
 )
 REQUIRED_VARIANTS = IN_ROAD_VARIANTS | {
-    name for roads in ROAD_COVERAGE.values() for name in roads.values() if name != SWEEP
+    name for roads in ROAD_COVERAGE.values() for name in roads.values()
 }
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
@@ -1972,20 +1942,21 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None
         declared, covered = set(declared_roads(action_id)), ROAD_COVERAGE.get(action_id, {})
         assert not declared & set(covered), action_id  # sent and covered at once
         roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
-        assert roads == declared | set(covered), (
+        swept = set(swept_roads(action_id))
+        assert roads == declared | set(covered) | swept, (
             action_id,
-            sorted(roads - declared - set(covered)),
+            sorted(roads - declared - set(covered) - swept),
             sorted(set(covered) - roads),
         )
         for road, how in covered.items():
-            assert how == SWEEP or how.startswith(f"{action_id}:"), (action_id, road, how)
+            assert how.startswith(f"{action_id}:"), (action_id, road, how)
         if swept_roads(action_id):  # a sweep proves refusals only: the action's rows are all Y or -
             rows = {k: letter(a, k) for a, k in ROW_CELLS if a == action_id}
             assert set(rows.values()) <= set("Y-"), action_id
             assert set(PROBED) <= set(rows) and "-" in rows.values(), (action_id, sorted(rows))
             for road in swept_roads(action_id):
                 assert cat.ROADS.get(road) == (action_id,), (action_id, road, cat.ROADS.get(road))
-    assert set(SWEPT_BY) == {a for a in ROAD_COVERAGE if swept_roads(a)}
+    assert set(SWEPT_BY) <= set(PROBES) and all(swept_roads(a) for a in SWEPT_BY), sorted(SWEPT_BY)
 
 
 def plugin_roads(action_id: str) -> set[tuple[str, str]]:

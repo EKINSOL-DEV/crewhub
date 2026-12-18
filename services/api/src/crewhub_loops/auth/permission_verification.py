@@ -72,6 +72,10 @@ REASONS = {
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
+    "plugin.secrets:delete-road": (
+        "removing a plugin secret is its own road; its admin check is in the handler, "
+        "not a dependency, so it is not swept; only setting a secret is probed"
+    ),
     "ticket.create:fields-assignee-wait-links": (
         "creation accepts fields, assignee, wait and links under their own checks"
     ),
@@ -174,7 +178,6 @@ VARIANTS = {
 # The parity test asserts this is exactly what its road table derives.
 ALLOW_ONE_ROAD: frozenset[tuple[str, str]] = frozenset(
     {
-        ("plugin.secrets", "admin"),
         ("project.automations", "admin"),
         ("settings.templates", "admin"),
     }
