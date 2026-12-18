@@ -87,6 +87,7 @@ class FeatureStateStore:
         self._warned: set[str] = set()
         self._missing: list[str] = []  # the triggers the last check did not find
         self._triggers_logged = False
+        self._generation = 0  # +1 at every global invalidation (triggers missing, or found again)
         self._lock = threading.Lock()
         self._project_locks: dict[str, threading.Lock] = {}
 
@@ -156,7 +157,11 @@ class FeatureStateStore:
         with self._project_lock(project_id):  # two first reads: one check, the other waits
             with self._lock:
                 seen = self._clean.get(project_id)
-            return self._verify(reader, project_id) if seen is None else seen
+            if seen is not None:
+                return seen
+            # as `verify`: a project is never clean past a missing trigger
+            self._check_triggers(reader)
+            return self._verify(reader, project_id)
 
     def _check_triggers(self, reader: Reader) -> None:
         """Look for the twelve triggers. Missing: every flag is false and stays so while they are
@@ -169,6 +174,8 @@ class FeatureStateStore:
         with self._lock:
             was = self._missing
             self._missing = missing
+            if missing or was:
+                self._generation += 1  # a verify that started before this must not publish clean
             if missing:
                 for pid in self._clean:
                     self._clean[pid] = False
@@ -206,20 +213,33 @@ class FeatureStateStore:
         """The compare and the flag; the caller holds this project's lock."""
         with self._lock:
             missing = list(self._missing)
+            generation = self._generation  # taken BEFORE the compare
         if missing:
             problems, reserved = ["triggers missing"], False
         else:
             problems, reserved = self._problems(reader, project_id)
-        self._set(project_id, problems, reserved)
-        return not problems
+        return self._set(project_id, problems, reserved, generation)
 
     def _mark_unclean(self, project_id: str, why: str) -> None:
-        self._set(project_id, [why], False)
+        self._set(project_id, [why], False, None)
 
-    def _set(self, project_id: str, problems: list[str], reserved: bool) -> None:
+    def _set(
+        self, project_id: str, problems: list[str], reserved: bool, generation: int | None
+    ) -> bool:
+        """Publish the result; True = the project is now clean. A clean result is published only
+        if no global invalidation happened since the check started (`generation`) and no trigger
+        is missing now: otherwise the flag stays not clean (triggers missing) or unknown (the
+        triggers came back meanwhile), and the project is checked again."""
         clean = not problems
         with self._lock:
             before = self._clean.get(project_id)
+            if clean and generation is not None and generation != self._generation:
+                clean = False
+                if not self._missing:  # the invalidation was a recovery: forget, check again
+                    return False
+                problems = ["triggers missing"]
+            if clean and self._missing:
+                clean, problems = False, ["triggers missing"]
             self._clean[project_id] = clean
             warn = reserved and project_id not in self._warned
             if warn:
@@ -234,3 +254,4 @@ class FeatureStateStore:
             )
         elif clean and before is False:
             log.info("feature state of project %s is clean again", project_id)
+        return clean

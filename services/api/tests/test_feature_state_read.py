@@ -47,6 +47,14 @@ def test_a_drifted_table_never_reaches_the_screen(
     assert drifted == clean  # the screen shows the old tables
     assert store.unclean() == ["pr_1"]
     assert "releases:enabled" in caplog.text  # the loud line names the feature and the field
+    # the lazy first read of a project checks the triggers too: one missing, the project is not clean
+    project_db.conn.execute(
+        "UPDATE project_feature_state SET enabled = 1 WHERE feature_id = 'releases'"
+    )
+    project_db.conn.execute("DROP TRIGGER project_feature_state_scheduled_move")
+    lazy = FeatureStateStore()
+    assert _shown(catalogue.project_catalogue(project_db, registry, "pr_1", None, lazy)) == clean
+    assert lazy.unclean() == ["pr_1"]
 
 
 def test_a_reserved_plugin_row_does_not_hide_a_stale_built_in_row(project_db: Any) -> None:
