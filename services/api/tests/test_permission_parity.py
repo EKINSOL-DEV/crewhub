@@ -1810,14 +1810,18 @@ def test_the_cells_allowed_on_one_road_are_exactly_the_marked_ones() -> None:
 def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
     """A pin is read only where a row expects a refusal: a cell pin on a cell whose unfavourable request is refused
     (`C`, `O` or `-`), a road pin on the probe's own road of such a cell or on a swept road of a `-` cell. A pin for a
-    request no row sends (another kind, a variant's road, a `Y` cell) would pin nothing. A validation error is never
-    a guard's refusal: an empty or wrong body must not pass as one."""
+    request no row sends (another kind, a variant's road, a `Y` cell) would pin nothing, and so would a cell pin
+    whose every road (the probe's own, and the swept ones of a `-` cell) has its own road pin: each pin line is the one
+    compared for some request. A validation error is never a guard's refusal: an empty or wrong body must not pass
+    as one."""
     for (a, k, road), (status_code, _) in REFUSALS.items():
         refused = (a, k) in set(ROW_CELLS) and letter(a, k) in "CO-"
         assert refused, (a, k, road)
+        reached = set(declared_roads(a)) | (set(swept_roads(a)) if letter(a, k) == "-" else set())
         if road is not None:
-            sent = road in declared_roads(a) or (road in swept_roads(a) and letter(a, k) == "-")
-            assert sent, (a, k, road)
+            assert road in reached, (a, k, road)
+        else:  # the cell pin applies on the roads without a pin of their own: at least one
+            assert any((a, k, r) not in REFUSALS for r in reached), (a, k, "shadowed on every road")
         assert not status_code.startswith("422") and status_code != "400 validation_error", (
             a,
             k,
