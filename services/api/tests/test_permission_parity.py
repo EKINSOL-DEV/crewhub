@@ -19,6 +19,7 @@ import functools
 import hashlib
 import inspect
 import itertools
+import re
 import textwrap
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -984,13 +985,19 @@ def test_every_world_principal_is_the_kind_it_stands_for() -> None:
         assert principal_kinds(kind) == (kind,), kind
 
 
-def load_refusals() -> dict[tuple[str, str], tuple[str, str]]:
-    """The ONE refusal each (action, caller kind) cell must give: status, code and the guard's own sentence (a prefix)."""
-    out: dict[tuple[str, str], tuple[str, str]] = {}
+Road = tuple[str, str]
+
+
+def load_refusals() -> dict[tuple[str, str, Road | None], tuple[str, str]]:
+    """The ONE refusal each (action, caller kind) cell must give: status, code and the guard's own sentence (a prefix).
+    A line that also names a road (`action kind METHOD template`) pins that road's refusal; any other road of the
+    cell, a swept road included, must give the cell's own pin."""
+    out: dict[tuple[str, str, Road | None], tuple[str, str]] = {}
     for line in REFUSALS_FILE.read_text().splitlines():
         cell, status_code, sentence = (x.strip() for x in line.split(" | ", 2))
-        action_id, kind = cell.split()
-        out[(action_id, kind)] = (status_code, sentence)
+        action_id, kind, *road = cell.split()
+        assert len(road) in (0, 2), line
+        out[(action_id, kind, (road[0], road[1]) if road else None)] = (status_code, sentence)
     return out
 
 
@@ -998,13 +1005,14 @@ REFUSALS_FILE = Path(__file__).with_name("permission_parity_refusals.txt")
 REFUSALS = load_refusals()
 
 
-def classify(response: Any, action_id: str, kind: str) -> str:
-    """allowed, refused (exactly the pinned refusal of this cell: status, code, the guard's sentence) or inconclusive."""
+def classify(response: Any, action_id: str, kind: str, road: Road | None = None) -> str:
+    """allowed, refused (exactly the pinned refusal of this cell, or of this road of it: status, code, the guard's
+    sentence) or inconclusive."""
     if response.status_code < 300:
         return "allowed"
     error = response.json().get("error", {}) if response.content else {}
     got = (f"{response.status_code} {error.get('code')}", str(error.get("message", "")))
-    pinned = REFUSALS.get((action_id, kind))
+    pinned = REFUSALS.get((action_id, kind, road)) or REFUSALS.get((action_id, kind, None))
     if pinned and got[0] == pinned[0] and got[1].startswith(pinned[1]):
         return "refused"
     return f"inconclusive {got[0]} {got[1][:60]}"
@@ -1079,6 +1087,18 @@ def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
     return meta.states if len(meta.states) == 1 and letter(action_id, kind) in "CO" else ()
 
 
+SWEEP = "sweep"  # a road of `ROAD_COVERAGE` that every refused kind is sent to (the row test)
+
+
+def swept_roads(action_id: str) -> list[Road]:
+    return sorted(road for road, how in ROAD_COVERAGE.get(action_id, {}).items() if how == SWEEP)
+
+
+def fill(template: str) -> str:
+    """A road's path with a dummy value for each parameter: a dependency guard refuses before any lookup or body."""
+    return re.sub(r"\{[^}]+\}", "1", template)
+
+
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
     names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
@@ -1115,6 +1135,14 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
         seen,
         letter(action_id, kind),
     )
+    if (
+        letter(action_id, kind) == "-"
+    ):  # refused on every swept road too, with the guard's real refusal there
+        for road in swept_roads(action_id):
+            response = world.send(WHO[kind], road[0], fill(road[1]), json={})
+            assert sent_road(world.client.app, response) == road, (action_id, kind, road)
+            got = classify(response, action_id, kind, road)
+            assert got == "refused", (action_id, kind, road, got)
 
 
 def _body(fn: Probe) -> Any:
@@ -1596,7 +1624,8 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # Split an action only where its guard differs AND the variant is probed; until then it is listed here.
 # The required set is written out independently of what is probed or listed; a variant dropped silently fails.
 # Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
-# reason in the module, which keeps the gate shut and the preview honest). One table (the PR 51 architecture review,
+# reason in the module, which keeps the gate shut and the preview honest) or SWEEP (every refused kind is sent there and
+# must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
 # candidate B): the names of the road variants are read from it, so a road variant is written here and in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "automation.propose": {
@@ -1647,25 +1676,25 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
     "settings.templates": {
-        ("DELETE", "/api/project-types/{type_id}"): "settings.templates:template-and-type-roads",
-        ("DELETE", "/api/ticket-templates/{name}"): "settings.templates:template-and-type-roads",
-        ("POST", "/api/project-types"): "settings.templates:template-and-type-roads",
-        ("POST", "/api/project-types/import"): "settings.templates:template-and-type-roads",
+        ("DELETE", "/api/project-types/{type_id}"): SWEEP,
+        ("DELETE", "/api/ticket-templates/{name}"): SWEEP,
+        ("POST", "/api/project-types"): SWEEP,
+        ("POST", "/api/project-types/import"): SWEEP,
         (
             "POST",
             "/api/project-types/{type_id}/restore",
-        ): "settings.templates:template-and-type-roads",
-        ("POST", "/api/ticket-templates"): "settings.templates:template-and-type-roads",
+        ): SWEEP,
+        ("POST", "/api/ticket-templates"): SWEEP,
         (
             "POST",
             "/api/ticket-templates/{name}/restore",
-        ): "settings.templates:template-and-type-roads",
-        ("PUT", "/api/project-types/{type_id}"): "settings.templates:template-and-type-roads",
+        ): SWEEP,
+        ("PUT", "/api/project-types/{type_id}"): SWEEP,
         (
             "PUT",
             "/api/project-types/{type_id}/templates",
-        ): "settings.templates:template-and-type-roads",
-        ("PUT", "/api/ticket-templates/{name}"): "settings.templates:template-and-type-roads",
+        ): SWEEP,
+        ("PUT", "/api/ticket-templates/{name}"): SWEEP,
     },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
@@ -1701,7 +1730,7 @@ IN_ROAD_VARIANTS = frozenset(
     }
 )
 REQUIRED_VARIANTS = IN_ROAD_VARIANTS | {
-    name for roads in ROAD_COVERAGE.values() for name in roads.values()
+    name for roads in ROAD_COVERAGE.values() for name in roads.values() if name != SWEEP
 }
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
@@ -1726,7 +1755,22 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None
             sorted(set(covered) - set(cat.roads_of(action_id))),
         )
         for road, how in covered.items():
-            assert how.startswith(f"{action_id}:"), (action_id, road, how)
+            assert how == SWEEP or how.startswith(f"{action_id}:"), (action_id, road, how)
+        if swept_roads(action_id):  # a sweep proves refusals only: the action's rows are all Y or -
+            assert {letter(a, k) for a, k in ROW_CELLS if a == action_id} <= set("Y-"), action_id
+
+
+def test_the_cells_allowed_on_one_road_are_exactly_the_marked_ones() -> None:
+    """An allowed cell of an action whose other roads are swept is shown on one road only: the module marks it."""
+    derived = {(a, k) for a, k in ROW_CELLS if swept_roads(a) and letter(a, k) == "Y"}
+    assert verification.ALLOW_ONE_ROAD == derived
+    pinned_roads = {(a, k, r) for a, k, r in REFUSALS if r is not None}
+    for (
+        a,
+        k,
+        road,
+    ) in pinned_roads:  # a road pin is for a road of the cell's action that is sent there
+        assert (a, k) in set(ROW_CELLS) and road in cat.roads_of(a), (a, k, road)
 
 
 def test_every_required_variant_is_listed_with_a_reason() -> None:

@@ -163,6 +163,12 @@ because that right opens it today.
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.
+- **Refused on every road, allowed on one.** Every road of a probed action that its probe does not send is covered in the test's
+  `ROAD_COVERAGE`: by a named variant (listed with its reason; it keeps the gate shut), or by the **sweep**. A swept road is sent by every
+  refused caller kind of the action, with dummy path values and an empty body, and must give the guard's real pinned refusal there (a
+  pin line may name the road; otherwise the cell's own pin applies). That works only where the guard is a FastAPI dependency, which
+  refuses before any lookup or body; anything else is inconclusive and fails. The allowed cells of such an action are shown on one road
+  only and are marked in `auth/permission_verification.py` (`ALLOW_ONE_ROAD`).
 - The service and admin-key cells that only read or serve are one refusal-only smoke request each (`smoke_only`): they are **not** verification.
 - The agent-open rows are also probed per agent kind (an ordinary member, an ordinary NON-member, a router, the designated lead, an operator) under
   the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
