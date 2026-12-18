@@ -236,7 +236,9 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Add or remove links and blockers",
         "YYYYY----",
-        note="a blocker write checks agent standing on both tickets",
+        note="a blocker is judged only by the write boundary: in `on` an agent needs standing on "
+        "both tickets (so a designated lead can lack it on the other project); in `off` and "
+        "`log` it passes. Ordinary links and blockers are different roads",
     ),
     _a(
         "ticket.milestone",
@@ -299,7 +301,9 @@ ACTIONS: tuple[Action, ...] = (
         "Post a progress update or a question card as a lead agent",
         "--CYY----",
         router="-",
-        note="an agent with the role lead only; a router never (api/routers/tickets.py:559)",
+        note="an agent with the role lead only; a router never (api/routers/tickets.py:559). A "
+        "plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent "
+        "that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass",
     ),
     _a(
         "card.answer",
@@ -320,11 +324,11 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "project.admin_fields",
         "project",
-        "Change a project's key, folders, session, type, app-note setting or release target "
-        "fields on edit",
+        "Change a project's key, folders, session, type or app-note setting on edit",
         "-Y-----C-",
         note="a human admin, or a delegation; a project_admin right does not reach these "
-        "(domain/projects.py:459-465)",
+        "(domain/projects.py:459-465). The release target is its own route (project.repo_admin), "
+        "not a field of this PATCH",
     ),
     _a(
         "project.repos",
@@ -339,7 +343,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Retire or restore a repository, set the release target",
         "-Y-----C-",
-        note="a human admin only (an agent's project_admin right does not reach these)",
+        note="a human admin, or the admin key with a delegation (`require_human(admin=True)`, "
+        "domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these",
     ),
     _a(
         "project.image",
@@ -400,7 +405,8 @@ ACTIONS: tuple[Action, ...] = (
         "--CYC----",
         router="-",
         note="an enabled internal lead-role agent with its own key that is the project's "
-        "lead or a member of it (the operator flag passes nowhere); a router never",
+        "lead or a member of it (the operator flag alone passes nowhere: an operator that is a "
+        "member does); a router never",
     ),
     _a(
         "project.links",
@@ -583,8 +589,8 @@ ACTIONS: tuple[Action, ...] = (
         "Create an admin, promote to admin, change or disable another admin or the owner",
         "-C-------",
         scope=INSTALLATION,
-        note="the owner only; an admin changes only their own password and display name "
-        "(domain/user_access.py:38,65-78)",
+        note="the owner only; an admin changes only their own display name here: an own "
+        "password change is refused and goes through its own route (domain/user_access.py:58-64)",
     ),
     _a(
         "settings.assistant",
