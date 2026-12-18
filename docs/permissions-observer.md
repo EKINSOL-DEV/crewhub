@@ -11,7 +11,8 @@ For every write request on `/api` (POST, PUT, PATCH, DELETE) it records ONE judg
 - **what the catalogue says** (`auth/permission_check.py` `decide`): `allow`, `deny`, `conditional` (a `C` or `O` letter, never counted as a yes or a no);
 - **what the proposed roles would say** (`permission_check.decide_by_roles`, the one function step 8 enforces, fed by `permission_roles.roles_for`).
   A `C` or `O` letter stays `conditional` before any role is looked at; an installation-scope action and a kind that holds no role (`admin_key`,
-  `builder`, `reader`, `service`) keep the ceiling's own outcome; the project-admin grant of an agent counts.
+  `builder`, `reader`, `service`) keep the ceiling's own outcome; the project-admin grant of an agent counts (an `agent_rights` row only: the crewhub
+  lead flag is no grant, since today that agent passes only with a delegation for each write).
 
 The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `undetermined`, `none`; `finding`); the read route only sums what was stored.
 
@@ -20,7 +21,8 @@ The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `unde
 - **Unknown, never a refusal:** an agent whose kind depends on its standing in the project (an ordinary agent, an operator, a router) gets `unknown` when
   the project, its membership, its lead or its project-admin right could not be read. A write whose project is in the body (a ticket create) is `unknown`.
 - A **finding** is a difference between the guard and the catalogue: allowed where the ceiling says no, or refused (a 403) where the ceiling says yes and
-  the caller is a member, a lead or not an ordinary agent. The sample holds the newest 50.
+  the caller is a member, a lead, or neither an ordinary agent nor a router. A non-member ordinary agent or router is left out: today's membership rule
+  (`auth/write_boundary.py`, every agent key, routers included) may be what refused it. The sample holds the newest 50.
 
 ## Not verified
 
@@ -36,6 +38,12 @@ literal, changed by hand together with the note when the owner accepts the roles
 - The standing is read after the response: a request that itself changes a lead or a membership is judged against the new state.
 - A ticket reference is looked up only on the `/api/tickets/{ref}` family; any other `{ref}` (a milestone, a release) gives `unknown` standing.
 - A plugin's own routes (the catalogue's exemption) are not counted.
+- A request refused before routing (the security middlewares answer before a route is matched: authentication, origin) has no route template and is
+  not counted. The write boundary's refusal (mode `on`) is a 404: it is counted as `not_found`, never as `refused`.
+- Roads that carry no project in the path: `/api/releases/{release_id}`, `/api/labels/{label_id}`, `/api/comments/{comment_id}`, `/api/deploys/{ident}`
+  and `/api/attachments/{attachment_id}` (and the milestones above). An agent there is `unknown`; a person is counted under the project `-`.
+- Every agent ticket move, ticket PATCH and ticket create is `undetermined` (several actions on one road, or the project in the body), so the agent
+  part of the report is thin. A later step can pass the action actually performed from the core function.
 - This does not meet the CL-850 acceptance line "every write goes through one check in the core functions". That stays open for step 8.
 
 ## How it stays off the request path
