@@ -35,8 +35,8 @@ GATE_STATUSES = frozenset(
 REASONS = {
     "planned": "the action is planned: no route performs it yet",
     "disagrees": (
-        "the real guard gives another letter than the catalogue (reported to the lead): "
-        "no probe until the catalogue is decided"
+        "catalogue C, guard Y: disagrees (a permissions decision for the owner); "
+        "no probe until it is decided"
     ),
     "door": (
         "refused by the authentication door before any route runs "
