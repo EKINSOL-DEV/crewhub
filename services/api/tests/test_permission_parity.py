@@ -45,6 +45,7 @@ from permission_parity_world import (
     OUTSIDER,
     PROJECT,
     PROJECT_LEAD,
+    VAULT,
     WHO,
     Probe,
     World,
@@ -340,7 +341,7 @@ def _comment(w: World, who: Any, state: str | None) -> Any:
 def _comment_edit(w: World, who: Any, state: str | None) -> Any:
     good = state == "author"
     key = w.ticket()
-    author = who if good else WHO["admin"]
+    author = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
     if who.kind == "agent" and good:
         give(w, key, who)
     cid = comment_by(w, author, key)
@@ -962,6 +963,160 @@ def _release_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/releases/{r['id']}?revision={r['revision']}")
 
 
+# -- batch 2 (CL-850 part B2b): a human admin only, the owner only, the reports -----------------------------------
+@probe("project.rules")
+def _rules(w: World, who: Any, state: str | None) -> Any:
+    rule = w.admin("GET", f"/api/projects/{PROJECT}/rules").json()["rules"][0]
+    change = {"key": rule["key"], "value": rule["value"], "revision": rule["revision"]}
+    return w.send(who, "PUT", f"/api/projects/{PROJECT}/rules", json={"changes": [change]})
+
+
+@probe("settings.project_order")
+def _project_order(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", "/api/projects").json()
+    slugs = [p["slug"] for p in got["projects"]]
+    return w.send(
+        who,
+        "PUT",
+        "/api/projects/order",
+        json={"orderRevision": got["orderRevision"], "slugs": slugs},
+    )
+
+
+@probe("plugin.secrets", roads=(("PUT", "/api/plugins/{plugin_id}/secrets/{name}"),))
+def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
+    value = f"value-{next(COUNTER)}"  # a test value, no secret
+    return w.send(
+        who, "PUT", f"/api/plugins/{VAULT}/secrets/token", json={"value": value}
+    )  # the world's vault
+
+
+@probe("plugin.switch")
+def _plugin_switch(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
+    hello = next(p for p in got if p["id"] == "hello")
+    return w.send(
+        who,
+        "PUT",
+        f"/api/projects/{PROJECT}/plugins/hello",
+        json={"enabled": bool(hello["enabled"]), "revision": hello["revision"]},
+    )
+
+
+@probe("project.automations", roads=(("PUT", "/api/projects/{slug}/automations/settings"),))
+def _automations(w: World, who: Any, state: str | None) -> Any:
+    base = f"/api/projects/{PROJECT}/automations/settings"
+    got = w.admin("GET", base).json()["settings"]
+    return w.send(who, "PUT", base, json={"enabled": got["enabled"], "version": got["version"]})
+
+
+@probe("project.create_setup", roads=(("POST", "/api/projects"),))
+def _create_setup(w: World, who: Any, state: str | None) -> Any:
+    kinds = {t["id"] for t in w.admin("GET", "/api/project-types").json()["types"]}
+    assert "development" in kinds, sorted(kinds)
+    n = next(COUNTER)
+    key = "S" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    body = {"slug": f"set{n}", "key": key, "name": f"set{n}", "leadId": PROJECT_LEAD}
+    made = w.send(
+        who, "POST", "/api/projects", json={**body, "type": "development", "installDrafts": True}
+    )
+    if (
+        made.status_code == 201
+    ):  # the project is made even when the install is refused: the install is the cell
+        drafts = made.json()["drafts"]
+        assert drafts["created"] and drafts["skipped"] == [], drafts
+    return made
+
+
+@probe("project.members_remove")
+def _members_remove(w: World, who: Any, state: str | None) -> Any:
+    # an agent that is no member: removing it changes nothing, so the world stays as it is
+    return w.send(who, "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{PROJECT}")
+
+
+@probe("project.feature_switch")
+def _feature_switch(w: World, who: Any, state: str | None) -> Any:
+    # a built-in feature (deploy, on in the world, unchanged): the door's admin check decides the features,
+    # automations and scheduled-tasks systems; a plugin's switch is the plugin service's (a listed variant)
+    got = w.admin("GET", f"/api/projects/{PROJECT}/feature-states").json()["entries"]
+    deploy = next(f for f in got if f["id"] == "deploy")
+    return w.send(
+        who,
+        "PUT",
+        f"/api/projects/{PROJECT}/features/deploy",
+        json={"enabled": bool(deploy["value"]), "revision": deploy["revision"]},
+    )
+
+
+@probe(
+    "project.image", roads=(("DELETE", "/api/projects/{slug}/image"),), standing={"admin": "owner"}
+)
+def _project_image(w: World, who: Any, state: str | None) -> Any:
+    return w.send(
+        who, "DELETE", f"/api/projects/{PROJECT}/image"
+    )  # no image yet: nothing to remove
+
+
+@probe("project.members_add", standing={"admin": "owner"})
+def _members_add(w: World, who: Any, state: str | None) -> Any:
+    p = new_project(w)  # a project of its own, so the outsider stays a non-member of PROJECT
+    return w.send(who, "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}")
+
+
+def report_by(w: World, author: Any) -> int:
+    made = w.send(
+        author, "POST", f"/api/projects/{PROJECT}/reports", json={"title": "R", "summary": "s"}
+    )
+    assert made.status_code == 201, made.text
+    return int(made.json()["report"]["number"])
+
+
+def someone_else(who: Any) -> Any:
+    """Another author of the caller's own sort: a person for a person, a member agent of PROJECT for an agent, so a
+    report or comment keeps its source (`agent` or `human`) and only its author changes."""
+    if who.kind != "agent":
+        return WHO["member"] if who is WHO["admin"] else WHO["admin"]
+    return WHO["designated_lead"] if who.id == WHO["agent"].id else WHO["agent"]
+
+
+@probe("project.report_comment_edit", cond="author", states=("author",))
+def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
+    """The same report (the owner's) and the same caller in both states: only the comment's author changes."""
+    number = report_by(w, WHO["admin"])
+    base = f"/api/projects/{PROJECT}/reports/{number}/comments"
+    author = who if state == "author" else someone_else(who)
+    made = w.send(author, "POST", base, json={"bodyMarkdown": "hello"})
+    assert made.status_code == 201, made.text
+    cid = made.json()["comment"]["id"]
+    return w.send(who, "PATCH", f"{base}/{cid}", json={"bodyMarkdown": "edited"})
+
+
+@probe(
+    "project.reports_change",
+    cond="author",
+    roads=(("PATCH", "/api/projects/{slug}/reports/{number}"),),
+    states=("author",),
+)
+def _reports_change(w: World, who: Any, state: str | None) -> Any:
+    """Authorship only: the other author is of the caller's own sort, so the report's source is the same."""
+    number = report_by(w, who if state == "author" else someone_else(who))
+    return w.send(
+        who, "PATCH", f"/api/projects/{PROJECT}/reports/{number}", json={"title": "Changed"}
+    )
+
+
+@probe("project.reports_export", states=("project_member",))
+def _reports_export(w: World, who: Any, state: str | None) -> Any:
+    ordinary = who.id in (WHO["agent"].id, WHO["router"].id)
+    if ordinary:
+        membership(w, who.id, state == "project_member")
+    try:
+        return w.send(who, "POST", f"/api/projects/{PROJECT}/reports/export")
+    finally:
+        if ordinary:  # catalog-lead is a member of PROJECT in every other probe; the router is not
+            membership(w, who.id, who.id == WHO["agent"].id)
+
+
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 # A cell is VERIFIED only when a probe shows the real guard giving the letter's answer, with a refusal that comes from
 # THAT guard. A `C` or `O` cell is sent in each favourable state its standing names and in the unfavourable state; any
@@ -1089,16 +1244,22 @@ def standing_of(action_id: str, kind: str) -> tuple[str, ...]:
     return meta.states if len(meta.states) == 1 and letter(action_id, kind) in "CO" else ()
 
 
-SWEEP = "sweep"  # a road of `ROAD_COVERAGE` that every refused kind is sent to (the row test)
-# The FastAPI dependency that refuses on every swept road of an action: the sweep's premise (a dependency refuses before
-# any lookup or body), read from each swept route's dependencies by a test, not taken from the docs.
+# The swept actions, each with the FastAPI dependency that refuses on every swept road of it: the sweep's premise (a
+# dependency refuses before any lookup or body), read from each swept route's dependencies by a test, not taken from
+# the docs. A swept action's swept roads are not written out: they are every road of it in `ROADS` (and its mounted
+# plugin write roads) that its probe does not send and `ROAD_COVERAGE` does not name (the PR 55 architecture review,
+# candidate 3). A new road of a swept action is therefore swept at once, and checked like the others.
 SWEPT_BY: dict[str, Any] = {
+    "project.automations": require_admin,
     "settings.templates": require_admin,
 }
 
 
 def swept_roads(action_id: str) -> list[Road]:
-    return sorted(road for road, how in ROAD_COVERAGE.get(action_id, {}).items() if how == SWEEP)
+    if action_id not in SWEPT_BY:
+        return []
+    roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
+    return sorted(roads - set(declared_roads(action_id)) - set(ROAD_COVERAGE.get(action_id, {})))
 
 
 def fill(template: str) -> str:
@@ -1108,14 +1269,21 @@ def fill(template: str) -> str:
 
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
-    names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
+    names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin,
+    except for an authorship probe (`cond="author"`), which keeps the admin. An authorship probe's admin `Y` cell is
+    also sent by the second admin, on something the owner authored: it must be allowed too."""
     meta, who = META[action_id], WHO[kind]
-    bad = ADMIN2 if kind == "admin" else who
+    # the second admin is the unfavourable caller of the owner-only rows; an authorship probe keeps its caller, and
+    # the body makes someone else the author, so the two states differ in authorship alone
+    bad = ADMIN2 if kind == "admin" and meta.cond != "author" else who
     if not meta.states:  # one state
         return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
-    return [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]] + [
-        (bad, None)
-    ]
+    favourable = [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]]
+    if meta.cond == "author" and kind == "admin" and letter(action_id, kind) == "Y":
+        # "the author or an admin": also the second admin, on what the owner authored, so an "author or owner"
+        # guard cannot pass (the body makes the owner the author when ADMIN2 is the caller)
+        favourable.append((ADMIN2, None))
+    return favourable + [(bad, None)]
 
 
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
@@ -1229,8 +1397,14 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "milestone.members": ("milestone_owner", "project_lead"),
     "project.create_archive": ("delegation",),
     "project.features": ("delegation",),
+    "project.image": ("owner",),
     "project.lead": ("crewhub_lead",),
     "project.links": ("owner",),
+    "project.members_add": ("owner", "delegation"),
+    "project.members_remove": ("delegation",),
+    "project.report_comment_edit": ("author",),
+    "project.reports_change": ("author",),
+    "project.reports_export": ("project_member", "project_lead"),
     "release.delete": ("untagged",),
     "release.edit": ("requested_lead", "no_lead_change", "no_member_change", "draft"),
     "release.publish": ("requested_lead", "open_publish_request"),
@@ -1250,6 +1424,9 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "ticket.withdraw_wait": ("assignee", "wait_addressed_to_them", "original_asker"),
 }
 CLAUSES_LISTED: dict[tuple[str, str], str] = {
+    ("project.reports_export", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y); the agent and router rows are not the lead"
+    ),
     (
         "card.ask",
         "asks_a_person",
@@ -1271,6 +1448,8 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("project.create_archive", "delegation"): "the admin key's delegation is not built",
     ("project.features", "delegation"): "the admin key's delegation is not built",
+    ("project.members_add", "delegation"): "the admin key's delegation is not built",
+    ("project.members_remove", "delegation"): "the admin key's delegation is not built",
     (
         "ticket.edit_text",
         "creator",
@@ -1290,8 +1469,14 @@ CLAUSES_READ: dict[str, str] = {
     "milestone.members": "86b8d3f7835e",
     "project.create_archive": "50c394d7d88e",
     "project.features": "14cc735bacc4",
+    "project.image": "7f42aa55681a",
     "project.lead": "854ec0342ab3",
     "project.links": "9e2cd2c279ba",
+    "project.members_add": "b1b7143714a7",
+    "project.members_remove": "f55db65248c6",
+    "project.report_comment_edit": "556e38490c48",
+    "project.reports_change": "0dc102594982",
+    "project.reports_export": "ded94753804c",
     "release.delete": "ab3ab22a3d77",
     "release.edit": "e228a6cb1513",
     "release.publish": "d47f772d86c9",
@@ -1632,10 +1817,35 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # The variants inside one road (`IN_ROAD_VARIANTS`) are written out independently; the road variants' names are read
 # from `ROAD_COVERAGE`, so a road variant dropped from the table and the module together is caught by the road equality.
 # Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
-# reason in the module, which keeps the gate shut and the preview honest) or SWEEP (every refused kind is sent there and
-# must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
-# candidate B): the names of the road variants are read from it, so a road variant is written here and in the module.
+# reason in the module, which keeps the gate shut and the preview honest), unless its action is swept (`SWEPT_BY`): a
+# swept action's other roads are read from `ROADS` and every refused kind is sent there (the allowed kinds are then
+# `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review, candidate B): the names of the road
+# variants are read from it, so a road variant is written here and in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
+    "plugin.secrets": {
+        ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
+    },
+    "project.image": {
+        ("PUT", "/api/projects/{slug}/image"): "project.image:upload-road",
+    },
+    "project.reports_change": {
+        (
+            "DELETE",
+            "/api/projects/{slug}/reports/{number}",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "DELETE",
+            "/api/projects/{slug}/reports/{number}/comments/{comment_id}",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/archive",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/restore",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+    },
     "automation.propose": {
         (
             "POST",
@@ -1689,27 +1899,6 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ): "release.draft:create-and-withdraw-roads",
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
-    "settings.templates": {
-        ("DELETE", "/api/project-types/{type_id}"): SWEEP,
-        ("DELETE", "/api/ticket-templates/{name}"): SWEEP,
-        ("POST", "/api/project-types"): SWEEP,
-        ("POST", "/api/project-types/import"): SWEEP,
-        (
-            "POST",
-            "/api/project-types/{type_id}/restore",
-        ): SWEEP,
-        ("POST", "/api/ticket-templates"): SWEEP,
-        (
-            "POST",
-            "/api/ticket-templates/{name}/restore",
-        ): SWEEP,
-        ("PUT", "/api/project-types/{type_id}"): SWEEP,
-        (
-            "PUT",
-            "/api/project-types/{type_id}/templates",
-        ): SWEEP,
-        ("PUT", "/api/ticket-templates/{name}"): SWEEP,
-    },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
     },
@@ -1735,6 +1924,8 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
 IN_ROAD_VARIANTS = frozenset(
     {
         "milestone.members:transfer-source-check",
+        "project.create_setup:start-from-repo",
+        "project.feature_switch:plugin-system",
         "release.delete:published",
         "ticket.create:fields-assignee-wait-links",
         "ticket.mark_ready:generic-patch-label",
@@ -1743,7 +1934,7 @@ IN_ROAD_VARIANTS = frozenset(
     }
 )
 REQUIRED_VARIANTS = IN_ROAD_VARIANTS | {
-    name for roads in ROAD_COVERAGE.values() for name in roads.values() if name != SWEEP
+    name for roads in ROAD_COVERAGE.values() for name in roads.values()
 }
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
@@ -1765,20 +1956,23 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None
         declared, covered = set(declared_roads(action_id)), ROAD_COVERAGE.get(action_id, {})
         assert not declared & set(covered), action_id  # sent and covered at once
         roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
-        assert roads == declared | set(covered), (
+        swept = set(
+            swept_roads(action_id)
+        )  # for a swept action this checks only stale variant names
+        assert roads == declared | set(covered) | swept, (
             action_id,
-            sorted(roads - declared - set(covered)),
+            sorted(roads - declared - set(covered) - swept),
             sorted(set(covered) - roads),
         )
         for road, how in covered.items():
-            assert how == SWEEP or how.startswith(f"{action_id}:"), (action_id, road, how)
+            assert how.startswith(f"{action_id}:"), (action_id, road, how)
         if swept_roads(action_id):  # a sweep proves refusals only: the action's rows are all Y or -
             rows = {k: letter(a, k) for a, k in ROW_CELLS if a == action_id}
             assert set(rows.values()) <= set("Y-"), action_id
             assert set(PROBED) <= set(rows) and "-" in rows.values(), (action_id, sorted(rows))
             for road in swept_roads(action_id):
                 assert cat.ROADS.get(road) == (action_id,), (action_id, road, cat.ROADS.get(road))
-    assert set(SWEPT_BY) == {a for a in ROAD_COVERAGE if swept_roads(a)}
+    assert set(SWEPT_BY) <= set(PROBES) and all(swept_roads(a) for a in SWEPT_BY), sorted(SWEPT_BY)
 
 
 def plugin_roads(action_id: str) -> set[tuple[str, str]]:
