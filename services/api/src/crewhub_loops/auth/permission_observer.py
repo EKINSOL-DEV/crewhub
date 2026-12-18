@@ -51,6 +51,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,7 @@ FLUSH_SECONDS = 60  # the worker logs its drops at most this often
 READ_TIMEOUT_MS = 50  # the worker's read of the main database
 POLL_SECONDS = 0.1  # the worker's wait when the queue is empty
 MAX_SEGMENT = 64  # a path segment longer than this is not looked up
+TICKET_ROAD = "/api/tickets/{ref}"  # the only family whose `{ref}` is a ticket reference
 
 VERIFIED = False  # a literal: changed by hand with NOTE when the owner accepts the roles
 NOTE = (
@@ -128,7 +130,7 @@ class Who:
 
 @dataclass(frozen=True)
 class Event:
-    day: str
+    at_ns: int  # `time.time_ns()` at the request: no conversion, no lock on the request path
     method: str
     template: str  # the ROUTE template, never the real path
     status: int
@@ -137,6 +139,11 @@ class Event:
     # lookup and NEVER stores them (the file holds the canonical slug of a project row, or `-`)
     slug: str | None
     ref: str | None
+
+    @property
+    def day(self) -> str:
+        """The UTC date of the request, derived here, in the worker, never on the request path."""
+        return datetime.fromtimestamp(self.at_ns / 1e9, tz=UTC).strftime("%Y-%m-%d")
 
 
 @dataclass(frozen=True)
@@ -328,7 +335,11 @@ def write_row(conn: sqlite3.Connection, row: Judged, counts: Counts) -> None:
             if oldest is None or oldest >= row.day:
                 return  # all keys are from today: refuse the new key, never delete today
             conn.execute("DELETE FROM counts WHERE day = ?", (oldest,))
+            conn.execute(
+                "DELETE FROM findings WHERE day = ?", (oldest,)
+            )  # a finding with its counts
             counts.keys = int(conn.execute("SELECT count(*) FROM counts").fetchone()[0])
+            counts.findings = int(conn.execute("SELECT count(*) FROM findings").fetchone()[0])
         conn.execute("INSERT INTO counts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)", key)
         counts.keys += 1
     if row.finding:
@@ -353,6 +364,23 @@ def _same_file(first: Path | None, second: Path) -> bool:
         return first.exists() and second.exists() and os.path.samefile(first, second)
     except OSError:
         return True
+
+
+def _family(base: Path) -> list[Path]:
+    """The file and the side files SQLite makes for it."""
+    return [base, *(Path(f"{base}{suffix}") for suffix in ("-wal", "-shm", "-journal"))]
+
+
+def collision(path: Path, main_db: Path | None, boundary: Path | None) -> str:
+    """Why `path` may not be the observer's file: its base file or any side file is, resolved or by
+    inode, the base file or any side file of the main database or the boundary file. Empty: free."""
+    for other, name in ((main_db, "the main database"), (boundary, "the boundary file")):
+        if other is None:
+            continue
+        for mine in _family(path):
+            if any(_same_file(mine, theirs) for theirs in _family(other)):
+                return f"its file (or a side file) is {name} (or a side file of it)"
+    return ""
 
 
 class Observer:
@@ -420,14 +448,11 @@ class Observer:
             self._fail("it could not start")
 
     def _start(self) -> None:
-        for other, name in (
-            (self.main_db, "the main database"),
-            (self.boundary, "the boundary file"),
-        ):
-            if _same_file(other, self.path):
-                self._off = True
-                self._fail(f"its file is {name}: the observer is off")
-                return
+        why = collision(self.path, self.main_db, self.boundary)
+        if why:
+            self._off = True
+            self._fail(f"{why}: the observer is off")
+            return
         try:
             self._conn = self._open()
             self._keys = int(self._conn.execute("SELECT count(*) FROM counts").fetchone()[0])
@@ -566,7 +591,11 @@ class Observer:
         try:
             if event.slug is not None and PROJECT_SLUG_RE.match(event.slug):
                 source, where, arg = "projects p", "p.slug = ?", event.slug
-            elif event.ref is not None and len(event.ref) <= MAX_SEGMENT:
+            elif (
+                event.ref is not None
+                and len(event.ref) <= MAX_SEGMENT
+                and (event.template == TICKET_ROAD or event.template.startswith(TICKET_ROAD + "/"))
+            ):
                 parsed = parse_ticket_ref(event.ref)
                 if parsed is None:
                     return UNKNOWN
@@ -643,10 +672,18 @@ class Observer:
     def _retention(self, conn: sqlite3.Connection) -> None:
         cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - RETENTION_DAYS * 86400))
         try:
-            conn.execute("DELETE FROM counts WHERE day < ?", (cutoff,))
-            conn.execute("DELETE FROM findings WHERE day < ?", (cutoff,))
-            self._keys = int(conn.execute("SELECT count(*) FROM counts").fetchone()[0])
-            self._findings = int(conn.execute("SELECT count(*) FROM findings").fetchone()[0])
+            conn.execute("BEGIN IMMEDIATE")  # both deletes or neither
+            try:
+                conn.execute("DELETE FROM counts WHERE day < ?", (cutoff,))
+                conn.execute("DELETE FROM findings WHERE day < ?", (cutoff,))
+                keys = int(conn.execute("SELECT count(*) FROM counts").fetchone()[0])
+                findings = int(conn.execute("SELECT count(*) FROM findings").fetchone()[0])
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            self._keys, self._findings = keys, findings  # only after the commit
         except sqlite3.Error:
             log.warning("permission observer: the retention delete failed", exc_info=True)
 
@@ -672,22 +709,32 @@ def _group(conn: sqlite3.Connection, since_day: str, columns: str) -> list[dict[
 def aggregate(conn: sqlite3.Connection, since_day: str) -> dict[str, Any]:
     """The counts per project, per principal and per action, from an open connection."""
     conn.row_factory = sqlite3.Row
-    return {
-        "perProject": _group(conn, since_day, "project"),
-        "perPrincipal": _group(conn, since_day, "actor, kind"),
-        "perAction": _group(conn, since_day, "action"),
-        "findings": [
-            dict(zip(r.keys(), tuple(r), strict=True))
-            for r in conn.execute(
-                "SELECT day, action, kind, guard, catalogue, problem FROM findings"
-                " WHERE day >= ? ORDER BY id DESC LIMIT ?",
-                (since_day, FINDINGS_CAP),
-            ).fetchall()
-        ],
-    }
+    conn.execute("BEGIN")  # ONE read snapshot: the four answers agree with each other
+    try:
+        return {
+            "perProject": _group(conn, since_day, "project"),
+            "perPrincipal": _group(conn, since_day, "actor, kind"),
+            "perAction": _group(conn, since_day, "action"),
+            "findings": [
+                dict(zip(r.keys(), tuple(r), strict=True))
+                for r in conn.execute(
+                    "SELECT day, action, kind, guard, catalogue, problem FROM findings"
+                    " WHERE day >= ? ORDER BY id DESC LIMIT ?",
+                    (since_day, FINDINGS_CAP),
+                ).fetchall()
+            ],
+        }
+    finally:
+        conn.execute("COMMIT")
 
 
-def read_observed(path: Path, since_day: str, live: Observer | None) -> dict[str, Any]:
+def read_observed(
+    path: Path,
+    since_day: str,
+    live: Observer | None,
+    main_db: Path | None = None,
+    boundary: Path | None = None,
+) -> dict[str, Any]:
     """The counts, read through a READ-ONLY connection of the observer's file. Every failure to
     open or read is `readFailed`, never a 500."""
     body: dict[str, Any] = {
@@ -701,9 +748,15 @@ def read_observed(path: Path, since_day: str, live: Observer | None) -> dict[str
     }
     conn: sqlite3.Connection | None = None
     try:
+        why = collision(path, main_db, boundary)
+        if why:  # the same identity check as the writer's, before EVERY open
+            body["health"] = {"state": "failed", "reason": why}
+            return body
         if not path.is_file():
             return body
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0, isolation_level=None
+        )
         body.update(aggregate(conn, since_day))
     except (sqlite3.Error, OSError):
         body["readFailed"] = True

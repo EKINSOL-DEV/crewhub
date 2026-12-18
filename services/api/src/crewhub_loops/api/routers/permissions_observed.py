@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import Principal, require_admin
 from crewhub_loops.auth.permission_observer import FILE_NAME, Observer, read_observed
+from crewhub_loops.auth.write_boundary_record import FILE_NAME as BOUNDARY_FILE
 from crewhub_loops.timeutil import iso_after
 
 MOUNT_ORDER = 625  # CL-865: after the write-boundary record (610)
@@ -25,4 +26,7 @@ def permissions_observed(
     found = state.services.get("permission_observer")
     live = found if isinstance(found, Observer) else None
     since = iso_after(-(days - 1) * 86400)[:10]  # `days` UTC dates, today included
-    return read_observed(state.settings.state_dir / FILE_NAME, since, live)
+    state_dir = state.settings.state_dir
+    return read_observed(
+        state_dir / FILE_NAME, since, live, state.settings.db_path, state_dir / BOUNDARY_FILE
+    )

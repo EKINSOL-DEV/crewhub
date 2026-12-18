@@ -59,7 +59,7 @@ class PermissionObserver:
             slug, ref = params.get("slug"), params.get("ref")
             sink(
                 Event(
-                    day=time.strftime("%Y-%m-%d", time.gmtime()),
+                    at_ns=time.time_ns(),
                     method=str(scope["method"]),
                     template=route,
                     status=status,
