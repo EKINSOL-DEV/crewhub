@@ -25,6 +25,7 @@ import pytest
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.auth import permission_catalogue as cat
 from crewhub_loops.auth import permission_check
+from crewhub_loops.auth import permission_verification as verification
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -1064,8 +1065,11 @@ def test_every_required_variant_is_listed_with_a_reason() -> None:
 
 
 # -- what is NOT probed: asserted, so a new row or kind never joins it silently ---------------------
+# Each unverified cell has a status (`auth/permission_verification.py`): planned_no_route, credential_door,
+# smoke_only or unprobed. A status is a claim the tests below prove; it is never a quiet way to empty the list.
 ALL_KINDS = cat.kinds()
-UNPROBED_FILE = Path(__file__).with_name("permission_parity_unprobed.txt")
+MODULE_FILE = Path(verification.__file__)
+DOOR_KINDS = ("reader", "builder")
 
 
 def probed_cells() -> set[tuple[str, str]]:
@@ -1073,21 +1077,34 @@ def probed_cells() -> set[tuple[str, str]]:
 
 
 def why_unprobed(action_id: str, kind: str) -> str:
-    if kind == "reader":
-        return "reader is judged in current_principal, which the in-memory test replaces"
+    """The reason KEY (`verification.REASONS`) of a cell the probes do not verify."""
     if (action_id, kind) in SKIPPED:
-        return SKIPPED[(action_id, kind)]
-    if kind == "builder":
-        return "builder authentication is a real credential guard (auth/builder.py) that the principal override skips"
+        return reason_key(SKIPPED[(action_id, kind)])
     if (action_id, kind) in set(CENTRAL_CELLS):
-        return "a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification"
+        return "smoke"
     if action_id in MUST_COVER_LISTED:
-        return MUST_COVER_LISTED[action_id]
+        return reason_key(MUST_COVER_LISTED[action_id])
     if action_id not in PROBES:
-        return "no probe for this row yet (part A2)"
+        return "no_probe"
     if kind == "admin_key":
-        return "the admin key needs an owner-confirmed delegation (not built)"
-    return "this kind is not sent on this row (a credential another test covers, or no road)"
+        return "delegation"
+    return "no_probe"  # this kind is not sent on this row (a credential another test covers, or no road)
+
+
+def reason_key(text: str) -> str:
+    keys = [k for k, v in verification.REASONS.items() if v == text]
+    assert len(keys) == 1, f"a reason that is not in permission_verification.REASONS: {text!r}"
+    return keys[0]
+
+
+def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
+    if cat.action(action_id).status == "planned":
+        assert not any(action_id in acts for acts in cat.ROADS.values()), action_id  # no road yet
+        return "planned_no_route", "planned"
+    if kind in DOOR_KINDS:
+        return "credential_door", "door"
+    reason = why_unprobed(action_id, kind)
+    return ("smoke_only" if reason == "smoke" else "unprobed"), reason
 
 
 def unprobed_cells() -> list[str]:
@@ -1097,17 +1114,103 @@ def unprobed_cells() -> list[str]:
     )
 
 
-def listed_lines() -> list[str]:
-    return [f"{c} # {why_unprobed(*c.split())}" for c in unprobed_cells()]
+def render_block() -> str:
+    rows = "".join(
+        f'    ("{a}", "{k}", "{s}", "{r}"),\n'
+        for a, k in (c.split() for c in unprobed_cells())
+        for s, r in [status_and_reason(a, k)]
+    )
+    return f"UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (\n{rows})\n"
 
 
-def test_the_unprobed_cells_are_exactly_the_listed_ones() -> None:
-    """Every (action, caller kind) cell is probed or listed in `permission_parity_unprobed.txt` WITH a reason, at the
-    boundary mode `log` (the agent-open rows are probed in all three modes above). A new row, a new kind, a lost
-    probe or a changed reason fails here until the file says so (rewrite it from `listed_lines()`)."""
-    on_disk = UNPROBED_FILE.read_text().split("\n") if UNPROBED_FILE.exists() else []
-    assert [x for x in on_disk if x] == listed_lines()
+def written_block() -> str:
+    text = MODULE_FILE.read_text()
+    return text.split("# BEGIN GENERATED\n")[1].split("# END GENERATED\n")[0]
+
+
+def test_the_unverified_cells_are_exactly_the_listed_ones() -> None:
+    """Every (action, caller kind) cell is probed or listed in `auth/permission_verification.py` WITH a status and a
+    reason, at the boundary mode `log` (the agent-open rows are probed in all three modes above). A new row, a new
+    kind, a lost probe or a changed status fails here until the module says so (`--write`)."""
+    assert written_block() == render_block()
+    assert set(verification.STATUSES) == {s for _, _, s, _ in verification.UNVERIFIED}
+    for _, _, _, reason in verification.UNVERIFIED:
+        assert reason in verification.REASONS, reason
+
+
+# -- credential_door: the rule behind the status, proved ----------------------------------------------------
+# `reader` (an external reader or viewer key) and `builder` (the shared read-only key) are refused by the
+# authentication door (`current_principal` calls `check_viewer_read` / `check_builder_read`, auth/deps.py) before any
+# route runs, whatever the route is: the door looks up (method, route template) in an exact table and refuses what is
+# not in it. The only route-specific exceptions are listed here: a table that holds a write is named and has no
+# catalogue action (`builder_run`: two scheduled-run routes, `system_role`), so no catalogue cell hangs on them.
+class _Route:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+
+class _Request:
+    def __init__(self, method: str, template: str) -> None:
+        self.method = method
+        self.scope = {"route": _Route(template)}
+
+
+def _refused(call: Any, *args: Any, **kwargs: Any) -> bool:
+    from crewhub_loops.api.errors import ApiError
+
+    try:
+        call(*args, **kwargs)
+    except ApiError as err:
+        return err.status == 403 and err.code == "forbidden"
+    return False
+
+
+def _door_tables_are_reads_and_the_exceptions_have_no_action() -> None:
+    from crewhub_loops.auth import builder
+
+    for table in (builder.builder_read_routes(), builder.reader_read_routes()):
+        assert {method for method, _ in table} == {"GET"}
+    assert {method for method, _ in builder.viewer_read_routes()} == {"GET"}
+    for method, template in builder.builder_run_routes():  # the builder's ONE write exception
+        assert cat.actions_for(method, template) == (), (
+            method,
+            template,
+        )  # out of scope: no cell hangs on it
+    for method, template in builder.builder_run_routes():
+        assert (method, template) not in cat.ROADS
+
+
+def test_the_reader_door_refuses_every_catalogue_road() -> None:
+    from crewhub_loops.auth import builder
+
+    assert all(a.ceilings["reader"] == "-" for a in cat.ACTIONS)  # every letter of the kind is `-`
+    _door_tables_are_reads_and_the_exceptions_have_no_action()
+    for method, template in cat.ROADS:
+        request = _Request(method, template)
+        assert _refused(builder.check_viewer_read, request), (method, template)
+        assert _refused(builder.check_builder_read, request, "r", reader=True), (method, template)
+
+
+def test_the_builder_door_refuses_every_catalogue_road() -> None:
+    from crewhub_loops.auth import builder
+
+    assert all(a.ceilings["builder"] == "-" for a in cat.ACTIONS)
+    for method, template in cat.ROADS:
+        assert _refused(builder.check_builder_read, _Request(method, template), "b"), (
+            method,
+            template,
+        )
 
 
 def test_nothing_enforces_while_a_cell_is_unprobed() -> None:
     assert not (permission_check.ENFORCING and (unprobed_cells() or VARIANTS_LISTED))
+
+
+if __name__ == "__main__":  # `uv run python tests/test_permission_parity.py --write`
+    import sys
+
+    if "--write" in sys.argv:
+        text = MODULE_FILE.read_text()
+        head, rest = text.split("# BEGIN GENERATED\n")
+        tail = rest.split("# END GENERATED\n")[1]
+        MODULE_FILE.write_text(f"{head}# BEGIN GENERATED\n{render_block()}# END GENERATED\n{tail}")
