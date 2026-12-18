@@ -84,7 +84,7 @@ report_public_skip() {
     echo "skipped $2 because the public copy omits $1"
   fi
 }
-run "api: tests (in memory, 3 workers, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -n 3 --dist loadfile tests"
+run "api: tests (in memory, 4 workers, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -n 4 --dist loadfile tests"
 # CL-610.7: every GENERATED file goes through one step: its generator renders it again and `gen_lib.emit` diffs that with the committed file (a short diff and the
 # command that fixes it). CL-592.2: the web's mirror of the server contracts (types.generated.ts); a contract changed without regenerating is
 # red here. CL-592.1: docs/route-access.txt, the one reviewed picture of who may reach which route (a changed line is a changed door). The design system's files
