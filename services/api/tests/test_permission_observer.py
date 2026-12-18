@@ -1,0 +1,134 @@
+"""CL-865: the roles shadow. Two behaviours, in memory, no file, no process, no waiting."""
+
+import asyncio
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from crewhub_loops.api.permission_observer_mw import PermissionObserver
+from crewhub_loops.auth import permission_observer as po
+from crewhub_loops.auth.permission_observer import (
+    QUEUE_MAX,
+    UNKNOWN,
+    Counts,
+    Event,
+    Judged,
+    Observer,
+    Standing,
+    Who,
+    aggregate,
+    collision,
+    judge,
+    write_row,
+)
+
+AGENT = Who("ag_1", "agent", None, "lead", "agent", False, False, False, False)
+OPERATOR = Who("ag_2", "agent", None, "lead", "agent", True, False, False, False)
+MEMBER_STANDING = Standing("p", True, False, False)
+OUTSIDE = Standing("p", False, False, False)
+
+
+NOON = int(datetime(2026, 12, 18, 12, tzinfo=UTC).timestamp() * 1e9)
+
+
+def event(method: str, template: str, status: int, who: Who = AGENT) -> Event:
+    return Event(NOON, method, template, status, who, None, None)
+
+
+def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    comment = "/api/tickets/{ref}/comments"
+    judged = [
+        judge(event("POST", comment, 403), OUTSIDE),  # an outsider refused: no finding, no loss
+        judge(event("POST", comment, 201), MEMBER_STANDING),
+        judge(event("PATCH", "/api/tickets/{ref}", 200), MEMBER_STANDING),  # several actions
+        judge(event("POST", "/api/tickets", 201), UNKNOWN),  # the project is in the body
+        judge(event("POST", "/api/releases/{release_id}/app-note", 201, OPERATOR), UNKNOWN),
+        judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
+    ]
+    assert all(row is not None for row in judged)
+    outsider, member, patch, create, operator, progress = judged
+    assert (outsider.guard, outsider.catalogue, outsider.proposed, outsider.finding) == (  # type: ignore[union-attr]
+        "refused",
+        "allow",
+        "deny",
+        "",
+    )
+    assert (member.guard, member.proposed, member.delta) == ("allowed", "allow", "none")  # type: ignore[union-attr]
+    assert (patch.catalogue, patch.proposed, patch.delta) == ("unknown", "unknown", "undetermined")  # type: ignore[union-attr]
+    assert patch.action == "PATCH /api/tickets/{ref}"  # type: ignore[union-attr]
+    assert create.kind.endswith("?") and create.delta == "undetermined"  # type: ignore[union-attr]
+    assert operator.kind == "operator?" and operator.finding == ""  # type: ignore[union-attr]
+    assert progress.proposed == "conditional"  # type: ignore[union-attr]
+    # the stored rows and the route's sums: one request counted once, no re-derived rule
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.executescript(po._SCHEMA)
+    counts = Counts(0, 0)
+    for row in judged:
+        write_row(conn, row, counts)  # type: ignore[arg-type]
+    total = aggregate(conn, "2026-12-18")
+    by_project = {r["project"]: r for r in total["perProject"]}
+    assert sum(r["writes"] for r in total["perProject"]) == len(judged)
+    assert by_project["p"]["writes"] == 4 and by_project["-"]["writes"] == 2
+    assert all(r["mismatches"] == 0 and r["wouldLose"] == 0 for r in total["perProject"])
+    assert total["findings"] == []
+    assert not conn.in_transaction  # the report's snapshot is closed again
+    assert event("POST", "/api/tickets", 201).day == "2026-12-18"  # the date comes from the stamp
+    # at the cap the oldest day goes with its findings, in one transaction; sizes follow the commit
+    monkeypatch.setattr(po, "KEY_CAP", 1)
+    seed = Judged("2026-12-01", "p", "a", "agent", "x", "allowed", "deny", "deny", "none", "bad")
+    conn.executescript("DELETE FROM counts; DELETE FROM findings;")
+    counts = Counts(0, 0)
+    conn.execute("BEGIN")
+    write_row(conn, seed, counts)
+    write_row(conn, Judged(**{**seed.__dict__, "day": "2026-12-02", "finding": ""}), counts)
+    conn.execute("COMMIT")
+    assert (counts.keys, counts.findings, counts.capped) == (1, 0, 1)
+    assert conn.execute("SELECT count(*) FROM findings").fetchone()[0] == 0
+    conn.close()
+
+
+def test_a_full_queue_drops_and_a_failing_observer_never_touches_the_request() -> None:
+    observer = Observer(path=None)  # type: ignore[arg-type]  # never started: no file is opened
+    for _ in range(QUEUE_MAX + 1):
+        observer.submit(event("POST", "/api/tickets", 201))
+    assert observer.health()["droppedQueueFull"] == 1 and observer.health()["queued"] == QUEUE_MAX
+
+    calls: list[Event] = []
+
+    def broken(item: Event) -> None:
+        calls.append(item)
+        raise RuntimeError("the sink fails")
+
+    class Route:
+        path = "/api/tickets"
+
+    sent: list[dict[str, Any]] = []
+    start = {"type": "http.response.start", "status": 201, "headers": [(b"x-a", b"1")]}
+    body = {"type": "http.response.body", "body": b"ok", "more_body": False}
+
+    async def app(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+        scope["route"] = Route()
+        scope["state"] = {"principal": AGENT}
+        await send(dict(start))
+        await send(dict(body))
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request"}
+
+    scope = {"type": "http", "method": "POST"}
+    asyncio.run(PermissionObserver(app, sink=broken)(scope, receive, send))  # type: ignore[arg-type]
+    assert sent == [start, body]  # the very messages, headers and body included
+    assert len(calls) == 1 and calls[0].status == 201 and calls[0].template == "/api/tickets"
+    # the observer's file may not be, or sit on a side file of, the main database or the boundary file
+    mine = Path("/s/permission-observer.db")
+    assert collision(mine, Path("/s/permission-observer.db-shm"), None)
+    assert collision(mine, None, Path("/s/permission-observer.db"))
+    assert not collision(mine, Path("/s/crewhub.db"), Path("/s/write-boundary.db"))
