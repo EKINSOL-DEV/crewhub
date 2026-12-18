@@ -290,7 +290,7 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
-type CatalogueKind = 'switch' | 'fact'
+type CatalogueKind = 'switch' | 'setting' | 'fact'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -1535,6 +1535,8 @@ export interface EventsResponse {
 }
 
 export interface CatalogueEntryOut {
+  /** the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the value is read from */
+  id: string
   system: CatalogueSystem
   key: string
   label: string

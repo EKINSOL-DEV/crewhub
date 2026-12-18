@@ -27,16 +27,29 @@ def _registry() -> PluginRegistry:
     return PluginRegistry(installed={"hello": Installed(manifest, Path("."))})
 
 
-def _by_key(rows: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
-    return {(r["system"], r["key"]): r for r in rows}
+def _by_key(
+    rows: list[catalogue.CatalogueEntry],
+) -> dict[tuple[str, str], catalogue.CatalogueEntry]:
+    got = {(r.system, r.key): r for r in rows}
+    assert len(got) == len(rows)
+    assert len({r.id for r in rows}) == len(rows)  # an ID is unique within a scope
+    return got
 
 
-def _same(row: dict[str, Any], value: Any, default: Any, revision: Any, updated_at: Any) -> None:
-    assert (row["value"], row["default"], row["revision"], row["updated_at"]) == (
+def _same(
+    row: catalogue.CatalogueEntry,
+    value: Any,
+    default: Any,
+    revision: Any,
+    updated_at: Any,
+    updated_by: Any,
+) -> None:
+    assert (row.value, row.default, row.revision, row.updated_at, row.updated_by) == (
         value,
         default,
         revision,
         updated_at,
+        updated_by,
     )
 
 
@@ -58,34 +71,46 @@ def test_the_catalogue_values_equal_their_sources(
     got = _by_key(catalogue.project_catalogue(project_db, registry, "pr_1"))
 
     for state in features.list_features(project_db, "pr_1"):
+        entry = got[("features", state.feature.key)]
         _same(
-            got[("features", state.feature.key)],
+            entry,
             state.value,
             state.feature.default,
             state.revision,
             state.updated_at,
+            state.updated_by,
         )
-    assert got[("features", "releases")]["value"] is True
-    assert got[("features", "milestones")]["revision"] == 0  # never set: the default
-    hello = got[("plugins", "hello")]
-    assert (hello["value"], hello["revision"], hello["kind"]) == (True, 1, "switch")
-    for system, read, enabled, version in (
-        ("automations", automations.settings, False, 2),
-        ("scheduledTasks", scheduled_tasks.settings, True, 1),
+        assert entry.kind == ("switch" if state.feature.type == "bool" else "setting")
+    assert got[("features", "releases")].value is True
+    assert got[("features", "milestones")].revision == 0  # never set: the default
+    assert got[("features", "release_report")].id == "release-report"
+    assert got[("features", "agent_limit")].kind == "setting"
+    for project in ("pr_1", "no_such_project"):
+        enabled, revision = plugin_service.state_of(project_db, project, "hello")
+        hello = _by_key(catalogue.project_catalogue(project_db, registry, project))[
+            ("plugins", "hello")
+        ]
+        assert (hello.id, hello.kind, hello.default) == ("hello", "switch", False)
+        assert (hello.value, hello.revision) == (enabled, revision)
+    assert got[("plugins", "hello")].value is True
+    for system, entry_id, read, enabled, version in (
+        ("automations", "automations", automations.settings, False, 2),
+        ("scheduledTasks", "scheduled-tasks", scheduled_tasks.settings, True, 1),
     ):
         source = read(project_db, "pr_1")
         assert (source["enabled"], source["version"]) == (enabled, version)
-        _same(got[(system, "enabled")], enabled, False, version, source["updatedAt"])
+        entry = got[(system, "enabled")]
+        assert entry.id == entry_id
+        _same(entry, enabled, False, version, source["updatedAt"], source["updatedBy"])
 
     # a project that was never switched: the defaults at revision 0
     unset = _by_key(catalogue.project_catalogue(project_db, registry, "no_such_project"))
-    assert unset[("plugins", "hello")]["value"] is False
     for system in ("automations", "scheduledTasks"):
-        _same(unset[(system, "enabled")], False, False, 0, None)
+        _same(unset[(system, "enabled")], False, False, 0, None, None)
 
     # the installation: the stored pause is a switch with its own revision, the brake a fact
     calm = _by_key(catalogue.installation_catalogue(project_db, registry))
-    assert calm[("scheduledTasks", "brake")]["value"] is False
+    assert calm[("scheduledTasks", "brake")].value is False
     features.set_global_feature(
         project_db,
         None,
@@ -104,18 +129,16 @@ def test_the_catalogue_values_equal_their_sources(
             feature.default,
             state.revision,
             state.updated_at,
+            state.updated_by,
         )
+    assert paused[("features", features.GATE_SLOTS)].kind == "setting"
     flag = paused[("features", features.SCHEDULED_TASKS_PAUSED)]
-    assert (flag["value"], flag["kind"], flag["revision"] > 0) == (True, "switch", True)
+    assert flag.revision is not None
+    assert (flag.value, flag.kind, flag.revision > 0) == (True, "switch", True)
     brake = paused[("scheduledTasks", "brake")]
-    assert (brake["value"], brake["kind"], brake["default"], brake["revision"]) == (
-        True,
-        "fact",
-        None,
-        None,
-    )
+    assert (brake.value, brake.kind, brake.default, brake.revision) == (True, "fact", None, None)
     plugin = paused[("plugins", "hello")]
-    assert (plugin["kind"], plugin["default"], plugin["revision"], plugin["version"]) == (
+    assert (plugin.kind, plugin.default, plugin.revision, plugin.version) == (
         "fact",
         None,
         None,
@@ -127,14 +150,14 @@ def test_the_catalogue_values_equal_their_sources(
         None,
         features.SCHEDULED_TASKS_PAUSED,
         False,
-        revision=flag["revision"],
+        revision=flag.revision,
         actor_id="ada",
         owner_user_id="ada",
     )
     monkeypatch.setenv("CHL_SCHEDULED_TASKS_FORCE_OFF", "1")
     forced = _by_key(catalogue.installation_catalogue(project_db, registry))
-    assert forced[("features", features.SCHEDULED_TASKS_PAUSED)]["value"] is False
-    assert forced[("scheduledTasks", "brake")]["value"] is True
+    assert forced[("features", features.SCHEDULED_TASKS_PAUSED)].value is False
+    assert forced[("scheduledTasks", "brake")].value is True
 
 
 @pytest.fixture

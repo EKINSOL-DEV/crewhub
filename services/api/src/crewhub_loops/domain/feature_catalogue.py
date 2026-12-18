@@ -2,11 +2,26 @@
 own reader (`features`, `plugins`, `automations.settings`, `scheduled_tasks.settings`); this module
 holds no SQL and writes nothing.
 
-An entry is a `switch` (a default and a revision of its own) or a `fact` (an installed plugin, the
-effective scheduled-tasks brake): a fact has no default and no revision, so both are null."""
+CL-848: one adapter per source. Each adapter reads its source and returns typed `CatalogueEntry`
+rows; a source's mapping, default and write route sit next to the reader it wraps. The two public
+functions only concatenate the adapters of a scope.
 
+An entry is identified by its feature `id` (the target ID of the CL-844 plan; `system` and `key`
+say where the value is read from). Its `kind` is:
+- `switch`: on or off, with a default and a revision of its own;
+- `setting`: a number or an option (a limit, a mode), kept in its own store;
+- `fact`: read, not switched (an installed plugin, the effective scheduled-tasks brake): no default
+  and no revision, both null."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+from crewhub_loops.contracts.feature_catalogue import (
+    CatalogueKind,
+    CatalogueScope,
+    CatalogueSystem,
+)
 from crewhub_loops.domain import automations, features, scheduled_tasks
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
@@ -19,101 +34,198 @@ _PLUGIN_ROUTE = "PUT /api/projects/{slug}/plugins/{plugin_id}"
 _AUTOMATIONS_ROUTE = "PUT /api/projects/{slug}/automations/settings"
 _SCHEDULED_ROUTE = "PUT /api/projects/{slug}/scheduled-tasks-settings"
 
-
-def _feature_entry(state: features.FeatureState, scope: str, route: str) -> dict[str, Any]:
-    return {
-        "system": "features",
-        "key": state.feature.key,
-        "label": state.feature.label,
-        "scope": scope,
-        "kind": "switch",
-        "value": state.value,
-        "default": state.feature.default,
-        "revision": state.revision,
-        "updated_at": state.updated_at,
-        "updated_by": state.updated_by,
-        "write_route": route,
-    }
+# the feature IDs of the plan (CL-844 analysis 4.4), written once here. A project feature that is
+# not listed keeps its key, with `_` as `-`.
+FEATURE_IDS = {
+    features.RELEASE_REPORT: "release-report",
+    features.WATCHDOG_NUDGE: "watchdog-nudge",
+}
+AUTOMATIONS_ID = "automations"
+SCHEDULED_TASKS_ID = "scheduled-tasks"
+BRAKE_ID = "scheduled-tasks-brake"
 
 
-def installation_catalogue(reader: Reader, registry: PluginRegistry) -> list[dict[str, Any]]:
-    """The installation's flags, the installed plugins and the effective scheduled-tasks brake."""
+def feature_id(key: str) -> str:
+    return FEATURE_IDS.get(key, key.replace("_", "-"))
+
+
+@dataclass(frozen=True)
+class CatalogueEntry:
+    id: str
+    system: CatalogueSystem
+    key: str
+    label: str
+    scope: CatalogueScope
+    kind: CatalogueKind
+    value: bool | int | str | None
+    default: bool | int | str | None
+    revision: int | None
+    updated_at: str | None = None
+    updated_by: str | None = None
+    version: str | None = None  # a plugin's manifest version
+    write_route: str | None = None
+
+
+def _feature_entry(
+    state: features.FeatureState, scope: CatalogueScope, route: str
+) -> CatalogueEntry:
+    return CatalogueEntry(
+        id=feature_id(state.feature.key),
+        system="features",
+        key=state.feature.key,
+        label=state.feature.label,
+        scope=scope,
+        kind="switch" if state.feature.type == "bool" else "setting",
+        value=state.value,
+        default=state.feature.default,
+        revision=state.revision,
+        updated_at=state.updated_at,
+        updated_by=state.updated_by,
+        write_route=route,
+    )
+
+
+# ---- the adapters of the project scope --------------------------------------------------------
+
+
+def _project_features(
+    reader: Reader, registry: PluginRegistry, project_id: str
+) -> list[CatalogueEntry]:
+    return [
+        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE)
+        for state in features.list_features(reader, project_id)
+    ]
+
+
+def _project_plugins(
+    reader: Reader, registry: PluginRegistry, project_id: str
+) -> list[CatalogueEntry]:
+    out = []
+    for item in registry.list():
+        enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
+        out.append(
+            CatalogueEntry(
+                id=item.manifest.id,
+                system="plugins",
+                key=item.manifest.id,
+                label=item.manifest.title,
+                scope="project",
+                kind="switch",
+                value=enabled,
+                default=False,
+                revision=revision,
+                version=item.manifest.version,
+                write_route=_PLUGIN_ROUTE,
+            )
+        )
+    return out
+
+
+def _settings_entry(
+    entry_id: str,
+    system: CatalogueSystem,
+    label: str,
+    row: dict[str, Any],
+    route: str,
+) -> CatalogueEntry:
+    return CatalogueEntry(
+        id=entry_id,
+        system=system,
+        key="enabled",
+        label=label,
+        scope="project",
+        kind="switch",
+        value=bool(row["enabled"]),
+        default=False,
+        revision=row["version"],
+        updated_at=row["updatedAt"],
+        updated_by=row["updatedBy"],
+        write_route=route,
+    )
+
+
+def _project_automations(
+    reader: Reader, registry: PluginRegistry, project_id: str
+) -> list[CatalogueEntry]:
+    row = automations.settings(reader, project_id)
+    return [_settings_entry(AUTOMATIONS_ID, "automations", "Automations", row, _AUTOMATIONS_ROUTE)]
+
+
+def _project_scheduled_tasks(
+    reader: Reader, registry: PluginRegistry, project_id: str
+) -> list[CatalogueEntry]:
+    row = scheduled_tasks.settings(reader, project_id)
+    return [
+        _settings_entry(
+            SCHEDULED_TASKS_ID, "scheduledTasks", "Scheduled tasks", row, _SCHEDULED_ROUTE
+        )
+    ]
+
+
+_PROJECT_ADAPTERS: tuple[Callable[[Reader, PluginRegistry, str], list[CatalogueEntry]], ...] = (
+    _project_features,
+    _project_plugins,
+    _project_automations,
+    _project_scheduled_tasks,
+)
+
+# ---- the adapters of the installation scope ---------------------------------------------------
+
+
+def _installation_flags(reader: Reader, registry: PluginRegistry) -> list[CatalogueEntry]:
+    """The installation's flags and, from the SAME read of the stored pause, the effective brake
+    (the operator's variable OR the stored flag; `features.scheduled_tasks_paused` would read it a
+    second time)."""
     states = {key: features.get_global_feature(reader, key) for key in features.GLOBAL_REGISTRY}
     out = [_feature_entry(s, "installation", _GLOBAL_FEATURE_ROUTE) for s in states.values()]
-    out.extend(
-        {
-            "system": "plugins",
-            "key": item.manifest.id,
-            "label": item.manifest.title,
-            "scope": "installation",
-            "kind": "fact",
-            "value": True,  # installed: the folder is in the release
-            "default": None,
-            "revision": None,
-            "version": item.manifest.version,
-        }
-        for item in registry.list()
-    )
-    # the effective brake: the operator's variable OR the stored flag, which is the SAME read the
-    # flag's own entry above shows (`features.scheduled_tasks_paused` reads it a second time)
     stored = states[features.SCHEDULED_TASKS_PAUSED].value is True
     out.append(
-        {
-            "system": "scheduledTasks",
-            "key": "brake",
-            "label": "Scheduled tasks stopped (operator brake or owner's pause)",
-            "scope": "installation",
-            "kind": "fact",
-            "value": features.scheduled_tasks_forced_off() or stored,
-            "default": None,
-            "revision": None,
-        }
+        CatalogueEntry(
+            id=BRAKE_ID,
+            system="scheduledTasks",
+            key="brake",
+            label="Scheduled tasks stopped (operator brake or owner's pause)",
+            scope="installation",
+            kind="fact",
+            value=features.scheduled_tasks_forced_off() or stored,
+            default=None,
+            revision=None,
+        )
     )
     return out
+
+
+def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[CatalogueEntry]:
+    return [
+        CatalogueEntry(
+            id=item.manifest.id,
+            system="plugins",
+            key=item.manifest.id,
+            label=item.manifest.title,
+            scope="installation",
+            kind="fact",
+            value=True,  # installed: the folder is in the release
+            default=None,
+            revision=None,
+            version=item.manifest.version,
+        )
+        for item in registry.list()
+    ]
+
+
+_INSTALLATION_ADAPTERS: tuple[Callable[[Reader, PluginRegistry], list[CatalogueEntry]], ...] = (
+    _installation_flags,
+    _installation_plugins,
+)
+
+
+def installation_catalogue(reader: Reader, registry: PluginRegistry) -> list[CatalogueEntry]:
+    """The installation's flags, the effective brake and the installed plugins."""
+    return [e for adapter in _INSTALLATION_ADAPTERS for e in adapter(reader, registry)]
 
 
 def project_catalogue(
     reader: Reader, registry: PluginRegistry, project_id: str
-) -> list[dict[str, Any]]:
+) -> list[CatalogueEntry]:
     """One project's features, plugin switches, automations switch and scheduled-tasks switch."""
-    out = [
-        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE)
-        for state in features.list_features(reader, project_id)
-    ]
-    for item in registry.list():
-        enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
-        out.append(
-            {
-                "system": "plugins",
-                "key": item.manifest.id,
-                "label": item.manifest.title,
-                "scope": "project",
-                "kind": "switch",
-                "value": enabled,
-                "default": False,
-                "revision": revision,
-                "version": item.manifest.version,
-                "write_route": _PLUGIN_ROUTE,
-            }
-        )
-    for system, label, read, route in (
-        ("automations", "Automations", automations.settings, _AUTOMATIONS_ROUTE),
-        ("scheduledTasks", "Scheduled tasks", scheduled_tasks.settings, _SCHEDULED_ROUTE),
-    ):
-        row = read(reader, project_id)
-        out.append(
-            {
-                "system": system,
-                "key": "enabled",
-                "label": label,
-                "scope": "project",
-                "kind": "switch",
-                "value": row["enabled"],
-                "default": False,
-                "revision": row["version"],
-                "updated_at": row["updatedAt"],
-                "updated_by": row["updatedBy"],
-                "write_route": route,
-            }
-        )
-    return out
+    return [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id)]
