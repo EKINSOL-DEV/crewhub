@@ -131,6 +131,9 @@ class World:
     versions: dict[str, int] = field(
         default_factory=dict
     )  # the version each ticket has (speeds the setup)
+    features_on: set[tuple[str, str]] = field(
+        default_factory=set
+    )  # (project, feature) switched on by a probe's setup, so it is switched once
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
         as_(self.client, who)

@@ -153,9 +153,10 @@ because that right opens it today.
   because the owner's preview needs today's answer for those rows from the real guards.
 - **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
   `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
-  state every time, and derives the letter from the two outcomes (allowed twice: `Y`; allowed then refused: `C`, or `O` when the probe says the
-  condition is authorship; refused twice: `-`), then compares it with the catalogue. A refusal counts only with the guard's own error code, never
-  any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
+  state, and derives the letter from the two outcomes (allowed twice: `Y`; allowed then refused: `C`, or `O` when the probe says the
+  condition is authorship; refused twice: `-`), then compares it with the catalogue. The one exception: a probe that builds one state for both
+  (`states=1`) sends it once and uses its outcome twice, so it can only show `Y` or `-`; as the admin, its second request (the second admin) is
+  always sent. A refusal counts only when it is the cell's pinned refusal (below), never any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.

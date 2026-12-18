@@ -94,8 +94,9 @@ VARIANTS = {
         "(domain/milestone_members.py:132); only setting a milestone is probed"
     ),
     "milestone.members:held-creation-detach": (
-        "held creation through POST /api/tickets (domain/milestone_members.py:328-366) and "
-        "detach call the organiser check from their own roads; only attach is probed"
+        "held creation through POST /api/tickets (domain/milestone_members.py:328-366) or "
+        "POST {_M}/tickets/new, and detach (POST {_M}/detach), call the organiser check from "
+        "their own roads; only attach is probed"
     ),
     "milestone.members:transfer-source-check": (
         "attaching a ticket that sits in another milestone also needs standing on that source "
@@ -110,8 +111,9 @@ VARIANTS = {
         "dependency (api/routers/releases.py:46, 182); only the publish request is probed"
     ),
     "ticket.link:links-and-blockers-roads": (
-        "ordinary links and blockers have different standing checks: the rows probe the "
-        "blocker; both are in the mode test"
+        "ordinary links and blockers have different standing checks: the rows probe adding a "
+        "blocker; adding a link, and removing a link or a blocker (the two DELETE roads), are "
+        "not probed; both kinds are in the mode test"
     ),
     "project.create_archive:archive-and-restore": (
         "the delegated archive needs an owner-authored request: not built"
@@ -122,6 +124,46 @@ VARIANTS = {
     ),
     "settings.users_admin:promote-disable-password": (
         "promote, disable and the own-password redirect: not built"
+    ),
+    "ticket.archive:archive-done-road": (
+        "archiving a confirmed batch of a project's Done tickets is its own road "
+        "(`POST {_P}/archive-done`, domain/archive.py:158-169); only the one-ticket archive "
+        "is probed"
+    ),
+    "ticket.set_wait:move-road": (
+        "a wait set through a move (`POST {_T}/move`) is its own road; only the PATCH is probed"
+    ),
+    "project.links:change-and-delete-roads": (
+        "changing and deleting a link are their own roads; only adding one is probed"
+    ),
+    "settings.users:change-road": (
+        "changing a person (`PATCH /api/users/{user_id}`) is its own road; "
+        "only adding one is probed"
+    ),
+    "ticket.subtask:patch-assignee-road": (
+        "reassigning an existing sub-task through the ticket's PATCH is checked against its "
+        "parent from its own road (domain/tickets.py:473-478); only creating a sub-task is probed"
+    ),
+    "project.reports:comment-road": (
+        "a comment on a report is its own road; only creating a report is probed"
+    ),
+    "settings.templates:template-and-type-roads": (
+        "the ten other ticket-template and project-type roads; "
+        "only installing the starters is probed"
+    ),
+    "automation.propose:scheduled-task-road": (
+        "proposing a scheduled task is its own road; only an automation proposal is probed"
+    ),
+    "card.answer:send-road": (
+        "a person sending the answers given so far (`POST {_T}/grill/send`) is its own road "
+        "with its own person check (domain/grill.py:298-307); only answering one question is "
+        "probed"
+    ),
+    "project.reports_bulk:undo-road": (
+        "undoing a bulk archive is its own road; only the archive is probed"
+    ),
+    "project.lead:create-road": (
+        "naming the lead while creating a project is its own road; only the PATCH is probed"
     ),
 }
 
