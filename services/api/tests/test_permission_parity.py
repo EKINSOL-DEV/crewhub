@@ -70,24 +70,51 @@ COUNTER = itertools.count(1)
 PROBES: dict[str, Probe] = {}
 
 
+# The favourable states a probe can build, by name: a closed vocabulary (the PR 51 architecture review, candidate A).
+# A STANDING is what the caller is (step 8 maps these to roles and grants); a CONDITION is what the state is.
+STANDINGS: dict[str, str] = {
+    "assignee": "the ticket's current assignee",
+    "author": "the author of the comment",
+    "crewhub_lead": "the crewhub lead's own admin-scope key",
+    "milestone_owner": "the milestone's owner agent",
+    "owner": "the instance owner (the unfavourable admin is the second admin, ADMIN2)",
+    "parent_assignee": "the assignee of the parent ticket",
+    "project_member": "a member of the project",
+    "requested_lead": "the release's requested lead",
+    "requested_lead_with_open_request": "the release's requested lead, while a publish request is open",
+    "uploader": "the uploader of the attachment",
+    "wait_addressed_to_them": "the person the ticket's wait is addressed to",
+}
+CONDITIONS: dict[str, str] = {
+    "no_lead_change": "the change does not touch the requested lead",
+    "not_assignee": "the caller is not the ticket's assignee",
+    "not_rejected": "the ticket was not rejected",
+    "open_publish_request": "a publish request is open",
+    "outside_done": "the move is not inside Done",
+    "same_project": "both tickets are of the same project",
+    "untagged": "the release has no tag",
+}
+
+
 @dataclass(frozen=True)
 class Meta:
-    """What a probe's two states are, as data (the PR 47 architecture review, candidate 3).
+    """What a probe's states are, as data.
 
-    `cond`: what the unfavourable state is: `author` (the caller is not the author) or `state` (anything else, a
-    standing included). `states`: 2 when the probe builds a favourable and an unfavourable state (it reads `good`),
-    1 when it builds one state for both (it ignores `good`): such a probe can only show `Y` or `-`, except for the
-    `admin` kind, whose second state is always the second admin (`ADMIN2`, the owner-only rows). `standing`: per caller
-    kind whose catalogue letter is `C` or `O`, what the favourable state grants it (`assignee`, `milestone_owner`,
-    `owner`, ...), so a role or a guard change can be mapped to the probes that rest on it without reading them.
-    `roads`: the (method, route template) the probe sends, needed when its action has more than one road in
-    `ROADS` (the PR 47 architecture review, candidate 2); every other road of the action is a named variant
-    (`VARIANT_ROADS`)."""
+    `cond`: what the unfavourable state is: `author` (the caller is not the author) or `state` (anything else).
+    `states`: the names of the favourable states the probe's body builds (`STANDINGS` or `CONDITIONS`); the body
+    takes one of them, or None for the unfavourable state. A probe with no names builds one state for both: it can
+    only show `Y` or `-`, except for the `admin` kind, whose unfavourable request is always the second admin
+    (`ADMIN2`, the owner-only rows). `standing`: per caller kind whose catalogue letter is `C` or `O`, the favourable
+    states it is shown in (each must be allowed; the unfavourable one refused). `roads`: the (method, route template)
+    the probe sends, needed when its action has more than one road in `ROADS`."""
 
     cond: str = "state"
-    states: int = 2
-    standing: tuple[tuple[str, str], ...] = ()
+    states: tuple[str, ...] = ()
+    standing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     roads: tuple[tuple[str, str], ...] = ()
+
+    def standing_of(self, kind: str) -> tuple[str, ...]:
+        return dict(self.standing).get(kind, ())
 
 
 META: dict[str, Meta] = {}
@@ -97,48 +124,50 @@ def probe(
     action_id: str,
     cond: str = "state",
     *,
-    states: int = 2,
-    standing: dict[str, str] | None = None,
+    states: tuple[str, ...] = (),
+    standing: dict[str, str | tuple[str, ...]] | None = None,
     roads: tuple[tuple[str, str], ...] = (),
 ) -> Any:
+    named = {k: (v,) if isinstance(v, str) else tuple(v) for k, v in (standing or {}).items()}
+
     def register(fn: Probe) -> Probe:
         PROBES[action_id] = fn
-        META[action_id] = Meta(cond, states, tuple(sorted((standing or {}).items())), roads)
+        META[action_id] = Meta(cond, states, tuple(sorted(named.items())), roads)
         return fn
 
     return register
 
 
 # -- tickets --------------------------------------------------------------------------------------
-@probe("ticket.create", states=1)
-def _create(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.create")
+def _create(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", "/api/tickets", json={"project": PROJECT, "title": "P"})
 
 
-@probe("ticket.create_done", states=1)
-def _create_done(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.create_done")
+def _create_done(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "POST", "/api/tickets", json={"project": PROJECT, "title": "P", "status": "done"}
     )
 
 
-@probe("ticket.move_plan", states=1)
-def _move_plan(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.move_plan")
+def _move_plan(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.ticket(), "planned", who)
 
 
-@probe("ticket.move_work", states=1)
-def _move_work(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.move_work")
+def _move_work(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.planned(), "in_progress", who)
 
 
-@probe("ticket.close", states=1)
-def _close(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.close")
+def _close(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.in_progress(), "done", who)
 
 
-@probe("ticket.set_fields", states=1)
-def _set_fields(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.set_fields")
+def _set_fields(w: World, who: Any, state: str | None) -> Any:
     return w.patch(w.ticket(), who, priority="high")
 
 
@@ -155,14 +184,16 @@ def give(w: World, key: str, who: Any) -> None:
         "operator": "outside_done",
         "router": "outside_done",
     },
+    states=("outside_done",),
 )
-def _reorder(w: World, who: Any, good: bool) -> Any:
+def _reorder(w: World, who: Any, state: str | None) -> Any:
+    good = state == "outside_done"
     key = w.planned() if good else w.done()  # a reorder inside Done is a person's
     return w.move(key, "planned" if good else "done", who)
 
 
-@probe("ticket.reject", states=1)
-def _reject(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.reject")
+def _reject(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.in_progress(), "done", who, resolution="rejected", reason="no")
 
 
@@ -174,8 +205,10 @@ def _reject(w: World, who: Any, good: bool) -> Any:
         "operator": "not_rejected",
         "router": "not_rejected",
     },
+    states=("not_rejected",),
 )
-def _reopen(w: World, who: Any, good: bool) -> Any:
+def _reopen(w: World, who: Any, state: str | None) -> Any:
+    good = state == "not_rejected"
     key = w.done()
     if not good:  # a rejection is never an agent's to take back
         key = w.in_progress()
@@ -183,14 +216,14 @@ def _reopen(w: World, who: Any, good: bool) -> Any:
     return w.move(key, "planned", who)
 
 
-@probe("ticket.archive", roads=(("POST", "/api/tickets/{ref}/archive"),), states=1)
-def _archive(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.archive", roads=(("POST", "/api/tickets/{ref}/archive"),))
+def _archive(w: World, who: Any, state: str | None) -> Any:
     key = w.done()
     return w.send(who, "POST", f"/api/tickets/{key}/archive", json={"version": w.version(key)})
 
 
-@probe("ticket.unarchive", states=1)
-def _unarchive(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.unarchive")
+def _unarchive(w: World, who: Any, state: str | None) -> Any:
     key = w.done()
     arch = w.admin("POST", f"/api/tickets/{key}/archive", json={"version": w.version(key)})
     assert arch.status_code == 200, arch.text
@@ -198,8 +231,8 @@ def _unarchive(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/unarchive", json={"version": w.version(key)})
 
 
-@probe("ticket.mark_ready", states=1)
-def _mark_ready(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.mark_ready")
+def _mark_ready(w: World, who: Any, state: str | None) -> Any:
     key = w.in_progress()
     return w.send(
         who,
@@ -209,16 +242,19 @@ def _mark_ready(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("ticket.edit_text", standing={"agent": "assignee", "router": "assignee"})
-def _edit_text(w: World, who: Any, good: bool) -> Any:
+@probe(
+    "ticket.edit_text", standing={"agent": "assignee", "router": "assignee"}, states=("assignee",)
+)
+def _edit_text(w: World, who: Any, state: str | None) -> Any:
+    good = state == "assignee"
     key = w.ticket()
     if good and who.kind == "agent":
         give(w, key, who)
     return w.patch(key, who, title="Edited")
 
 
-@probe("ticket.assign", states=1)
-def _assign(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.assign")
+def _assign(w: World, who: Any, state: str | None) -> Any:
     return w.patch(w.ticket(), who, assigneeId=WHO["agent"].id)
 
 
@@ -226,8 +262,10 @@ def _assign(w: World, who: Any, good: bool) -> Any:
     "ticket.set_wait",
     roads=(("PATCH", "/api/tickets/{ref}"),),
     standing={"agent": "assignee", "router": "assignee"},
+    states=("assignee",),
 )
-def _set_wait(w: World, who: Any, good: bool) -> Any:
+def _set_wait(w: World, who: Any, state: str | None) -> Any:
+    good = state == "assignee"
     key = w.ticket()
     if good and who.kind == "agent":
         give(w, key, who)
@@ -241,8 +279,10 @@ def _set_wait(w: World, who: Any, good: bool) -> Any:
         "designated_lead": "not_assignee",
         "operator": "not_assignee",
     },
+    states=("not_assignee",),
 )
-def _park(w: World, who: Any, good: bool) -> Any:
+def _park(w: World, who: Any, state: str | None) -> Any:
+    good = state == "not_assignee"
     key = w.planned()
     if not good and who.kind == "agent":
         give(w, key, who)  # an agent never parks its own ticket
@@ -254,8 +294,8 @@ def _park(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("ticket.unpark", states=1)
-def _unpark(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.unpark")
+def _unpark(w: World, who: Any, state: str | None) -> Any:
     key = w.planned()
     parked = w.admin(
         "PUT",
@@ -267,19 +307,19 @@ def _unpark(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "DELETE", f"/api/tickets/{key}/park?version={w.version(key)}")
 
 
-@probe("ticket.quick_ask", states=1)
-def _quick_ask(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.quick_ask")
+def _quick_ask(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", "/api/quick-ask", json={"target": PROJECT, "text": "q"})
 
 
-@probe("ticket.override_rules", states=1)
-def _override_rules(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.override_rules")
+def _override_rules(w: World, who: Any, state: str | None) -> Any:
     key = w.ticket()
     return w.send(who, "PUT", f"/api/tickets/{key}/rules", json={"overrides": {}, "revision": 0})
 
 
-@probe("ticket.create_override_rules", states=1)
-def _create_override(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.create_override_rules")
+def _create_override(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who,
         "POST",
@@ -295,8 +335,8 @@ def comment_by(w: World, author: Any, key: str) -> str:
     return str(made.json()["comment"]["id"])
 
 
-@probe("comment.create", states=1)
-def _comment(w: World, who: Any, good: bool) -> Any:
+@probe("comment.create")
+def _comment(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "POST", f"/api/tickets/{w.ticket()}/comments", json={"bodyMarkdown": "hello"}
     )
@@ -313,8 +353,10 @@ def _comment(w: World, who: Any, good: bool) -> Any:
         "operator": "author",
         "router": "author",
     },
+    states=("author",),
 )
-def _comment_edit(w: World, who: Any, good: bool) -> Any:
+def _comment_edit(w: World, who: Any, state: str | None) -> Any:
+    good = state == "author"
     key = w.ticket()
     author = who if good else WHO["admin"]
     if who.kind == "agent" and good:
@@ -333,17 +375,20 @@ def _comment_edit(w: World, who: Any, good: bool) -> Any:
         "operator": "author",
         "router": "author",
     },
+    states=("author",),
 )
-def _comment_delete(w: World, who: Any, good: bool) -> Any:
+def _comment_delete(w: World, who: Any, state: str | None) -> Any:
+    good = state == "author"
     key = w.ticket()
     author = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
     cid = comment_by(w, author, key)
     return w.send(who, "DELETE", f"/api/comments/{cid}")
 
 
-@probe("ticket.progress", standing={"agent": "assignee"})
-def _progress(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.progress", standing={"agent": "assignee"}, states=("assignee",))
+def _progress(w: World, who: Any, state: str | None) -> Any:
     """A question card: an ordinary agent may ask it only as the ticket's assignee (the lead and an operator always)."""
+    good = state == "assignee"
     key = w.ticket()
     if good and who.kind == "agent" and who.id == WHO["agent"].id:
         give(w, key, who)
@@ -352,8 +397,9 @@ def _progress(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("ticket.link", roads=(("POST", "/api/tickets/{ref}/blockers"),))
-def _link(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.link", roads=(("POST", "/api/tickets/{ref}/blockers"),), states=("same_project",))
+def _link(w: World, who: Any, state: str | None) -> Any:
+    good = state == "same_project"
     key = w.ticket()
     other = w.ticket()
     if not good:  # a blocker on a ticket of another project
@@ -366,12 +412,14 @@ def _link(w: World, who: Any, good: bool) -> Any:
 @probe(
     "ticket.withdraw_wait",
     standing={"member": "wait_addressed_to_them", "agent": "assignee", "router": "assignee"},
+    states=("assignee", "wait_addressed_to_them"),
 )
-def _withdraw(w: World, who: Any, good: bool) -> Any:
+def _withdraw(w: World, who: Any, state: str | None) -> Any:
     key = w.ticket()
-    if who.kind == "agent" and good:
+    if who.kind == "agent" and state == "assignee":
         give(w, key, who)  # the assignee withdraws
-    asked = "member-a" if good else "member-b"  # a person withdraws a wait addressed to them
+    # a person withdraws a wait addressed to them
+    asked = "member-a" if state == "wait_addressed_to_them" else "member-b"
     assert w.patch(key, WHO["admin"], waitingOnId=asked).status_code == 200
     return w.send(who, "POST", f"/api/tickets/{key}/withdraw")
 
@@ -380,10 +428,9 @@ def _withdraw(w: World, who: Any, good: bool) -> Any:
 @probe(
     "project.links",
     roads=(("POST", "/api/projects/{slug}/links"),),
-    states=1,
     standing={"admin": "owner"},
 )
-def _project_links(w: World, who: Any, good: bool) -> Any:
+def _project_links(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who,
         "POST",
@@ -392,15 +439,15 @@ def _project_links(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("settings.instance_brand", states=1, standing={"admin": "owner"})
-def _brand(w: World, who: Any, good: bool) -> Any:
+@probe("settings.instance_brand", standing={"admin": "owner"})
+def _brand(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "PUT", "/api/instance/brand", json={"subtitle": "Acme", "markColour": "#112233"}
     )
 
 
-@probe("settings.users", roads=(("POST", "/api/users"),), states=1)
-def _users(w: World, who: Any, good: bool) -> Any:
+@probe("settings.users", roads=(("POST", "/api/users"),))
+def _users(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who,
         "POST",
@@ -409,10 +456,8 @@ def _users(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe(
-    "settings.users_admin", roads=(("POST", "/api/users"),), states=1, standing={"admin": "owner"}
-)
-def _users_admin(w: World, who: Any, good: bool) -> Any:
+@probe("settings.users_admin", roads=(("POST", "/api/users"),), standing={"admin": "owner"})
+def _users_admin(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who,
         "POST",
@@ -425,8 +470,10 @@ def _users_admin(w: World, who: Any, good: bool) -> Any:
     "ticket.subtask",
     roads=(("POST", "/api/tickets"),),
     standing={"agent": "parent_assignee", "router": "parent_assignee"},
+    states=("parent_assignee",),
 )
-def _subtask(w: World, who: Any, good: bool) -> Any:
+def _subtask(w: World, who: Any, state: str | None) -> Any:
+    good = state == "parent_assignee"
     parent = w.ticket()
     if good and who.kind == "agent":
         give(w, parent, who)
@@ -435,15 +482,15 @@ def _subtask(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("project.reports", roads=(("POST", "/api/projects/{slug}/reports"),), states=1)
-def _report(w: World, who: Any, good: bool) -> Any:
+@probe("project.reports", roads=(("POST", "/api/projects/{slug}/reports"),))
+def _report(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "POST", f"/api/projects/{PROJECT}/reports", json={"title": "R", "summary": "s"}
     )
 
 
-@probe("project.features", states=1)
-def _features(w: World, who: Any, good: bool) -> Any:
+@probe("project.features")
+def _features(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", f"/api/projects/{PROJECT}/features").json()["features"]
     revision = next((f["revision"] for f in got if f["key"] == "deploy"), 0)
     return w.send(
@@ -454,18 +501,18 @@ def _features(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("settings.templates", roads=(("POST", "/api/ticket-templates/starters"),), states=1)
-def _templates(w: World, who: Any, good: bool) -> Any:
+@probe("settings.templates", roads=(("POST", "/api/ticket-templates/starters"),))
+def _templates(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", "/api/ticket-templates/starters")
 
 
-@probe("settings.assistant", states=1, standing={"admin": "owner"})
-def _assistant(w: World, who: Any, good: bool) -> Any:
+@probe("settings.assistant", standing={"admin": "owner"})
+def _assistant(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "PUT", "/api/assistant", json={})
 
 
-@probe("settings.global_feature", states=1, standing={"admin": "owner"})
-def _global_feature(w: World, who: Any, good: bool) -> Any:
+@probe("settings.global_feature", standing={"admin": "owner"})
+def _global_feature(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
     return w.send(
         who,
@@ -549,8 +596,13 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
 SHA = "0123456789abcdef0123456789abcdef01234567"  # a fixed 40-hex test value, no secret
 
 
-@probe("release.tag", standing={"designated_lead": "open_publish_request"})
-def _release_tag(w: World, who: Any, good: bool) -> Any:
+@probe(
+    "release.tag",
+    standing={"designated_lead": "open_publish_request"},
+    states=("open_publish_request",),
+)
+def _release_tag(w: World, who: Any, state: str | None) -> Any:
+    good = state == "open_publish_request"
     r = release(w, request=good)  # the designated lead records a tag only while a request is open
     return w.send(
         who,
@@ -564,8 +616,8 @@ def _release_tag(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("release.app_note", states=1)
-def _release_app_note(w: World, who: Any, good: bool) -> Any:
+@probe("release.app_note")
+def _release_app_note(w: World, who: Any, state: str | None) -> Any:
     r = release(w, own_note=True)
     return w.send(
         who,
@@ -583,10 +635,11 @@ def _release_app_note(w: World, who: Any, good: bool) -> Any:
         "designated_lead": "requested_lead",
         "operator": "requested_lead",
     },
+    states=("requested_lead", "no_lead_change"),
 )
-def _release_edit(w: World, who: Any, good: bool) -> Any:
+def _release_edit(w: World, who: Any, state: str | None) -> Any:
     r = release(w)
-    if who.kind == "agent" and who.agent_role == "lead" and good:  # only as the requested lead
+    if who.kind == "agent" and who.agent_role == "lead" and state == "requested_lead":
         done = w.admin(
             "PATCH",
             f"/api/releases/{r['id']}",
@@ -594,9 +647,12 @@ def _release_edit(w: World, who: Any, good: bool) -> Any:
         )
         assert done.status_code == 200, done.text
         r["revision"] = done.json()["release"]["revision"]
+    # a lead change is an admin's; the requested lead (or a member) changes the rest
     change = (
-        {"title": "T"} if good else {"requestedLeadId": OTHER_AGENT}
-    )  # a lead change is an admin's
+        {"title": "T"}
+        if state in ("requested_lead", "no_lead_change")
+        else {"requestedLeadId": OTHER_AGENT}
+    )
     return w.send(
         who, "PATCH", f"/api/releases/{r['id']}", json={"revision": r["revision"], **change}
     )
@@ -622,8 +678,10 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
     "automation.propose",
     roads=(("POST", "/api/projects/{slug}/automations/proposals"),),
     standing={"agent": "project_member", "operator": "project_member"},
+    states=("project_member",),
 )
-def _propose(w: World, who: Any, good: bool) -> Any:
+def _propose(w: World, who: Any, state: str | None) -> Any:
+    good = state == "project_member"
     ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
     if ordinary:
         membership(
@@ -660,12 +718,12 @@ def _propose(w: World, who: Any, good: bool) -> Any:
         "operator": "uploader",
         "router": "uploader",
     },
+    states=("uploader",),
 )
-def _attachment_delete(w: World, who: Any, good: bool) -> Any:
+def _attachment_delete(w: World, who: Any, state: str | None) -> Any:
     """A BOUND attachment: the uploader binds it to a ticket (a comment), then `who` deletes it."""
+    good = state == "uploader"
     uploader = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
-    if good and who.kind == "agent":
-        pass
     key = w.ticket()
     if uploader.kind == "agent":
         give(w, key, uploader)
@@ -683,8 +741,8 @@ def _attachment_delete(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "DELETE", f"/api/attachments/{attachment}")
 
 
-@probe("card.answer", roads=(("POST", "/api/tickets/{ref}/grill/{position}/answer"),), states=1)
-def _card_answer(w: World, who: Any, good: bool) -> Any:
+@probe("card.answer", roads=(("POST", "/api/tickets/{ref}/grill/{position}/answer"),))
+def _card_answer(w: World, who: Any, state: str | None) -> Any:
     key = w.ticket()
     asker = WHO["agent"]
     give(w, key, asker)
@@ -693,15 +751,15 @@ def _card_answer(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "Because"})
 
 
-@probe("ticket.checklist", states=1)
-def _checklist(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.checklist")
+def _checklist(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "PUT", f"/api/tickets/{w.ticket()}/checklists/x/items/y", json={"done": True}
     )
 
 
-@probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),), states=1)
-def _reports_bulk(w: World, who: Any, good: bool) -> Any:
+@probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),))
+def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who,
         "POST",
@@ -722,8 +780,8 @@ def new_project(w: World) -> dict[str, Any]:
     return dict(made.json()["project"])
 
 
-@probe("project.create_archive", roads=(("POST", "/api/projects"),), states=1)
-def _project_create(w: World, who: Any, good: bool) -> Any:
+@probe("project.create_archive", roads=(("POST", "/api/projects"),))
+def _project_create(w: World, who: Any, state: str | None) -> Any:
     n = next(COUNTER)
     key = "Z" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
     return w.send(
@@ -738,8 +796,10 @@ def _project_create(w: World, who: Any, good: bool) -> Any:
     "project.lead",
     roads=(("PATCH", "/api/projects/{slug}"),),
     standing={"admin_key": "crewhub_lead"},
+    states=("crewhub_lead",),
 )
-def _project_lead(w: World, who: Any, good: bool) -> Any:
+def _project_lead(w: World, who: Any, state: str | None) -> Any:
+    good = state == "crewhub_lead"
     if who.key_scope == "admin" and good:
         who = CREWHUB_LEAD  # the lead-only PATCH is the crewhub lead's own door (no delegation)
     p = new_project(w)
@@ -796,8 +856,8 @@ def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dic
     return ms, dict(made.json()["ticket"])
 
 
-@probe("milestone.delete", states=1)
-def _milestone_delete(w: World, who: Any, good: bool) -> Any:
+@probe("milestone.delete")
+def _milestone_delete(w: World, who: Any, state: str | None) -> Any:
     ms = milestone(w)
     return w.send(who, "DELETE", f"/api/milestones/{ms['key']}?revision={ms['revision']}")
 
@@ -807,11 +867,12 @@ def _milestone_delete(w: World, who: Any, good: bool) -> Any:
     roads=(("POST", "/api/milestones/{ref}/attach"),),
     standing={
         "agent": "milestone_owner",
-        "designated_lead": "milestone_owner+project_lead",
         "operator": "milestone_owner",
     },
+    states=("milestone_owner",),
 )
-def _milestone_members(w: World, who: Any, good: bool) -> Any:
+def _milestone_members(w: World, who: Any, state: str | None) -> Any:
+    good = state == "milestone_owner"
     ms, t = organiser_state(w, who, good)
     return w.send(
         who,
@@ -825,11 +886,12 @@ def _milestone_members(w: World, who: Any, good: bool) -> Any:
     "ticket.milestone",
     standing={
         "agent": "milestone_owner",
-        "designated_lead": "milestone_owner+project_lead",
         "operator": "milestone_owner",
     },
+    states=("milestone_owner",),
 )
-def _ticket_milestone(w: World, who: Any, good: bool) -> Any:
+def _ticket_milestone(w: World, who: Any, state: str | None) -> Any:
+    good = state == "milestone_owner"
     ms, t = organiser_state(w, who, good)
     if who.kind == "agent":
         give(w, t["key"], who)
@@ -837,14 +899,14 @@ def _ticket_milestone(w: World, who: Any, good: bool) -> Any:
     return w.patch(t["key"], who, milestoneId=ms["id"])
 
 
-@probe("ticket.release_held", states=1)
-def _release_held(w: World, who: Any, good: bool) -> Any:
+@probe("ticket.release_held")
+def _release_held(w: World, who: Any, state: str | None) -> Any:
     t = held_ticket(w, milestone(w))
     return w.patch(t["key"], who, held=False)
 
 
-@probe("milestone.handoff", roads=(("POST", "/api/milestones/{ref}/handoff"),), states=1)
-def _milestone_handoff(w: World, who: Any, good: bool) -> Any:
+@probe("milestone.handoff", roads=(("POST", "/api/milestones/{ref}/handoff"),))
+def _milestone_handoff(w: World, who: Any, state: str | None) -> Any:
     ms = milestone(w)
     t = held_ticket(w, ms)
     return w.send(
@@ -863,12 +925,13 @@ def _milestone_handoff(w: World, who: Any, good: bool) -> Any:
     "card.ask",
     standing={
         "agent": "assignee",
-        "designated_lead": "assignee+project_lead",
         "operator": "assignee",
         "router": "assignee",
     },
+    states=("assignee",),
 )
-def _card_ask(w: World, who: Any, good: bool) -> Any:
+def _card_ask(w: World, who: Any, state: str | None) -> Any:
+    good = state == "assignee"
     if good:
         key = w.ticket()
         if who.kind == "agent":
@@ -887,9 +950,11 @@ def _card_ask(w: World, who: Any, good: bool) -> Any:
         "designated_lead": "requested_lead_with_open_request",
         "operator": "requested_lead_with_open_request",
     },
+    states=("requested_lead_with_open_request",),
 )
-def _release_publish(w: World, who: Any, good: bool) -> Any:
+def _release_publish(w: World, who: Any, state: str | None) -> Any:
     """An admin forces it; an agent only as the requested lead, while a publish request is open."""
+    good = state == "requested_lead_with_open_request"
     r = release(w)
     lead = who.id if good and who.kind == "agent" and who.agent_role == "lead" else PROJECT_LEAD
     prepared = w.admin(
@@ -913,16 +978,17 @@ def _release_publish(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("release.draft", roads=(("POST", "/api/releases/{release_id}/publish-request"),), states=1)
-def _release_draft(w: World, who: Any, good: bool) -> Any:
+@probe("release.draft", roads=(("POST", "/api/releases/{release_id}/publish-request"),))
+def _release_draft(w: World, who: Any, state: str | None) -> Any:
     r = release(w)
     return w.send(
         who, "POST", f"/api/releases/{r['id']}/publish-request", json={"revision": r["revision"]}
     )
 
 
-@probe("release.delete", standing={"member": "untagged"})
-def _release_delete(w: World, who: Any, good: bool) -> Any:
+@probe("release.delete", standing={"member": "untagged"}, states=("untagged",))
+def _release_delete(w: World, who: Any, state: str | None) -> Any:
+    good = state == "untagged"
     r = release(w, request=not good)
     if not good:  # a tagged release is an admin's to delete
         tagged = w.admin(
@@ -941,12 +1007,13 @@ def _release_delete(w: World, who: Any, good: bool) -> Any:
 
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 # A cell is VERIFIED only when a probe shows the real guard giving the letter's answer, with a refusal that comes from
-# THAT guard: the favourable and the unfavourable state are both sent, the letter is derived from the two outcomes
-# (allowed twice: Y; allowed then refused: C, or O when the probe says the condition is authorship; refused twice: -), and
-# compared with the catalogue. The one exception: a probe that builds one state for both (`states=1`) sends it once and
-# uses its outcome twice (it can only show Y or -), except as the admin, whose second request, as the second admin
-# (`ADMIN2`), is always sent. A refusal counts only when it is the cell's pinned refusal in `permission_parity_refusals.txt`
-# (status, code and the guard's own sentence), never any 403 or 404.
+# THAT guard. A `C` or `O` cell is sent in each favourable state its standing names and in the unfavourable state; any
+# other cell in the probe's first favourable state and the unfavourable one. The letter follows from the outcomes (allowed
+# in all: Y; allowed in every favourable state and refused in the unfavourable one: C, or O when the condition is
+# authorship; refused in all: -) and is compared with the catalogue. The one exception: a probe that builds one state for
+# both (it names no state) sends it once and uses its outcome twice (it can only show Y or -), except as the admin, whose
+# unfavourable request, as the second admin (`ADMIN2`), is always sent. A refusal counts only when it is the cell's pinned
+# refusal in `permission_parity_refusals.txt` (status, code and the guard's own sentence), never any 403 or 404.
 def principal_kinds(kind: str) -> tuple[str, ...]:
     """The catalogue kinds of the world's principal, through the central check's own resolver."""
     return permission_check.caller_kinds(WHO[kind], designated_lead=kind == "designated_lead")
@@ -987,12 +1054,15 @@ def classify(response: Any, action_id: str, kind: str) -> str:
     return f"inconclusive {got[0]} {got[1][:60]}"
 
 
-def observed_letter(good: str, bad: str, meta: Meta) -> str:
-    if (good, bad) == ("allowed", "allowed"):
-        return "Y"
-    if (good, bad) == ("allowed", "refused"):
-        return "O" if meta.cond == "author" else "C"
-    if (good, bad) == ("refused", "refused"):
+def observed_letter(favourable: list[str], unfavourable: str, meta: Meta) -> str:
+    """Allowed in every favourable state and in the unfavourable one: Y; allowed in every favourable state and
+    refused in the unfavourable one: C (O when the condition is authorship); refused in all: -."""
+    if all(x == "allowed" for x in favourable):
+        if unfavourable == "allowed":
+            return "Y"
+        if unfavourable == "refused":
+            return "O" if meta.cond == "author" else "C"
+    if all(x == "refused" for x in [*favourable, unfavourable]):
         return "-"
     return "?"
 
@@ -1006,10 +1076,11 @@ SKIPPED: dict[tuple[str, str], str] = {
     ("project.reports_bulk", "admin"): "report_age",
     # the catalogue letter C against the guard's Y: the operator flag is global (waits.py:79)
     ("card.ask", "operator"): "disagrees",
-    # the two states of these probes change project AND ownership or assignment at once
-    ("card.ask", "designated_lead"): "lead_standing",
-    ("milestone.members", "designated_lead"): "lead_standing",
-    ("ticket.milestone", "designated_lead"): "lead_standing",
+    # the catalogue letter C against the guard's Y: the project's own lead always passes (may_organise, may_ask);
+    # with the lead kept and the state isolated the guard gives Y (an owner question on CL-850)
+    ("card.ask", "designated_lead"): "disagrees",
+    ("milestone.members", "designated_lead"): "disagrees",
+    ("ticket.milestone", "designated_lead"): "disagrees",
 }
 ROW_CELLS = sorted(
     [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
@@ -1049,6 +1120,16 @@ def sent_road(app: Any, response: Any) -> tuple[str, str] | None:
     return None
 
 
+def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
+    """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
+    names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
+    meta, who = META[action_id], WHO[kind]
+    bad = ADMIN2 if kind == "admin" else who
+    if not meta.states:  # one state
+        return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
+    return [(who, state) for state in meta.standing_of(kind) or meta.states[:1]] + [(bad, None)]
+
+
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
 def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> None:
     assert (
@@ -1056,12 +1137,8 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
     )  # the rows are judged in the default boundary mode (the next section: all three)
     meta = META[action_id]
     seen: list[str] = []
-    for good in (True, False):
-        who = ADMIN2 if kind == "admin" and not good else WHO[kind]
-        if not good and meta.states == 1 and kind != "admin":
-            seen.append(seen[0])  # one state: a second request would only repeat the first
-            break
-        response = PROBES[action_id](world, who, good)
+    for who, state in requests_of(action_id, kind):
+        response = PROBES[action_id](world, who, state)
         road = sent_road(world.client.app, response)
         assert road in declared_roads(action_id), (
             action_id,
@@ -1069,7 +1146,9 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
             road,
         )  # the road it says it sends
         seen.append(classify(response, action_id, kind))
-    assert observed_letter(seen[0], seen[1], meta) == letter(action_id, kind), (
+    if len(seen) == 1:
+        seen.append(seen[0])  # one state: a second request would only repeat the first
+    assert observed_letter(seen[:-1], seen[-1], meta) == letter(action_id, kind), (
         action_id,
         kind,
         seen,
@@ -1077,34 +1156,116 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
     )
 
 
-def reads_good(fn: Probe) -> bool:
-    """Whether a probe's body reads its `good` argument (builds two states), from its bytecode. Written for the
-    pinned Python 3.13 (`LOAD_FAST*`, and the name tuple of `LOAD_FAST_LOAD_FAST`); the test's two controls fail
-    first if an interpreter upgrade changes the opcodes."""
+def reads_state(fn: Probe) -> bool:
+    """Whether a probe's body reads its `state` argument, from its bytecode. Written for the pinned Python 3.13
+    (`LOAD_FAST*`, and the name tuple of `LOAD_FAST_LOAD_FAST`); the test's two controls fail first if an interpreter
+    upgrade changes the opcodes."""
     for ins in dis.get_instructions(fn):
         names = ins.argval if isinstance(ins.argval, tuple) else (ins.argval,)
-        if ins.opname.startswith("LOAD_FAST") and "good" in names:
+        if ins.opname.startswith("LOAD_FAST") and "state" in names:
             return True
     return False
 
 
-def test_every_probe_declares_its_states_and_the_standing_of_each_conditional_kind() -> None:
-    """`states` follows the probe's body (it reads `good` or it does not); a one-state probe is used only where the
-    letter is `Y` or `-` (the admin's second state is the second admin); every probed `C` or `O` cell names the
-    standing its favourable state grants, and no standing is named for a kind whose letter is not `C` or `O`. The
-    cells are every entry of `ROW_CELLS` (the admin key's `project.lead` row included), not only the `PROBED` kinds."""
-    assert reads_good(_reorder) and not reads_good(_create)  # the controls
+def body_names(fn: Probe) -> set[str]:
+    """The string constants of a probe's body (a tuple of them flattened): where it tests a state by its name."""
+    out: set[str] = set()
+    for const in fn.__code__.co_consts:
+        out.update(
+            c for c in (const if isinstance(const, tuple) else (const,)) if isinstance(c, str)
+        )
+    return out
+
+
+def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind() -> None:
+    """A probe's favourable states are names from the closed vocabulary, each tested by name in its body (a body that
+    takes no state names none); a one-state probe is used only where the letter is `Y` or `-` (the admin's second state
+    is the second admin); every `C` or `O` cell of `ROW_CELLS` names the favourable states it is shown in, from the
+    probe's own, and no standing is named for a kind whose letter is not `C` or `O`."""
+    assert reads_state(_reorder) and not reads_state(_create)  # the controls
+    assert not set(STANDINGS) & set(CONDITIONS)
     for action_id, fn in PROBES.items():
         meta = META[action_id]
-        assert meta.states == (2 if reads_good(fn) else 1), action_id
-        standing = dict(meta.standing)
-        for kind, what in standing.items():
-            assert what and cat.ceiling(action_id, kind) in "CO", (action_id, kind)
+        assert reads_state(fn) == bool(meta.states), action_id
+        assert len(set(meta.states)) == len(meta.states), action_id
+        for name in meta.states:
+            assert name in STANDINGS or name in CONDITIONS, (action_id, name)
+            assert name in body_names(fn), (action_id, name)  # the body builds it by that name
+        for kind, names in meta.standing:
+            assert names and cat.ceiling(action_id, kind) in "CO", (action_id, kind)
+            own = names == ("owner",) and kind == "admin"  # the second admin, built by the row
+            assert own or set(names) <= set(meta.states), (action_id, kind, names)
         for kind in (k for a, k in ROW_CELLS if a == action_id):
-            if meta.states == 1 and kind != "admin":
+            if not meta.states and kind != "admin":
                 assert letter(action_id, kind) in "Y-", (action_id, kind)
             if letter(action_id, kind) in "CO":
-                assert kind in standing, (action_id, kind)
+                assert meta.standing_of(kind), (action_id, kind)
+
+
+# The clauses a conditional row's catalogue note names, written out independently of the probes (the PR 47 and PR 51
+# architecture reviews): each is shown by a probe's standing or listed here with why not. A clause the note names that no
+# probe isolates is visible here instead of passing for verified.
+DISAGREES = "the catalogue letter against the guard: an owner question (CL-850)"
+CLAUSES: dict[str, tuple[str, ...]] = {
+    "attachment.delete": ("uploader",),
+    "automation.propose": ("project_member",),
+    "card.ask": ("assignee", "project_lead", "operator"),
+    "comment.delete": ("author",),
+    "comment.edit_own": ("author",),
+    "milestone.members": ("milestone_owner", "project_lead"),
+    "project.create_archive": ("delegation",),
+    "project.features": ("delegation",),
+    "project.lead": ("crewhub_lead",),
+    "project.links": ("owner",),
+    "release.delete": ("untagged",),
+    "release.edit": ("requested_lead", "no_lead_change"),
+    "release.publish": ("requested_lead_with_open_request",),
+    "release.tag": ("open_publish_request",),
+    "settings.assistant": ("owner",),
+    "settings.global_feature": ("owner",),
+    "settings.instance_brand": ("owner",),
+    "settings.users_admin": ("owner",),
+    "ticket.edit_text": ("assignee", "creator"),
+    "ticket.milestone": ("milestone_owner", "project_lead"),
+    "ticket.park": ("not_assignee",),
+    "ticket.progress": ("assignee",),
+    "ticket.reopen": ("not_rejected",),
+    "ticket.reorder": ("outside_done",),
+    "ticket.set_wait": ("assignee",),
+    "ticket.subtask": ("parent_assignee",),
+    "ticket.withdraw_wait": ("assignee", "wait_addressed_to_them", "original_asker"),
+}
+CLAUSES_LISTED: dict[tuple[str, str], str] = {
+    ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    ("card.ask", "operator"): DISAGREES + ": the operator flag is global (domain/waits.py may_ask)",
+    ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    ("project.create_archive", "delegation"): "the admin key's delegation is not built",
+    ("project.features", "delegation"): "the admin key's delegation is not built",
+    (
+        "ticket.edit_text",
+        "creator",
+    ): "an agent that created the ticket is not built: the world's tickets are an admin's",
+    (
+        "ticket.withdraw_wait",
+        "original_asker",
+    ): "an agent that asked the wait (still a member) is not built",
+}
+
+
+def test_every_clause_of_a_conditional_row_is_shown_or_listed() -> None:
+    conditional = {a for a in PROBES if any(cat.ceiling(a, k) in "CO" for k in cat.kinds())}
+    assert set(CLAUSES) == conditional
+    assert set(CLAUSES_LISTED) <= {(a, c) for a, cs in CLAUSES.items() for c in cs}
+    assert all(CLAUSES_LISTED.values())
+    for action_id, clauses in CLAUSES.items():
+        shown = {name for _, names in META[action_id].standing for name in names}
+        assert shown <= set(clauses), (
+            action_id,
+            shown - set(clauses),
+        )  # the list names every standing shown
+        for clause in clauses:
+            assert (clause in shown) != ((action_id, clause) in CLAUSES_LISTED), (action_id, clause)
 
 
 # -- the three boundary modes (the step 2 reviews' doubtful agent-open rows) -------------------------
@@ -1132,42 +1293,42 @@ def mode_progress(w: World, who: Any) -> Any:
 MODE_ROWS: dict[str, tuple[str, Any, tuple[str, ...]]] = {
     "ticket.create": (
         "ticket.create",
-        lambda w, who: PROBES["ticket.create"](w, who, True),
+        lambda w, who: PROBES["ticket.create"](w, who, None),
         (PROJECT,),
     ),
     "ticket.move_plan": (
         "ticket.move_plan",
-        lambda w, who: PROBES["ticket.move_plan"](w, who, True),
+        lambda w, who: PROBES["ticket.move_plan"](w, who, None),
         (PROJECT,),
     ),
     "ticket.move_work": (
         "ticket.move_work",
-        lambda w, who: PROBES["ticket.move_work"](w, who, True),
+        lambda w, who: PROBES["ticket.move_work"](w, who, None),
         (PROJECT,),
     ),
     "ticket.set_fields": (
         "ticket.set_fields",
-        lambda w, who: PROBES["ticket.set_fields"](w, who, True),
+        lambda w, who: PROBES["ticket.set_fields"](w, who, None),
         (PROJECT,),
     ),
     "ticket.assign": (
         "ticket.assign",
-        lambda w, who: PROBES["ticket.assign"](w, who, True),
+        lambda w, who: PROBES["ticket.assign"](w, who, None),
         (PROJECT,),
     ),
     "ticket.unpark": (
         "ticket.unpark",
-        lambda w, who: PROBES["ticket.unpark"](w, who, True),
+        lambda w, who: PROBES["ticket.unpark"](w, who, None),
         (PROJECT,),
     ),
     "comment.create": (
         "comment.create",
-        lambda w, who: PROBES["comment.create"](w, who, True),
+        lambda w, who: PROBES["comment.create"](w, who, None),
         (PROJECT,),
     ),
     "project.reports": (
         "project.reports",
-        lambda w, who: PROBES["project.reports"](w, who, True),
+        lambda w, who: PROBES["project.reports"](w, who, None),
         (PROJECT,),
     ),
     "ticket.progress": ("ticket.progress", mode_progress, (PROJECT,)),

@@ -43,11 +43,6 @@ REASONS = {
         "the catalogue letter and the guard disagree: a permissions decision for the owner; "
         "no probe until it is decided"
     ),
-    "lead_standing": (
-        "the lead's own standing is not isolated: the two states differ in project and in "
-        "ownership or assignment at once; no probe until the catalogue-against-guard question "
-        "on this action is decided"
-    ),
     "door": (
         "refused by the authentication door before any route runs "
         "(auth/builder.py, auth/deps.py current_principal); asserted by the door tests"
@@ -183,7 +178,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("card.answer", "service", "smoke_only", "smoke"),
     ("card.ask", "admin_key", "smoke_only", "smoke"),
     ("card.ask", "builder", "credential_door", "door"),
-    ("card.ask", "designated_lead", "unprobed", "lead_standing"),
+    ("card.ask", "designated_lead", "unprobed", "disagrees"),
     ("card.ask", "operator", "unprobed", "disagrees"),
     ("card.ask", "reader", "credential_door", "door"),
     ("card.ask", "service", "smoke_only", "smoke"),
@@ -319,7 +314,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("milestone.handoff", "service", "smoke_only", "smoke"),
     ("milestone.members", "admin_key", "smoke_only", "smoke"),
     ("milestone.members", "builder", "credential_door", "door"),
-    ("milestone.members", "designated_lead", "unprobed", "lead_standing"),
+    ("milestone.members", "designated_lead", "unprobed", "disagrees"),
     ("milestone.members", "reader", "credential_door", "door"),
     ("milestone.members", "service", "smoke_only", "smoke"),
     ("plugin.secrets", "admin", "unprobed", "no_probe"),
@@ -622,7 +617,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.mark_ready", "service", "smoke_only", "smoke"),
     ("ticket.milestone", "admin_key", "smoke_only", "smoke"),
     ("ticket.milestone", "builder", "credential_door", "door"),
-    ("ticket.milestone", "designated_lead", "unprobed", "lead_standing"),
+    ("ticket.milestone", "designated_lead", "unprobed", "disagrees"),
     ("ticket.milestone", "reader", "credential_door", "door"),
     ("ticket.milestone", "service", "smoke_only", "smoke"),
     ("ticket.move_plan", "admin_key", "smoke_only", "smoke"),
