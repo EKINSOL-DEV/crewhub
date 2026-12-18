@@ -290,6 +290,10 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
+type CatalogueScope = 'installation' | 'project'
+
+type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
+
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
 type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_reported' | 'no_user_manager'
@@ -1526,6 +1530,28 @@ export interface TicketResumedPayload {
 export interface EventsResponse {
   events: Envelope[]
   lastSeq: number
+}
+
+export interface CatalogueEntryOut {
+  system: CatalogueSystem
+  key: string
+  label: string
+  scope: CatalogueScope
+  /** on/off for a switch, the option or number for an enum or int feature, null = no limit */
+  value: boolean | number | string | null
+  default: boolean | number | string | null
+  /** the source's revision or version; 0 = never set (the default applies) */
+  revision: number
+  updatedAt: string | null
+  updatedBy: string | null
+  /** a plugin's manifest version */
+  version: string | null
+  /** where the source's own write lives (information only) */
+  writeRoute: string | null
+}
+
+export interface FeatureCatalogueResponse {
+  entries: CatalogueEntryOut[]
 }
 
 export interface GrillQuestionOut {
