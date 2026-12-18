@@ -1270,16 +1270,20 @@ def fill(template: str) -> str:
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
     names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin,
-    except for an authorship probe (`cond="author"`), which keeps the admin."""
+    except for an authorship probe (`cond="author"`), which keeps the admin. An authorship probe's admin `Y` cell is
+    also sent by the second admin, on something the owner authored: it must be allowed too."""
     meta, who = META[action_id], WHO[kind]
     # the second admin is the unfavourable caller of the owner-only rows; an authorship probe keeps its caller, and
     # the body makes someone else the author, so the two states differ in authorship alone
     bad = ADMIN2 if kind == "admin" and meta.cond != "author" else who
     if not meta.states:  # one state
         return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
-    return [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]] + [
-        (bad, None)
-    ]
+    favourable = [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]]
+    if meta.cond == "author" and kind == "admin" and letter(action_id, kind) == "Y":
+        # "the author or an admin": also the second admin, on what the owner authored, so an "author or owner"
+        # guard cannot pass (the body makes the owner the author when ADMIN2 is the caller)
+        favourable.append((ADMIN2, None))
+    return favourable + [(bad, None)]
 
 
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
