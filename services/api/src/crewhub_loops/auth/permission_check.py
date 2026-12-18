@@ -16,11 +16,13 @@ catalogue row with the real guard in memory and lists the rows it could not prob
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.permission_roles import Role
 
 ENFORCING = False
 
@@ -74,6 +76,42 @@ def decide(action_id: str, kinds: tuple[str, ...]) -> Decision:
         except KeyError:
             continue
         outcome: Outcome = _OUTCOME[letter]  # type: ignore[assignment]
+        if _RANK[outcome] > _RANK[best.outcome] or best.letter == "?":
+            best = Decision(outcome, letter, kind)
+    return best
+
+
+# The kinds `permission_roles.roles_for` maps to roles. Every other kind (`admin_key`, `builder`,
+# `reader`, `service`) holds no role and keeps its ceiling's own outcome.
+ROLE_KINDS = frozenset({"admin", "member", "designated_lead", "operator", "router", "agent"})
+
+
+def decide_by_roles(
+    action_id: str, kinds: tuple[str, ...], roles_of: Callable[[str], tuple[Role, ...]]
+) -> Decision:
+    """What a caller may do once ROLES decide, cut to the ceiling: the function step 8 enforces.
+
+    `roles_of(kind)` gives the roles the kind holds in the project in question (today the PROPOSED
+    mapping `permission_roles.roles_for`; at the switch, the stored grants). Rules, per kind:
+    a `-` ceiling is a deny whatever the roles; `C` and `O` stay `conditional`, decided BEFORE any
+    role filter (the fact that decides them is not a role); an installation-scope action, and a
+    kind that holds no roles (`ROLE_KINDS`), keep the ceiling's own outcome; any other `Y` is an
+    allow only when a role of the kind holds the action. The most permissive kind wins."""
+    best = Decision("deny", "?", kinds[0] if kinds else "?")
+    installation = False
+    try:
+        installation = catalogue.action(action_id).scope == catalogue.INSTALLATION
+    except KeyError:
+        return best
+    for kind in kinds:
+        try:
+            letter = catalogue.ceiling(action_id, kind)
+        except KeyError:
+            continue
+        outcome: Outcome = _OUTCOME[letter]  # type: ignore[assignment]
+        if letter == "Y" and not installation and kind in ROLE_KINDS:
+            held = any(action_id in role.actions for role in roles_of(kind))
+            outcome = "allow" if held else "deny"
         if _RANK[outcome] > _RANK[best.outcome] or best.letter == "?":
             best = Decision(outcome, letter, kind)
     return best
