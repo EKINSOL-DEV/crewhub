@@ -327,6 +327,7 @@ def _by_identity_changes(db: Database, check: Callable[..., int]) -> None:
     _raw(db, "UPDATE automation_settings SET project_id = NULL")
     check({"deploy", "milestones"})  # no project: the row leaves the store
     scheduled_tasks.put_settings(db, None, principal=ADA, slug="alpha", enabled=True, version=0)
+    check({"deploy", "milestones"})
     _raw(db, "UPDATE scheduled_tasks_settings SET project_id = 'pr_2'")
     check({"deploy", "milestones"})
 
