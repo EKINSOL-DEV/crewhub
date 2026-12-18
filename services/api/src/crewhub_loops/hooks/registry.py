@@ -99,23 +99,27 @@ class Registry:
         declared: list[tuple[str, Declaration]] = []
         features: set[str] = set()
         for reg in regs:
-            if not reg.feature_id:
-                raise HookRegistrationError("a registration has a feature id")
-            if reg.feature_id in features:
-                raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
-            features.add(reg.feature_id)
-            if type(reg.rank) is not int or reg.rank < 0:
-                raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
-            declared.extend((reg.feature_id, d) for d in _declarations(reg))
-            seen: set[tuple[str, str]] = set()
-            for fn in reg.impls:
-                impl = self._impl(reg, fn, reg.rank)
-                if (impl.spec, impl.name) in seen:
-                    raise HookRegistrationError(
-                        f"feature {reg.feature_id}, hook {impl.spec}: {impl.name} twice"
-                    )
-                seen.add((impl.spec, impl.name))
-                built.setdefault(impl.spec, []).append(impl)
+            try:
+                if not reg.feature_id:
+                    raise HookRegistrationError("a registration has a feature id")
+                if reg.feature_id in features:
+                    raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
+                features.add(reg.feature_id)
+                if type(reg.rank) is not int or reg.rank < 0:
+                    raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
+                declared.extend((reg.feature_id, d) for d in _declarations(reg))
+                seen: set[tuple[str, str]] = set()
+                for fn in reg.impls:
+                    impl = self._impl(reg, fn, reg.rank)
+                    if (impl.spec, impl.name) in seen:
+                        raise HookRegistrationError(
+                            f"feature {reg.feature_id}, hook {impl.spec}: {impl.name} twice"
+                        )
+                    seen.add((impl.spec, impl.name))
+                    built.setdefault(impl.spec, []).append(impl)
+            except HookRegistrationError as exc:
+                exc.feature_id = exc.feature_id or reg.feature_id
+                raise
         table = Table(  # read-only: a consumer cannot edit what was validated
             impls=MappingProxyType(
                 {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
@@ -130,7 +134,7 @@ class Registry:
         mark = getattr(fn, MARK, None)
         if not isinstance(mark, ImplMark):
             raise HookRegistrationError(f"{who}: {_name(fn)} is not marked with @hookimpl")
-        spec = self._specs.get(mark.spec)
+        spec = self._specs.get(mark.spec) if isinstance(mark.spec, str) else None
         if spec is None:
             raise HookRegistrationError(f"{who}: there is no hook named {mark.spec!r}")
         where = f"{who}, hook {spec.name}"
@@ -221,7 +225,11 @@ def _yields(fn: Callable[..., object]) -> int:
 def _params(where: str, fn: Callable[..., object], spec: HookSpec) -> frozenset[str]:
     """The keyword names the implementation takes: a subset of the hook's arguments."""
     names: set[str] = set()
-    for p in inspect.signature(fn).parameters.values():
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        raise HookRegistrationError(f"{where}: the signature cannot be read") from None
+    for p in signature.parameters.values():
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD, p.POSITIONAL_ONLY):
             raise HookRegistrationError(f"{where}: take named arguments only ({p.name})")
         if p.name not in spec.args:

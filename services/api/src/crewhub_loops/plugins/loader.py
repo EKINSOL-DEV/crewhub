@@ -36,13 +36,10 @@ from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
 from crewhub_loops.domain.plugins import plugin_enabled
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.hooks.dispatch import Dispatcher
-from crewhub_loops.hooks.registry import Registration
 from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
-from crewhub_loops.plugins.sdk1_adapter import declarations
 from crewhub_loops.plugins.secrets import SecretStore
 from crewhub_loops.semver import satisfies
 from crewhub_loops.settings import Settings
@@ -365,8 +362,14 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 stopped_at = folder.name
                 _load_one(app, state, registry, secrets, transport, folder, manifest)
         stopped_at = ""  # an SDK 2 refusal names its own plugin
-        state.services["hooks"] = _load_hooks(
-            state, registry, [(f, m) for f, m in found if m.sdk != SDK_VERSION]
+        state.services[hook_load.HOOKS_SERVICE_KEY] = hook_load.load(
+            manifests=[m for _, m in found],
+            sdk1_contexts={
+                i.manifest.id: i.context for i in registry.list() if i.context is not None
+            },
+            sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
+            load_module=_load_module,
+            migrate=lambda manifest, folder: _migrate_sdk2(state, registry, manifest, folder),
         )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
@@ -398,54 +401,37 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     return registry
 
 
-def _load_hooks(
-    state: AppState, registry: PluginRegistry, sdk2: list[tuple[Path, PluginManifest]]
-) -> Dispatcher:
-    """CL-852 (S2): the hook registry. What each SDK 1 plugin already contributes is declared for
-    observation; then the SDK 2 plugins load in two phases: (1) every plugin is imported and its
-    `register(ctx)` run, and every registration validated, with no database access and before
-    any SDK 2 migration; (2) their migrations, in dependency order. Last, all is published at
-    once. Returns the dispatcher (every hook in `observe` mode); nothing calls it yet."""
-    regs: list[Registration] = []
-    for installed in registry.list():  # the SDK 1 plugins loaded above
-        if installed.context is not None:
-            regs.append(
-                Registration(installed.manifest.id, declared=declarations(installed.context))
-            )
-    ids = {m.id for _, m in sdk2}
-    ranks = hook_load.dependency_ranks(
-        {m.id: [r for r in m.requires.features if r in ids] for _, m in sdk2}
+def _migrate(state: AppState, manifest: PluginManifest, folder: Path) -> tuple[Installed, int]:
+    """One plugin's own migrations (SDK 1 and SDK 2 alike): the `Installed` record with the schema
+    version now applied, and the version it had before. A refusal from the migrations is named
+    after the plugin, with the loader's reason word."""
+    installed = Installed(manifest, folder)
+    row = state.db.query_one(
+        "SELECT version FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
     )
-    collected: list[tuple[Path, PluginManifest]] = sorted(
-        sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id)
+    before = int(row["version"]) if row is not None else 0
+    try:
+        installed.version_applied = migrations.apply(state.db, manifest.id, folder)
+    except PluginError as exc:
+        if exc.reason == "refused":  # nothing more specific was set: it came from the migrations
+            exc.reason = "migration_refused"
+        exc.plugin = exc.plugin or manifest.id
+        raise
+    return installed, before
+
+
+def _migrate_sdk2(
+    state: AppState, registry: PluginRegistry, manifest: PluginManifest, folder: Path
+) -> None:
+    installed, before = _migrate(state, manifest, folder)
+    registry.installed[manifest.id] = installed
+    log.info(
+        "plugin %s: loaded (sdk 2), version %s, schema version %d, %d migration(s) applied now",
+        manifest.id,
+        manifest.version,
+        installed.version_applied,
+        installed.version_applied - before,
     )
-    for folder, manifest in collected:
-        module = _load_module(manifest, folder)
-        reg = hook_load.collect(manifest, module, ranks[manifest.id])
-        hook_load.validate(reg)
-        regs.append(reg)
-    for folder, manifest in collected:  # phase 2: only now does an SDK 2 plugin touch the database
-        installed = Installed(manifest, folder)
-        row = state.db.query_one(
-            "SELECT version FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
-        )
-        before = int(row["version"]) if row is not None else 0
-        try:
-            installed.version_applied = migrations.apply(state.db, manifest.id, folder)
-        except PluginError as exc:
-            if exc.reason == "refused":
-                exc.reason = "migration_refused"
-            exc.plugin = exc.plugin or manifest.id
-            raise
-        registry.installed[manifest.id] = installed
-        log.info(
-            "plugin %s: loaded (sdk 2), version %s, schema version %d, %d migration(s) applied now",
-            manifest.id,
-            manifest.version,
-            installed.version_applied,
-            installed.version_applied - before,
-        )
-    return hook_load.publish(regs)
 
 
 def _load_one(  # type: ignore[no-untyped-def]
@@ -459,18 +445,7 @@ def _load_one(  # type: ignore[no-untyped-def]
 ) -> None:
     """One plugin: its own migrations, its module, `register(ctx)`; then one log line (id,
     version, own schema version, migrations applied now)."""
-    installed = Installed(manifest, folder)
-    row = state.db.query_one(
-        "SELECT version FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
-    )
-    before = int(row["version"]) if row is not None else 0
-    try:
-        installed.version_applied = migrations.apply(state.db, manifest.id, folder)
-    except PluginError as exc:
-        if exc.reason == "refused":  # nothing more specific was set: it came from the migrations
-            exc.reason = "migration_refused"
-        exc.plugin = exc.plugin or manifest.id
-        raise
+    installed, before = _migrate(state, manifest, folder)
     module = _load_module(manifest, folder)
     router = APIRouter(
         prefix=f"/api/plugins/{manifest.id}",

@@ -7,20 +7,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.hooks import Mode
-from crewhub_loops.hooks.registry import Registration, Registry
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
-from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
 from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
-from crewhub_loops.plugins.sdk1_adapter import adapt, declarations
+from crewhub_loops.plugins.sdk1_adapter import adapt
 from crewhub_loops.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -101,20 +98,14 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
     assert not adapt(old, {}).compatibility.compatible
 
 
-def test_the_three_real_plugins_are_declared_as_they_are_today() -> None:
-    """Their routes, timers and undos, read from the context the loader builds: the registry
-    snapshot. The plugin files are not edited; this is what the adapter reads of them."""
-    regs = []
-    for plugin_id in ("bitbucket", "git", "hello"):
-        folder = ROOT / "plugins" / plugin_id
-        manifest = read_manifest(folder)
-        router = APIRouter(prefix=f"/api/plugins/{plugin_id}")
-        ctx = PluginContext(manifest, None, None, router, lambda _: None)  # type: ignore[arg-type]
-        _load_module(manifest, folder).register(ctx)
-        regs.append(Registration(plugin_id, declared=declarations(ctx)))
-    registry = Registry(SPECS)
-    registry.publish(regs)
-    seen = [(d["feature"], d["kind"], d["name"]) for d in registry.describe()["declared"]]
+def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
+    """The registry snapshot: what the real loader recorded of the repository's own three plugins
+    (their routes, timer and undos), read from the app's `services`. The plugin files are not
+    edited; this is what the adapter reads of them."""
+    app = app_for(tmp_path, ROOT / "plugins")
+    with TestClient(app):
+        registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
+        seen = [(d["feature"], d["kind"], d["name"]) for d in registry.describe()["declared"]]
     assert seen == [
         ("bitbucket", "route", "GET /projects/{slug}/machine"),
         ("bitbucket", "route", "GET /projects/{slug}/pull-requests"),
@@ -184,9 +175,9 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
             s.name: Mode.OBSERVE for s in SPECS
         }
         data = dispatcher.registry.describe()
-        # it requires `old`, which is not an SDK 2 plugin: not a node of the SDK 2 graph, rank 0
+        # it requires `old` (SDK 1): the rank comes from the whole graph, so it is 1
         assert [(i["feature"], i["spec"], i["rank"]) for i in data["impls"]] == [
-            ("new", "on_state_changed", 0)
+            ("new", "on_state_changed", 1)
         ]
         assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
             ("old", "job", "every 120s"),
@@ -219,3 +210,32 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     with pytest.raises(PluginError, match="inside register") as late:
         ctx.hooks.register(lambda: None)
     assert (late.value.reason, late.value.plugin) == ("hooks_invalid", "late")
+    # ranks come from the WHOLE graph: aa needs old (SDK 1), which needs zz (SDK 2)
+    graph = {"aa": ["old"], "old": ["zz"], "zz": []}
+    assert hook_load.dependency_ranks(graph, {"aa", "zz"}) == {"aa": 2, "old": 1, "zz": 0}
+    with pytest.raises(PluginError, match="aa -> old -> aa"):  # a cycle through SDK 1 is refused
+        hook_load.dependency_ranks({"aa": ["old"], "old": ["aa"]}, {"aa"})
+    pure = hook_load.dependency_ranks({"x": ["y"], "y": ["x"]}, {"aa"})
+    assert set(pure) == {"x", "y"}  # a cycle of SDK 1 plugins only is left alone, as ever
+    # register(ctx) must be a plain function: an async def or a generator runs no code
+    for name, code in (
+        ("asyn", "async def register(ctx):\n    pass\n"),
+        ("gen", "def register(ctx):\n    yield\n"),
+    ):
+        folder = plugin(plugins, name, code)
+        manifest = read_manifest(folder)
+        with pytest.raises(PluginError, match="returns nothing") as bad:
+            hook_load.collect(manifest, _load_module(manifest, folder), 0)
+        assert (bad.value.reason, bad.value.plugin) == ("hooks_invalid", name)
+    # a failed register leaves its context closed, and its own PluginError names its folder
+    kept: list[Any] = []
+    own = plugin(
+        plugins, "own", "def register(ctx):\n    KEPT.append(ctx)\n    raise PluginError('x')\n"
+    )
+    module = _load_module(read_manifest(own), own)
+    module.KEPT, module.PluginError = kept, PluginError
+    with pytest.raises(PluginError) as own_error:
+        hook_load.collect(read_manifest(own), module, 0)
+    assert own_error.value.plugin == "own"
+    with pytest.raises(PluginError, match="inside register"):
+        kept[0].hooks.register(lambda: None)
