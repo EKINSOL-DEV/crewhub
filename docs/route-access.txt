@@ -381,6 +381,7 @@ GET	/api/events	guard	auth.deps.bound_principal, auth.deps.current_principal, au
 GET	/api/events	viewer-read	-	all
 GET	/api/events/stream	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/events/stream	viewer-read	-	all
+GET	/api/feature-catalogue	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/features/global/{key}	admin-scope	-	all
 GET	/api/features/global/{key}	gate-sync-read	identity=gate-sync;keys=gate_slots,light_slots	all
 GET	/api/features/global/{key}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
@@ -671,6 +672,8 @@ GET	/api/projects/{slug}/automations/{automation_id}/preview	admin-scope	refused
 GET	/api/projects/{slug}/automations/{automation_id}/preview	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	write-boundary	person-only	all
+GET	/api/projects/{slug}/feature-states	admin-scope	refused by auth.deps.require_human: 403 forbidden	all
+GET	/api/projects/{slug}/feature-states	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/features	admin-scope	-	all
 GET	/api/projects/{slug}/features	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/features	viewer-read	-	all
