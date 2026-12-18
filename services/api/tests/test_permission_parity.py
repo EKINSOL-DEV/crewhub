@@ -1412,7 +1412,7 @@ REQUIRED_VARIANTS = frozenset(
         "ticket.set_wait:move-road",
         "project.links:change-and-delete-roads",
         "settings.users:change-road",
-        "ticket.subtask:patch-parent-road",
+        "ticket.subtask:patch-assignee-road",
         "project.reports:comment-road",
         "settings.templates:template-and-type-roads",
         "automation.propose:scheduled-task-road",
@@ -1455,7 +1455,7 @@ VARIANT_ROADS: dict[str, tuple[tuple[str, str], ...]] = {
         ("DELETE", "/api/projects/{slug}/links/{link_id}"),
     ),
     "settings.users:change-road": (("PATCH", "/api/users/{user_id}"),),
-    "ticket.subtask:patch-parent-road": (("PATCH", "/api/tickets/{ref}"),),
+    "ticket.subtask:patch-assignee-road": (("PATCH", "/api/tickets/{ref}"),),
     "project.reports:comment-road": (("POST", "/api/projects/{slug}/reports/{number}/comments"),),
     "settings.templates:template-and-type-roads": (
         ("DELETE", "/api/project-types/{type_id}"),
