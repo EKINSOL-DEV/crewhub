@@ -30,7 +30,7 @@ def _registry() -> PluginRegistry:
 def _by_key(
     rows: list[catalogue.CatalogueEntry],
 ) -> dict[tuple[str, str], catalogue.CatalogueEntry]:
-    got = {(r.system, r.key): r for r in rows}
+    got: dict[tuple[str, str], catalogue.CatalogueEntry] = {(r.system, r.key): r for r in rows}
     assert len(got) == len(rows)
     assert len({r.id for r in rows}) == len(rows)  # an ID is unique within a scope
     return got
@@ -138,12 +138,17 @@ def test_the_catalogue_values_equal_their_sources(
     brake = paused[("scheduledTasks", "brake")]
     assert (brake.value, brake.kind, brake.default, brake.revision) == (True, "fact", None, None)
     plugin = paused[("plugins", "hello")]
-    assert (plugin.kind, plugin.default, plugin.revision, plugin.version) == (
-        "fact",
-        None,
-        None,
-        "0.1.0",
-    )
+    assert (plugin.kind, plugin.default, plugin.revision) == ("fact", None, None)
+    # an SDK 1 plugin that names no channel: stable, compatible, needs nothing (CL-848)
+    assert plugin.meta is not None
+    assert (plugin.meta.version, plugin.meta.channel) == ("0.1.0", "stable")
+    assert plugin.meta.compatibility.model_dump() == {"sdk": 1, "hooks": None, "compatible": True}
+    assert plugin.meta.dependencies == []
+    # metadata is on every switch and no setting or brake has it
+    for entry in [*paused.values(), *got.values()]:
+        assert (entry.meta is not None) == (entry.kind == "switch" or entry.system == "plugins")
+    assert got[("features", "releases")].meta is not None
+    assert got[("features", "releases")].meta.version == "1.0.0"
     # the operator's brake alone stops it too
     features.set_global_feature(
         project_db,

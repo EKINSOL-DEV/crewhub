@@ -13,7 +13,7 @@ say where the value is read from). Its `kind` is:
 - `fact`: read, not switched (an installed plugin, the effective scheduled-tasks brake): no default
   and no revision, both null."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,10 +21,14 @@ from crewhub_loops.contracts.feature_catalogue import (
     CatalogueKind,
     CatalogueScope,
     CatalogueSystem,
+    FeatureCompatibility,
+    FeatureMeta,
 )
+from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.domain import automations, features, scheduled_tasks
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 
 # the templates as the routers mount them (information for the settings table of a later step)
@@ -49,6 +53,39 @@ def feature_id(key: str) -> str:
     return FEATURE_IDS.get(key, key.replace("_", "-"))
 
 
+# CL-848: the built-in features are reviewed with the release, so their version and channel are
+# declared here, once: all at 1.0.0 and stable (CL-844 decision: they are in the release and in use
+# today). A new on/off feature has to be added, or the catalogue refuses to build.
+BUILT_IN: dict[str, tuple[str, Channel]] = {
+    feature_id(features.RELEASES): ("1.0.0", "stable"),
+    feature_id(features.MILESTONES): ("1.0.0", "stable"),
+    feature_id(features.RELEASE_REPORT): ("1.0.0", "stable"),
+    feature_id(features.WATCHDOG_NUDGE): ("1.0.0", "stable"),
+    feature_id(features.DEPLOY): ("1.0.0", "stable"),
+    feature_id(features.BUBBLES): ("1.0.0", "stable"),
+    feature_id(features.SCHEDULED_TASKS_PAUSED): ("1.0.0", "stable"),
+    AUTOMATIONS_ID: ("1.0.0", "stable"),
+    SCHEDULED_TASKS_ID: ("1.0.0", "stable"),
+}
+
+
+def _built_in_meta(entry_id: str) -> FeatureMeta:
+    version, channel = BUILT_IN[entry_id]
+    return FeatureMeta(
+        version=version,
+        channel=channel,
+        compatibility=FeatureCompatibility(sdk=None, hooks=None, compatible=True),
+        dependencies=[],
+    )
+
+
+def available_versions(registry: PluginRegistry) -> Mapping[str, str]:
+    """Every feature ID this installation has, with its version: the built-ins and the plugins."""
+    out = {entry_id: version for entry_id, (version, _) in BUILT_IN.items()}
+    out.update({item.manifest.id: item.manifest.version for item in registry.list()})
+    return out
+
+
 @dataclass(frozen=True)
 class CatalogueEntry:
     id: str
@@ -62,25 +99,29 @@ class CatalogueEntry:
     revision: int | None
     updated_at: str | None = None
     updated_by: str | None = None
-    version: str | None = None  # a plugin's manifest version
+    meta: FeatureMeta | None = None  # a switch or an installed plugin; not a setting or the brake
     write_route: str | None = None
 
 
 def _feature_entry(
     state: features.FeatureState, scope: CatalogueScope, route: str
 ) -> CatalogueEntry:
+    is_switch = state.feature.type == "bool"
+    kind: CatalogueKind = "switch" if is_switch else "setting"
+    entry_id = feature_id(state.feature.key)
     return CatalogueEntry(
-        id=feature_id(state.feature.key),
+        id=entry_id,
         system="features",
         key=state.feature.key,
         label=state.feature.label,
         scope=scope,
-        kind="switch" if state.feature.type == "bool" else "setting",
+        kind=kind,
         value=state.value,
         default=state.feature.default,
         revision=state.revision,
         updated_at=state.updated_at,
         updated_by=state.updated_by,
+        meta=_built_in_meta(entry_id) if is_switch else None,
         write_route=route,
     )
 
@@ -101,6 +142,7 @@ def _project_plugins(
     reader: Reader, registry: PluginRegistry, project_id: str
 ) -> list[CatalogueEntry]:
     out = []
+    available = available_versions(registry)
     for item in registry.list():
         enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
         out.append(
@@ -114,7 +156,7 @@ def _project_plugins(
                 value=enabled,
                 default=False,
                 revision=revision,
-                version=item.manifest.version,
+                meta=sdk1_adapter.adapt(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
             )
         )
@@ -140,6 +182,7 @@ def _settings_entry(
         revision=row["version"],
         updated_at=row["updatedAt"],
         updated_by=row["updatedBy"],
+        meta=_built_in_meta(entry_id),
         write_route=route,
     )
 
@@ -196,6 +239,7 @@ def _installation_flags(reader: Reader, registry: PluginRegistry) -> list[Catalo
 
 
 def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[CatalogueEntry]:
+    available = available_versions(registry)
     return [
         CatalogueEntry(
             id=item.manifest.id,
@@ -207,7 +251,7 @@ def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[Cata
             value=True,  # installed: the folder is in the release
             default=None,
             revision=None,
-            version=item.manifest.version,
+            meta=sdk1_adapter.adapt(item.manifest, available),
         )
         for item in registry.list()
     ]
