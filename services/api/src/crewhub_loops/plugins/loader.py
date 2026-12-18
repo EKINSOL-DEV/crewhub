@@ -362,7 +362,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 stopped_at = folder.name
                 _load_one(app, state, registry, secrets, transport, folder, manifest)
         stopped_at = ""  # an SDK 2 refusal names its own plugin
-        state.services[hook_load.HOOKS_SERVICE_KEY] = hook_load.load(
+        hook_load.load(
             manifests=[m for _, m in found],
             sdk1_contexts={
                 i.manifest.id: i.context for i in registry.list() if i.context is not None
@@ -370,6 +370,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
             load_module=_load_module,
             migrate=lambda manifest, folder: _migrate_sdk2(state, registry, manifest, folder),
+            services=state.services,
         )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by

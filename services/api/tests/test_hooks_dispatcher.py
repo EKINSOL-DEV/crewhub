@@ -8,7 +8,6 @@ not hostile code."""
 import ast
 import json
 import random
-import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -640,20 +639,67 @@ def test_the_hooks_package_imports_nothing_of_the_server() -> None:
 
 
 BIG = 200_000  # bytes: parsing one 968 KB client file alone takes about 230 ms (the 50 ms rule)
-# a use of the dispatcher's key in `state.services`, by its word or by the constant of `hook_load`
-_SERVICE = re.compile(rb"""services(?:\.get\(|\[)\s*(?:["']hooks["']|[\w.]*HOOKS_SERVICE_KEY)""")
+KEY = "HOOKS_SERVICE_KEY"  # the constant of `hook_load`; its value is "hooks"
+SERVER_PLUGINS = "services/api/src/crewhub_loops/plugins"
+LOADER_HELPERS = {f"{SERVER_PLUGINS}/hook_load.py", f"{SERVER_PLUGINS}/sdk1_adapter.py"}
+
+
+def _imports(source: bytes, package: list[str] | None, wanted: list[str]) -> bool:
+    """Parse the WHOLE file and look at every import for the dotted path `wanted`. A file that
+    does not parse raises `SyntaxError`: the scan fails closed, it never skips a file.
+
+    One exception, a deliberate one (the threat model is honest mistakes): a file OUTSIDE the
+    server over BIG bytes is not parsed. The only one is the command-line client, which never runs
+    inside the server, and a relative import there cannot name the package. It gets a text check,
+    too wide on purpose. A server file over BIG bytes is parsed whole, however slow: it flags
+    itself."""
+    if len(source) > BIG and package is None:  # out of the threat model: the CLI client, see above
+        return _near(source, b"crewhub_loops", wanted[-1].encode())
+    return any(parts[: len(wanted)] == wanted for parts in _named(source, package))
 
 
 def _calls_hooks(source: bytes, package: list[str] | None) -> bool:
-    """Parse the WHOLE file and look at every import. A file that does not parse raises
-    `SyntaxError`: the scan fails closed, it never skips a file. One exception: a file OUTSIDE the
-    server (a client, a plugin) over BIG bytes is not parsed. A relative import there cannot name
-    the package, so only an absolute one counts, and it is looked for in the text, too wide on
-    purpose (it may refuse a harmless file, it never lets an import pass). A server file over BIG
-    bytes is parsed whole, however slow: it flags itself."""
-    if len(source) > BIG and package is None:
-        return re.search(rb"crewhub_loops.{0,400}?hooks", source, re.S) is not None
-    return any(parts[:2] == ["crewhub_loops", "hooks"] for parts in _named(source, package))
+    return _imports(source, package, ["crewhub_loops", "hooks"])
+
+
+def _has_key_word(data: bytes) -> bool:  # cheap: only then parse
+    return b'"hooks"' in data or b"'hooks'" in data or KEY.encode() in data
+
+
+def _near(source: bytes, first: bytes, second: bytes, within: int = 400) -> bool:
+    """`second` within `within` bytes after an occurrence of `first` (a text check, no parsing)."""
+    at = source.find(first)
+    while at != -1:
+        if second in source[at : at + len(first) + within]:
+            return True
+        at = source.find(first, at + 1)
+    return False
+
+
+def _is_key(node: ast.AST) -> bool:
+    return (
+        (isinstance(node, ast.Constant) and node.value == "hooks")
+        or (isinstance(node, ast.Name) and node.id == KEY)
+        or (isinstance(node, ast.Attribute) and node.attr == KEY)
+    )
+
+
+def _keyed(source: bytes) -> bool:
+    """The dispatcher's key (the word `hooks` or the constant) used as a subscript or as the first
+    argument of `.get` / `.pop` / `.setdefault`, whatever the object is called (`svc = state.services`
+    then `svc["hooks"]` counts)."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Subscript) and _is_key(node.slice):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "pop", "setdefault")
+            and node.args
+            and _is_key(node.args[0])
+        ):
+            return True
+    return False
 
 
 def _dispatches(source: bytes) -> list[str]:
@@ -668,9 +714,10 @@ def _dispatches(source: bytes) -> list[str]:
 
 
 def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
-    """Every import that names the package (each file that holds the word `hooks` is parsed whole), in the server, the plugins and the clients:
-    absolute, aliased, over several lines, and relative forms resolved against the importing
-    file. Calling `importlib` with a string is out of the threat model."""
+    """Every import that names the package (each file that holds the word is parsed whole), in the
+    server, the plugins and the clients: absolute, aliased, over several lines, and relative forms
+    resolved against the importing file. Calling `importlib` with a string is out of the threat
+    model."""
     # the scan itself, on invented sources: what it must catch and what it must leave alone
     multi_line = b"from crewhub_loops import (\n    domain,\n    hooks as h,\n)\n"
     assert _calls_hooks(multi_line, None)
@@ -689,50 +736,67 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     )
     with pytest.raises(SyntaxError):
         _calls_hooks(b"from crewhub_loops.hooks import (\n", None)
-    # big files: a relative import in the server is caught (parsed whole); outside it, the text
+    # a server file over BIG bytes is parsed whole; outside the server, the text
     assert _calls_hooks(b"#" * BIG + b"\nfrom ..hooks import X\n", ["crewhub_loops", "domain"])
     assert _calls_hooks(b"#" * BIG + b"\nfrom . import (\n hooks,\n)\n", TOP)
     assert _calls_hooks(b"#" * BIG + b"\nfrom crewhub_loops import (\n  hooks,\n)\n", None)
     assert not _calls_hooks(b"#" * BIG + b"\nimport os\nhooks = 1\n", None)
-    # the key of the dispatcher in `state.services`, and a dispatch call, without any import
-    assert _SERVICE.search(b'state.services["hooks"].session(ctx).call("x")')
-    assert _SERVICE.search(b"state.services.get('hooks')")
-    assert _SERVICE.search(b"request.app.state.chl.services[hook_load.HOOKS_SERVICE_KEY]")
-    assert not _SERVICE.search(b'state.services["plugins"]')
+    # the loader's helper module: importable by `loader.py` only, by any spelling
+    loader = ["crewhub_loops", "plugins", "hook_load"]
+    assert _imports(b"from crewhub_loops.plugins import hook_load\n", None, loader)
+    assert _imports(b"from crewhub_loops.plugins.hook_load import load\n", None, loader)
+    assert _imports(b"from ..plugins import hook_load as h\n", ["crewhub_loops", "api"], loader)
+    assert _imports(b"from . import hook_load\n", ["crewhub_loops", "plugins"], loader)
+    assert not _imports(b"from crewhub_loops.plugins import loader\n", None, loader)
+    # the dispatcher's key, by whatever name the services are held, and a dispatch call
+    assert _keyed(b'def f(state):\n    svc = state.services\n    return svc["hooks"].session(c)\n')
+    assert _keyed(b"def f(state):\n    return state.services.get('hooks')\n")
+    assert _keyed(b"x = a.b[hook_load.HOOKS_SERVICE_KEY]\n")
+    assert _keyed(b"x = a.pop(HOOKS_SERVICE_KEY, None)\n")
+    assert not _keyed(b'x = state.services["plugins"]\ny = {"hooks": 1}\n')
     assert _dispatches(b"def f(s):\n    return s.session(ctx).call('x')\n") != []
     assert _dispatches(b"def f(s):\n    return s.list()\n") == []
     root = SRC.parents[3]
     callers: set[str] = set()
+    helper_importers: set[str] = set()
     keyed: set[str] = set()
     for top in (SRC, root / "plugins", root / "clients"):
         for path in top.rglob("*.py"):
             if HOOKS in path.parents:
                 continue
             data = path.read_bytes()
-            if b"hooks" not in data and b"HOOKS_SERVICE_KEY" not in data:
-                continue
+            wants = (
+                b"hooks" in data,
+                b"hook_load" in data,
+                (len(data) <= BIG or top == SRC) and _has_key_word(data),
+            )
+            if not any(wants):
+                continue  # most files: nothing to parse
             name = str(path.relative_to(root))
             package = list(path.parent.relative_to(SRC.parent).parts) if top == SRC else None
-            if b"hooks" in data and _calls_hooks(data, package):
+            if wants[0] and _calls_hooks(data, package):
                 callers.add(name)
-            if _SERVICE.search(data):
+            if wants[1] and _imports(data, package, loader):
+                helper_importers.add(name)
+            if wants[2] and _keyed(data):
                 keyed.add(name)
-    plugins_dir = "services/api/src/crewhub_loops/plugins"
     # S2: two files import the package, and that is the whole list. `hook_load.py` is the plugin
     # loader's SDK 2 half; `sdk1_adapter.py` writes down what an SDK 1 plugin contributes. No
     # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
     # (it cannot re-export a `Dispatcher`).
-    assert callers == {f"{plugins_dir}/hook_load.py", f"{plugins_dir}/sdk1_adapter.py"}
-    # the dispatcher sits in `state.services`: only the loader, which puts it there, names the key
-    assert keyed == {f"{plugins_dir}/loader.py"}
+    assert callers == LOADER_HELPERS
+    # `hook_load.py` is imported by `loader.py` alone
+    assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
+    # the dispatcher sits in `state.services`: only the helpers name the key, by any object
+    assert keyed <= LOADER_HELPERS
     # and nothing in the three files opens a session or calls a hook: no request path dispatches
     for file in ("hook_load.py", "sdk1_adapter.py", "loader.py"):
         assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file
-    from crewhub_loops.plugins import loader
+    from crewhub_loops.plugins import loader as loader_module
 
     leaked = [
         n
-        for n, v in vars(loader).items()
+        for n, v in vars(loader_module).items()
         if getattr(v, "__module__", "").startswith("crewhub_loops.hooks")
     ]
     assert leaked == []  # a hook object the loader holds is one another module could import

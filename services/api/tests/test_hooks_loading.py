@@ -215,6 +215,13 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     assert hook_load.dependency_ranks(graph, {"aa", "zz"}) == {"aa": 2, "old": 1, "zz": 0}
     with pytest.raises(PluginError, match="aa -> old -> aa"):  # a cycle through SDK 1 is refused
         hook_load.dependency_ranks({"aa": ["old"], "old": ["aa"]}, {"aa"})
+    # a pure SDK 1 cycle must not hide a mixed one that shares a plugin with it (aa and bb are
+    # SDK 1; cc is SDK 2): aa -> cc -> bb -> aa is refused
+    hidden = {"aa": ["bb", "cc"], "bb": ["aa"], "cc": ["bb"]}
+    with pytest.raises(PluginError, match="cycle") as mixed:
+        hook_load.dependency_ranks(hidden, {"cc"})
+    assert mixed.value.plugin == "cc"
+    assert set(hook_load.dependency_ranks(hidden, {"zz"})) == {"aa", "bb", "cc"}  # none is SDK 2
     pure = hook_load.dependency_ranks({"x": ["y"], "y": ["x"]}, {"aa"})
     assert set(pure) == {"x", "y"}  # a cycle of SDK 1 plugins only is left alone, as ever
     # register(ctx) must be a plain function: an async def or a generator runs no code
