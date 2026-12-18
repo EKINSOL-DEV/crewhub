@@ -53,6 +53,23 @@ CREATE TABLE IF NOT EXISTS capped (
     count INTEGER NOT NULL,
     PRIMARY KEY (actor, hour)
 ) WITHOUT ROWID;
+
+-- CL-847: the proposed-permission counters (`permission_shadow.py`), in this same file: no second
+-- worker thread, no second file. Counters per day and key, so the rows are bounded by the keys.
+CREATE TABLE IF NOT EXISTS permission_shadow (
+    day      TEXT NOT NULL,
+    actor    TEXT NOT NULL,
+    caller   TEXT NOT NULL,
+    project  TEXT NOT NULL,
+    method   TEXT NOT NULL,
+    road     TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    outcome  TEXT NOT NULL,
+    count    INTEGER NOT NULL,
+    first    TEXT NOT NULL,
+    last     TEXT NOT NULL,
+    PRIMARY KEY (day, actor, caller, project, method, road, decision, outcome)
+) WITHOUT ROWID;
 """
 
 
@@ -77,7 +94,9 @@ class Recorder:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.queue: queue.Queue[Hit | None] = queue.Queue(maxsize=QUEUE_MAX)
+        self.queue: queue.Queue[Any] = queue.Queue(
+            maxsize=QUEUE_MAX
+        )  # a Hit, an Observation or None
         self._lock = threading.Lock()  # the counters and `state`
         self._dropped_full = 0
         self._dropped_failed = 0
@@ -89,6 +108,10 @@ class Recorder:
         self._thread: threading.Thread | None = None
         self._last_log = time.monotonic()
         self._last_retention = 0.0
+        # CL-847: the permission shadow's observations ride the same queue and worker; the worker
+        # reads the main database (project, membership) through `reader`, set by the lifespan
+        self.reader: Any = None
+        self.shadow_counts = {"written": 0, "failed": 0, "capped": 0}
 
     # lifecycle: the app's lifespan, nowhere else ---------------------------------------------
     def start(self) -> None:
@@ -151,7 +174,7 @@ class Recorder:
                 pass
 
     # request side ----------------------------------------------------------------------------
-    def submit(self, hit: Hit) -> None:
+    def submit(self, hit: Any) -> None:
         if self._thread is None:
             return  # not started (a test without a lifespan): nothing is written, nothing waits
         try:
@@ -172,6 +195,10 @@ class Recorder:
         if self._thread is not None and not alive:
             state = "failed"  # the worker died: only the next start of the app restarts it
         return {"state": state, "workerAlive": alive, "queued": self.queue.qsize(), **counts}
+
+    def shadow_health(self) -> dict[str, int]:
+        """CL-847: the shadow's own counters, apart from `health` (which keeps its keys)."""
+        return dict(self.shadow_counts)
 
     def wait_idle(self, timeout: float = 5.0) -> None:
         """For tests: until the worker has handled everything submitted so far."""
@@ -238,7 +265,12 @@ class Recorder:
         if self._close_on_exit:
             self._close()  # stop()'s join timed out: the worker lets go of the file itself
 
-    def _handle(self, hit: Hit) -> None:
+    def _handle(self, hit: Any) -> None:
+        if not isinstance(hit, Hit):  # CL-847: a permission-shadow observation
+            from crewhub_loops.auth.permission_shadow import apply
+
+            apply(self, hit)
+            return
         from crewhub_loops.timeutil import now_iso
 
         conn = self._conn
@@ -305,6 +337,7 @@ class Recorder:
         try:
             conn.execute("DELETE FROM hits WHERE ts < ?", (cutoff,))
             conn.execute("DELETE FROM capped WHERE hour < ?", (cutoff[:13],))
+            conn.execute("DELETE FROM permission_shadow WHERE day < ?", (cutoff[:10],))
         except sqlite3.Error:
             log.warning("write boundary: the retention delete failed", exc_info=True)
 
