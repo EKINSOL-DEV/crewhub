@@ -15,7 +15,7 @@ job): `enabled` is `effective_ids` on THAT reader, so a call made inside a write
 reader is the transaction) sees its own uncommitted switch; `isolated` refuses, because a reader
 has nothing to roll back. The dispatcher is not bound to enablement at app start."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import NoReturn
@@ -33,28 +33,44 @@ from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.semver import normalise
 
 
+class Graph:
+    """The dependency graph of the installed features, built ONCE (at load), not per read: the
+    requirements, the versions on offer and the order to walk them
+    (`feature_graph.dependency_ranks`, the loader's own walker). `plugins`: the installed plugins
+    by ID. A requirement cycle is not refused here, only unmet (fail closed): its members are
+    never effective."""
+
+    def __init__(self, plugins: Mapping[str, PluginManifest]) -> None:
+        self.plugin_ids = frozenset(plugins)
+        self.versions = available_versions({i: normalise(m.version) for i, m in plugins.items()})
+        requires: dict[str, Mapping[str, str]] = {i: b.requires for i, b in BUILT_IN.items()}
+        requires.update({i: m.requires.features for i, m in plugins.items() if i not in BUILT_IN})
+        ranks = feature_graph.dependency_ranks(requires, ())
+        self.order = tuple(sorted(requires, key=lambda i: (ranks[i], i)))
+        self.requires = requires
+
+
 def effective_ids(
-    reader: Reader,
-    store: FeatureStateStore,
-    project_id: str,
-    plugins: Mapping[str, PluginManifest],
+    reader: Reader, store: FeatureStateStore, project_id: str, graph: Graph
 ) -> frozenset[str]:
-    """The IDs, built-in and plugin, that are effective in the project. `plugins`: the installed
-    plugins by ID. A requirement cycle counts as not effective for its members (fail closed)."""
-    states = store.read(reader, project_id, set(plugins))
-    versions = available_versions({i: normalise(m.version) for i, m in plugins.items()})
-    requires: dict[str, Mapping[str, str]] = {i: b.requires for i, b in BUILT_IN.items()}
-    requires.update({i: m.requires.features for i, m in plugins.items() if i not in BUILT_IN})
-    ranks = feature_graph.dependency_ranks(requires, ())  # a cycle is not refused here, only unmet
+    """The IDs, built-in and plugin, that are effective in the project: ON (the store's decision;
+    `default_of` when there is no row) and every requirement effective at a version its range
+    allows. The graph is the caller's, built once.
+
+    RAW OR EFFECTIVE (CL-852, decided here): the plugin route guard and `enabled_projects` read the
+    RAW switch (`FeatureStateStore.plugin_switch`: the old row, as ever), because for users nothing
+    may change until authority moves to the store; the hook dispatcher reads the EFFECTIVE state
+    (this function), because a hook of a feature whose requirement is off must not run. Today the
+    two cannot differ: no installed plugin requires another feature. Whoever lets a plugin require
+    one (step 13) decides then whether a route also refuses when a requirement is off."""
+    states = store.read(reader, project_id, graph.plugin_ids)
     effective: set[str] = set()
-    for entry_id in sorted(requires, key=lambda i: (ranks[i], i)):
+    for entry_id in graph.order:
         state = states.get(entry_id)
-        if state is not None:
-            on = state.enabled
-        else:
-            on = default_of(entry_id)
+        on = state.enabled if state is not None else default_of(entry_id)
         if on and all(
-            d.satisfied and d.id in effective for d in evaluate(requires[entry_id], versions)
+            d.satisfied and d.id in effective
+            for d in evaluate(graph.requires[entry_id], graph.versions)
         ):
             effective.add(entry_id)
     return frozenset(effective)
@@ -90,14 +106,14 @@ class ReaderContext:
         self,
         reader: Reader,
         store: FeatureStateStore,
-        plugins: Callable[[], Mapping[str, PluginManifest]],
+        graph: Graph,
     ) -> None:
         self._reader = reader
         self._store = store
-        self._plugins = plugins
+        self._graph = graph
 
     def enabled(self, project_id: str) -> frozenset[str]:
-        return effective_ids(self._reader, self._store, project_id, self._plugins())
+        return effective_ids(self._reader, self._store, project_id, self._graph)
 
     def isolated(self) -> AbstractContextManager[None]:
         self._cannot()

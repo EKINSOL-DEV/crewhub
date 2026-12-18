@@ -46,6 +46,7 @@ from crewhub_loops.domain.feature_state_store import (
     missing_triggers,
     read_table,
 )
+from crewhub_loops.domain.tx import Tx
 
 log = logging.getLogger(__name__)
 
@@ -250,6 +251,12 @@ class FeatureStateStore:
             return False  # one fact for the app: no project reads the table
         if seen is not None:
             return seen
+        if isinstance(reader, Tx):
+            # a transaction holds the database lock: waiting here for a project's check lock could
+            # deadlock with a thread that holds that lock and waits for the database. And a flag
+            # computed from uncommitted rows must not outlive a rollback. So a project not yet
+            # known is read from the old tables (the old answer), and nothing is published.
+            return False
         with self._project_lock(project_id):  # two first reads: one check, the other waits
             with self._lock:
                 seen = self._clean.get(project_id)

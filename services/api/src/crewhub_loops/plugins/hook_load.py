@@ -16,9 +16,16 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import feature_graph
+from crewhub_loops.domain.feature_enablement import Graph, effective_ids
+from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.hook_commands import TxContext
+from crewhub_loops.domain.hook_events import event_declarations
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.registry import Registration, Registry
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
@@ -91,6 +98,27 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
         return Registration(plugin_id, rank=rank)
 
 
+def _observe_events(
+    dispatcher: Dispatcher,
+    db: Database,
+    states: FeatureStateStore,
+    manifests: Sequence[PluginManifest],
+) -> None:
+    """CL-852 (S5): tell the dispatcher of every event a write emits, in observation only. Done
+    only when a feature subscribed (otherwise `db.event_observer` stays None and an emit costs one
+    attribute test). The graph is built ONCE here; the unit of work of an event is the emitting
+    transaction itself (`TxContext`), so a switch made in that transaction is seen."""
+    graph = Graph({m.id: m for m in manifests})
+
+    def observe(
+        tx: Tx, event_type: str, project_id: str | None, hardwired: Mapping[str, bool]
+    ) -> None:
+        ctx = TxContext(tx, lambda p: effective_ids(tx, states, p, graph), lambda: None)
+        dispatcher.observe_event(ctx, event_type, project_id, hardwired)
+
+    db.event_observer = observe
+
+
 def load(
     *,
     manifests: Sequence[PluginManifest],
@@ -99,6 +127,8 @@ def load(
     load_module: Callable[[PluginManifest, Path], ModuleType],
     migrate: Callable[[PluginManifest, Path], None],
     services: MutableMapping[str, object],
+    db: Database | None = None,
+    states: FeatureStateStore | None = None,
 ) -> None:
     """The order is in the module docstring. `manifests` are ALL plugins (the ranks come from the
     whole dependency graph, a path through an SDK 1 plugin included); `sdk1_contexts` the contexts
@@ -131,4 +161,9 @@ def load(
         )
     for folder, manifest in ordered:  # only now does an SDK 2 plugin touch the database
         migrate(manifest, folder)
-    services[HOOKS_SERVICE_KEY] = Dispatcher(registry)
+    dispatcher = Dispatcher(
+        registry, events=[EventDecl(*declared) for declared in event_declarations()]
+    )
+    services[HOOKS_SERVICE_KEY] = dispatcher
+    if db is not None and states is not None and dispatcher.has_event_subscribers:
+        _observe_events(dispatcher, db, states, manifests)

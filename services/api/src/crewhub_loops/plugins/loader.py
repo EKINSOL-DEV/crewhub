@@ -403,6 +403,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             load_module=_load_module,
             migrate=lambda manifest, folder: _migrate_sdk2(state, registry, manifest, folder),
             services=state.services,
+            db=state.db,
+            states=state.feature_states,
         )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by

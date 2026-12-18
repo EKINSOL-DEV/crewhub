@@ -64,6 +64,8 @@ class Tx:
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
         self._savepoints = 0
+        # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
+        self.observer: Callable[..., None] | None = None
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -158,6 +160,7 @@ class Tx:
         )
         assert cur.lastrowid is not None
         self.max_seq = max(self.max_seq, cur.lastrowid)
+        made = len(self.automation_candidates)
         if type_ == "ticket.updated" and not self.in_automation:
             if _assigned_to(payload or {}) is not None:
                 # CL-312 7c: an assignment (payload `assignee.new`): "a ticket is assigned"
@@ -189,6 +192,16 @@ class Tx:
                         "payload": payload or {},
                     }
                 )
+        if self.observer is not None:  # S5: observation only; it never raises into the write
+            self.observer(
+                self,
+                type_,
+                project_id,
+                # one direction only: where the old path ACTED (it made a candidate), the new
+                # path must agree the feature is on. The reverse (an event the old path skipped)
+                # needs each hook mapped to its events: step 14.
+                {"automations": True} if len(self.automation_candidates) > made else {},
+            )
         return cur.lastrowid
 
     def dispatch_open(self) -> bool:
@@ -372,6 +385,7 @@ def write_tx(
     outcome: dict[str, bool] = {}
     with db.write(outcome) as conn:
         tx = Tx(conn)
+        tx.observer = db.event_observer
         try:
             yield tx
             if (

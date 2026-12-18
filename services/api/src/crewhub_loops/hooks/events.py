@@ -1,0 +1,43 @@
+"""CL-852 (S5): events, in observation mode. The declaration of every event the server emits, and
+the two hooks a feature may subscribe with.
+
+An event type is declared once, from the CLOSED lists of the server (`contracts/events.py`: all
+types, the admin-only ones, the activity-feed ones; `domain/hook_events.py` builds the
+declarations and a test holds them equal to the lists), so no event name or visibility is invented
+here. A subscriber is declared with a hook, a `phase` and a priority like any other hook:
+
+- `on_event` runs BEFORE the commit, in the emitting transaction, isolated (one savepoint per
+  subscriber), so a failing feature loses only its own writes;
+- `after_event` is `deferred`: it runs after the commit, in a worker that does not exist yet
+  (step 14); until then it can be declared and observed, never executed.
+
+Nothing calls either hook for real: the dispatcher OBSERVES an event (records which subscribers
+would run in the project of the event, and compares that with what the hard-wired path did), calls
+nobody, and never raises into the write. This package imports nothing of the server."""
+
+from dataclasses import dataclass
+
+from crewhub_loops.hooks.spec import HookSpec, Kind
+
+ON_EVENT = HookSpec(
+    "on_event",
+    Kind.ISOLATE,
+    args=("event_type", "ticket_id"),
+    doc="An event was emitted in the project of the call (before the commit, in its transaction).",
+)
+AFTER_EVENT = HookSpec(
+    "after_event",
+    Kind.DEFERRED,
+    args=("event_type", "ticket_id"),
+    doc="An event of the project of the call was committed (a durable worker, step 14).",
+)
+EVENT_HOOKS = (ON_EVENT, AFTER_EVENT)
+
+
+@dataclass(frozen=True)
+class EventDecl:
+    """One declared event type and who may see it (as the closed lists say)."""
+
+    type: str
+    admin_only: bool
+    in_feed: bool
