@@ -109,17 +109,18 @@ class _Scope:
 class TxContext:
     """The unit of work of a write transaction: what the dispatcher's `Context` asks, and the
     savepoint a command runs in. `enabled`: the effective features read on THIS transaction;
-    `owner_user_id`: the install's owner, read by the write boundary."""
+    `owner_of`: reads the install's owner when a command writes (the write boundary needs it).
+    """
 
     def __init__(
         self,
         tx: Tx,
         enabled: Callable[[str], Collection[str]],
-        owner_user_id: str | None = None,
+        owner_of: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._tx = tx
         self._enabled = enabled
-        self._owner = owner_user_id
+        self._owner_of = owner_of  # read per write, never kept (the desktop app's owner changes)
 
     def enabled(self, project_id: str) -> Collection[str]:
         return self._enabled(project_id)
@@ -130,4 +131,4 @@ class TxContext:
     @contextmanager
     def write(self) -> Iterator[_Scope]:
         with self._tx.savepoint():
-            yield _Scope(self._tx, self._owner)
+            yield _Scope(self._tx, self._owner_of())
