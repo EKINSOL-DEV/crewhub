@@ -43,7 +43,6 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.api.web_static import install_web
 from crewhub_loops.auth import setup_token
 from crewhub_loops.auth.permission_catalogue import assert_permission_catalogue
-from crewhub_loops.auth.permission_shadow import PermissionShadow
 from crewhub_loops.auth.setup import setup as setup_auth
 from crewhub_loops.auth.write_boundary import assert_write_boundary_routes
 from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY_FILE
@@ -297,7 +296,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # CL-315: the would-refuse record's own worker and file, owned by the lifespan
         recorder = Recorder(settings.state_dir / WRITE_BOUNDARY_FILE)
         state.services["write_boundary_recorder"] = recorder
-        recorder.reader = state.db  # CL-847: the worker's reads for the permission shadow
         recorder.start()
         sweeper = asyncio.create_task(
             _pane_sweeper(state)
@@ -364,8 +362,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for route in iter_api_routes(app)
         if len(parts := route.path.split("/")) > 2 and parts[2] and "{" not in parts[2]
     )
-    # CL-847: observes finished writes for the proposed-permission counters (logging mode only)
-    app.add_middleware(PermissionShadow)
     app.add_middleware(
         RefusedWriteLog, families=families | {"plugins"}
     )  # plugin routes are mounted in the lifespan

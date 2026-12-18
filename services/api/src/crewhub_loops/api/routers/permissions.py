@@ -1,71 +1,49 @@
-"""CL-847: the permission action catalogue, the logging-mode evaluation and the roles preview.
+"""CL-847: the permission action catalogue and the roles preview.
 
-Three reads for an operator (a human admin or an agent with the operator flag), nothing writes and
-nothing here decides anything: today's checks alone decide (see `auth/permission_catalogue.py`).
-The standard roles are PROPOSED (`auth/permission_roles.py`)."""
+Two reads for a HUMAN ADMIN (the report names people, their roles and agents' standing, which today
+only a human admin sees). Nothing writes and nothing here decides anything: today's checks alone
+decide (see `auth/permission_catalogue.py`). The standard roles are PROPOSED
+(`auth/permission_roles.py`); the report is computed from the database, with nothing on any request
+path."""
 
+import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth import permission_catalogue, permission_roles
-from crewhub_loops.auth.deps import Principal, require_operator
+from crewhub_loops.auth.deps import Principal, require_admin
 from crewhub_loops.auth.permission_preview import build_preview
-from crewhub_loops.auth.permission_shadow import SERVICE_KEY, read_shadow, summarise
-from crewhub_loops.auth.write_boundary_record import FILE_NAME
-from crewhub_loops.timeutil import iso_after
+from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, global_feature_mode
+
+log = logging.getLogger(__name__)
 
 MOUNT_ORDER = 615  # CL-592.1: where create_app mounts this router
 router = APIRouter(prefix="/api")
 
-_Operator = Annotated[Principal, Depends(require_operator)]
+_Admin = Annotated[Principal, Depends(require_admin)]
 
 
 @router.get("/permissions/catalogue")
-def permissions_catalogue(_: _Operator) -> dict[str, object]:
+def permissions_catalogue(_: _Admin) -> dict[str, object]:
     """Every write action with each caller kind's ceiling, which route performs it, and the
     PROPOSED standard roles."""
     return {**permission_catalogue.as_json(), "standardRoles": permission_roles.as_json()}
 
 
-def _since(days: int) -> str:
-    return iso_after(-days * 86400)[:10]
-
-
-@router.get("/permissions/shadow")
-def permissions_shadow(
-    _: _Operator,
-    state: StateDep,
-    days: Annotated[int, Query(ge=1, le=30)] = 7,
-) -> dict[str, object]:
-    """What the proposed roles would have said next to what today's checks did, per actor, project
-    and road. Logging mode only: nothing is enforced."""
-    data = read_shadow(state.settings.state_dir / FILE_NAME, _since(days))
-    recorder = state.services.get(SERVICE_KEY)
-    return {
-        "mode": "logging only",
-        "proposed": True,
-        "sinceDay": _since(days),
-        "summary": summarise(data["rows"]),
-        "recorder": recorder.shadow_health() if recorder is not None else None,
-        "readFailed": bool(data.get("readFailed")),
-        "rows": data["rows"],
-    }
-
-
 @router.get("/permissions/preview")
-def permissions_preview(
-    _: _Operator,
-    state: StateDep,
-    days: Annotated[int, Query(ge=1, le=30)] = 30,
-) -> dict[str, object]:
+def permissions_preview(_: _Admin, state: StateDep) -> dict[str, object]:
     """What each person and agent would gain or lose in each project under the PROPOSED standard
-    roles, per project, per person and per agent."""
-    rows = read_shadow(state.settings.state_dir / FILE_NAME, _since(days))["rows"]
-    observed: dict[tuple[str, str], int] = {}
-    for row in rows:
-        if row["project"] != "-":
-            key = (str(row["actor"]), str(row["project"]))
-            observed[key] = observed.get(key, 0) + int(row["count"])
-    return build_preview(state.db, observed)
+    roles, per project, per person and per agent, next to today's rights (which follow the live
+    agent write boundary mode). A mode that cannot be read is reported as undetermined."""
+    try:
+        mode: str | None = str(
+            global_feature_mode(
+                state.db, AGENT_WRITE_BOUNDARY, owner_user_id=state.settings.owner_user_id
+            )
+        )
+    except Exception:  # noqa: BLE001 - an unreadable mode is `unknown`, never a guess
+        log.warning("permission preview: the write boundary mode could not be read")
+        mode = None
+    return build_preview(state.db, mode)

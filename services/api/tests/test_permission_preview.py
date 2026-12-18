@@ -1,7 +1,8 @@
-"""CL-847: the roles preview tells the owner what an agent would LOSE before the standard roles go to every project.
+"""CL-847: the roles preview tells the owner what each person and agent would GAIN or LOSE before the standard roles go to every project.
 
-In memory, no database: a person who is a member keeps everything; an agent that writes in a project it is not a member of would lose its
-writes there, and the entry says how many writes it made."""
+In memory, no database. One project, its lead, a person, an agent outside the project, a router and a read-only external agent. With the boundary in `log` the
+outside agent loses its writes; in `on` the router (refused today) gains them and the outside agent keeps only its conditional standings; the read-only agent and the
+person are in the report with empty differences; an unreadable mode is undetermined, never a loss."""
 
 from typing import Any
 
@@ -9,7 +10,7 @@ from crewhub_loops.auth.permission_preview import build_preview
 
 
 class FakeDb:
-    """The four reads the preview makes, answered from canned rows."""
+    """The five reads the preview makes, answered from canned rows."""
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[dict[str, Any]]:
         if "FROM projects" in sql:
@@ -17,23 +18,35 @@ class FakeDb:
         if "FROM users" in sql:
             return [{"id": "ann", "name": "Ann", "role": "member"}]
         if "FROM agents" in sql:
+            plain = {"operator": 0, "builder_reader": 0, "reader": 0, "viewer": 0}
             return [
-                {"id": "boss", "name": "Boss", "role": "lead", "operator": 0},
-                {"id": "stray", "name": "Stray", "role": "lead", "operator": 0},
+                {"id": "boss", "name": "Boss", "role": "lead", **plain},
+                {"id": "stray", "name": "Stray", "role": "lead", **plain},
+                {"id": "post", "name": "Post", "role": "router", **plain},
+                {"id": "ext", "name": "Ext", "role": "lead", **{**plain, "reader": 1}},
             ]
-        return []  # agent_projects: nobody is a plain member
+        return []  # agent_projects and agent_rights: nobody is a plain member, nobody holds a right
 
 
-def test_an_agent_outside_the_project_would_lose_its_writes_and_a_member_person_nothing() -> None:
-    report = build_preview(FakeDb(), {("stray", "alpha"): 7})
-    by_principal = {e["principal"]: e for e in report["entries"]}
-    assert report["proposed"] is True
-    assert "ann" not in by_principal  # a member keeps every right today's rules give them
-    assert (
-        by_principal["boss"]["lost"] == []
-    )  # the designated lead keeps every plain right (a project-admin right is only conditional)
-    stray = by_principal["stray"]
-    assert stray["roles"] == ["viewer"]
-    assert "ticket.create" in stray["lost"] and "comment.create" in stray["lost"]
-    assert stray["observedWrites"] == 7  # a real loss, not a theoretical one
-    assert report["byAgent"][0]["id"] == "stray"
+def by_principal(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {e["principal"]: e for e in report["entries"]}
+
+
+def test_the_preview_shows_a_real_loss_a_real_gain_and_leaves_the_rest_unchanged() -> None:
+    log = by_principal(build_preview(FakeDb(), "log"))
+    assert "ticket.create" in log["stray"]["lost"] and "comment.create" in log["stray"]["lost"]
+    assert log["stray"]["roles"] == ["viewer"]
+    assert log["boss"]["lost"] == []  # the designated lead keeps every plain right
+    for unchanged in ("ann", "ext"):  # a person and a read-only agent: in the report, no change
+        assert not any(log[unchanged][k] for k in ("lost", "maybeLost", "gained", "maybeGained"))
+    assert log["post"]["today"] == "router"  # its own class, not a reader and not an ordinary agent
+    assert log["ext"]["roles"] == ["credential ceiling"]  # never a false loss for a reader
+
+    on_report = build_preview(FakeDb(), "on")
+    on = by_principal(on_report)
+    assert "ticket.create" in on["post"]["gained"]  # refused today, a Contributor under the roles
+    assert on["stray"]["lost"] == [] and "ticket.edit_text" in on["stray"]["maybeLost"]
+    assert [p["id"] for p in on_report["byPerson"]] == ["ann"]  # an unchanged person is listed
+
+    unknown = by_principal(build_preview(FakeDb(), None))
+    assert unknown["stray"]["lost"] == [] and unknown["stray"]["undetermined"]
