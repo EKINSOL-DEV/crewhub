@@ -239,14 +239,14 @@ def _delta(guard: str, cat: str, prop: str) -> str:
     return "none"
 
 
-def _finding(guard: str, outcome: str, kinds: tuple[str, ...], member: bool) -> str:
+def _finding(guard: str, outcome: str) -> str:
     if outcome == "deny" and guard == "allowed":
         return "allowed beyond the catalogue ceiling"
-    # a non-member ordinary agent is left out (the round-1 rule of CL-865). A router stays eligible:
-    # no guard answers a non-member router with a 403 on a `Y` action. The membership rule
-    # (`auth/write_boundary.py`) refuses with a 404 in `on` and passes in `log` and `off`, and the
-    # one 403 that reads the caller's membership (`domain/waits.py` withdraw) is on a `C` row.
-    if outcome == "allow" and guard == "refused" and (member or kinds[0] != "agent"):
+    # every 403 within the ceiling, whoever the caller: no guard answers a non-member agent or
+    # router with a 403 on a `Y` action. The membership rule (`auth/write_boundary.py`) refuses
+    # with a 404 in `on` and lets the write pass in `log` and `off`; the 403s that read the
+    # caller's membership (the wait withdraw, an automation proposal) are on `C` rows.
+    if outcome == "allow" and guard == "refused":
         return "refused (a 403, any reason) within the catalogue ceiling"
     return ""
 
@@ -298,7 +298,7 @@ def judge(event: Event, standing: Standing) -> Judged | None:
     for action_id in actions:
         cat = permission_check.decide(action_id, kinds).outcome
         prop = permission_check.decide_by_roles(action_id, kinds, roles_of).outcome
-        verdicts.add((cat, prop, _finding(guard, cat, kinds, member)))
+        verdicts.add((cat, prop, _finding(guard, cat)))
     if len(verdicts) != 1:
         return row(kinds[0], label, "unknown", "unknown")
     cat, prop, finding = verdicts.pop()

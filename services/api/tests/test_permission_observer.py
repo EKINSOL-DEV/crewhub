@@ -27,7 +27,6 @@ from crewhub_loops.auth.permission_observer import (
 
 AGENT = Who("ag_1", "agent", None, "lead", "agent", False, False, False, False)
 OPERATOR = Who("ag_2", "agent", None, "lead", "agent", True, False, False, False)
-ROUTER = Who("ag_3", "agent", None, "router", "agent", False, False, False, False)
 MEMBER_STANDING = Standing("p", True, False, False)
 OUTSIDE = Standing("p", False, False, False)
 
@@ -44,7 +43,7 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
 ) -> None:
     comment = "/api/tickets/{ref}/comments"
     judged = [
-        judge(event("POST", comment, 403), OUTSIDE),  # an outsider refused: no finding, no loss
+        judge(event("POST", comment, 403), OUTSIDE),  # an outsider refused: a finding, no loss
         judge(event("POST", comment, 201), MEMBER_STANDING),
         judge(event("PATCH", "/api/tickets/{ref}", 200), MEMBER_STANDING),  # several actions
         judge(event("POST", "/api/tickets", 201), UNKNOWN),  # the project is in the body
@@ -52,13 +51,12 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
         judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
     ]
     assert all(row is not None for row in judged)
-    assert judge(event("POST", comment, 403, ROUTER), OUTSIDE).finding != ""  # type: ignore[union-attr]
     outsider, member, patch, create, operator, progress = judged
     assert (outsider.guard, outsider.catalogue, outsider.proposed, outsider.finding) == (  # type: ignore[union-attr]
         "refused",
         "allow",
         "deny",
-        "",
+        "refused (a 403, any reason) within the catalogue ceiling",
     )
     assert (member.guard, member.proposed, member.delta) == ("allowed", "allow", "none")  # type: ignore[union-attr]
     assert (patch.catalogue, patch.proposed, patch.delta) == ("unknown", "unknown", "undetermined")  # type: ignore[union-attr]
@@ -76,8 +74,9 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
     by_project = {r["project"]: r for r in total["perProject"]}
     assert sum(r["writes"] for r in total["perProject"]) == len(judged)
     assert by_project["p"]["writes"] == 4 and by_project["-"]["writes"] == 2
-    assert all(r["mismatches"] == 0 and r["wouldLose"] == 0 for r in total["perProject"])
-    assert total["findings"] == []
+    assert by_project["p"]["mismatches"] == 1 and by_project["-"]["mismatches"] == 0
+    assert all(r["wouldLose"] == 0 for r in total["perProject"])
+    assert [f["kind"] for f in total["findings"]] == ["agent"]
     assert not conn.in_transaction  # the report's snapshot is closed again
     assert event("POST", "/api/tickets", 201).day == "2026-12-18"  # the date comes from the stamp
     # at the cap the oldest day goes with its findings, in one transaction; sizes follow the commit

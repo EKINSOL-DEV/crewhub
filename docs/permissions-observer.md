@@ -22,9 +22,9 @@ The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `unde
 - **Unknown, never a refusal:** an agent whose kind depends on its standing in the project (an ordinary agent, an operator, a router) gets `unknown` when
   the project, its membership, its lead or its project-admin right could not be read. A write whose project is in the body (a ticket create) is `unknown`.
 - A **finding** is a difference between the guard and the catalogue: allowed where the ceiling says no, or refused (a 403) where the ceiling says yes and
-  the caller is a member, a lead or not an ordinary agent. A non-member ordinary agent is left out. A router stays eligible: no guard answers a
-  non-member router with a 403 on a `Y` action (the membership rule, `auth/write_boundary.py`, answers a 404 in `on` and lets the write pass in `log` and
-  `off`), so its 403 there is a real finding. The sample holds the newest 50.
+  whoever the caller is, a non-member agent or router included. No guard answers a non-member agent with a 403 on a `Y` action: the membership rule
+  (`auth/write_boundary.py`) answers a 404 in `on` and lets the write pass in `log` and `off`, and the 403s that read the caller's membership (the wait
+  withdraw, an automation proposal) are on `C` rows, which are never a finding. The sample holds the newest 50.
 
 ## Not verified
 
@@ -47,8 +47,8 @@ literal, changed by hand together with the note when the owner accepts the roles
   and `/api/attachments/{attachment_id}` (and the milestones above). An agent whose kind depends on its project standing (an ordinary agent, a router,
   an operator) is `unknown` there; a person, and a credential of a fixed kind (`admin_key`, `builder`, `reader`, `service`), is judged and counted
   under the project `-`.
-- Every ticket move, ticket PATCH and ticket create of an agent whose kind depends on its standing is `undetermined` (several actions on one road, or
-  the project in the body), so that part of the report is thin. A credential of a fixed kind is judged there like a person. A later step can pass the action actually performed from the core function.
+- Nearly every ticket move, ticket PATCH and ticket create of an agent whose kind depends on its standing is `undetermined` (actions on one road that
+  give different answers, or the project in the body), so that part of the report is thin. A credential of a fixed kind is judged there like a person. A later step can pass the action actually performed from the core function.
 - This does not meet the CL-850 acceptance line "every write goes through one check in the core functions". That stays open for step 8.
 
 ## How it stays off the request path
