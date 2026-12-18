@@ -42,7 +42,7 @@ from crewhub_loops.domain.feature_inventory import (
     built_in_meta,
     feature_id,
 )
-from crewhub_loops.domain.projects import get_project_by_id, project_is_archived
+from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 from crewhub_loops.semver import normalise
@@ -75,8 +75,14 @@ class ProjectView:
 # in the write AND in its predicate here, until step 6's one write takes both over.
 
 
+def _archived(reader: Reader, project_id: str) -> bool:
+    """A project that does not exist reads as it always did (the defaults): not archived."""
+    row = reader.query_one("SELECT archived_at FROM projects WHERE id = ?", (project_id,))
+    return row is not None and project_is_archived(row)
+
+
 def _active(reader: Reader, project_id: str) -> bool:
-    return not project_is_archived(get_project_by_id(reader, project_id))
+    return not _archived(reader, project_id)
 
 
 def _may_switch_feature(reader: Reader, view: ProjectView, project_id: str) -> bool | None:
@@ -323,7 +329,7 @@ def project_catalogue(
     settings), each switch with the reason it is not working, if it is not."""
     view = view or ProjectView(principal=None, watchdog_mode="nudge")
     rows = [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id, view)]
-    archived = project_is_archived(get_project_by_id(reader, project_id))
+    archived = _archived(reader, project_id)
     paused = features.scheduled_tasks_paused(reader)
     rows = _with_reasons(rows, archived=archived, scheduled_paused=paused, view=view)
     return sorted(rows, key=_position)
