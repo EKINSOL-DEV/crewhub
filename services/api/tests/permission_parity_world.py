@@ -66,6 +66,8 @@ WHO: dict[str, Principal] = {
     ),
 }
 OUTSIDER = _agent(OTHER_AGENT)
+# a second human admin who is not the owner (the unfavourable state of every "the owner only" row)
+ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", role="admin")
 
 
 def make_client(tmp: Path) -> Iterator[TestClient]:
@@ -90,6 +92,12 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
         features.set_feature(
             state.db, state.bus, PROJECT, "deploy", True, revision=0, actor_id=OWNER_ID
         )
+        as_(c, WHO["admin"])  # the second admin (the unfavourable state of the owner-only rows)
+        made = c.post(
+            "/api/users",
+            json={"id": "admin-b", "displayName": "B", "role": "admin"},
+        )
+        assert made.status_code == 201, made.text
         yield c
 
 
