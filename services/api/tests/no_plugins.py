@@ -15,6 +15,7 @@ from pathlib import Path
 NEEDS_PLUGINS: frozenset[str] = frozenset(
     {
         "test_every_get_route",  # every GET route of the app
+        "test_permission_parity",  # CL-850: the statuses are proved against every route of the built app, a plugin's too
         "test_remotes_removed",  # CL-737: every mounted route of the app, a plugin's too: none is a remote one
         "test_panel_prefs",  # the git plugin's panel
         "test_cli_logins",  # `_closed_pairs`: every mounted route answers 403 `pairing_not_allowed` to a terminal login

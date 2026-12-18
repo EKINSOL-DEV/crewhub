@@ -30,7 +30,9 @@ def test_the_catalogue_is_for_a_human_admin_only() -> None:
         who["now"] = principal
         got = client.get(URL)
         answers[name] = got.status_code
-        messages[name] = got.json().get("error", {}).get("message") if got.status_code != 200 else None
+        messages[name] = (
+            got.json().get("error", {}).get("message") if got.status_code != 200 else None
+        )
     assert answers == {"admin": 200, "member": 403, "agent": 403, "admin_key": 403}
     assert messages["member"] == messages["agent"] == "Admin only"  # from `require_admin` itself
     # the admin-scope key is refused earlier, by `scoped_principal` (the URL is outside its scope): let it
