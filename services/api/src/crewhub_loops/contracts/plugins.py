@@ -11,9 +11,10 @@ secrets, declared hosts) are rules the loader checks, not a wall."""
 import re
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, StringConstraints
+from pydantic import AfterValidator, Field, SecretStr, StringConstraints
 
 from crewhub_loops.contracts.common import Request, Response
+from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
 SDK_VERSION = 1  # the one SDK version this server speaks
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
@@ -23,6 +24,14 @@ ContributionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,24}$")]
 SecretName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,40}$")]
 Host = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
 HostTaskName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")]
+# CL-848: SemVer with an optional prerelease (`1.3.0-beta.2`), and a range of it (`>=1.0.0 <2.0.0`)
+SemVer = Annotated[str, StringConstraints(pattern=VERSION_PATTERN)]
+# a manifest's own version: SemVer, or what it allowed before (digits only, leading zeros too), so
+# no plugin that loaded before stops the start; the catalogue compares the normalised form
+ManifestVersion = Annotated[str, StringConstraints(pattern=MANIFEST_VERSION_PATTERN)]
+VersionRange = Annotated[str, AfterValidator(validate_range)]
+# how mature a feature is (CL-844 analysis 2.3); a manifest that says nothing is `stable`
+Channel = Literal["experimental", "alpha", "beta", "stable", "nightly"]
 
 
 class Contributes(Request):
@@ -32,14 +41,24 @@ class Contributes(Request):
     ticket_cards: list[ContributionId] = Field(default_factory=list)
 
 
+class Requires(Request):
+    """What a plugin needs: a range of the hook API (`hooks`, SDK 2 and later) and of other
+    features, by feature ID."""
+
+    hooks: VersionRange | None = None
+    features: dict[Id, VersionRange] = Field(default_factory=dict, max_length=16)
+
+
 class PluginManifest(Request):
     """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
     know."""
 
     id: Id
-    version: Annotated[str, StringConstraints(pattern=r"^\d+\.\d+\.\d+$")]
+    version: ManifestVersion
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
     sdk: int
+    channel: Channel = "stable"  # CL-848; no field in plugin.json = stable
+    requires: Requires = Field(default_factory=Requires)  # CL-848; none = needs nothing
     contributes: Contributes = Field(default_factory=Contributes)
     secrets: list[SecretName] = Field(
         default_factory=list

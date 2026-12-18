@@ -26,6 +26,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PLUGIN_ID, SDK_VERSION, PluginManifest
+from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
 from crewhub_loops.domain.plugins import plugin_enabled
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
@@ -166,6 +167,7 @@ def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
         seen[manifest.id] = folder
         found.append((folder, manifest))
     _refuse_overlap([m.id for _, m in found])
+    _refuse_reserved([m.id for _, m in found])
     return found
 
 
@@ -181,6 +183,19 @@ def _refuse_overlap(ids: list[str]) -> None:
                     reason="prefix_overlap",
                     plugin=b,
                 )
+
+
+def _refuse_reserved(ids: list[str]) -> None:
+    """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
+    plugin's: two entries of one scope would share it. Stop the start, naming the plugin."""
+    taken = refuse_reserved_ids(ids)
+    if taken is not None:
+        raise PluginError(
+            f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
+            " feature or a setting: rename the plugin",
+            reason="reserved_id",
+            plugin=taken,
+        )
 
 
 def _enforced(plugin_id: str, title: str) -> params.Depends:

@@ -3,8 +3,9 @@
     GET /api/feature-catalogue                    the installation's flags, installed plugins, brake
     GET /api/projects/{slug}/feature-states      one project's switches in all four systems
 
-Signed-in people only (`require_human`): agent keys, admin-scope keys included, are refused, as the
-plugin list and the automations and scheduled-tasks routes refuse them.
+Signed-in people only (`require_human`): every agent key is refused. That is the plugin list's
+rule; the automations and scheduled-tasks routes refuse admin-scope keys only, so the catalogue is
+stricter than those two sources.
 No write route, no audit action."""
 
 from fastapi import APIRouter, Depends
@@ -20,8 +21,8 @@ MOUNT_ORDER = 710  # after the assistant router (700)
 router = APIRouter(prefix="/api", dependencies=[Depends(require_human)])
 
 
-def _out(rows: list[dict[str, object]]) -> FeatureCatalogueResponse:
-    return FeatureCatalogueResponse(entries=[CatalogueEntryOut.model_validate(r) for r in rows])
+def _out(rows: list[CatalogueEntryOut]) -> FeatureCatalogueResponse:
+    return FeatureCatalogueResponse(entries=rows)
 
 
 @router.get("/feature-catalogue")

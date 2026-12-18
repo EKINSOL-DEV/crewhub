@@ -2,18 +2,51 @@
 automations, scheduled tasks), per installation and per project. It only reports what each
 system's own reader says; nothing is written through it."""
 
-from typing import Literal
+from typing import Literal, Self
+
+from pydantic import model_validator
 
 from crewhub_loops.contracts.common import Response
+from crewhub_loops.contracts.plugins import Channel, SemVer
 
 CatalogueSystem = Literal["features", "plugins", "automations", "scheduledTasks"]
 CatalogueScope = Literal["installation", "project"]
-# a switch has a default and a revision of its own; a fact (an installed plugin, the effective
-# brake) is read, not switched: it has neither
-CatalogueKind = Literal["switch", "fact"]
+# a switch has a default and a revision of its own; a setting is a number or an option kept in its
+# own store; a fact (an installed plugin, the effective brake) is read, not switched: it has
+# neither a default nor a revision
+CatalogueKind = Literal["switch", "setting", "fact"]
+
+
+class FeatureCompatibility(Response):
+    """What a feature asks of this server, and whether it is met (CL-848)."""
+
+    sdk: int | None  # the plugin SDK version it is written for; null for a built-in feature
+    hooks: str | None  # the range of the hook API it asks for (SDK 2 and later); null = none
+    compatible: (
+        bool  # its SDK and hook-API requirements are met (no hook API yet: a range is unmet)
+    )
+
+
+class FeatureDependency(Response):
+    id: str  # the feature ID it needs
+    range: str  # the versions it accepts, as the manifest says
+    satisfied: bool  # a feature of that ID is installed here at such a version, on or off
+
+
+class FeatureMeta(Response):
+    """What a feature says about itself. Only a switch or an installed plugin has it (a setting or
+    the brake is not a feature in the plan's sense)."""
+
+    version: SemVer
+    channel: Channel
+    compatibility: FeatureCompatibility
+    dependencies: list[FeatureDependency]
 
 
 class CatalogueEntryOut(Response):
+    # the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the
+    # value is read from
+    id: str
     system: CatalogueSystem
     key: str
     label: str
@@ -27,8 +60,16 @@ class CatalogueEntryOut(Response):
     revision: int | None
     updated_at: str | None = None
     updated_by: str | None = None
-    version: str | None = None  # a plugin's manifest version
+    meta: FeatureMeta | None = None  # version, channel, compatibility, dependencies (CL-848)
     write_route: str | None = None  # where the source's own write lives (information only)
+
+    @model_validator(mode="after")
+    def _kind_decides_the_shape(self) -> Self:
+        if self.kind == "fact" and (self.default is not None or self.revision is not None):
+            raise ValueError("a fact has no default and no revision")
+        if self.kind != "fact" and self.revision is None:
+            raise ValueError("a switch or a setting carries its source's revision")
+        return self
 
 
 class FeatureCatalogueResponse(Response):

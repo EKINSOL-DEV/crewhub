@@ -290,11 +290,13 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
-type CatalogueKind = 'switch' | 'fact'
+type CatalogueKind = 'switch' | 'setting' | 'fact'
 
 type CatalogueScope = 'installation' | 'project'
 
 type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
+
+type Channel = 'experimental' | 'alpha' | 'beta' | 'stable' | 'nightly'
 
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
@@ -1534,7 +1536,35 @@ export interface EventsResponse {
   lastSeq: number
 }
 
+/** What a feature asks of this server, and whether it is met (CL-848). */
+interface FeatureCompatibility {
+  /** the plugin SDK version it is written for; null for a built-in feature */
+  sdk: number | null
+  /** the range of the hook API it asks for (SDK 2 and later); null = none */
+  hooks: string | null
+  compatible: boolean
+}
+
+interface FeatureDependency {
+  /** the feature ID it needs */
+  id: string
+  /** the versions it accepts, as the manifest says */
+  range: string
+  /** a feature of that ID is installed here at such a version, on or off */
+  satisfied: boolean
+}
+
+/** What a feature says about itself. Only a switch or an installed plugin has it (a setting or the brake is not a feature in the plan's sense). */
+interface FeatureMeta {
+  version: string
+  channel: Channel
+  compatibility: FeatureCompatibility
+  dependencies: FeatureDependency[]
+}
+
 export interface CatalogueEntryOut {
+  /** the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the value is read from */
+  id: string
   system: CatalogueSystem
   key: string
   label: string
@@ -1547,8 +1577,8 @@ export interface CatalogueEntryOut {
   revision: number | null
   updatedAt: string | null
   updatedBy: string | null
-  /** a plugin's manifest version */
-  version: string | null
+  /** version, channel, compatibility, dependencies (CL-848) */
+  meta: FeatureMeta | null
   /** where the source's own write lives (information only) */
   writeRoute: string | null
 }
