@@ -734,7 +734,11 @@ def _project_create(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("project.lead", roads=(("PATCH", "/api/projects/{slug}"),))
+@probe(
+    "project.lead",
+    roads=(("PATCH", "/api/projects/{slug}"),),
+    standing={"admin_key": "crewhub_lead"},
+)
 def _project_lead(w: World, who: Any, good: bool) -> Any:
     if who.key_scope == "admin" and good:
         who = CREWHUB_LEAD  # the lead-only PATCH is the crewhub lead's own door (no delegation)
@@ -803,7 +807,7 @@ def _milestone_delete(w: World, who: Any, good: bool) -> Any:
     roads=(("POST", "/api/milestones/{ref}/attach"),),
     standing={
         "agent": "milestone_owner",
-        "designated_lead": "milestone_owner",
+        "designated_lead": "milestone_owner+project_lead",
         "operator": "milestone_owner",
     },
 )
@@ -821,7 +825,7 @@ def _milestone_members(w: World, who: Any, good: bool) -> Any:
     "ticket.milestone",
     standing={
         "agent": "milestone_owner",
-        "designated_lead": "milestone_owner",
+        "designated_lead": "milestone_owner+project_lead",
         "operator": "milestone_owner",
     },
 )
@@ -859,7 +863,7 @@ def _milestone_handoff(w: World, who: Any, good: bool) -> Any:
     "card.ask",
     standing={
         "agent": "assignee",
-        "designated_lead": "assignee",
+        "designated_lead": "assignee+project_lead",
         "operator": "assignee",
         "router": "assignee",
     },
@@ -1071,7 +1075,9 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
 
 
 def reads_good(fn: Probe) -> bool:
-    """Whether a probe's body reads its `good` argument (builds two states), from its bytecode."""
+    """Whether a probe's body reads its `good` argument (builds two states), from its bytecode. Written for the
+    pinned Python 3.13 (`LOAD_FAST*`, and the name tuple of `LOAD_FAST_LOAD_FAST`); the test's two controls fail
+    first if an interpreter upgrade changes the opcodes."""
     for ins in dis.get_instructions(fn):
         names = ins.argval if isinstance(ins.argval, tuple) else (ins.argval,)
         if ins.opname.startswith("LOAD_FAST") and "good" in names:
@@ -1082,18 +1088,16 @@ def reads_good(fn: Probe) -> bool:
 def test_every_probe_declares_its_states_and_the_standing_of_each_conditional_kind() -> None:
     """`states` follows the probe's body (it reads `good` or it does not); a one-state probe is used only where the
     letter is `Y` or `-` (the admin's second state is the second admin); every probed `C` or `O` cell names the
-    standing its favourable state grants, and no standing is named for a kind whose letter is not `C` or `O`."""
+    standing its favourable state grants, and no standing is named for a kind whose letter is not `C` or `O`. The
+    cells are every entry of `ROW_CELLS` (the admin key's `project.lead` row included), not only the `PROBED` kinds."""
     assert reads_good(_reorder) and not reads_good(_create)  # the controls
-    cells = set(ROW_CELLS)
     for action_id, fn in PROBES.items():
         meta = META[action_id]
         assert meta.states == (2 if reads_good(fn) else 1), action_id
         standing = dict(meta.standing)
         for kind, what in standing.items():
             assert what and cat.ceiling(action_id, kind) in "CO", (action_id, kind)
-        for kind in PROBED:
-            if (action_id, kind) not in cells:
-                continue
+        for kind in (k for a, k in ROW_CELLS if a == action_id):
             if meta.states == 1 and kind != "admin":
                 assert letter(action_id, kind) in "Y-", (action_id, kind)
             if letter(action_id, kind) in "CO":
@@ -1492,8 +1496,13 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_a_named_variant()
         named.setdefault(action_id, set()).update(roads)
     assert set(named) <= set(PROBES)  # an unprobed action keeps all its cells listed already
     for action_id in PROBES:
+        # a probe sends ONE request and the row checks that one response, so it declares exactly one road: a second
+        # declared road would count as sent without any request reaching it (a multi-road probe needs a per-road record)
+        assert len(declared_roads(action_id)) == 1, (
+            f"{action_id}: declares {len(declared_roads(action_id))} roads; a probe declares exactly one"
+        )
         declared, other = set(declared_roads(action_id)), named.get(action_id, set())
-        assert declared and declared <= set(roads_of(action_id)), action_id
+        assert declared <= set(roads_of(action_id)), action_id
         assert not declared & other, action_id  # sent and named at once
         assert set(roads_of(action_id)) == declared | other, (
             action_id,
