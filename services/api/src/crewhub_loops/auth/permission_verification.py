@@ -60,6 +60,34 @@ REASONS = {
     "report_age": "a report old enough to archive is not built: no success to assert",
 }
 
+# The alternate paths of an action that no probe covers yet (name -> why). They block enforcement
+# like an open cell, and a preview must not call an action with an open variant verified. The test
+# asserts the NAMES against its own independent list.
+VARIANTS = {
+    "ticket.create:fields-assignee-wait-links": (
+        "creation accepts fields, assignee, wait and links under their own checks"
+    ),
+    "ticket.set_wait:replace-person-wait": (
+        "an agent clearing or replacing a person's wait (domain/waits.py:217-247)"
+    ),
+    "ticket.mark_ready:generic-patch-label": (
+        "a generic PATCH setting the Ready label (domain/ready_for_deploy.py)"
+    ),
+    "milestone.handoff:handoff-and-withdraw": (
+        "hand-off and withdraw are human-only routes: not built"
+    ),
+    "ticket.link:links-and-blockers-roads": (
+        "ordinary links and blockers have different standing checks: the rows probe the "
+        "blocker; both are in the mode test"
+    ),
+    "project.create_archive:archive-and-restore": (
+        "the delegated archive needs an owner-authored request: not built"
+    ),
+    "settings.users_admin:promote-disable-password": (
+        "promote, disable and the own-password redirect: not built"
+    ),
+}
+
 # BEGIN GENERATED
 UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("attachment.delete", "admin_key", "smoke_only", "smoke"),
@@ -626,9 +654,14 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
 # END GENERATED
 
 
+_BY_CELL = {(action, kind): status for action, kind, status, _ in UNVERIFIED}
+
+
 def status_of(action_id: str, kind: str) -> str | None:
     """The status of a cell, or None when a probe verified it."""
-    for action, caller, status, _ in UNVERIFIED:
-        if action == action_id and caller == kind:
-            return status
-    return None
+    return _BY_CELL.get((action_id, kind))
+
+
+def open_cells() -> tuple[tuple[str, str], ...]:
+    """The cells that keep enforcement shut (the gate statuses), besides the open VARIANTS."""
+    return tuple((a, k) for a, k, status, _ in UNVERIFIED if status in GATE_STATUSES)

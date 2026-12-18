@@ -692,24 +692,12 @@ def observed_letter(good: str, bad: str, meta: Meta) -> str:
 
 
 # Cells moved to the unprobed list, each with its reason (a success the world cannot build yet).
-LEAD_WHY = (
-    "the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: "
-    "no proof of that rule"
-)
+LEAD_WHY = "lead_rights"  # a key of `verification.REASONS`: a reason is worded once, there
 SKIPPED: dict[tuple[str, str], str] = {
     **{("project.lead", k): LEAD_WHY for k in ("agent", "designated_lead", "operator", "router")},
-    (
-        "ticket.checklist",
-        "member",
-    ): "a real checklist line needs an automation: no success to assert",
-    (
-        "ticket.checklist",
-        "admin",
-    ): "a real checklist line needs an automation: no success to assert",
-    (
-        "project.reports_bulk",
-        "admin",
-    ): "a report old enough to archive is not built: no success to assert",
+    ("ticket.checklist", "member"): "checklist",
+    ("ticket.checklist", "admin"): "checklist",
+    ("project.reports_bulk", "admin"): "report_age",
 }
 ROW_CELLS = sorted(
     [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
@@ -970,17 +958,15 @@ MUST_COVER = (
     "ticket.progress", "ticket.edit_text", "project.configure", "project.admin_fields", "project.repo_admin",
     "project.repos", "project.labels", "milestone.admin", "ticket.release_held",
 )  # fmt: skip
-PROJECT_ADMIN_WHY = (
-    "a project_admin right (a grant, with and without) is not built in the world yet (part A2)"
-)
+PROJECT_ADMIN_WHY = "grant_world"
 MUST_COVER_LISTED: dict[str, str] = {
     "project.configure": PROJECT_ADMIN_WHY,
     "project.admin_fields": PROJECT_ADMIN_WHY,
-    "project.repo_admin": PROJECT_ADMIN_WHY + "; the admin key needs a delegation as well",
+    "project.repo_admin": "grant_world_key",
     "project.repos": PROJECT_ADMIN_WHY,
     "project.labels": PROJECT_ADMIN_WHY,
     "milestone.admin": PROJECT_ADMIN_WHY,
-    "ticket.release_held": "a held ticket needs a milestone handoff: not built (part A2)",
+    "ticket.release_held": "handoff",
 }
 
 
@@ -989,12 +975,12 @@ def test_every_must_cover_action_is_probed_or_listed_with_a_reason() -> None:
     for action_id in MUST_COVER:
         assert action_id in names, f"{action_id} is no catalogue action any more"
         assert (action_id in PROBES) != (action_id in MUST_COVER_LISTED), action_id
-    assert all(MUST_COVER_LISTED.values())
+    assert set(MUST_COVER_LISTED.values()) <= set(verification.REASONS)
     assert set(MUST_COVER_LISTED) <= set(MUST_COVER)
 
 
 # The doubted caller kinds: for these actions each of these kinds must be probed, or listed here with a reason.
-DELEGATION_WHY = "the admin key needs an owner-confirmed delegation (not built in the world yet)"
+DELEGATION_WHY = "delegation"
 MUST_COVER_KINDS: dict[str, tuple[str, ...]] = {
     "ticket.mark_ready": ("designated_lead", "operator"),
     "ticket.unarchive": ("designated_lead", "operator"),
@@ -1027,7 +1013,7 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
                 action_id,
                 kind,
             )
-    assert all(KIND_LISTED.values())
+    assert set(KIND_LISTED.values()) <= set(verification.REASONS)
 
 
 # -- the alternate paths of an action: named variants, each probed or listed (never silent) --------------
@@ -1044,15 +1030,7 @@ REQUIRED_VARIANTS = frozenset(
         "settings.users_admin:promote-disable-password",
     }
 )
-VARIANTS_LISTED: dict[str, str] = {
-    "ticket.create:fields-assignee-wait-links": "creation accepts fields, assignee, wait and links under their own checks",
-    "ticket.set_wait:replace-person-wait": "an agent clearing or replacing a person's wait (domain/waits.py:217-247)",
-    "ticket.mark_ready:generic-patch-label": "a generic PATCH setting the Ready label (domain/ready_for_deploy.py)",
-    "milestone.handoff:handoff-and-withdraw": "hand-off and withdraw are human-only routes: not built",
-    "ticket.link:links-and-blockers-roads": "ordinary links and blockers have different standing checks: the rows probe the blocker; both are in the mode test",
-    "project.create_archive:archive-and-restore": "the delegated archive needs an owner-authored request: not built",
-    "settings.users_admin:promote-disable-password": "promote, disable and the own-password redirect: not built",
-}
+VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
 
 def test_every_required_variant_is_listed_with_a_reason() -> None:
@@ -1079,22 +1057,16 @@ def probed_cells() -> set[tuple[str, str]]:
 def why_unprobed(action_id: str, kind: str) -> str:
     """The reason KEY (`verification.REASONS`) of a cell the probes do not verify."""
     if (action_id, kind) in SKIPPED:
-        return reason_key(SKIPPED[(action_id, kind)])
+        return SKIPPED[(action_id, kind)]
     if (action_id, kind) in set(CENTRAL_CELLS):
         return "smoke"
     if action_id in MUST_COVER_LISTED:
-        return reason_key(MUST_COVER_LISTED[action_id])
+        return MUST_COVER_LISTED[action_id]
     if action_id not in PROBES:
         return "no_probe"
     if kind == "admin_key":
         return "delegation"
     return "no_probe"  # this kind is not sent on this row (a credential another test covers, or no road)
-
-
-def reason_key(text: str) -> str:
-    keys = [k for k, v in verification.REASONS.items() if v == text]
-    assert len(keys) == 1, f"a reason that is not in permission_verification.REASONS: {text!r}"
-    return keys[0]
 
 
 def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
