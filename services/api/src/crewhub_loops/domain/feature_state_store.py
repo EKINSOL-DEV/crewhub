@@ -7,7 +7,12 @@ THE MEANING OF "ON" is defined once, in the SQL view `legacy_feature_state` (mig
 truthiness of the catalogue's own reader (`features._state`, `bool(json.loads(value))`), stored as
 0 or 1. This reader is strict about it: a stored `enabled` that is not exactly 0 or 1 (or a
 revision that is not a whole number) is returned as `enabled=None`, which can never equal what an
-old reader says, so the compare reports it instead of coercing it."""
+old reader says, so the compare reports it instead of coercing it.
+
+THE BACKFILL CANNOT COLLIDE: the view leaves out plugin rows with a built-in ID, so the seven
+built-in IDs and the plugin rows never share an ID (the comment at line 86 of migration 113, "a
+collision of two sources on one ID fails on the primary key", is out of date; an applied migration is
+not edited for a comment, so it is fixed when a later migration creates the view again)."""
 
 from dataclasses import dataclass
 
