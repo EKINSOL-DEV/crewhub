@@ -561,7 +561,6 @@ POST	/api/owner-requests/{request_id}/pane	guard	auth.deps.require_pairing	all
 POST	/api/owner-requests/{request_id}/pane	terminal-login	-	all
 POST	/api/owner-requests/{request_id}/pane	write-boundary	person-only	all
 GET	/api/permissions/catalogue	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
-GET	/api/permissions/preview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 GET	/api/plugins	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/plugins/bitbucket/projects/{slug}/machine	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
 GET	/api/plugins/bitbucket/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all

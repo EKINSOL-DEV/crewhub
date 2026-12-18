@@ -5,16 +5,17 @@ written down, so the owner can read them, argue with them and change them in ONE
 switch. EVERYTHING HERE IS PROPOSED: the report and the docs say so. Nothing enforces a role.
 
 A role is a set of catalogue actions (`permission_catalogue.py`). The presets follow CL-845 §3.2;
-the exact sets are a proposal. A role never widens a credential: what a role gives is cut to the
-caller kind's ceiling (`proposed_letters`), so a human-only action stays human-only whatever role an
-agent holds, and a conditional right stays conditional.
+the exact sets are a proposal. A role never widens a credential: what a role gives is always cut to
+the caller kind's ceiling in the catalogue, so a human-only action stays human-only whatever role an
+agent holds, and a conditional right stays conditional. The report that compares these roles with
+today's rights comes later (step 5, CL-850, on the central check; shown to the owner at step 8).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from crewhub_loops.auth.permission_catalogue import PROJECT, action, actions, ceiling
+from crewhub_loops.auth.permission_catalogue import action
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,9 @@ CONTRIBUTOR = _role(
     "comment.delete",
     "card.answer",
     "project.reports",
+    "project.reports_export",
     "project.reports_change",
+    "project.report_comment_edit",
     "milestone.members",
 )
 PLANNER = _role(
@@ -76,7 +79,10 @@ REVIEWER = _role(
     "milestone.delete",
     "milestone.handoff",
     "release.draft",
+    "release.edit",
     "release.publish",
+    "release.tag",
+    "release.app_note",
     "deploy.manage",
 )
 TRIAGER = _role(
@@ -97,16 +103,26 @@ LEAD_AGENT = _role(
     "ticket.unarchive",
     "ticket.mark_ready",
     "project.links",
+    "release.edit",
+    "release.publish",
+    "release.tag",
+    "release.app_note",
     "intake.classify",
     "intake.escalate",
     "intake.ask",
 )
 PROJECT_ADMIN = _role(
     "project_admin",
-    "Project configuration, labels, features, rules, automations, membership and lead",
+    "Project configuration, repositories, labels, features, rules, automations, milestones, "
+    "membership and lead",
     "project.configure",
+    "project.repos",
+    "project.repo_admin",
+    "project.image",
+    "milestone.admin",
     "project.lead",
-    "project.members",
+    "project.members_add",
+    "project.members_remove",
     "project.labels",
     "project.features",
     "project.rules",
@@ -124,10 +140,6 @@ ROLES: tuple[Role, ...] = (
     LEAD_AGENT,
     PROJECT_ADMIN,
 )
-
-# Credential classes a project role does not change: their route ceilings stay (the shared builder
-# key, external readers and viewers, the admin-scope key, the service credentials, probes).
-CEILING_KINDS = frozenset({"builder", "reader", "admin_key", "service"})
 
 
 def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Role, ...]:
@@ -152,17 +164,6 @@ def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Ro
     else:
         return ()
     return base + (PROJECT_ADMIN,) if admin_right else base
-
-
-def proposed_letters(kind: str, roles: tuple[Role, ...]) -> dict[str, str]:
-    """What the roles give a caller kind, per project action, AFTER the credential ceiling: the
-    letter is the kind's own ceiling letter (`Y`, `C`, `O`) where a role holds the action, `-`
-    otherwise. A conditional right stays conditional."""
-    held = frozenset().union(*(r.actions for r in roles)) if roles else frozenset()
-    return {
-        a.id: ceiling(a.id, kind) if a.id in held else "-"
-        for a in actions(scope=PROJECT, status="existing")
-    }
 
 
 def as_json() -> dict[str, object]:

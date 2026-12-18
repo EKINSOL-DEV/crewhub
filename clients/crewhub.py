@@ -1458,30 +1458,6 @@ def cmd_write_boundary(api: Api, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_permissions(api: Api, args: argparse.Namespace) -> int:
-    """CL-847: the permission action catalogue and the roles preview. A human admin reads; nothing here
-    writes, and the standard roles are PROPOSED (nothing enforces them)."""
-    what = args.what
-    data = api.request("GET", f"/api/permissions/{what}")
-    if what == "catalogue":
-        callers = data.get("callers", [])
-        lines = ["write actions, then the ceiling of each caller kind: " + " ".join(callers) + "   (Y allowed, C conditional, O author only, - refused)"]
-        for a in data.get("actions", []):
-            letters = "".join(a["ceilings"].get(c, "-") for c in callers)
-            lines.append(f"{letters}  {a['id']}  {a['status']}  {a['scope']}  {a['summary']}")
-    else:
-        lines = [f"PROPOSED standard roles (nothing is enforced); today's side follows the agent write boundary mode: {data.get('boundaryMode')}; {data.get('projects')} projects, {data.get('people')} people, {data.get('agents')} agents"]
-        for section, title in (("byAgent", "agents"), ("byPerson", "people"), ("byProject", "projects")):
-            rows = data.get(section, [])
-            lines.append(f"-- by {title}: {len([r for r in rows if r.get('changed')])} of {len(rows)} with a change")
-            lines += [
-                f"{r.get('id')}  {r.get('changed')} of {r.get('pairs')} pairs change; would lose {len(r.get('lostActions', []))}, maybe lose {len(r.get('maybeLostActions', []))}, gain {len(r.get('gainedActions', []))}, maybe gain {len(r.get('maybeGainedActions', []))}, undetermined {len(r.get('undeterminedActions', []))}"
-                for r in rows
-            ]
-    emit(args, data, "\n".join(lines))
-    return EXIT_OK
-
-
 # AG10a dm subcommands: text is read through the authenticated API, never the pane line.
 def cmd_dm_read(api: Api, args: argparse.Namespace) -> int:
     data = api.request("GET", f"/api/dm/messages/{quote_ref(args.message)}")
@@ -14643,9 +14619,6 @@ def build_parser() -> argparse.ArgumentParser:
     boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule would have refused (recording only; operators)")
     boundary.add_argument("--days", type=int, default=7, help="how many days back (1 to 90, default 7)")
     boundary.set_defaults(run=cmd_write_boundary)
-    perms = sub.add_parser("permissions", parents=[common], help="CL-847: the permission action catalogue, and what each person and agent would gain or lose under the PROPOSED standard roles (read-only; human admins)")
-    perms.add_argument("what", choices=("catalogue", "preview"), help="catalogue: every write action and each caller kind's ceiling; preview: the gain and loss per project, person and agent")
-    perms.set_defaults(run=cmd_permissions)
 
     dm = sub.add_parser("dm", help="participant chat").add_subparsers(dest="sub", required=True)
     dm_read = dm.add_parser("read", parents=[common], help="read a chat message")

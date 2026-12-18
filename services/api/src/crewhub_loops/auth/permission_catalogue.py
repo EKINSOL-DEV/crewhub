@@ -12,9 +12,12 @@ a request path:
 * `ROADS`: which write route performs which action, by EXACT method and route template. A road
   that is not here and is not out of scope stops the start (`assert_permission_catalogue`):
   whoever adds a write road names its action. A new road never inherits an action from a pattern.
-* `OUT_OF_SCOPE`: the families and the exact read-only POSTs that are no ticket, comment, project
-  or settings action, each with its reason. Every pattern is checked at boot (it must name a
-  reason and must not cover a road of `ROADS`).
+* `READ_ONLY` and `EXEMPT`: the exact POSTs that only compute (a validator, a preview) and the
+  exact core write routes that are no ticket, comment, project or settings action, each with its
+  reason. A new core write route is in neither until someone decides it. `OUT_OF_SCOPE` is the one
+  open-ended family: the routes a plugin registers on its own.
+* The boot check refuses a road with no action, an unknown action, a road declared twice, and a
+  road only people reach whose action is open to an agent kind.
 
 The interface is `action`, `actions`, `ceiling`, `kinds` and `actions_for`: no caller reads the
 letters by position.
@@ -63,7 +66,7 @@ _LETTER_KINDS: tuple[str, ...] = (
     "service",
 )
 
-# `project`: a project role decides it (and the preview compares it). `installation`: the owner, an
+# `project`: a project role decides it. `installation`: the owner, an
 # admin or a delegation holds it, whatever role anyone has in a project.
 PROJECT = "project"
 INSTALLATION = "installation"
@@ -94,11 +97,12 @@ def _a(
     scope: str = PROJECT,
     status: str = "existing",
     note: str = "",
+    router: str | None = None,
 ) -> Action:
     if len(letters) != len(_LETTER_KINDS) or set(letters) - set("YCO-"):
         raise ValueError(f"the ceilings of {id} are not one letter per caller kind")
     ceilings = dict(zip(_LETTER_KINDS, letters, strict=True))
-    ceilings["router"] = ceilings["agent"]
+    ceilings["router"] = router if router is not None else ceilings["agent"]
     return Action(id, area, summary, ceilings, scope, status, note)
 
 
@@ -257,9 +261,30 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "project.configure",
         "project",
-        "Edit name, description, colour, icon, repositories and release target",
+        "Edit name, description, colour and icon",
         "-YCC--C-",
         note="an agent: a project_admin right; the admin key: a delegation",
+    ),
+    _a(
+        "project.repos",
+        "project",
+        "Add and edit a project's repositories",
+        "-YCC--C-",
+        note="a human admin or an agent with a project_admin right; the admin key: a delegation",
+    ),
+    _a(
+        "project.repo_admin",
+        "project",
+        "Retire or restore a repository, set the release target",
+        "-Y----C-",
+        note="a human admin only (an agent's project_admin right does not reach these)",
+    ),
+    _a(
+        "project.image",
+        "project",
+        "Set or remove the project image",
+        "-C------",
+        note="the owner only",
     ),
     _a(
         "project.lead",
@@ -270,11 +295,18 @@ ACTIONS: tuple[Action, ...] = (
         "/api/projects and PATCH /api/projects/{slug})",
     ),
     _a(
-        "project.members",
+        "project.members_add",
         "project",
-        "Add or remove an agent's project membership",
+        "Add an agent to a project",
+        "-C----C-",
+        note="the owner only (it grants access); the admin key needs a delegation",
+    ),
+    _a(
+        "project.members_remove",
+        "project",
+        "Remove an agent from a project",
         "-Y----C-",
-        note="a human admin; the admin key with a delegation",
+        note="any human admin (it only takes access away); the admin key needs a delegation",
     ),
     _a(
         "project.labels",
@@ -303,8 +335,10 @@ ACTIONS: tuple[Action, ...] = (
         "automation.propose",
         "project",
         "Propose an automation or a scheduled task",
-        "---C----",
-        note="only a lead of THIS project, with its own key (the domain says so)",
+        "--CC----",
+        router="-",
+        note="an enabled internal lead-role agent with its own key that is the project's "
+        "lead or a member of it (the operator flag passes nowhere); a router never",
     ),
     _a(
         "project.links",
@@ -315,11 +349,25 @@ ACTIONS: tuple[Action, ...] = (
     ),
     _a("project.reports", "project", "Write a report and comment on it", "YYYY----"),
     _a(
+        "project.reports_export",
+        "project",
+        "Export reports",
+        "YYCY----",
+        note="an agent: a member, the lead or an operator, whatever the boundary mode",
+    ),
+    _a(
         "project.reports_change",
         "project",
-        "Edit, delete, archive or restore a report or a report comment",
+        "Edit, delete, archive or restore a report, or delete a report comment",
         "OYOO----",
         note="the author or an admin",
+    ),
+    _a(
+        "project.report_comment_edit",
+        "project",
+        "Edit a report comment",
+        "OOOO----",
+        note="the author, even an admin does not edit another's comment",
     ),
     _a(
         "project.reports_bulk",
@@ -347,8 +395,9 @@ ACTIONS: tuple[Action, ...] = (
         "milestone.members",
         "project",
         "Attach or detach tickets and create one inside a milestone",
-        "YY-C----",
-        note="a person or the lead (require_human_or_lead)",
+        "YYCC----",
+        note="a person, the project's lead, or the milestone's own owner agent (an enabled "
+        "lead-role agent)",
     ),
     _a(
         "release.draft",
@@ -357,11 +406,39 @@ ACTIONS: tuple[Action, ...] = (
         "YY------",
     ),
     _a(
+        "release.edit",
+        "project",
+        "Edit a release",
+        "YYCC----",
+        router="-",
+        note="a person (reassigning the lead: an admin); an agent: only the release's "
+        "requested lead, on a draft, without changing members or the lead",
+    ),
+    _a(
         "release.publish",
         "project",
-        "Edit, publish and tag a release",
-        "YY-C----",
-        note="a person, or the requested lead (require_human_or_lead)",
+        "Publish a release",
+        "-YCC----",
+        router="-",
+        note="an admin forces it; an agent: only the requested lead, while a publish request "
+        "is open. The requested lead can differ from the designated lead",
+    ),
+    _a(
+        "release.tag",
+        "project",
+        "Record a release tag",
+        "-Y-C----",
+        router="-",
+        note="an admin at any time; the DESIGNATED lead agent only while a publish request is "
+        "open (lead column: conditional)",
+    ),
+    _a(
+        "release.app_note",
+        "project",
+        "Record that the release note was posted in the project's own app",
+        "-Y-C----",
+        router="-",
+        note="an admin or the designated lead agent",
     ),
     _a("deploy.manage", "project", "Start, cancel and force-release a deploy", "YY------"),
     _a(
@@ -409,9 +486,9 @@ ACTIONS: tuple[Action, ...] = (
         "settings.assistant",
         "settings",
         "Choose the assistant",
-        "-Y------",
+        "-C------",
         scope=INSTALLATION,
-        note="a human admin",
+        note="the owner only",
     ),
     _a(
         "settings.project_order",
@@ -597,7 +674,6 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_M}/restore"): ("milestone.admin",),
     ("DELETE", _M): ("milestone.delete",),
     ("POST", f"{_M}/handoff"): ("milestone.handoff",),
-    ("POST", f"{_M}/handoff/preview"): ("milestone.handoff",),
     ("POST", f"{_M}/handoffs/{{handoff_id}}/withdraw"): ("milestone.handoff",),
     ("POST", f"{_M}/attach"): ("milestone.members",),
     ("POST", f"{_M}/detach"): ("milestone.members",),
@@ -607,22 +683,22 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", _R): ("release.draft",),
     ("POST", f"{_R}/publish-request"): ("release.draft",),
     ("DELETE", f"{_R}/publish-request"): ("release.draft",),
-    ("PATCH", _R): ("release.publish",),
-    ("POST", f"{_R}/app-note"): ("release.publish",),
+    ("PATCH", _R): ("release.edit",),
+    ("POST", f"{_R}/app-note"): ("release.app_note",),
     ("POST", f"{_R}/publish"): ("release.publish",),
-    ("POST", f"{_R}/tag"): ("release.publish",),
+    ("POST", f"{_R}/tag"): ("release.tag",),
     ("POST", f"{_P}/deploys"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/cancel"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/force-release"): ("deploy.manage",),
     # reports and links
     ("POST", _REP): ("project.reports",),
-    ("POST", f"{_REP}/export"): ("project.reports",),
+    ("POST", f"{_REP}/export"): ("project.reports_export",),
     ("POST", f"{_REP}/{{number}}/comments"): ("project.reports",),
     ("PATCH", f"{_REP}/{{number}}"): ("project.reports_change",),
     ("DELETE", f"{_REP}/{{number}}"): ("project.reports_change",),
     ("POST", f"{_REP}/{{number}}/archive"): ("project.reports_change",),
     ("POST", f"{_REP}/{{number}}/restore"): ("project.reports_change",),
-    ("PATCH", f"{_REP}/{{number}}/comments/{{comment_id}}"): ("project.reports_change",),
+    ("PATCH", f"{_REP}/{{number}}/comments/{{comment_id}}"): ("project.report_comment_edit",),
     ("DELETE", f"{_REP}/{{number}}/comments/{{comment_id}}"): ("project.reports_change",),
     ("POST", f"{_REP}/archive"): ("project.reports_bulk",),
     ("POST", f"{_REP}/archive/{{batch}}/undo"): ("project.reports_bulk",),
@@ -634,15 +710,15 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", _P): ("project.configure", "project.lead"),
     ("POST", f"{_P}/archive"): ("project.create_archive",),
     ("POST", f"{_P}/restore"): ("project.create_archive",),
-    ("PUT", f"{_P}/image"): ("project.configure",),
-    ("DELETE", f"{_P}/image"): ("project.configure",),
-    ("PUT", f"{_P}/release-target"): ("project.configure",),
-    ("POST", f"{_P}/repos"): ("project.configure",),
-    ("PATCH", f"{_P}/repos/{{repo_id}}"): ("project.configure",),
-    ("POST", f"{_P}/repos/{{repo_id}}/retire"): ("project.configure",),
-    ("POST", f"{_P}/repos/{{repo_id}}/unretire"): ("project.configure",),
-    ("PUT", "/api/agents/{name}/projects/{slug}"): ("project.members",),
-    ("DELETE", "/api/agents/{name}/projects/{slug}"): ("project.members",),
+    ("PUT", f"{_P}/image"): ("project.image",),
+    ("DELETE", f"{_P}/image"): ("project.image",),
+    ("PUT", f"{_P}/release-target"): ("project.repo_admin",),
+    ("POST", f"{_P}/repos"): ("project.repos",),
+    ("PATCH", f"{_P}/repos/{{repo_id}}"): ("project.repos",),
+    ("POST", f"{_P}/repos/{{repo_id}}/retire"): ("project.repo_admin",),
+    ("POST", f"{_P}/repos/{{repo_id}}/unretire"): ("project.repo_admin",),
+    ("PUT", "/api/agents/{name}/projects/{slug}"): ("project.members_add",),
+    ("DELETE", "/api/agents/{name}/projects/{slug}"): ("project.members_remove",),
     ("POST", "/api/labels"): ("project.labels",),
     ("PATCH", "/api/labels/{label_id}"): ("project.labels",),
     ("DELETE", "/api/labels/{label_id}"): ("project.labels",),
@@ -678,7 +754,6 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/ticket-templates/{name}/restore"): ("settings.templates",),
     ("POST", "/api/project-types"): ("settings.templates",),
     ("POST", "/api/project-types/import"): ("settings.templates",),
-    ("POST", "/api/project-types/import/preview"): ("settings.templates",),
     ("PUT", "/api/project-types/{type_id}"): ("settings.templates",),
     ("DELETE", "/api/project-types/{type_id}"): ("settings.templates",),
     ("POST", "/api/project-types/{type_id}/restore"): ("settings.templates",),
@@ -695,36 +770,146 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
 READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_P}/automations/validate"): "read_only_validate",
     ("POST", f"{_P}/automations/preview"): "read_only_validate",
+    ("POST", f"{_M}/handoff/preview"): "read_only_preview",
+    ("POST", "/api/project-types/import/preview"): "read_only_preview",
 }
 
-# Write routes that are no ticket, comment, project or settings action, by family and reason. Each
-# is a decision, not an omission. The patterns are checked at boot (`catalogue_problems`).
+# Core write routes that are no ticket, comment, project or settings action: one exact method and
+# route template each, with its family as the reason. A new core write route is NOT here until
+# someone decides it is exempt: the start refuses it. Families: `identity_and_host` (agents, keys,
+# rights, delegations, logins, the host's own roads), `own_state` (the caller's own settings, chat,
+# files, notifications and read markers), `system_role` (delivery, scheduler, lane watch, team,
+# link cache and the deploy executor).
+EXEMPT: dict[tuple[str, str], str] = {
+    # identity_and_host
+    ("PUT", "/api/agent-profiles/{profile_id}/model"): "identity_and_host",
+    ("POST", "/api/agent-rights"): "identity_and_host",
+    ("POST", "/api/agent-rights/{right_id}/revoke"): "identity_and_host",
+    ("POST", "/api/agents"): "identity_and_host",
+    ("PUT", "/api/agents/crewhub-lead"): "identity_and_host",
+    ("POST", "/api/agents/cutover"): "identity_and_host",
+    ("POST", "/api/agents/cutover/approve"): "identity_and_host",
+    ("POST", "/api/agents/cutover/rollback"): "identity_and_host",
+    ("POST", "/api/agents/export"): "identity_and_host",
+    ("POST", "/api/agents/export/diff"): "identity_and_host",
+    ("POST", "/api/agents/export/{generation}/installed"): "identity_and_host",
+    ("DELETE", "/api/agents/{name}"): "identity_and_host",
+    ("PATCH", "/api/agents/{name}"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/coordinator"): "identity_and_host",
+    ("DELETE", "/api/agents/{name}/image"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/image"): "identity_and_host",
+    ("POST", "/api/agents/{name}/keys"): "identity_and_host",
+    ("POST", "/api/agents/{name}/keys/{fingerprint}/revoke"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/lane"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/lane/account"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/lane/model"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/lane/permission-mode"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/lane/program-dir"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/operator"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/protected"): "identity_and_host",
+    ("POST", "/api/agents/{name}/start-request"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/activity"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/close"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/heartbeat"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/input"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/key"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/read"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/text"): "identity_and_host",
+    ("POST", "/api/agents/{name}/terminal/{lease}/trust"): "identity_and_host",
+    ("PUT", "/api/claude-accounts/{account_id}"): "identity_and_host",
+    ("PUT", "/api/claude-accounts/{account_id}/check"): "identity_and_host",
+    ("POST", "/api/cli-logins/codes"): "identity_and_host",
+    ("POST", "/api/cli-logins/me/revoke"): "identity_and_host",
+    ("POST", "/api/cli-logins/redeem"): "identity_and_host",
+    ("POST", "/api/cli-logins/revoke-all"): "identity_and_host",
+    ("POST", "/api/cli-logins/{login_id}/revoke"): "identity_and_host",
+    ("POST", "/api/delegations/{ident}/confirm"): "identity_and_host",
+    ("POST", "/api/delegations/{ident}/decline"): "identity_and_host",
+    ("POST", "/api/desktop/assistant/setup"): "identity_and_host",
+    ("POST", "/api/desktop/claude-install"): "identity_and_host",
+    ("POST", "/api/desktop/claude-install/retry"): "identity_and_host",
+    ("POST", "/api/desktop/command/replace"): "identity_and_host",
+    ("POST", "/api/desktop/lead"): "identity_and_host",
+    ("POST", "/api/desktop/lead/plan"): "identity_and_host",
+    ("POST", "/api/desktop/proof"): "identity_and_host",
+    ("PUT", "/api/desktop/sharing"): "identity_and_host",
+    ("POST", "/api/desktop/trust-terminal"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/keys/{fingerprint}/revoke"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/lead-starts/{request_id}/answer"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/lead-starts/{request_id}/first-key"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/pane-work"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/pane-work/{lease_id}/check"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/pane-work/{work_id}/answer"): "identity_and_host",
+    ("PUT", "/api/hosts/{host_id}/report"): "identity_and_host",
+    ("POST", "/api/hosts/{host_id}/tasks/{task_id}/answer"): "identity_and_host",
+    ("POST", "/api/leads"): "identity_and_host",
+    ("POST", "/api/leads/plan"): "identity_and_host",
+    ("POST", "/api/owner-requests"): "identity_and_host",
+    ("POST", "/api/owner-requests/{request_id}/approve"): "identity_and_host",
+    ("POST", "/api/owner-requests/{request_id}/decline"): "identity_and_host",
+    ("POST", "/api/owner-requests/{request_id}/execute"): "identity_and_host",
+    ("POST", "/api/owner-requests/{request_id}/pane"): "identity_and_host",
+    ("POST", "/api/projects/{slug}/start/clone"): "identity_and_host",
+    ("POST", "/api/projects/{slug}/start/report"): "identity_and_host",
+    ("POST", "/api/service/setup-code"): "identity_and_host",
+    ("POST", "/api/setup/admin"): "identity_and_host",
+    ("POST", "/api/setup/lead"): "identity_and_host",
+    # own_state
+    ("POST", "/api/attachments"): "own_state",
+    ("POST", "/api/auth/login"): "own_state",
+    ("POST", "/api/auth/logout"): "own_state",
+    ("PATCH", "/api/auth/me"): "own_state",
+    ("POST", "/api/auth/password"): "own_state",
+    ("POST", "/api/dm/messages/{message_id}/reply"): "own_state",
+    ("POST", "/api/dm/terminal-wait"): "own_state",
+    ("POST", "/api/dm/threads/{agent}/messages"): "own_state",
+    ("PUT", "/api/dm/threads/{agent}/read"): "own_state",
+    ("PUT", "/api/me/activity-seen"): "own_state",
+    ("PUT", "/api/me/bubbles"): "own_state",
+    ("PATCH", "/api/me/notifications"): "own_state",
+    ("PUT", "/api/me/panels/{panel}"): "own_state",
+    ("PUT", "/api/me/sidebar"): "own_state",
+    ("POST", "/api/notifications/{notification_id}/claim"): "own_state",
+    ("POST", "/api/notifications/{notification_id}/sent"): "own_state",
+    ("POST", "/api/onboarding/dismiss"): "own_state",
+    ("PUT", "/api/onboarding/dispatch"): "own_state",
+    ("POST", "/api/onboarding/restart"): "own_state",
+    ("PUT", "/api/onboarding/steps/{step}"): "own_state",
+    ("POST", "/api/tickets/{ref}/read"): "own_state",
+    ("DELETE", "/api/tutorial"): "own_state",
+    ("POST", "/api/tutorial"): "own_state",
+    ("POST", "/api/tutorial/seen"): "own_state",
+    # system_role
+    ("POST", "/api/deliveries/claim"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/forwarded"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/requeue"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/retry-later"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/seen"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/started"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/uncertain"): "system_role",
+    ("POST", "/api/deliveries/{delivery_id}/unroutable"): "system_role",
+    ("POST", "/api/deploys/{ident}/claim"): "system_role",
+    ("POST", "/api/deploys/{ident}/report"): "system_role",
+    ("POST", "/api/lane-watch/ack"): "system_role",
+    ("PUT", "/api/lane-watch/observations"): "system_role",
+    ("POST", "/api/lane-watch/prompted"): "system_role",
+    ("POST", "/api/lane-watch/quiet"): "system_role",
+    ("POST", "/api/links/detect"): "system_role",
+    ("POST", "/api/links/{link_id}/refresh"): "system_role",
+    ("POST", "/api/scheduled-runs/{run_id}/finish"): "system_role",
+    ("POST", "/api/scheduled-runs/{run_id}/start"): "system_role",
+    ("PUT", "/api/team/inputs"): "system_role",
+    ("PUT", "/api/team/runtime"): "system_role",
+    ("PUT", "/api/team/snapshot"): "system_role",
+}
+
+# Routes a plugin registers on its own are the only open-ended family: a plugin declares its own
+# permission actions in a later step (CL-845 step 9).
 OUT_OF_SCOPE: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(
-            r"^/api/(?!agents/\{name\}/projects/\{slug\}$)(agents|agent-profiles|agent-rights|delegations|leads|cli-logins"
-            r"|owner-requests|claude-accounts|hosts|desktop|setup|service)(/.*)?$"
-        ),
-        "identity_and_host: agents, keys, rights, delegations, logins and the host's own roads",
-    ),
-    (
-        re.compile(r"^/api/projects/\{slug\}/(start|duplicate)(/.*)?$"),
-        "identity_and_host: the project start road of the owner's own machine",
-    ),
-    (
-        re.compile(r"^/api/(me|auth|dm|onboarding|tutorial|notifications)(/.*)?$"),
-        "own_state: the caller's own settings, chat, files and notifications",
-    ),
-    (re.compile(r"^/api/attachments$"), "own_state: the caller's own unbound upload"),
-    (re.compile(r"^/api/tickets/\{ref\}/read$"), "own_state: the caller's own read marker"),
-    (
-        re.compile(r"^/api/(deliveries|scheduled-runs|lane-watch|team|links)(/.*)?$"),
-        "system_role: delivery, scheduler, lane watch, team and link-cache roads",
-    ),
-    (re.compile(r"^/api/deploys/\{ident\}/(claim|report)$"), "system_role: the deploy executor"),
-    (
         re.compile(r"^/api/plugins/.*$"),
-        "plugin: a plugin's own routes; a plugin's permission declarations come in a later step",
+        "plugin: a plugin's own routes; its permission declarations come in a later step",
     ),
 )
 
@@ -735,7 +920,7 @@ def actions_for(method: str, template: str) -> tuple[str, ...] | None:
     found = ROADS.get((method, template))
     if found is not None:
         return found
-    if (method, template) in READ_ONLY:
+    if (method, template) in READ_ONLY or (method, template) in EXEMPT:
         return ()
     if any(pattern.match(template) for pattern, _ in OUT_OF_SCOPE):
         return ()
@@ -752,6 +937,11 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
     problems: list[str] = []
     for key, acts in ROADS.items():
         problems += [f"{key[0]} {key[1]}: unknown action {a}" for a in acts if a not in _BY_ID]
+    for key, reason in EXEMPT.items():
+        if not reason:
+            problems.append(f"{key[0]} {key[1]}: an exemption without a reason")
+        if key in ROADS or key in READ_ONLY:
+            problems.append(f"{key[0]} {key[1]}: declared and also exempt")
     for pattern, reason in OUT_OF_SCOPE:
         if ":" not in reason:
             problems.append(f"out-of-scope pattern {pattern.pattern}: no reason")
@@ -777,7 +967,11 @@ def catalogue_problems(app: FastAPI) -> tuple[list[str], list[str]]:
                             f"{method} {route.path}: only people reach this road, but {a} is "
                             "open to an agent kind"
                         )
-    stale = [f"{m} {p}" for m, p in {**dict.fromkeys(ROADS), **READ_ONLY} if (m, p) not in mounted]
+    stale = [
+        f"{m} {p}"
+        for m, p in {**dict.fromkeys(ROADS), **READ_ONLY, **EXEMPT}
+        if (m, p) not in mounted
+    ]
     stale += [
         f"pattern {pattern.pattern}"
         for pattern, _ in OUT_OF_SCOPE
@@ -817,5 +1011,6 @@ def as_json() -> dict[str, Any]:
             {"method": m, "route": p, "actions": list(acts)} for (m, p), acts in ROADS.items()
         ],
         "readOnly": [{"method": m, "route": p, "reason": r} for (m, p), r in READ_ONLY.items()],
+        "exempt": [{"method": m, "route": p, "reason": r} for (m, p), r in EXEMPT.items()],
         "outOfScope": [{"route": p.pattern, "reason": r} for p, r in OUT_OF_SCOPE],
     }
