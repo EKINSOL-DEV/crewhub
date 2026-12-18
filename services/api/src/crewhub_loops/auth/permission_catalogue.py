@@ -230,7 +230,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket.link",
         "ticket",
         "Add or remove links and blockers",
-        "YYCYY----",
+        "YYYYY----",
         note="a blocker write checks agent standing on both tickets",
     ),
     _a(
@@ -292,7 +292,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket.progress",
         "ticket",
         "Post a progress update or a question card as a lead agent",
-        "--CCC----",
+        "--YYY----",
         router="-",
         note="an agent with the role lead only; a router never (api/routers/tickets.py:559)",
     ),

@@ -54,7 +54,9 @@ def soon() -> str:
 PROBES: dict[str, Probe] = {}
 # A row whose letter is Y or - but whose probe also builds an UNFAVOURABLE state: the guard must give the same
 # answer in both states, or the letter hides a condition (a doubtful row of the step 2 reviews).
-BOTH_STATES: set[str] = {"ticket.reorder"}
+BOTH_STATES: set[str] = {"ticket.reorder", "comment.delete", "ticket.link"}
+# Probes whose unfavourable state is built by the probe itself: the runner does not swap the lead for an outsider.
+NO_SWAP: set[str] = {"ticket.link"}
 
 
 def probe(action_id: str) -> Any:
@@ -197,13 +199,13 @@ def _unpark(w: World, who: Any, good: bool) -> Any:
 
 @probe("ticket.quick_ask")
 def _quick_ask(w: World, who: Any, good: bool) -> Any:
-    return w.send(who, "POST", "/api/quick-ask", json={"project": PROJECT, "text": "q"})
+    return w.send(who, "POST", "/api/quick-ask", json={"target": PROJECT, "text": "q"})
 
 
 @probe("ticket.override_rules")
 def _override_rules(w: World, who: Any, good: bool) -> Any:
     key = w.ticket()
-    return w.send(who, "PUT", f"/api/tickets/{key}/rules", json={"version": w.version(key)})
+    return w.send(who, "PUT", f"/api/tickets/{key}/rules", json={"overrides": {}, "revision": 0})
 
 
 @probe("ticket.create_override_rules")
@@ -214,6 +216,66 @@ def _create_override(w: World, who: Any, good: bool) -> Any:
         "/api/tickets",
         json={"project": PROJECT, "title": "P", "ruleOverrides": {}},
     )
+
+
+
+# -- comments and cards ---------------------------------------------------------------------------
+def comment_by(w: World, author: Any, key: str) -> str:
+    made = w.send(author, "POST", f"/api/tickets/{key}/comments", json={"bodyMarkdown": "hello"})
+    assert made.status_code == 201, made.text
+    return str(made.json()["comment"]["id"])
+
+
+@probe("comment.create")
+def _comment(w: World, who: Any, good: bool) -> Any:
+    return w.send(
+        who, "POST", f"/api/tickets/{w.ticket()}/comments", json={"bodyMarkdown": "hello"}
+    )
+
+
+@probe("comment.edit_own")
+def _comment_edit(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    author = who if good else WHO["admin"]
+    if who.kind == "agent" and good:
+        give(w, key, who)
+    cid = comment_by(w, author, key)
+    return w.send(who, "PATCH", f"/api/comments/{cid}", json={"bodyMarkdown": "edited"})
+
+
+@probe("comment.delete")
+def _comment_delete(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    author = who if good else WHO["member"]
+    cid = comment_by(w, author, key)
+    return w.send(who, "DELETE", f"/api/comments/{cid}")
+
+
+@probe("ticket.progress")
+def _progress(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    return w.send(who, "POST", f"/api/tickets/{key}/progress", json={"text": "working"})
+
+
+@probe("ticket.link")
+def _link(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    other = w.ticket()
+    if not good:  # a blocker on a ticket of another project
+        made = w.admin("POST", "/api/tickets", json={"project": "acme-reach", "title": "X"})
+        assert made.status_code == 201, made.text
+        other = str(made.json()["ticket"]["key"])
+    return w.send(who, "POST", f"/api/tickets/{key}/blockers", json={"by": other})
+
+
+@probe("ticket.withdraw_wait")
+def _withdraw(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    if who.kind == "agent" and good:
+        give(w, key, who)  # the assignee withdraws
+    asked = "member-a" if good else "member-b"  # a person withdraws a wait addressed to them
+    assert w.patch(key, WHO["admin"], waitingOnId=asked).status_code == 200
+    return w.send(who, "POST", f"/api/tickets/{key}/withdraw")
 
 
 def kinds_of(action_id: str) -> tuple[str, ...]:
@@ -236,10 +298,14 @@ def differences(world: World, prefix: str) -> list[tuple[Any, ...]]:
         for kind in kinds_of(action_id):
             for good in (True, False) if cat.ceiling(action_id, kind) in "CO" or action_id in BOTH_STATES else (True,):
                 try:
-                    who = OUTSIDER if kind == "designated_lead" and not good else WHO[kind]
+                    who = OUTSIDER if kind == "designated_lead" and not good and action_id not in NO_SWAP else WHO[kind]
                     response = PROBES[action_id](world, who, good)
                 except AssertionError as broken:
                     wrong.append((action_id, kind, good, "PROBE BROKEN", str(broken)[:200]))
+                    continue
+                if not refused(response) and response.status_code >= 300:
+                    # neither a refusal nor a success: the probe's request is no proof of anything
+                    wrong.append((action_id, kind, good, "INCONCLUSIVE", response.status_code, response.text[:160]))
                     continue
                 got = not refused(response)
                 if got != expected(action_id, kind, good):
