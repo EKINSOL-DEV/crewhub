@@ -34,11 +34,7 @@ project.features member | 403 forbidden | Admin only
 project.features operator | 403 forbidden | Admin only
 project.features router | 403 forbidden | Admin only
 project.lead admin_key | 403 owner_only | Only the owner or crewhub lead may do this
-project.lead agent | 403 forbidden | Project administration right required
-project.lead designated_lead | 403 forbidden | Project administration right required
 project.lead member | 403 forbidden | Admin only
-project.lead operator | 403 forbidden | Project administration right required
-project.lead router | 403 forbidden | Project administration right required
 project.links admin | 403 owner_only | Only the signed-in owner may do this
 project.links agent | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links member | 403 owner_only | Only the signed-in owner may do this

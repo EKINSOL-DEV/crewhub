@@ -260,8 +260,12 @@ project.labels operator # a project_admin right (a grant, with and without) is n
 project.labels reader # reader is judged in current_principal, which the in-memory test replaces
 project.labels router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
 project.labels service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
+project.lead agent # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
 project.lead builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips
+project.lead designated_lead # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
+project.lead operator # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
 project.lead reader # reader is judged in current_principal, which the in-memory test replaces
+project.lead router # the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: no proof of that rule
 project.lead service # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
 project.links admin_key # a refusal-only smoke check (one request, the catalogue letter as expectation): not a verification
 project.links builder # builder authentication is a real credential guard (auth/builder.py) that the principal override skips

@@ -691,7 +691,12 @@ def observed_letter(good: str, bad: str, meta: Meta) -> str:
 
 
 # Cells moved to the unprobed list, each with its reason (a success the world cannot build yet).
+LEAD_WHY = (
+    "the agent is refused by the project_admin right check (domain/rights.py:99-101) before the lead-change rule: "
+    "no proof of that rule"
+)
 SKIPPED: dict[tuple[str, str], str] = {
+    **{("project.lead", k): LEAD_WHY for k in ("agent", "designated_lead", "operator", "router")},
     (
         "ticket.checklist",
         "member",
