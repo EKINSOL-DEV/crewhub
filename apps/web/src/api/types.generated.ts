@@ -290,6 +290,8 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
+type CatalogueKind = 'switch' | 'fact'
+
 type CatalogueScope = 'installation' | 'project'
 
 type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
@@ -1537,11 +1539,12 @@ export interface CatalogueEntryOut {
   key: string
   label: string
   scope: CatalogueScope
+  kind: CatalogueKind
   /** on/off for a switch, the option or number for an enum or int feature, null = no limit */
   value: boolean | number | string | null
+  /** default and revision belong to a switch; both are null for a fact (a default can also be null = no limit). revision: the source's own; 0 = never set, so the default applies. */
   default: boolean | number | string | null
-  /** the source's revision or version; 0 = never set (the default applies) */
-  revision: number
+  revision: number | null
   updatedAt: string | null
   updatedBy: string | null
   /** a plugin's manifest version */
