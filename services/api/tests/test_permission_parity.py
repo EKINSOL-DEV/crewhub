@@ -38,7 +38,6 @@ from permission_parity_world import (
     World,
     as_,
     make_client,
-    refused,
 )
 
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are

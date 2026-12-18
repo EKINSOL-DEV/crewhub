@@ -55,7 +55,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `ticket.close` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Move to Done (people only) |
 | `ticket.reject` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Reject (Done, resolution rejected, with a reason) |
 | `ticket.reopen` | Y | Y | C | C | C | C | - | - | - | - | project | existing | Reopen Done work (an agent reopens ordinary Done, never a rejection) |
-| `ticket.mark_ready` | Y | Y | - | - | C | - | - | - | - | - | project | existing | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. Generic PATCH can also set the Ready label) |
+| `ticket.mark_ready` | Y | Y | - | - | Y | - | - | - | - | - | project | existing | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. Generic PATCH can also set the Ready label) |
 | `ticket.edit_text` | Y | Y | C | C | Y | Y | - | - | - | - | project | existing | Edit title and description (an agent: creator, assignee, designated lead or operator) |
 | `ticket.set_fields` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Change kind, priority and labels |
 | `ticket.assign` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Assign, reassign or clear the assignee |
@@ -64,8 +64,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `ticket.park` | Y | Y | C | - | C | C | - | - | - | - | project | existing | Park Planned or In Progress work (a person, or a lead-role agent that is NOT the ticket's assignee; a router never (domain/park.py:62-82)) |
 | `ticket.unpark` | Y | Y | Y | - | Y | Y | - | - | - | - | project | existing | Unpark a parked ticket (a person or any lead-role agent, the assignee included; a router never (domain/park.py:180-191)) |
 | `ticket.archive` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Archive Done tickets, one or in bulk |
-| `ticket.unarchive` | Y | Y | - | - | C | - | - | - | - | - | project | existing | Unarchive (a person or the project's lead, subject to release locks) |
-| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Add or remove links and blockers (a blocker write checks agent standing on both tickets) |
+| `ticket.unarchive` | Y | Y | - | - | Y | - | - | - | - | - | project | existing | Unarchive (a person or the project's lead, subject to release locks) |
+| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Add or remove links and blockers (a blocker is judged only by the write boundary: in `on` an agent needs standing on both tickets (so a designated lead can lack it on the other project); in `off` and `log` it passes. Ordinary links and blockers are different roads) |
 | `ticket.milestone` | Y | Y | C | - | C | C | - | - | - | - | project | existing | Set, clear or transfer a ticket's milestone through the ticket (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79)) |
 | `ticket.release_held` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Release a prepared (held) ticket (a person only (domain/tickets.py:541-545)) |
 | `ticket.checklist` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Tick a checklist item (a person, on an unarchived ticket) |
@@ -75,12 +75,12 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | project | existing | Edit a live normal comment (the author) |
 | `comment.delete` | O | Y | O | O | O | O | - | - | - | - | project | existing | Soft-delete a comment (the author or an admin) |
 | `card.ask` | - | - | C | C | C | C | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
-| `ticket.progress` | - | - | Y | - | Y | Y | - | - | - | - | project | existing | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559)) |
+| `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | project | existing | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
 | `card.answer` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Answer or send a Grill card (any enabled person, whoever the question addressed) |
 | `project.configure` | - | Y | C | C | C | C | - | - | C | - | project | existing | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |
-| `project.admin_fields` | - | Y | - | - | - | - | - | - | C | - | project | existing | Change a project's key, folders, session, type, app-note setting or release target fields on edit (a human admin, or a delegation; a project_admin right does not reach these (domain/projects.py:459-465)) |
+| `project.admin_fields` | - | Y | - | - | - | - | - | - | C | - | project | existing | Change a project's key, folders, session, type or app-note setting on edit (a human admin, or a delegation; a project_admin right does not reach these (domain/projects.py:459-465). The release target is its own route (project.repo_admin), not a field of this PATCH) |
 | `project.repos` | - | Y | C | C | C | C | - | - | C | - | project | existing | Add and edit a project's repositories (a human admin or an agent with a project_admin right; the admin key or another delegated admin credential needs a delegation) |
-| `project.repo_admin` | - | Y | - | - | - | - | - | - | C | - | project | existing | Retire or restore a repository, set the release target (a human admin only (an agent's project_admin right does not reach these)) |
+| `project.repo_admin` | - | Y | - | - | - | - | - | - | C | - | project | existing | Retire or restore a repository, set the release target (a human admin, or the admin key with a delegation (`require_human(admin=True)`, domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these) |
 | `project.image` | - | C | - | - | - | - | - | - | - | - | project | existing | Set or remove the project image (the owner only) |
 | `project.lead` | - | Y | - | - | - | - | - | - | C | - | project | existing | Designate or replace a project's lead (a human admin; the crewhub lead's admin key for the lead only (rides POST /api/projects and PATCH /api/projects/{slug})) |
 | `project.members_add` | - | C | - | - | - | - | - | - | C | - | project | existing | Add an agent to a project (the owner only (it grants access); the admin key needs a delegation) |
@@ -89,8 +89,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `project.features` | - | Y | - | - | - | - | - | - | C | - | project | existing | Switch project features (the admin key needs an owner-confirmed, single-use delegation; releases and watchdog nudges stay human-only) |
 | `project.rules` | - | Y | - | - | - | - | - | - | - | - | project | existing | Change the project rules (a human admin) |
 | `project.automations` | - | Y | - | - | - | - | - | - | - | - | project | existing | Administer automations and scheduled tasks (create, change, delete, decide a proposal) (a human admin) |
-| `automation.propose` | - | - | C | - | C | - | - | - | - | - | project | existing | Propose an automation or a scheduled task (an enabled internal lead-role agent with its own key that is the project's lead or a member of it (the operator flag passes nowhere); a router never) |
-| `project.links` | - | C | - | - | C | - | - | - | - | - | project | existing | Add, edit and remove project overview links (the owner's session or the project's own lead key) |
+| `automation.propose` | - | - | C | - | Y | C | - | - | - | - | project | existing | Propose an automation or a scheduled task (an enabled internal lead-role agent with its own key that is the project's lead or a member of it (the operator flag alone passes nowhere: an operator that is a member does); a router never) |
+| `project.links` | - | C | - | - | Y | - | - | - | - | - | project | existing | Add, edit and remove project overview links (the owner's session or the project's own lead key) |
 | `project.reports` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Write a report and comment on it |
 | `project.reports_export` | Y | Y | C | C | Y | Y | - | - | - | - | project | existing | Export reports (an agent: a member, the lead or an operator, whatever the boundary mode) |
 | `project.reports_change` | O | Y | O | O | O | O | - | - | - | - | project | existing | Edit, delete, archive or restore a report, or delete a report comment (the author or an admin) |
@@ -105,7 +105,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `release.edit` | C | Y | C | - | C | C | - | - | - | - | project | existing | Edit a release (a person (reassigning the lead: an admin); an agent: only the release's requested lead, on a draft, without changing members or the lead) |
 | `release.publish` | - | Y | C | - | C | C | - | - | - | - | project | existing | Publish a release (an admin forces it; an agent: only the requested lead, while a publish request is open. The requested lead can differ from the designated lead) |
 | `release.tag` | - | Y | - | - | C | - | - | - | - | - | project | existing | Record a release tag (an admin at any time; the DESIGNATED lead agent only while a publish request is open (lead column: conditional)) |
-| `release.app_note` | - | Y | - | - | C | - | - | - | - | - | project | existing | Record that the release note was posted in the project's own app (an admin or the designated lead agent) |
+| `release.app_note` | - | Y | - | - | Y | - | - | - | - | - | project | existing | Record that the release note was posted in the project's own app (an admin or the designated lead agent) |
 | `deploy.manage` | - | C | - | - | - | - | - | - | - | - | project | existing | Start, cancel and force-release a deploy (the owner only (domain/deploys.py:172,434,489)) |
 | `plugin.switch` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Switch a plugin on or off for a project (a human admin, with a revision check and an audit row) |
 | `project.create_archive` | - | Y | - | - | - | - | - | - | C | - | installation | existing | Create, archive and restore a project (a human admin or a verified delegation) |
@@ -114,7 +114,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `settings.global_feature` | - | C | - | - | - | - | - | - | - | - | installation | existing | Switch a global feature (the owner only) |
 | `settings.templates` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Ticket templates and project types (a human admin) |
 | `settings.users` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Create and change ordinary people (not admins) (a human admin (domain/user_access.py:38,65-78)) |
-| `settings.users_admin` | - | C | - | - | - | - | - | - | - | - | installation | existing | Create an admin, promote to admin, change or disable another admin or the owner (the owner only; an admin changes only their own password and display name (domain/user_access.py:38,65-78)) |
+| `settings.users_admin` | - | C | - | - | - | - | - | - | - | - | installation | existing | Create an admin, promote to admin, change or disable another admin or the owner (the owner only; an admin changes only their own display name here: an own password change is refused and goes through its own route (domain/user_access.py:58-64)) |
 | `settings.assistant` | - | C | - | - | - | - | - | - | - | - | installation | existing | Choose the assistant (the owner only) |
 | `settings.project_order` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Order the projects of the installation (a human admin) |
 | `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) (the owner's own session) |
@@ -146,13 +146,20 @@ because that right opens it today.
 
 ## The parity test and the central check (CL-850, part A)
 
-- **`auth/permission_check.py`** answers what the catalogue says (`decide`), and **nothing calls it from a request**. Today's guards alone
-  decide. `ENFORCING` is False, and the test asserts it stays False while any cell is unprobed. The predicates behind the conditional (`C`, `O`)
-  letters are not extracted yet: that is deferred, not dropped, because the owner's preview needs today's answer for those rows from the real guards.
-- **`tests/test_permission_parity.py`** sends the real request of each probed row, as each caller kind, through the real app in memory, and
-  fails on any difference with the catalogue's letter (a refusal is 401 or 403; anything else that is not a success proves nothing and fails as
-  inconclusive). The rows of the agent-open family are also probed under the boundary modes `off`, `log` and `on`. The letters describe `off`
-  and `log`; in `on` an agent needs standing in the project (a member, its designated lead, an operator; a router has none).
-- **Not yet probed** cells are listed by name in `tests/permission_parity_unprobed.txt` and asserted: a new row or kind cannot join them silently.
-  Enforcement never starts while that list is not empty. The `reader` kind is judged in the authentication layer, which the in-memory test
-  replaces by a principal: the real-door tests cover it.
+- **`auth/permission_check.py`** answers what the catalogue says (`decide`) and turns a principal into catalogue kinds (`caller_kinds`; the parity
+  test goes through it). **Nothing calls it from a request.** Today's guards alone decide. `ENFORCING` is False, and the test asserts it stays
+  False while any cell is unprobed. The predicates behind the conditional (`C`, `O`) letters are not extracted yet: that is deferred, not dropped,
+  because the owner's preview needs today's answer for those rows from the real guards.
+- **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
+  `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
+  state every time, and derives the letter from the two outcomes (allowed twice: `Y`; allowed then refused: `C`, or `O` when the probe says the
+  condition is authorship; refused twice: `-`), then compares it with the catalogue. A refusal counts only with the guard's own error code, never
+  any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
+  varies (for example no open publish request on `release.tag`).
+- The agent-open rows are also probed per agent kind (an ordinary member, an ordinary NON-member, a router, the designated lead, an operator) under
+  the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
+- **Not yet probed** cells are listed with a reason in `tests/permission_parity_unprobed.txt` and asserted both ways. **Enforcement never starts
+  while that list is not empty.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
+  asserted: each is probed or listed with a reason. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
+  setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet.
+- `reader` is judged in the authentication layer, which the in-memory test replaces by a principal: the real-door tests cover it.
