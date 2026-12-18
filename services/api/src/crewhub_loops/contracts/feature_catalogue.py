@@ -15,6 +15,8 @@ CatalogueScope = Literal["installation", "project"]
 # own store; a fact (an installed plugin, the effective brake) is read, not switched: it has
 # neither a default nor a revision
 CatalogueKind = Literal["switch", "setting", "fact"]
+# why a switch that is ON cannot work now (CL-849); the only reason the catalogue can tell today
+CatalogueReason = Literal["dependency_off"]
 
 
 class FeatureCompatibility(Response):
@@ -62,6 +64,11 @@ class CatalogueEntryOut(Response):
     updated_by: str | None = None
     meta: FeatureMeta | None = None  # version, channel, compatibility, dependencies (CL-848)
     write_route: str | None = None  # where the source's own write lives (information only)
+    # CL-849, project scope: whether the CALLER may use `write_route` (the route's own rule, read
+    # here for the screen; the route still decides) and why an ON switch is not effective. Both
+    # null when not told (installation scope, a setting, a fact).
+    can_change: bool | None = None
+    reason: CatalogueReason | None = None
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:

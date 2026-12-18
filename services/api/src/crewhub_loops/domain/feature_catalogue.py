@@ -246,4 +246,21 @@ def project_catalogue(
     reader: Reader, registry: PluginRegistry, project_id: str
 ) -> list[CatalogueEntry]:
     """One project's features, plugin switches, automations switch and scheduled-tasks switch."""
-    return [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id)]
+    rows = [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id)]
+    return _with_reasons(rows)
+
+
+def _with_reasons(rows: list[CatalogueEntry]) -> list[CatalogueEntry]:
+    """An ON switch whose dependency is a switch of this project that is OFF reports
+    `dependency_off` (analysis 2.5). The decision stays stored; only the reason is added."""
+    on = {e.id: e.value is True for e in rows if e.kind == "switch"}
+    out = []
+    for e in rows:
+        blocked = (
+            e.kind == "switch"
+            and e.value is True
+            and e.meta is not None
+            and any(on.get(d.id) is False for d in e.meta.dependencies)
+        )
+        out.append(e.model_copy(update={"reason": "dependency_off"}) if blocked else e)
+    return out
