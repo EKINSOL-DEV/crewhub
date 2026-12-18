@@ -283,6 +283,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # CL-259: the plugin folders: their own tables, their routes (one sentence stops the start)
         start_plugin_timers(setup_plugins(app, state))  # CL-501 S2: `ctx.every` timers
         seed_on_startup(state)
+        try:  # CL-851: which projects the feature state table can be trusted for; never stops boot
+            state.feature_states.verify_all(state.db)
+        except Exception:  # noqa: BLE001
+            logger.exception("the feature state check at start failed")
         try:
             reader_log.prune(state.db)  # CL-313: the read log keeps 30 days, for every reader
         except Exception:  # noqa: BLE001

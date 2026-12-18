@@ -38,4 +38,6 @@ def get_project_catalogue(
 ) -> FeatureCatalogueResponse:
     project_id = str(get_project(state.db, slug)["id"])
     view = catalogue.ProjectView(principal=principal, watchdog_mode=state.settings.watchdog_mode)
-    return _out(catalogue.project_catalogue(state.db, _registry(state), project_id, view))
+    return _out(catalogue.project_catalogue(
+            state.db, _registry(state), project_id, view, state.feature_states
+        ))

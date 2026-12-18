@@ -1,6 +1,7 @@
-"""CL-846: a read-only catalogue over the four switch systems. Every value comes from the source's
-own reader (`features`, `plugins`, `automations.settings`, `scheduled_tasks.settings`); this module
-holds no SQL and writes nothing.
+"""CL-846: a read-only catalogue over the four switch systems. CL-851 (6c): every project switch's
+value, revision, actor and time come from `feature_states.FeatureStateStore` (one read, no caller
+learns which side answered); a number or an option (a `setting`) is still read through `features`.
+This module holds no SQL and writes nothing.
 
 CL-848: one adapter per source. Each adapter reads its source and returns `CatalogueEntryOut` rows
 (the contract's one entry type; its validator holds the shape); a source's mapping, default and
@@ -19,7 +20,6 @@ say where the value is read from). Its `kind` is:
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.feature_catalogue import (
@@ -29,8 +29,7 @@ from crewhub_loops.contracts.feature_catalogue import (
     CatalogueScope,
     CatalogueSystem,
 )
-from crewhub_loops.domain import automations, features, scheduled_tasks
-from crewhub_loops.domain import plugins as plugin_service
+from crewhub_loops.domain import features
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
@@ -42,6 +41,7 @@ from crewhub_loops.domain.feature_inventory import (
     built_in_meta,
     feature_id,
 )
+from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins import sdk1_adapter
@@ -158,25 +158,63 @@ def _feature_entry(
 # ---- the adapters of the project scope --------------------------------------------------------
 
 
-def _project_features(
-    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
+def _project_switches(
+    reader: Reader,
+    registry: PluginRegistry,
+    project_id: str,
+    view: ProjectView,
+    store: FeatureStateStore,
 ) -> list[CatalogueEntry]:
+    """Every on/off switch of a project: the built-in features, automations, scheduled tasks and
+    the installed plugins. What each says (value, revision, actor, time) comes from the ONE store
+    read; label, default, meta, route and who may switch come from the inventory, the registry and
+    the predicates. A switch with no state was never set: its default, revision 0, no actor."""
+    states = store.read(reader, project_id)
     available = _available(registry)
+    out: list[CatalogueEntry] = []
     may = _may_switch_feature(reader, view, project_id)
-    return [
-        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE, available, may)
-        for state in features.list_features(reader, project_id)
-    ]
-
-
-def _project_plugins(
-    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
-) -> list[CatalogueEntry]:
-    out = []
-    available = _available(registry)
-    may = _may_switch_plugin(reader, view, project_id)
+    for feature in features.REGISTRY.values():
+        if feature.type != "bool":
+            continue
+        s = states.get(feature_id(feature.key))
+        shown = features.FeatureState(
+            feature,
+            feature.default if s is None else s.enabled,
+            0 if s is None else s.revision,
+            None if s is None else s.updated_at,
+            None if s is None else s.updated_by,
+        )
+        out.append(_feature_entry(shown, "project", _PROJECT_FEATURE_ROUTE, available, may))
+    for entry_id, system, label, route, may_switch in (
+        (
+            AUTOMATIONS_ID,
+            "automations",
+            "Automations",
+            _AUTOMATIONS_ROUTE,
+            _may_switch_automations,
+        ),
+        (
+            SCHEDULED_TASKS_ID,
+            "scheduledTasks",
+            "Scheduled tasks",
+            _SCHEDULED_ROUTE,
+            _may_switch_scheduled,
+        ),
+    ):
+        out.append(
+            _settings_entry(
+                entry_id,
+                system,  # type: ignore[arg-type]
+                label,
+                states.get(entry_id),
+                route,
+                available,
+                may_switch(reader, view, project_id),
+            )
+        )
+    may_plugin = _may_switch_plugin(reader, view, project_id)
     for item in registry.list():
-        enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
+        s = states.get(item.manifest.id)
         out.append(
             CatalogueEntry(
                 id=item.manifest.id,
@@ -185,22 +223,38 @@ def _project_plugins(
                 label=item.manifest.title,
                 scope="project",
                 kind="switch",
-                value=enabled,
+                value=False if s is None else s.enabled,
                 default=False,
-                revision=revision,
+                revision=0 if s is None else s.revision,
                 meta=sdk1_adapter.adapt(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
-                can_change=may,
+                can_change=may_plugin,
             )
         )
     return out
+
+
+def _project_settings(
+    reader: Reader,
+    registry: PluginRegistry,
+    project_id: str,
+    view: ProjectView,
+    store: FeatureStateStore,
+) -> list[CatalogueEntry]:
+    """The numbers and options of a project's features: a `setting` is not in the store."""
+    available = _available(registry)
+    return [
+        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE, available)
+        for state in features.list_features(reader, project_id)
+        if state.feature.type != "bool"
+    ]
 
 
 def _settings_entry(
     entry_id: str,
     system: CatalogueSystem,
     label: str,
-    row: dict[str, Any],
+    state: FeatureState | None,
     route: str,
     available: Mapping[str, str],
     can_change: bool | None,
@@ -212,58 +266,23 @@ def _settings_entry(
         label=label,
         scope="project",
         kind="switch",
-        value=bool(row["enabled"]),
+        value=False if state is None else state.enabled,
         default=False,
-        revision=row["version"],
-        updated_at=row["updatedAt"],
-        updated_by=row["updatedBy"],
+        revision=0 if state is None else state.revision,
+        updated_at=None if state is None else state.updated_at,
+        updated_by=None if state is None else state.updated_by,
         meta=built_in_meta(entry_id, available),
         write_route=route,
         can_change=can_change,
     )
 
 
-def _project_automations(
-    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
-) -> list[CatalogueEntry]:
-    row = automations.settings(reader, project_id)
-    return [
-        _settings_entry(
-            AUTOMATIONS_ID,
-            "automations",
-            "Automations",
-            row,
-            _AUTOMATIONS_ROUTE,
-            _available(registry),
-            _may_switch_automations(reader, view, project_id),
-        )
-    ]
-
-
-def _project_scheduled_tasks(
-    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
-) -> list[CatalogueEntry]:
-    row = scheduled_tasks.settings(reader, project_id)
-    return [
-        _settings_entry(
-            SCHEDULED_TASKS_ID,
-            "scheduledTasks",
-            "Scheduled tasks",
-            row,
-            _SCHEDULED_ROUTE,
-            _available(registry),
-            _may_switch_scheduled(reader, view, project_id),
-        )
-    ]
-
-
 _PROJECT_ADAPTERS: tuple[
-    Callable[[Reader, PluginRegistry, str, ProjectView], list[CatalogueEntry]], ...
+    Callable[[Reader, PluginRegistry, str, ProjectView, FeatureStateStore], list[CatalogueEntry]],
+    ...,
 ] = (
-    _project_features,
-    _project_plugins,
-    _project_automations,
-    _project_scheduled_tasks,
+    _project_switches,
+    _project_settings,
 )
 
 # ---- the adapters of the installation scope ---------------------------------------------------
@@ -323,13 +342,22 @@ def installation_catalogue(reader: Reader, registry: PluginRegistry) -> list[Cat
 
 
 def project_catalogue(
-    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView | None = None
+    reader: Reader,
+    registry: PluginRegistry,
+    project_id: str,
+    view: ProjectView | None = None,
+    store: FeatureStateStore | None = None,
 ) -> list[CatalogueEntry]:
     """One project's features, plugin switches, automations switch and scheduled-tasks switch, in
     the inventory's order (the built-ins as `BUILT_IN` lists them, then the plugins by ID, then the
     settings), each switch with the reason it is not working, if it is not."""
     view = view or ProjectView(principal=None, watchdog_mode="nudge")
-    rows = [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id, view)]
+    store = store or FeatureStateStore()
+    rows = [
+        e
+        for adapter in _PROJECT_ADAPTERS
+        for e in adapter(reader, registry, project_id, view, store)
+    ]
     archived = _archived(reader, project_id)
     stops = _Stops(
         archived=archived,
