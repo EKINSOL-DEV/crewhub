@@ -370,7 +370,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for route in iter_api_routes(app)
         if len(parts := route.path.split("/")) > 2 and parts[2] and "{" not in parts[2]
     )
-    app.add_middleware(PermissionObserver)  # CL-865: after the response, a put_nowait
+    app.add_middleware(PermissionObserver)  # CL-865: after the response, a lock-free deque append
     app.add_middleware(
         RefusedWriteLog, families=families | {"plugins"}
     )  # plugin routes are mounted in the lifespan

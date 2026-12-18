@@ -27,6 +27,7 @@ from crewhub_loops.auth.permission_observer import (
 
 AGENT = Who("ag_1", "agent", None, "lead", "agent", False, False, False, False)
 OPERATOR = Who("ag_2", "agent", None, "lead", "agent", True, False, False, False)
+ROUTER = Who("ag_3", "agent", None, "router", "agent", False, False, False, False)
 MEMBER_STANDING = Standing("p", True, False, False)
 OUTSIDE = Standing("p", False, False, False)
 
@@ -51,6 +52,7 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
         judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
     ]
     assert all(row is not None for row in judged)
+    assert judge(event("POST", comment, 403, ROUTER), OUTSIDE).finding == ""  # type: ignore[union-attr]
     outsider, member, patch, create, operator, progress = judged
     assert (outsider.guard, outsider.catalogue, outsider.proposed, outsider.finding) == (  # type: ignore[union-attr]
         "refused",
@@ -89,6 +91,9 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
     conn.execute("COMMIT")
     assert (counts.keys, counts.findings, counts.capped) == (1, 0, 1)
     assert conn.execute("SELECT count(*) FROM findings").fetchone()[0] == 0
+    # every key from today: the new key is refused (not `written`), its finding is still kept
+    today = Judged(**{**seed.__dict__, "day": "2026-12-02", "action": "y"})
+    assert write_row(conn, today, counts) is False and counts.findings == 1
     conn.close()
 
 

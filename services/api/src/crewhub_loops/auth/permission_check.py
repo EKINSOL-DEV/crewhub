@@ -1,4 +1,4 @@
-"""CL-850 (part A): the central actor-aware check, read from the catalogue, called by nothing.
+"""CL-850 (part A): the central actor-aware check, from the catalogue; no request path calls it.
 
 `decide` answers what the catalogue (`permission_catalogue.py`) says a caller may do. It enforces
 nothing and no request path calls it: today's guards alone decide every request. It becomes
