@@ -1,6 +1,9 @@
 """CL-846: a read-only catalogue over the four switch systems. Every value comes from the source's
 own reader (`features`, `plugins`, `automations.settings`, `scheduled_tasks.settings`); this module
-holds no SQL and writes nothing."""
+holds no SQL and writes nothing.
+
+An entry is a `switch` (a default and a revision of its own) or a `fact` (an installed plugin, the
+effective scheduled-tasks brake): a fact has no default and no revision, so both are null."""
 
 from typing import Any
 
@@ -9,18 +12,21 @@ from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.plugins.loader import PluginRegistry
 
+# the templates as the routers mount them (information for the settings table of a later step)
 _PROJECT_FEATURE_ROUTE = "PUT /api/projects/{slug}/features"
-_PLUGIN_ROUTE = "PUT /api/projects/{slug}/plugins/{id}"
+_GLOBAL_FEATURE_ROUTE = "PUT /api/features/global/{key}"
+_PLUGIN_ROUTE = "PUT /api/projects/{slug}/plugins/{plugin_id}"
 _AUTOMATIONS_ROUTE = "PUT /api/projects/{slug}/automations/settings"
 _SCHEDULED_ROUTE = "PUT /api/projects/{slug}/scheduled-tasks-settings"
 
 
-def _feature_entry(state: features.FeatureState, scope: str, route: str | None) -> dict[str, Any]:
+def _feature_entry(state: features.FeatureState, scope: str, route: str) -> dict[str, Any]:
     return {
         "system": "features",
         "key": state.feature.key,
         "label": state.feature.label,
         "scope": scope,
+        "kind": "switch",
         "value": state.value,
         "default": state.feature.default,
         "revision": state.revision,
@@ -31,33 +37,36 @@ def _feature_entry(state: features.FeatureState, scope: str, route: str | None) 
 
 
 def installation_catalogue(reader: Reader, registry: PluginRegistry) -> list[dict[str, Any]]:
-    """The installation's flags, the installed plugins and the scheduled-tasks brake."""
-    out = [
-        _feature_entry(features.get_global_feature(reader, key), "installation", None)
-        for key in features.GLOBAL_REGISTRY
-    ]
+    """The installation's flags, the installed plugins and the effective scheduled-tasks brake."""
+    states = {key: features.get_global_feature(reader, key) for key in features.GLOBAL_REGISTRY}
+    out = [_feature_entry(s, "installation", _GLOBAL_FEATURE_ROUTE) for s in states.values()]
     out.extend(
         {
             "system": "plugins",
             "key": item.manifest.id,
             "label": item.manifest.title,
             "scope": "installation",
+            "kind": "fact",
             "value": True,  # installed: the folder is in the release
-            "default": True,
-            "revision": 0,
+            "default": None,
+            "revision": None,
             "version": item.manifest.version,
         }
         for item in registry.list()
     )
+    # the effective brake: the operator's variable OR the stored flag, which is the SAME read the
+    # flag's own entry above shows (`features.scheduled_tasks_paused` reads it a second time)
+    stored = states[features.SCHEDULED_TASKS_PAUSED].value is True
     out.append(
         {
             "system": "scheduledTasks",
             "key": "brake",
-            "label": "Scheduled tasks paused (switch or operator brake)",
+            "label": "Scheduled tasks stopped (operator brake or owner's pause)",
             "scope": "installation",
-            "value": features.scheduled_tasks_paused(reader),
-            "default": False,
-            "revision": 0,
+            "kind": "fact",
+            "value": features.scheduled_tasks_forced_off() or stored,
+            "default": None,
+            "revision": None,
         }
     )
     return out
@@ -79,6 +88,7 @@ def project_catalogue(
                 "key": item.manifest.id,
                 "label": item.manifest.title,
                 "scope": "project",
+                "kind": "switch",
                 "value": enabled,
                 "default": False,
                 "revision": revision,
@@ -97,6 +107,7 @@ def project_catalogue(
                 "key": "enabled",
                 "label": label,
                 "scope": "project",
+                "kind": "switch",
                 "value": row["enabled"],
                 "default": False,
                 "revision": row["version"],
