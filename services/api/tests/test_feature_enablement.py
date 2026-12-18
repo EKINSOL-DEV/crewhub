@@ -1,0 +1,205 @@
+"""CL-852 (S3): which features are effective in a project, read through the feature state store;
+`enabled_projects` and `enabled_by` answer exactly what the old SQL on `project_plugins` answered;
+the plugin route guard reads the same store. In memory; five tests."""
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.domain import feature_enablement, features
+from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry
+from crewhub_loops.hooks.errors import HookError
+from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins.loader import _switched_on
+
+
+def manifest(plugin_id: str, **requires: Any) -> PluginManifest:
+    return PluginManifest.model_validate(
+        {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1, "requires": requires}
+    )
+
+
+def add_project(db: Any, n: int, archived: bool = False) -> str:
+    project_id = f"pr_{n}"
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at,"
+            " archived_at) VALUES (?, ?, ?, ?, 'leader', 'x', 'x', ?)",
+            (project_id, f"p{n}", f"P{n}", f"P{n}", "x" if archived else None),
+        )
+    return project_id
+
+
+def switch_plugin(db: Any, project_id: str, plugin_id: str, enabled: bool, by: str = "ada") -> None:
+    """A row of the old table; the triggers copy it into the store's table."""
+    with db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO project_plugins (project_id, plugin_id, enabled, revision,"
+            " updated_at, updated_by) VALUES (?, ?, ?, 1, 'x', ?)",
+            (project_id, plugin_id, int(enabled), by),
+        )
+
+
+def drift(db: Any, project_id: str, plugin_id: str) -> None:
+    """The table says the opposite of the old tables (a writer the triggers missed)."""
+    db.conn.execute(
+        "UPDATE project_feature_state SET enabled = 1 - enabled WHERE project_id = ?"
+        " AND feature_id = ?",
+        (project_id, plugin_id),
+    )
+
+
+def old_enabled_projects(db: Any, plugin_id: str, limit: int) -> list[tuple[str, str]]:
+    """The query `PluginContext.enabled_projects` ran before the store read it."""
+    rows = db.query(
+        "SELECT p.id, pp.updated_by FROM project_plugins pp JOIN projects p ON p.id = pp.project_id"
+        " WHERE pp.plugin_id = ? AND pp.enabled = 1 AND p.archived_at IS NULL"
+        " ORDER BY p.id LIMIT ?",
+        (plugin_id, limit),
+    )
+    return [(r["id"], r["updated_by"]) for r in rows]
+
+
+def test_a_feature_is_effective_when_it_is_on_and_everything_it_requires_is(
+    project_db: Any,
+) -> None:
+    plugins = {
+        "base": manifest("base"),
+        "needy": manifest("needy", features={"base": ">=0.1.0", "releases": ">=1.0.0 <2.0.0"}),
+        "newer": manifest("newer", features={"base": ">=2.0.0"}),  # a range base does not meet
+    }
+    store = FeatureStateStore()
+
+    def effective() -> list[str]:
+        return sorted(feature_enablement.effective_ids(project_db, store, "pr_1", plugins))
+
+    for plugin_id in plugins:
+        switch_plugin(project_db, "pr_1", plugin_id, True)
+    assert effective() == ["base"]  # needy: releases is off; newer: its range is not met
+    features.set_feature(project_db, None, "alpha", "releases", True, revision=0, actor_id="ada")
+    assert effective() == ["base", "needy", "releases"]
+    switch_plugin(
+        project_db, "pr_1", "base", False
+    )  # the dependency goes off: so does what needs it
+    assert effective() == ["releases"]
+    switch_plugin(project_db, "pr_1", "base", True)
+    # the table has drifted from the old tables: the old tables answer, the project is not clean
+    drift(project_db, "pr_1", "needy")
+    drifted = FeatureStateStore()
+    assert sorted(feature_enablement.effective_ids(project_db, drifted, "pr_1", plugins)) == [
+        "base",
+        "needy",
+        "releases",
+    ]
+    assert drifted.unclean() == ["pr_1"]
+    # a call made inside the write transaction sees its OWN uncommitted switch
+    with write_tx(project_db, None) as tx:
+        tx.execute(
+            "UPDATE project_plugins SET enabled = 0 WHERE project_id = 'pr_1' AND plugin_id = 'base'"
+        )
+        inside = feature_enablement.effective_ids(tx, FeatureStateStore(), "pr_1", plugins)
+    assert sorted(inside) == ["releases"]
+
+
+def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -> None:
+    for n in (2, 4):
+        add_project(project_db, n)
+    add_project(project_db, 3, archived=True)
+    for pid, on in (("pr_1", True), ("pr_2", True), ("pr_3", True), ("pr_4", False)):
+        switch_plugin(project_db, pid, "hello", on)
+    switch_plugin(project_db, "pr_1", "other", True)  # another plugin's row is not this plugin's
+
+    def new(store: FeatureStateStore, limit: int) -> list[tuple[str, str]]:
+        found = feature_enablement.enabled_in(project_db, store, "hello", limit)
+        return [(r.project_id, r.updated_by) for r in found]
+
+    store = FeatureStateStore()
+    for limit in (0, 1, 2, 10):  # archived and switched-off projects are left out, in ID order
+        assert new(store, limit) == old_enabled_projects(project_db, "hello", limit)
+    assert new(store, 10) == [("pr_1", "ada"), ("pr_2", "ada")]
+    drift(project_db, "pr_2", "hello")  # a project that is not clean reads the old tables
+    drifted = FeatureStateStore()
+    assert new(drifted, 10) == old_enabled_projects(project_db, "hello", 10)
+    assert drifted.unclean() == ["pr_2"]
+
+
+def test_enabled_by_returns_what_the_old_query_returned(project_db: Any) -> None:
+    add_project(project_db, 2)
+    add_project(project_db, 3)
+    switch_plugin(project_db, "pr_1", "hello", True)
+    switch_plugin(project_db, "pr_2", "hello", False)  # a row that is off still names who
+
+    def old(project_id: str) -> str | None:
+        row = project_db.query_one(
+            "SELECT updated_by FROM project_plugins WHERE project_id = ? AND plugin_id = 'hello'",
+            (project_id,),
+        )
+        return None if row is None else str(row["updated_by"])
+
+    store = FeatureStateStore()
+    for pid in ("pr_1", "pr_2", "pr_3"):  # on, off, never set
+        assert feature_enablement.enabled_by(project_db, store, pid, "hello") == old(pid)
+    assert old("pr_2") == "ada" and old("pr_3") is None
+    drift(project_db, "pr_1", "hello")
+    assert feature_enablement.enabled_by(project_db, FeatureStateStore(), "pr_1", "hello") == "ada"
+
+
+def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project switch of every plugin route (`loader._switched_on`, called by the router
+    dependency; the 409 itself is the existing plugin tests', which pass unedited)."""
+    state = SimpleNamespace(db=project_db, feature_states=FeatureStateStore())
+
+    def on() -> bool:
+        return _switched_on(state, "pr_1", "hello")  # type: ignore[arg-type]
+
+    assert not on()  # never switched
+    switch_plugin(project_db, "pr_1", "hello", True)
+    assert on()
+    switch_plugin(project_db, "pr_1", "hello", False)
+    assert not on()  # a row that is off
+    switch_plugin(project_db, "pr_1", "hello", True)
+    drift(project_db, "pr_1", "hello")  # the table says off, the old tables say on
+    state.feature_states = FeatureStateStore()
+    assert on()  # the project is not clean: the old tables answer
+    assert state.feature_states.unclean() == ["pr_1"]
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(state.feature_states, "get", broken)
+    assert not on()  # an unreadable state is off: the route says 409 `plugin_off`
+
+
+def test_the_dispatcher_takes_enablement_from_the_callers_reader_and_a_reader_cannot_isolate(
+    project_db: Any,
+) -> None:
+    plugins = {"aaa": manifest("aaa"), "bbb": manifest("bbb")}
+    spec = SPECS[0]  # on_state_changed, an isolated hook
+    registry = Registry(SPECS)
+
+    from crewhub_loops.hooks import hookimpl
+
+    @hookimpl(spec.name)
+    def noted(feature_id: str, enabled: bool) -> None:  # pragma: no cover - observe calls nothing
+        raise AssertionError("observe mode calls nobody")
+
+    registry.publish([Registration("aaa", (noted,)), Registration("bbb", (noted,))])
+    switch_plugin(project_db, "pr_1", "aaa", True)
+    dispatcher = Dispatcher(registry)  # no enablement bound at start: the call brings it
+    store = FeatureStateStore()
+    context = feature_enablement.ReaderContext(project_db, store, lambda: plugins)
+    assert (
+        dispatcher.session(context)
+        .call(spec.name, project_id="pr_1", feature_id="x", enabled=True)
+        .observed
+    )
+    assert dispatcher.observation.snapshot()["calls"] == {(spec.name, "aaa", "pr_1"): 1}
+    dispatcher.set_mode(spec.name, Mode.EXECUTE)
+    with pytest.raises(HookError, match="could not isolate"):  # a reader has no savepoint
+        dispatcher.session(context).call(spec.name, project_id="pr_1", feature_id="x", enabled=True)

@@ -28,8 +28,8 @@ def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta
     if manifest.sdk == SDK_VERSION:
         # an SDK 1 plugin does not use hooks: one that asks for a range of them cannot be met
         compatible = hooks is None
-    else:  # SDK 2: the range, if any, must hold for this server's hook API
-        compatible = hooks is None or satisfies(HOOK_API_VERSION, hooks)
+    else:  # SDK 2 names the range (the loader refuses one that does not); it must hold here
+        compatible = hooks is not None and satisfies(HOOK_API_VERSION, hooks)
     return FeatureMeta(
         version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
         channel=manifest.channel,

@@ -48,7 +48,17 @@ def plugin(
 ) -> Path:
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
-    body = {"id": plugin_id, "version": "0.1.0", "title": plugin_id.title(), "sdk": sdk, **manifest}
+    requires = dict(manifest.pop("requires", {}))
+    if sdk == 2 and "hooks" not in requires:  # an SDK 2 manifest names its hook API
+        requires["hooks"] = ">=2.0.0 <3.0.0"
+    body = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id.title(),
+        "sdk": sdk,
+        "requires": requires,
+        **manifest,
+    }
     (folder / "plugin.json").write_text(json.dumps(body))
     (folder / "plugin.py").write_text(code)
     if sql:
@@ -80,11 +90,15 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
         (plugin(tmp_path, "future", SDK2_PLUGIN, requires={"hooks": ">=3.0.0"}), "hook API"),
         (plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3), "this server speaks sdk 1 and 2"),
         (plugin(tmp_path, "keyed", SDK2_PLUGIN, secrets=["k"], hosts=["a.com"]), "declares no"),
+        # an SDK 2 manifest must name its hook API: a missing range is refused
+        (plugin(tmp_path, "norange", SDK2_PLUGIN, requires={"hooks": None}), "requires.hooks"),
     ]
     for folder, why in cases:
         with pytest.raises(PluginError, match=why) as stopped:
             read_manifest(folder)
-        assert stopped.value.reason == "invalid_manifest"
+        assert stopped.value.reason == (
+            "hooks_invalid" if "norange" in str(folder) else "invalid_manifest"
+        )
     # an SDK 1 plugin keeps its answer: a range of hooks is not one it can meet
     old = PluginManifest.model_validate(
         {

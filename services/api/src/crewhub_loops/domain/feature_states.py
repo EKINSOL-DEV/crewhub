@@ -44,6 +44,7 @@ from crewhub_loops.domain.feature_state_legacy import read_legacy
 from crewhub_loops.domain.feature_state_store import (
     FeatureStateRow,
     missing_triggers,
+    read_feature_rows,
     read_table,
 )
 
@@ -68,6 +69,11 @@ def _plain(rows: dict[str, FeatureStateRow]) -> dict[str, FeatureState] | None:
             return None
         out[feature_id] = FeatureState(r.enabled, r.revision, r.updated_by, r.updated_at)
     return out
+
+
+def _fields(r: FeatureStateRow) -> tuple[bool, int, str, str]:
+    assert r.enabled is not None  # the caller checked it is plain
+    return (r.enabled, r.revision, r.updated_by, r.updated_at)
 
 
 def _what(c: Comparison) -> str:
@@ -115,6 +121,41 @@ class FeatureStateStore:
         installed_plugins: Container[str] | None = None,
     ) -> FeatureState | None:
         return self.read(reader, project_id, installed_plugins).get(feature_id)
+
+    def enabled_in(
+        self, reader: Reader, feature_id: str, limit: int
+    ) -> list[tuple[str, FeatureState]]:
+        """The live (not archived) projects where `feature_id` is ON, by project ID, at most
+        `limit`, with the state. Same answer as `read` project by project: a clean project from the
+        table (one query for the feature's rows), a project that is not clean from the old tables
+        (one reading of that project, only for this ID). A feature with no row is not on here (the
+        default of a built-in is the catalogue's, as for `read`)."""
+        if limit <= 0:
+            return []
+        live = [
+            str(r["id"])
+            for r in reader.query("SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")
+        ]
+        rows: dict[str, FeatureStateRow] | None = None
+        out: list[tuple[str, FeatureState]] = []
+        for project_id in live:
+            state: FeatureState | None
+            if self._is_clean(reader, project_id):
+                if rows is None:
+                    rows = read_feature_rows(reader, feature_id)
+                row = rows.get(project_id)
+                if row is not None and row.enabled is None:
+                    self._mark_unclean(project_id, "a table row is not plain")
+                    state = self.get(reader, project_id, feature_id, {feature_id})
+                else:
+                    state = None if row is None else FeatureState(*_fields(row))
+            else:
+                state = self.get(reader, project_id, feature_id, {feature_id})
+            if state is not None and state.enabled:
+                out.append((project_id, state))
+                if len(out) == limit:
+                    break
+        return out
 
     def unclean(self) -> list[str]:
         """The projects whose last check was not clean, by ID."""

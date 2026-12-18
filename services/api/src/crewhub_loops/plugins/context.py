@@ -49,9 +49,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comments, host_tasks
+from crewhub_loops.domain import comments, feature_enablement, host_tasks
 from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.hosts import working_host
 from crewhub_loops.domain.projects import get_project, get_project_by_id, require_active_project
 from crewhub_loops.domain.tickets import get_ticket
@@ -181,8 +182,12 @@ class PluginContext:
         router: APIRouter,
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
+        feature_states: FeatureStateStore | None = None,
     ) -> None:
         self.id = manifest.id
+        # CL-852 (S3): who is switched on where is read through the feature state store; a context
+        # built without the app's own (a test) gets one of its own, which checks as it reads
+        self._states = feature_states if feature_states is not None else FeatureStateStore()
         self.secret = secret  # bound at load to this plugin's id and declared names (secrets.py)
         self._transport = transport
         self.manifest = manifest
@@ -332,27 +337,16 @@ class PluginContext:
 
     def enabled_projects(self, limit: int) -> list[EnabledProject]:
         """The live projects THIS plugin is switched on for, by project id, at most `limit`.
-        CL-713."""
-        rows = self._db.query(
-            "SELECT p.id, pp.updated_by FROM project_plugins pp"
-            " JOIN projects p ON p.id = pp.project_id"
-            " WHERE pp.plugin_id = ? AND pp.enabled = 1 AND p.archived_at IS NULL"
-            " ORDER BY p.id LIMIT ?",
-            (self.id, limit),
-        )
+        CL-713. Read through the feature state store (CL-852 S3): the same rows as before."""
         return [
-            EnabledProject(id=r["id"], updated_by=r["updated_by"], refuse=self._removed)
-            for r in rows
+            EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
+            for r in feature_enablement.enabled_in(self._db, self._states, self.id, limit)
         ]
 
     def enabled_by(self, project_id: str) -> str | None:
         """Who switched THIS plugin on (or last changed it) for the project, enabled or not; None
         when there is no row. CL-713."""
-        row = self._db.query_one(
-            "SELECT updated_by FROM project_plugins WHERE project_id = ? AND plugin_id = ?",
-            (project_id, self.id),
-        )
-        return None if row is None else str(row["updated_by"])
+        return feature_enablement.enabled_by(self._db, self._states, project_id, self.id)
 
     def host_task(
         self,

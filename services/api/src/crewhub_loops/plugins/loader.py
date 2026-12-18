@@ -33,7 +33,6 @@ from crewhub_loops.contracts.plugins import (
     PluginManifest,
 )
 from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
-from crewhub_loops.domain.plugins import plugin_enabled
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import hook_load, migrations
@@ -170,7 +169,13 @@ def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
             plugin=name,
         )
     wanted = manifest.requires.hooks
-    if wanted is not None and not satisfies(HOOK_API_VERSION, wanted):
+    if wanted is None:
+        raise PluginError(
+            f"plugin {name}: an sdk 2 plugin says which hook API it needs (requires.hooks)",
+            reason="hooks_invalid",
+            plugin=name,
+        )
+    if not satisfies(HOOK_API_VERSION, wanted):
         raise PluginError(
             f"plugin {name}: it needs the hook API {wanted}, this server has {HOOK_API_VERSION}",
             reason="invalid_manifest",
@@ -241,7 +246,7 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
             projects.append(str(get_project(state.db, str(path["slug"]))["id"]))
         if "ref" in path:  # resolved from the ticket, here; a route with BOTH checks both
             projects.append(str(get_ticket(state.db, str(path["ref"]))["project_id"]))
-        if not all(plugin_enabled(state.db, pid, plugin_id) for pid in projects):
+        if not all(_switched_on(state, pid, plugin_id) for pid in projects):
             raise ApiError(
                 "plugin_off",
                 f"The {title} plugin is off for this project:"
@@ -251,6 +256,20 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
 
     depends: params.Depends = Depends(dependency)
     return depends
+
+
+def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
+    """CL-852 (S3): the project switch, read through the feature state store (a project that is not
+    clean is read from the old tables, as the store decides). A state that cannot be read is off:
+    the route answers 409 `plugin_off`, never "on"."""
+    try:
+        found = state.feature_states.get(state.db, project_id, plugin_id, {plugin_id})
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "plugin %s: its project switch could not be read (%s)", plugin_id, type(exc).__name__
+        )
+        return False
+    return found is not None and found.enabled
 
 
 def _refuse_routes_without_a_project(manifest: PluginManifest, router: APIRouter) -> None:
@@ -459,6 +478,7 @@ def _load_one(  # type: ignore[no-untyped-def]
         router,
         secrets.reader_for(manifest.id, manifest.secrets),
         transport,
+        state.feature_states,
     )
     ctx.in_register = True  # a name the SDK removed refuses with `sdk_removed` here (CL-768)
     try:
