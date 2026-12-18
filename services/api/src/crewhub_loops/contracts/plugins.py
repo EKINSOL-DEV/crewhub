@@ -16,7 +16,9 @@ from pydantic import AfterValidator, Field, SecretStr, StringConstraints
 from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
-SDK_VERSION = 1  # the one SDK version this server speaks
+SDK_VERSION = 1  # the SDK 1 contract: `register(ctx)` with routes, timers and undos
+SUPPORTED_SDKS = (1, 2)  # CL-852: SDK 2 plugins register hooks (`register(ctx)` with `ctx.hooks`)
+HOOK_API_VERSION = "2.0.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{2,24}$")]

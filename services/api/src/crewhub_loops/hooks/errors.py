@@ -3,7 +3,10 @@
 
 class HookRegistrationError(ValueError):
     """A registration the registry refuses. The message names the feature and the hook; the
-    start stops on it (the loader, a later slice) and the previous registry stays live."""
+    start stops on it (the loader, a later slice) and the previous registry stays live.
+    `feature_id` is the feature whose registration was refused (set by `Registry.publish`)."""
+
+    feature_id: str | None = None
 
 
 class HookError(RuntimeError):

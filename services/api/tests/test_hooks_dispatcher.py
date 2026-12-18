@@ -1,6 +1,6 @@
 """CL-852 (S1): the hook dispatcher alone. Pure and in memory: no app, no database file, no
-process. The two last tests keep the package honest: it imports nothing of the server, and nothing
-calls it (they read the source files of the repository).
+process. The two last tests keep the package honest: it imports nothing of the server, and only the plugin
+loader calls it (they read the source files of the repository).
 
 The threat model of the guards below: honest mistakes by our own builders and by plugin authors,
 not hostile code."""
@@ -8,7 +8,6 @@ not hostile code."""
 import ast
 import json
 import random
-import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -32,6 +31,7 @@ from crewhub_loops.hooks import (
 )
 from crewhub_loops.hooks.dispatch import Outcome, Session
 from crewhub_loops.hooks.errors import HookError, HookRegistrationError
+from crewhub_loops.hooks.registry import Declaration
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -168,6 +168,10 @@ def _phase_by_word(log: list[str]) -> None: ...
 def _phase_for_a_plugin(log: list[str]) -> None: ...
 
 
+@hookimpl(["guard"])  # type: ignore[arg-type]
+def _spec_as_a_list(log: list[str]) -> None: ...
+
+
 def _unmarked(log: list[str]) -> None: ...
 
 
@@ -179,6 +183,7 @@ _same = logger("guard", "a")
     [
         ((feature("a", _unmarked),), "not marked"),
         ((feature("a", _unknown_spec),), "no hook named"),
+        ((feature("a", _spec_as_a_list),), "no hook named"),
         ((feature("a", _extra_argument),), "not an argument"),
         ((feature("a", _star_args),), "named arguments only"),
         ((feature("a", _async_impl),), "synchronous"),
@@ -220,12 +225,17 @@ def test_a_failed_publish_keeps_the_live_registry_and_the_table_is_read_only() -
     assert [i.feature_id for i in registry.table.impls["guard"]] == ["b"]  # replaced whole
 
 
-def test_a_cycle_of_requirements_is_refused_and_an_unregistered_one_is_not_a_node() -> None:
+def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> None:
     registry = Registry(SPECS)
-    with pytest.raises(HookRegistrationError, match="cycle: a -> b -> a"):
-        registry.publish([feature("a", requires=("b",)), feature("b", requires=("a",))])
-    table = registry.publish([feature("a", requires=("builtin",))])
-    assert dict(table.ranks) == {"a": 0}
+    for bad in (-1, True, "1"):
+        with pytest.raises(HookRegistrationError, match="rank is 0 or more"):
+            registry.publish([feature("a", rank=bad)])  # type: ignore[arg-type]
+    with pytest.raises(HookRegistrationError, match="not declarable"):
+        registry.publish([feature("a", declared=(Declaration("web", "x"),))])
+    with pytest.raises(HookRegistrationError, match="twice"):
+        registry.publish([feature("a", declared=(Declaration("job", "x"),) * 2)])
+    registry.publish([feature("b", rank=2, declared=(Declaration("route", "GET /x"),))])
+    assert registry.describe()["declared"] == [{"feature": "b", "kind": "route", "name": "GET /x"}]
 
 
 # ---- order, wrappers, filter ------------------------------------------------------------------
@@ -234,7 +244,7 @@ def test_a_cycle_of_requirements_is_refused_and_an_unregistered_one_is_not_a_nod
 def test_the_order_is_total_and_does_not_depend_on_registration_order() -> None:
     regs = [
         feature("zeta", logger("guard", "zeta")),
-        feature("alpha", logger("guard", "alpha"), requires=("zeta",)),
+        feature("alpha", logger("guard", "alpha"), rank=1),
         feature("mid", logger("guard", "mid", priority=Priority.TRYLAST)),
         feature("first", logger("guard", "first", priority=Priority.TRYFIRST)),
         feature("core-early", logger("guard", "core-early", phase=-1), core=True),
@@ -389,11 +399,12 @@ def test_a_veto_reaches_the_caller_unchanged_and_stops_what_comes_after() -> Non
     for raising, kind in ((refuse, Refusal), (crash, ValueError)):
         _, _, session = setup(
             feature("a", raising),
-            feature("b", logger("guard", "b"), requires=("a",)),
+            feature("b", logger("guard", "b"), rank=1),
             on={"p": {"a", "b"}},
         )
         with pytest.raises(kind):
             session.call("guard", project_id="p", log=after)
+        assert session.vetoer == "a"  # the exception is unchanged; the session says whose it was
     assert after == []  # `b` runs after `a` and never ran
 
 
@@ -465,8 +476,8 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     regs = (
         feature("a", broken),
-        feature("b", declines, requires=("a",)),
-        feature("c", fine, requires=("b",)),
+        feature("b", declines, rank=1),
+        feature("c", fine, rank=2),
     )
     _, obs, session = setup(*regs, unit=unit)
     out = session.call("note", project_id="p", log=[])
@@ -484,9 +495,7 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
     for fail in ("enter", "restore", "swallow"):
         ran: list[str] = []
         failing = Unit({"p": {"a", "c"}}, fail=fail)
-        _, _, session = setup(
-            feature("a", broken), feature("c", fine, requires=("a",)), unit=failing
-        )
+        _, _, session = setup(feature("a", broken), feature("c", fine, rank=1), unit=failing)
         with pytest.raises(HookError, match="unit of work"):
             session.call("note", project_id="p", log=ran)
         assert ran == [], fail  # the second implementation never ran
@@ -630,22 +639,85 @@ def test_the_hooks_package_imports_nothing_of_the_server() -> None:
 
 
 BIG = 200_000  # bytes: parsing one 968 KB client file alone takes about 230 ms (the 50 ms rule)
+KEY = "HOOKS_SERVICE_KEY"  # the constant of `hook_load`; its value is "hooks"
+SERVER_PLUGINS = "services/api/src/crewhub_loops/plugins"
+LOADER_HELPERS = {f"{SERVER_PLUGINS}/hook_load.py", f"{SERVER_PLUGINS}/sdk1_adapter.py"}
+
+
+def _imports(source: bytes, package: list[str] | None, wanted: list[str]) -> bool:
+    """Parse the WHOLE file and look at every import for the dotted path `wanted`. A file that
+    does not parse raises `SyntaxError`: the scan fails closed, it never skips a file.
+
+    One exception, a deliberate one (the threat model is honest mistakes): a file OUTSIDE the
+    server over BIG bytes is not parsed. The only one is the command-line client, which never runs
+    inside the server, and a relative import there cannot name the package. It gets a text check,
+    too wide on purpose. A server file over BIG bytes is parsed whole, however slow: it flags
+    itself."""
+    if len(source) > BIG and package is None:  # out of the threat model: the CLI client, see above
+        return _near(source, b"crewhub_loops", wanted[-1].encode())
+    return any(parts[: len(wanted)] == wanted for parts in _named(source, package))
 
 
 def _calls_hooks(source: bytes, package: list[str] | None) -> bool:
-    """Parse the WHOLE file and look at every import. A file that does not parse raises
-    `SyntaxError`: the scan fails closed, it never skips a file. A file over BIG bytes is not
-    parsed; it fails if the word `hooks` follows `crewhub_loops` within 400 bytes (too wide on
-    purpose: it may refuse a harmless file, it never lets an import pass)."""
-    if len(source) > BIG:
-        return re.search(rb"crewhub_loops.{0,400}?hooks", source, re.S) is not None
-    return any(parts[:2] == ["crewhub_loops", "hooks"] for parts in _named(source, package))
+    return _imports(source, package, ["crewhub_loops", "hooks"])
 
 
-def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
-    """Every import that names the package (each file that holds the word `hooks` is parsed whole), in the server, the plugins and the clients:
-    absolute, aliased, over several lines, and relative forms resolved against the importing
-    file. Calling `importlib` with a string is out of the threat model."""
+def _has_key_word(data: bytes) -> bool:  # cheap: only then parse
+    return b'"hooks"' in data or b"'hooks'" in data or KEY.encode() in data
+
+
+def _near(source: bytes, first: bytes, second: bytes, within: int = 400) -> bool:
+    """`second` within `within` bytes after an occurrence of `first` (a text check, no parsing)."""
+    at = source.find(first)
+    while at != -1:
+        if second in source[at : at + len(first) + within]:
+            return True
+        at = source.find(first, at + 1)
+    return False
+
+
+def _is_key(node: ast.AST) -> bool:
+    return (
+        (isinstance(node, ast.Constant) and node.value == "hooks")
+        or (isinstance(node, ast.Name) and node.id == KEY)
+        or (isinstance(node, ast.Attribute) and node.attr == KEY)
+    )
+
+
+def _keyed(source: bytes) -> bool:
+    """The dispatcher's key (the word `hooks` or the constant) used as a subscript or as the first
+    argument of `.get` / `.pop` / `.setdefault`, whatever the object is called (`svc = state.services`
+    then `svc["hooks"]` counts)."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Subscript) and _is_key(node.slice):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "pop", "setdefault")
+            and node.args
+            and _is_key(node.args[0])
+        ):
+            return True
+    return False
+
+
+def _dispatches(source: bytes) -> list[str]:
+    """The `.session(...)` and `.call(...)` calls of a source: how a dispatcher is used."""
+    return [
+        f"line {n.lineno}: .{n.func.attr}("
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in ("session", "call")
+    ]
+
+
+def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
+    """Every import that names the package (each file that holds the word is parsed whole), in the
+    server, the plugins and the clients: absolute, aliased, over several lines, and relative forms
+    resolved against the importing file. Calling `importlib` with a string is out of the threat
+    model."""
     # the scan itself, on invented sources: what it must catch and what it must leave alone
     multi_line = b"from crewhub_loops import (\n    domain,\n    hooks as h,\n)\n"
     assert _calls_hooks(multi_line, None)
@@ -664,16 +736,67 @@ def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
     )
     with pytest.raises(SyntaxError):
         _calls_hooks(b"from crewhub_loops.hooks import (\n", None)
+    # a server file over BIG bytes is parsed whole; outside the server, the text
+    assert _calls_hooks(b"#" * BIG + b"\nfrom ..hooks import X\n", ["crewhub_loops", "domain"])
+    assert _calls_hooks(b"#" * BIG + b"\nfrom . import (\n hooks,\n)\n", TOP)
+    assert _calls_hooks(b"#" * BIG + b"\nfrom crewhub_loops import (\n  hooks,\n)\n", None)
+    assert not _calls_hooks(b"#" * BIG + b"\nimport os\nhooks = 1\n", None)
+    # the loader's helper module: importable by `loader.py` only, by any spelling
+    loader = ["crewhub_loops", "plugins", "hook_load"]
+    assert _imports(b"from crewhub_loops.plugins import hook_load\n", None, loader)
+    assert _imports(b"from crewhub_loops.plugins.hook_load import load\n", None, loader)
+    assert _imports(b"from ..plugins import hook_load as h\n", ["crewhub_loops", "api"], loader)
+    assert _imports(b"from . import hook_load\n", ["crewhub_loops", "plugins"], loader)
+    assert not _imports(b"from crewhub_loops.plugins import loader\n", None, loader)
+    # the dispatcher's key, by whatever name the services are held, and a dispatch call
+    assert _keyed(b'def f(state):\n    svc = state.services\n    return svc["hooks"].session(c)\n')
+    assert _keyed(b"def f(state):\n    return state.services.get('hooks')\n")
+    assert _keyed(b"x = a.b[hook_load.HOOKS_SERVICE_KEY]\n")
+    assert _keyed(b"x = a.pop(HOOKS_SERVICE_KEY, None)\n")
+    assert not _keyed(b'x = state.services["plugins"]\ny = {"hooks": 1}\n')
+    assert _dispatches(b"def f(s):\n    return s.session(ctx).call('x')\n") != []
+    assert _dispatches(b"def f(s):\n    return s.list()\n") == []
     root = SRC.parents[3]
-    scanned = 0
+    callers: set[str] = set()
+    helper_importers: set[str] = set()
+    keyed: set[str] = set()
     for top in (SRC, root / "plugins", root / "clients"):
         for path in top.rglob("*.py"):
             if HOOKS in path.parents:
                 continue
             data = path.read_bytes()
-            if b"hooks" not in data:
-                continue
-            scanned += 1
+            wants = (
+                b"hooks" in data,
+                b"hook_load" in data,
+                (len(data) <= BIG or top == SRC) and _has_key_word(data),
+            )
+            if not any(wants):
+                continue  # most files: nothing to parse
+            name = str(path.relative_to(root))
             package = list(path.parent.relative_to(SRC.parent).parts) if top == SRC else None
-            assert not _calls_hooks(data, package), path
-    assert scanned >= 1  # the scan did find files that mention the word
+            if wants[0] and _calls_hooks(data, package):
+                callers.add(name)
+            if wants[1] and _imports(data, package, loader):
+                helper_importers.add(name)
+            if wants[2] and _keyed(data):
+                keyed.add(name)
+    # S2: two files import the package, and that is the whole list. `hook_load.py` is the plugin
+    # loader's SDK 2 half; `sdk1_adapter.py` writes down what an SDK 1 plugin contributes. No
+    # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
+    # (it cannot re-export a `Dispatcher`).
+    assert callers == LOADER_HELPERS
+    # `hook_load.py` is imported by `loader.py` alone
+    assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
+    # the dispatcher sits in `state.services`: only the helpers name the key, by any object
+    assert keyed <= LOADER_HELPERS
+    # and nothing in the three files opens a session or calls a hook: no request path dispatches
+    for file in ("hook_load.py", "sdk1_adapter.py", "loader.py"):
+        assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file
+    from crewhub_loops.plugins import loader as loader_module
+
+    leaked = [
+        n
+        for n, v in vars(loader_module).items()
+        if getattr(v, "__module__", "").startswith("crewhub_loops.hooks")
+    ]
+    assert leaked == []  # a hook object the loader holds is one another module could import
