@@ -291,7 +291,7 @@ ACTIONS: tuple[Action, ...] = (
         "card.ask",
         "comment",
         "Ask a Grill round",
-        "--CCC----",
+        "--CCY----",
         note="an agent that is the ticket's assignee, the project's lead or an operator "
         "(an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)",
     ),

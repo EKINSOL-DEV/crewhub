@@ -179,7 +179,6 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("card.ask", "admin_key", "smoke_only", "smoke"),
     ("card.ask", "builder", "credential_door", "door"),
     ("card.ask", "designated_lead", "unprobed", "disagrees"),
-    ("card.ask", "operator", "unprobed", "disagrees"),
     ("card.ask", "reader", "credential_door", "door"),
     ("card.ask", "service", "smoke_only", "smoke"),
     ("comment.create", "admin_key", "smoke_only", "smoke"),

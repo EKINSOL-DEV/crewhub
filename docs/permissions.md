@@ -74,7 +74,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `comment.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Comment or reply |
 | `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | project | existing | Edit a live normal comment (the author) |
 | `comment.delete` | O | Y | O | O | O | O | - | - | - | - | project | existing | Soft-delete a comment (the author or an admin) |
-| `card.ask` | - | - | C | C | C | C | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
+| `card.ask` | - | - | C | C | C | Y | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
 | `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | project | existing | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
 | `card.answer` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Answer or send a Grill card (any enabled person, whoever the question addressed) |
 | `project.configure` | - | Y | C | C | C | C | - | - | C | - | project | existing | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |

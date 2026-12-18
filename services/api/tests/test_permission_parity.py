@@ -925,7 +925,6 @@ def _milestone_handoff(w: World, who: Any, state: str | None) -> Any:
     "card.ask",
     standing={
         "agent": "assignee",
-        "operator": "assignee",
         "router": "assignee",
     },
     states=("assignee",),
@@ -1074,8 +1073,6 @@ SKIPPED: dict[tuple[str, str], str] = {
     ("ticket.checklist", "member"): "checklist",
     ("ticket.checklist", "admin"): "checklist",
     ("project.reports_bulk", "admin"): "report_age",
-    # the catalogue letter C against the guard's Y: the operator flag is global (waits.py:79)
-    ("card.ask", "operator"): "disagrees",
     # the catalogue letter C against the guard's Y: the project's own lead always passes (may_organise, may_ask);
     # with the lead kept and the state isolated the guard gives Y (an owner question on CL-850)
     ("card.ask", "designated_lead"): "disagrees",
@@ -1209,7 +1206,7 @@ DISAGREES = "the catalogue letter against the guard: an owner question (CL-850)"
 CLAUSES: dict[str, tuple[str, ...]] = {
     "attachment.delete": ("uploader",),
     "automation.propose": ("project_member",),
-    "card.ask": ("assignee", "project_lead", "operator"),
+    "card.ask": ("assignee", "project_lead"),
     "comment.delete": ("author",),
     "comment.edit_own": ("author",),
     "milestone.members": ("milestone_owner", "project_lead"),
@@ -1237,7 +1234,6 @@ CLAUSES: dict[str, tuple[str, ...]] = {
 }
 CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
-    ("card.ask", "operator"): DISAGREES + ": the operator flag is global (domain/waits.py may_ask)",
     ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("project.create_archive", "delegation"): "the admin key's delegation is not built",
