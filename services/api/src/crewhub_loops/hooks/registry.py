@@ -1,0 +1,239 @@
+"""CL-852 (S1): the registry. A registration is validated whole, the registry is replaced whole.
+
+`Registry.publish(registrations)` checks EVERY implementation of EVERY feature first and swaps the
+live table only when all of them pass (pluggy 1.7's rule: a feature's set is all or nothing; and
+the analysis's "publish the complete validated registry atomically"). A refused publish leaves the
+previous table live. Implementations are ordered once, here, by one total key, so the order never
+depends on the order of registration or on folder order:
+
+    (phase, feature rank, priority class, feature id, function name)
+
+`rank` is the depth of a feature in the `requires` graph among the registered features (a feature
+comes after what it requires); a cycle is refused.
+"""
+
+import dis
+import functools
+import inspect
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+
+from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
+
+
+@dataclass(frozen=True)
+class Registration:
+    """What one feature registers. `core=True` is for the core's own registrations (always on, and
+    the only ones that may hold a wrapper); no loader of a plugin sets it."""
+
+    feature_id: str
+    impls: tuple[Callable[..., object], ...]
+    requires: tuple[str, ...] = ()
+    core: bool = False
+
+
+@dataclass(frozen=True)
+class Impl:
+    spec: str
+    feature_id: str
+    name: str
+    fn: Callable[..., object] = field(repr=False, compare=False)
+    params: frozenset[str]
+    priority: Priority
+    phase: int
+    wrapper: bool
+    core: bool
+    rank: int
+
+
+@dataclass(frozen=True)
+class Table:
+    """The live, immutable registry: implementations by hook, already in dispatch order."""
+
+    impls: Mapping[str, tuple[Impl, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    ranks: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+
+
+def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
+    return (i.phase, i.rank, int(i.priority), i.feature_id, i.name)
+
+
+class Registry:
+    def __init__(self, specs: Iterable[HookSpec]) -> None:
+        self._specs: dict[str, HookSpec] = {}
+        for spec in specs:
+            if spec.name in self._specs:
+                raise HookRegistrationError(f"hook {spec.name}: declared twice")
+            self._specs[spec.name] = spec
+        self._table = Table()
+
+    @property
+    def table(self) -> Table:
+        return self._table
+
+    def spec(self, name: str) -> HookSpec | None:
+        return self._specs.get(name)
+
+    def publish(self, registrations: Iterable[Registration]) -> Table:
+        """Validate all, then replace the live table. Raises `HookRegistrationError` and changes
+        nothing when anything is wrong. The caller passes EVERY loaded feature, also one without
+        implementations: a `requires` that goes through an unlisted feature loses the dependency
+        in the rank (the loader of a later slice owns that; see the plan, S2)."""
+        regs = tuple(registrations)
+        ranks = _ranks(regs)
+        built: dict[str, list[Impl]] = {}
+        for reg in regs:
+            seen: set[tuple[str, str]] = set()
+            for fn in reg.impls:
+                impl = self._impl(reg, fn, ranks[reg.feature_id])
+                if (impl.spec, impl.name) in seen:
+                    raise HookRegistrationError(
+                        f"feature {reg.feature_id}, hook {impl.spec}: {impl.name} twice"
+                    )
+                seen.add((impl.spec, impl.name))
+                built.setdefault(impl.spec, []).append(impl)
+        table = Table(  # read-only: a consumer cannot edit what was validated
+            impls=MappingProxyType(
+                {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
+            ),
+            ranks=MappingProxyType(dict(ranks)),
+        )
+        self._table = table  # one reference swap: a reader sees the old table or the new one
+        return table
+
+    def _impl(self, reg: Registration, fn: Callable[..., object], rank: int) -> Impl:
+        who = f"feature {reg.feature_id}"
+        mark = getattr(fn, MARK, None)
+        if not isinstance(mark, ImplMark):
+            raise HookRegistrationError(f"{who}: {_name(fn)} is not marked with @hookimpl")
+        spec = self._specs.get(mark.spec)
+        if spec is None:
+            raise HookRegistrationError(f"{who}: there is no hook named {mark.spec!r}")
+        where = f"{who}, hook {spec.name}"
+        if _is_async(fn):
+            raise HookRegistrationError(f"{where}: an implementation is synchronous, not async")
+        is_generator = inspect.isgeneratorfunction(fn)
+        if mark.wrapper:
+            if not reg.core:
+                raise HookRegistrationError(f"{where}: only the core's own registration may wrap")
+            if not is_generator or _yields(fn) != 1:
+                raise HookRegistrationError(f"{where}: a wrapper is a generator with one yield")
+        elif is_generator:
+            raise HookRegistrationError(f"{where}: a generator is only for a wrapper")
+        if not isinstance(mark.priority, Priority):
+            raise HookRegistrationError(f"{where}: the priority is tryfirst, normal or trylast")
+        if type(mark.phase) is not int:
+            raise HookRegistrationError(f"{where}: the phase is a whole number")
+        if mark.phase != 0 and not reg.core:
+            raise HookRegistrationError(f"{where}: only the core's own registration sets a phase")
+        return Impl(
+            spec=spec.name,
+            feature_id=reg.feature_id,
+            name=_name(fn),
+            fn=fn,
+            params=_params(where, fn, spec),
+            priority=mark.priority,
+            phase=mark.phase,
+            wrapper=mark.wrapper,
+            core=reg.core,
+            rank=rank,
+        )
+
+    def describe(self) -> dict[str, Any]:
+        """The specs and the registered implementations as plain data, sorted: the input of the
+        generated docs and of a snapshot test."""
+        return {
+            "specs": [
+                {
+                    "name": s.name,
+                    "kind": s.kind.value,
+                    "args": list(s.args),
+                    "result": None if s.result is None else s.result.__name__,
+                    "firstresult": s.firstresult,
+                    "scope": s.scope.value,
+                    "doc": s.doc,
+                }
+                for s in sorted(self._specs.values(), key=lambda s: s.name)
+            ],
+            "impls": [
+                {
+                    "spec": i.spec,
+                    "feature": i.feature_id,
+                    "name": i.name,
+                    "priority": i.priority.name.lower(),
+                    "phase": i.phase,
+                    "rank": i.rank,
+                    "wrapper": i.wrapper,
+                    "core": i.core,
+                }
+                for impls in self._table.impls.values()
+                for i in impls
+            ],
+        }
+
+
+def _name(fn: Callable[..., object]) -> str:
+    module = getattr(fn, "__module__", None) or ""
+    return f"{module}.{getattr(fn, '__qualname__', None) or getattr(fn, '__name__', '?')}"
+
+
+def _is_async(fn: Callable[..., object]) -> bool:
+    """A coroutine function, an async generator, a `functools.partial` of one, or an object whose
+    `__call__` is one."""
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    call = getattr(fn, "__call__", None)  # noqa: B004 - the callable object's own method
+    return any(inspect.iscoroutinefunction(f) or inspect.isasyncgenfunction(f) for f in (fn, call))
+
+
+def _yields(fn: Callable[..., object]) -> int:
+    """How many `yield` instructions the function holds: a wrapper has exactly one."""
+    return sum(1 for ins in dis.get_instructions(fn) if ins.opname == "YIELD_VALUE")
+
+
+def _params(where: str, fn: Callable[..., object], spec: HookSpec) -> frozenset[str]:
+    """The keyword names the implementation takes: a subset of the hook's arguments."""
+    names: set[str] = set()
+    for p in inspect.signature(fn).parameters.values():
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD, p.POSITIONAL_ONLY):
+            raise HookRegistrationError(f"{where}: take named arguments only ({p.name})")
+        if p.name not in spec.args:
+            raise HookRegistrationError(f"{where}: {p.name!r} is not an argument of the hook")
+        names.add(p.name)
+    return frozenset(names)
+
+
+def _ranks(regs: tuple[Registration, ...]) -> dict[str, int]:
+    """Depth of each feature in the `requires` graph (a requirement that is not registered here
+    is not a node). Duplicates and cycles are refused."""
+    by_id: dict[str, Registration] = {}
+    for reg in regs:
+        if not reg.feature_id:
+            raise HookRegistrationError("a registration has a feature id")
+        if reg.feature_id in by_id:
+            raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
+        by_id[reg.feature_id] = reg
+    ranks: dict[str, int] = {}
+    visiting: list[str] = []
+
+    def depth(fid: str) -> int:
+        if fid in ranks:
+            return ranks[fid]
+        if fid in visiting:
+            cycle = " -> ".join([*visiting[visiting.index(fid) :], fid])
+            raise HookRegistrationError(f"features require each other in a cycle: {cycle}")
+        visiting.append(fid)
+        deps = [depth(r) for r in by_id[fid].requires if r in by_id]
+        visiting.pop()
+        ranks[fid] = 1 + max(deps) if deps else 0
+        return ranks[fid]
+
+    for fid in sorted(by_id):
+        depth(fid)
+    return ranks
+
+
+__all__ = ["Impl", "Registration", "Registry", "Table"]
