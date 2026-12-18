@@ -151,20 +151,22 @@ def test_an_isolated_subscriber_that_fails_restores_max_seq_and_the_candidates_a
 
     with write_tx(project_db, None) as tx:
         d = dispatcher(
-            Registration("aa", (emitting(tx, True),)),
-            Registration("bb", (emitting(tx, False),)),
+            Registration("aa", (emitting(tx, False),)),
+            Registration("zz", (emitting(tx, True),)),
         )
         d.set_mode("on_event", Mode.EXECUTE)
         before = (tx.max_seq, len(tx.automation_candidates), project_db_events(tx))
-        ctx = TxContext(tx, lambda _p: frozenset({"aa", "bb"}), lambda: None)
+        ctx = TxContext(tx, lambda _p: frozenset({"aa", "zz"}), lambda: None)
         outcome = d.session(ctx).call(
             "on_event", project_id=PROJECT, event_type="x", ticket_id=None
         )
-        assert [f.feature_id for f in outcome.failures] == ["aa"]  # the failure is recorded...
-        assert outcome.called == ("bb",)  # ...and the next subscriber still ran
-        # only bb's event and candidate are left: aa's emit was rolled back with its savepoint
+        assert [f.feature_id for f in outcome.failures] == ["zz"]  # the failure is recorded...
+        assert outcome.called == ("aa",)  # ...and the one before it kept its work
+        # only aa's event and candidate are left: zz's emit was rolled back with its savepoint
         assert len(tx.automation_candidates) == before[1] + 1
         assert project_db_events(tx) == before[2] + 1 and tx.max_seq > before[0]
+        last = tx.query("SELECT MAX(seq) AS m FROM events")[0]["m"]
+        assert tx.max_seq == last  # and `max_seq` is the last event that is really there
     # a transaction holding the database lock never waits for a project's check lock (a thread
     # that holds it may be waiting for the database): an unknown project is read, unpublished
     store = FeatureStateStore()
