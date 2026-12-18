@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from starlette.requests import Request
 
 from conftest import record_in_memory_for_module_app
@@ -1221,6 +1222,49 @@ def app_roads(app: Any) -> tuple[tuple[str, Any, tuple[str, ...]], ...]:
     return tuple(roads)
 
 
+# Every MOUNTED plugin write route is mapped to an action in ROADS or listed here, route by route, with a reason:
+# a plugin route nobody classified would otherwise map to `()` and drop out of every check below.
+_OWN = (
+    "a plugin's own route, no catalogue action; its permission declaration comes with CL-845 step 9"
+)
+PLUGIN_WRITES_EXEMPT: dict[tuple[str, str], str] = {
+    ("POST", "/api/plugins/bitbucket/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
+    ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): _OWN + " (sets the repo link)",
+    ("POST", "/api/plugins/git/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
+    ("POST", "/api/plugins/git/projects/{slug}/tickets/{ref}/git/search"): _OWN + " (a search)",
+    ("POST", "/api/plugins/hello/tickets/{ref}/say-hello"): _OWN + " (the example plugin)",
+    ("PUT", "/api/plugins/hello/projects/{slug}/greeting"): _OWN + " (the example plugin)",
+}
+
+
+def plugin_writes(app: Any) -> list[tuple[str, str]]:
+    return sorted(
+        (method, route.path)
+        for route in iter_api_routes(app)
+        if cat.is_plugin_route(app, route)
+        for method in (route.methods or ())
+        if method in cat.WRITE_METHODS
+    )
+
+
+def plugin_write_problems(
+    mounted: list[tuple[str, str]],
+    roads: Any = cat.ROADS,
+    exempt: dict[tuple[str, str], str] = PLUGIN_WRITES_EXEMPT,
+) -> list[str]:
+    found = [
+        f"{m} {p}: a plugin write route with no action and no exemption"
+        for m, p in mounted
+        if (m, p) not in roads and (m, p) not in exempt
+    ]
+    found += [f"{m} {p}: exempt without a reason" for (m, p), why in exempt.items() if not why]
+    found += [f"{m} {p}: exempt but also a road" for m, p in exempt if (m, p) in roads]
+    found += [
+        f"{m} {p}: exempt but not mounted (stale)" for m, p in exempt if (m, p) not in mounted
+    ]
+    return found
+
+
 def performed_actions(app: Any) -> frozenset[str]:
     return frozenset(a for _, _, actions in app_roads(app) for a in actions)
 
@@ -1265,16 +1309,23 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
     return {kind: tuple(found) for kind, found in leaks.items()}
 
 
+def planned_ids() -> frozenset[str]:
+    return frozenset(a.id for a in cat.ACTIONS if a.status == "planned")
+
+
 def justified(
     action_id: str,
     kind: str,
     status: str,
     performed: frozenset[str],
     leaks: dict[str, tuple[tuple[str, str, str], ...]],
+    planned: frozenset[str] | None = None,
 ) -> bool:
     """The proof each status rests on. `unprobed` and `smoke_only` claim nothing, so they need none."""
     if status == "planned_no_route":
-        return cat.action(action_id).status == "planned" and action_id not in performed
+        return action_id in (planned_ids() if planned is None else planned) and (
+            action_id not in performed
+        )
     if status == "credential_door":
         return (
             kind in DOOR_PRINCIPALS
@@ -1305,6 +1356,28 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
     assert door_leaks(app) == {"reader": (), "builder": ()}
 
 
+def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
+    """A mounted plugin write route either performs a catalogue action (ROADS) or is in `PLUGIN_WRITES_EXEMPT` with
+    a reason. Intake and the other plugins that come with steps 10-11 cannot slip past the checks below as `()`."""
+    assert plugin_write_problems(plugin_writes(world.client.app)) == []
+
+
+def test_the_door_credentials_are_what_their_labels_say() -> None:
+    """Each door probe resolves to the catalogue kind it stands for, and the flag combinations are the three real
+    ones (reader, viewer, builder), so swapping or dropping a credential fails here."""
+    assert {k: tuple(p.id for p in ps) for k, ps in DOOR_PRINCIPALS.items()} == {
+        "reader": ("reader-x", "viewer-x"),
+        "builder": ("build-reader",),
+    }
+    flags = set()
+    for kind, principals in DOOR_PRINCIPALS.items():
+        for who in principals:
+            assert who.kind == "agent"
+            assert permission_check.caller_kinds(who) == (kind,), who.id
+            flags.add((who.reader, who.viewer, who.builder_reader))
+    assert flags == {(True, False, False), (False, True, False), (False, False, True)}
+
+
 def test_a_planned_action_has_no_route_in_the_built_app(world: World) -> None:
     """COORDINATOR CONDITION 1. `planned_no_route` is checked against the REAL routes of the built app (plugin
     routes included): a planned action that gains a route fails here."""
@@ -1317,30 +1390,73 @@ def test_a_planned_action_has_no_route_in_the_built_app(world: World) -> None:
 def test_a_status_moved_without_its_proof_fails_the_suite(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """COORDINATOR CONDITION 3, the negative test. A cell moved to `planned_no_route` while a route exists, to
-    `credential_door` for a kind that is no door kind, or to `credential_door` while the door does not refuse,
-    is caught by the same check the exact test runs over every row."""
+    """COORDINATOR CONDITION 3, the negative test. SYNTHETIC controls (never the catalogue's current planned or
+    unprobed cells, which may all be gone one day): a cell moved to `planned_no_route` while a route exists, to
+    `credential_door` for a kind that is no door kind, or to `credential_door` while the door does not refuse, is
+    caught by the same check the exact test runs over every row; so is a plugin route that implements a planned
+    action, and a plugin write route nobody classified."""
     app = world.client.app
-    performed, leaks = performed_actions(app), door_leaks(app)
-    has_route = sorted(performed)[0]
-    planned = sorted(a.id for a in cat.actions(status="planned"))[0]
-    assert justified(planned, "member", "planned_no_route", performed, leaks)  # the controls
-    assert justified(has_route, "reader", "credential_door", performed, leaks)
+    planned, performed = frozenset({"x.planned"}), frozenset({"x.live"})
+    clean: dict[str, tuple[tuple[str, str, str], ...]] = {"reader": (), "builder": ()}
+    assert justified(
+        "x.planned", "member", "planned_no_route", performed, clean, planned
+    )  # the controls
+    assert justified("x.live", "reader", "credential_door", performed, clean, planned)
+    assert not justified("x.live", "member", "planned_no_route", performed, clean, planned)
     assert not justified(
-        has_route, "member", "planned_no_route", performed, leaks
-    )  # a route exists
-    for kind in ("member", "admin_key", "service"):
-        assert not justified(has_route, kind, "credential_door", performed, leaks)  # no door kind
-    moved = tuple(
-        (a, k, "planned_no_route", r) for a, k, s, r in verification.UNVERIFIED if s == "unprobed"
+        "x.planned", "member", "planned_no_route", performed | planned, clean, planned
     )
-    assert unjustified_rows(moved[:5], performed, leaks)  # moved by hand, with the routes present
-    # the door does not refuse (the check is switched off): the same cells are no longer justified
-    monkeypatch.setattr("crewhub_loops.auth.builder.check_builder_read", lambda *a, **k: None)
+    for kind in ("member", "admin_key", "service"):
+        assert not justified("x.live", kind, "credential_door", performed, clean, planned)
+    leaky = {"reader": (("POST", "/api/x", "reader-x"),), "builder": ()}
+    assert not justified("x.live", "reader", "credential_door", performed, leaky, planned)
+    # a plugin route that implements a planned action (a real mounted route, a road for it): the action is performed
+    victim = sorted(planned_ids() or {"x.planned"})[0]
+    plugin_app = FastAPI()
+
+    async def _go() -> None: ...
+
+    plugin_app.add_api_route("/api/plugins/zz/go", _go, methods=["POST"])
+    plugin_app.add_api_route("/api/plugins/zz/stray", _go, methods=["POST"])
+    plugin_app.state.plugin_routes = list(plugin_app.routes)
+    monkeypatch.setitem(cat.ROADS, ("POST", "/api/plugins/zz/go"), (victim,))
+    assert victim in performed_actions(plugin_app) or victim == "x.planned"
+    assert not justified(
+        victim,
+        "member",
+        "planned_no_route",
+        performed_actions(plugin_app),
+        clean,
+        frozenset({victim}),
+    )
+    stray = plugin_write_problems(plugin_writes(plugin_app), exempt={})
+    assert stray == [
+        "POST /api/plugins/zz/stray: a plugin write route with no action and no exemption"
+    ]
+    # the real door, switched open one dispatch at a time: each credential reaches ITS OWN branch of the door
+    from crewhub_loops.auth import builder
+
+    real_viewer, real_builder = builder.check_viewer_read, builder.check_builder_read
+    monkeypatch.setattr(builder, "check_viewer_read", lambda *a, **k: None)
+    only_viewer = door_leaks.__wrapped__(app)
+    assert {who for _, _, who in only_viewer["reader"]} == {"viewer-x"} and not only_viewer[
+        "builder"
+    ]
+    monkeypatch.setattr(builder, "check_viewer_read", real_viewer)
+
+    def open_builder_branch(request: Any, principal_id: str, *, reader: bool = False) -> None:
+        if not reader:
+            return None
+        return real_builder(request, principal_id, reader=reader)
+
+    monkeypatch.setattr(builder, "check_builder_read", open_builder_branch)
+    only_builder = door_leaks.__wrapped__(app)
+    assert only_builder["builder"] and not only_builder["reader"]
+    monkeypatch.setattr(builder, "check_builder_read", lambda *a, **k: None)
     open_door = door_leaks.__wrapped__(app)
     assert open_door["reader"] and open_door["builder"]
-    assert not justified(has_route, "reader", "credential_door", performed, open_door)
-    assert not justified(has_route, "builder", "credential_door", performed, open_door)
+    assert not justified("x.live", "reader", "credential_door", performed, open_door, planned)
+    assert not justified("x.live", "builder", "credential_door", performed, open_door, planned)
 
 
 def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world: World) -> None:
