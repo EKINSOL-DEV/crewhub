@@ -153,7 +153,15 @@ class Dispatcher:
             try:
                 self.observation.error()
             except Exception:  # noqa: BLE001 - nor does a recorder that is itself broken
-                log.warning("hooks: the observation record failed")
+                self.record_lost()
+
+    def record_lost(self) -> None:
+        """The observation record itself failed: ONE log line per process, whatever the log call
+        does (a failing log never leaves the observer path)."""
+        try:
+            self.warn_once("observation", "the record failed")
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)
@@ -240,7 +248,7 @@ class Session:
             d.observation.error()
             d.warn_once(spec.name, what, exc)
         except Exception:  # noqa: BLE001
-            log.warning("hooks: the observation record failed")
+            self._d.record_lost()
         return Outcome(observed=True)
 
     def _call(

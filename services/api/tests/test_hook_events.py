@@ -122,7 +122,13 @@ def test_observation_records_the_subscribers_execution_would_call_in_the_events_
 def test_a_mismatch_with_the_old_switch_is_counted_logged_once_never_raised_one_session_per_tx(
     project_db: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    d = dispatcher(Registration(AUTOMATIONS_ID, (_noted,)))
+    called: list[str] = []
+
+    @hookimpl("on_event")
+    def spy(event_type: str) -> None:
+        called.append(event_type)  # observe mode must NEVER call a subscriber: no double run
+
+    d = dispatcher(Registration(AUTOMATIONS_ID, (spy,)))
     store = Store(on=True)  # the new path says ON everywhere
     hook_load._observe_events(d, project_db, store, Graph({}))  # type: ignore[arg-type]
     caplog.set_level(logging.WARNING)
@@ -151,6 +157,7 @@ def test_a_mismatch_with_the_old_switch_is_counted_logged_once_never_raised_one_
         create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Five")
     assert mismatches() == before
     assert _count(project_db, "tickets") == 5  # writes went on
+    assert called == []  # the subscriber was observed (counted), never called
 
 
 def test_a_load_installs_the_observer_for_the_core_and_a_later_load_with_none_clears_it(
@@ -186,6 +193,7 @@ def test_an_observer_that_fails_never_reaches_the_write(
         def error(self) -> None:
             raise RuntimeError("error")
 
+    tx_module._failure_logged.clear()
     d = dispatcher(Registration(AUTOMATIONS_ID, (_noted,)), observation=Broken())
     hook_load._observe_events(d, project_db, Store(on=True), Graph({}))  # type: ignore[arg-type]
     with write_tx(project_db, None) as tx:
@@ -201,15 +209,19 @@ def test_an_observer_that_fails_never_reaches_the_write(
     with write_tx(project_db, None) as tx:  # the transaction guards its own call
         create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Two")
         assert tx.observer_errors >= 1
-    assert seen and _count(project_db, "tickets") == 2
+    with write_tx(project_db, None) as tx:  # a second failing transaction: no second log line
+        create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Two b")
+    assert len(seen) >= 2 and len(tx_module._failure_logged) == 1  # ONE line per process
+    assert _count(project_db, "tickets") == 3
 
     def broken_log(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("the log call itself fails")
 
     monkeypatch.setattr(tx_module.logger, "warning", broken_log)  # the fallback is guarded too
+    tx_module._failure_logged.clear()
     with write_tx(project_db, None) as tx:
         create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="Three")
-    assert _count(project_db, "tickets") == 3
+    assert _count(project_db, "tickets") == 4
 
 
 def test_an_isolated_subscriber_that_fails_restores_max_seq_and_the_candidates_and_the_lock_rule(

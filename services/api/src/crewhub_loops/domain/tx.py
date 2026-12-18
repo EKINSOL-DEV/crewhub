@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 # the feature whose hard-wired path makes the automation candidates (a test holds this equal to
 # `feature_inventory.AUTOMATIONS_ID`; this module cannot import that one)
 AUTOMATIONS_FEATURE = "automations"
+_failure_logged: list[bool] = []  # a failed observation is logged once per process (tests clear it)
 
 
 def dumps(value: Any) -> str:
@@ -218,7 +219,8 @@ class Tx:
             observer(self, type_, project_id, {AUTOMATIONS_FEATURE: True} if candidate else {})
         except Exception:  # noqa: BLE001 - observing never disturbs a write
             self.observer_errors += 1
-            if self.observer_errors == 1:
+            if not _failure_logged:  # ONE line per process, not per transaction or event
+                _failure_logged.append(True)
                 try:
                     logger.warning("event observation failed", exc_info=True)
                 except BaseException:  # noqa: BLE001, S110 - not even the log call may leave emit
