@@ -962,6 +962,166 @@ def _release_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/releases/{r['id']}?revision={r['revision']}")
 
 
+# -- batch 2 (CL-850 part B2b): a human admin only, the owner only, the reports -----------------------------------
+@probe("project.rules")
+def _rules(w: World, who: Any, state: str | None) -> Any:
+    rule = w.admin("GET", f"/api/projects/{PROJECT}/rules").json()["rules"][0]
+    change = {"key": rule["key"], "value": rule["value"], "revision": rule["revision"]}
+    return w.send(who, "PUT", f"/api/projects/{PROJECT}/rules", json={"changes": [change]})
+
+
+@probe("settings.project_order")
+def _project_order(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", "/api/projects").json()
+    slugs = [p["slug"] for p in got["projects"]]
+    return w.send(
+        who,
+        "PUT",
+        "/api/projects/order",
+        json={"orderRevision": got["orderRevision"], "slugs": slugs},
+    )
+
+
+VAULT = "parity-vault"  # a test plugin that declares one secret: no files, no routes
+
+
+def vault(w: World) -> None:
+    from crewhub_loops.plugins.loader import Installed, PluginManifest
+
+    installed = w.client.app.state.chl.services["plugins"].installed  # type: ignore[attr-defined]
+    if VAULT not in installed:
+        manifest = PluginManifest(
+            id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
+        )
+        installed[VAULT] = Installed(manifest, Path("."))
+
+
+@probe("plugin.secrets", roads=(("PUT", "/api/plugins/{plugin_id}/secrets/{name}"),))
+def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
+    vault(w)
+    value = f"value-{next(COUNTER)}"  # a test value, no secret
+    return w.send(who, "PUT", f"/api/plugins/{VAULT}/secrets/token", json={"value": value})
+
+
+@probe("plugin.switch")
+def _plugin_switch(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
+    hello = next(p for p in got if p["id"] == "hello")
+    return w.send(
+        who,
+        "PUT",
+        f"/api/projects/{PROJECT}/plugins/hello",
+        json={"enabled": bool(hello["enabled"]), "revision": hello["revision"]},
+    )
+
+
+@probe("project.automations", roads=(("PUT", "/api/projects/{slug}/automations/settings"),))
+def _automations(w: World, who: Any, state: str | None) -> Any:
+    base = f"/api/projects/{PROJECT}/automations/settings"
+    got = w.admin("GET", base).json()["settings"]
+    return w.send(who, "PUT", base, json={"enabled": got["enabled"], "version": got["version"]})
+
+
+@probe("project.create_setup", roads=(("POST", "/api/projects"),))
+def _create_setup(w: World, who: Any, state: str | None) -> Any:
+    kind = w.admin("GET", "/api/project-types").json()["types"][0]["id"]
+    n = next(COUNTER)
+    key = "S" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    body = {"slug": f"set{n}", "key": key, "name": f"set{n}", "leadId": PROJECT_LEAD}
+    return w.send(who, "POST", "/api/projects", json={**body, "type": kind, "installDrafts": True})
+
+
+@probe("project.members_remove")
+def _members_remove(w: World, who: Any, state: str | None) -> Any:
+    # an agent that is no member: removing it changes nothing, so the world stays as it is
+    return w.send(who, "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{PROJECT}")
+
+
+@probe("project.feature_switch")
+def _feature_switch(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", f"/api/projects/{PROJECT}/feature-states").json()["entries"]
+    hello = next(f for f in got if f["id"] == "hello")
+    return w.send(
+        who,
+        "PUT",
+        f"/api/projects/{PROJECT}/features/hello",
+        json={"enabled": bool(hello["value"]), "revision": hello["revision"]},
+    )
+
+
+@probe(
+    "project.image", roads=(("DELETE", "/api/projects/{slug}/image"),), standing={"admin": "owner"}
+)
+def _project_image(w: World, who: Any, state: str | None) -> Any:
+    return w.send(
+        who, "DELETE", f"/api/projects/{PROJECT}/image"
+    )  # no image yet: nothing to remove
+
+
+@probe("project.members_add", standing={"admin": "owner"})
+def _members_add(w: World, who: Any, state: str | None) -> Any:
+    p = new_project(w)  # a project of its own, so the outsider stays a non-member of PROJECT
+    return w.send(who, "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}")
+
+
+def report_by(w: World, author: Any) -> int:
+    made = w.send(
+        author, "POST", f"/api/projects/{PROJECT}/reports", json={"title": "R", "summary": "s"}
+    )
+    assert made.status_code == 201, made.text
+    return int(made.json()["report"]["number"])
+
+
+def someone_else(who: Any) -> Any:
+    return WHO["admin"] if who is not WHO["admin"] else WHO["member"]
+
+
+AUTHORS = {
+    k: "author" for k in ("member", "admin", "agent", "designated_lead", "operator", "router")
+}
+
+
+@probe("project.report_comment_edit", cond="author", standing=AUTHORS, states=("author",))
+def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
+    number = report_by(w, WHO["admin"])
+    base = f"/api/projects/{PROJECT}/reports/{number}/comments"
+    author = who if state == "author" else someone_else(who)
+    made = w.send(author, "POST", base, json={"bodyMarkdown": "hello"})
+    assert made.status_code == 201, made.text
+    cid = made.json()["comment"]["id"]
+    return w.send(who, "PATCH", f"{base}/{cid}", json={"bodyMarkdown": "edited"})
+
+
+@probe(
+    "project.reports_change",
+    cond="author",
+    roads=(("PATCH", "/api/projects/{slug}/reports/{number}"),),
+    standing={k: v for k, v in AUTHORS.items() if k != "admin"},
+    states=("author",),
+)
+def _reports_change(w: World, who: Any, state: str | None) -> Any:
+    number = report_by(w, who if state == "author" else someone_else(who))
+    return w.send(
+        who, "PATCH", f"/api/projects/{PROJECT}/reports/{number}", json={"title": "Changed"}
+    )
+
+
+@probe(
+    "project.reports_export",
+    standing={"agent": "project_member", "router": "project_member"},
+    states=("project_member",),
+)
+def _reports_export(w: World, who: Any, state: str | None) -> Any:
+    ordinary = who.id in (WHO["agent"].id, WHO["router"].id)
+    if ordinary:
+        membership(w, who.id, state == "project_member")
+    try:
+        return w.send(who, "POST", f"/api/projects/{PROJECT}/reports/export")
+    finally:
+        if ordinary:  # catalog-lead is a member of PROJECT in every other probe; the router is not
+            membership(w, who.id, who.id == WHO["agent"].id)
+
+
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 # A cell is VERIFIED only when a probe shows the real guard giving the letter's answer, with a refusal that comes from
 # THAT guard. A `C` or `O` cell is sent in each favourable state its standing names and in the unfavourable state; any
@@ -1229,8 +1389,14 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "milestone.members": ("milestone_owner", "project_lead"),
     "project.create_archive": ("delegation",),
     "project.features": ("delegation",),
+    "project.image": ("owner",),
     "project.lead": ("crewhub_lead",),
     "project.links": ("owner",),
+    "project.members_add": ("owner", "delegation"),
+    "project.members_remove": ("delegation",),
+    "project.report_comment_edit": ("author",),
+    "project.reports_change": ("author",),
+    "project.reports_export": ("project_member",),
     "release.delete": ("untagged",),
     "release.edit": ("requested_lead", "no_lead_change", "no_member_change", "draft"),
     "release.publish": ("requested_lead", "open_publish_request"),
@@ -1271,6 +1437,8 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("project.create_archive", "delegation"): "the admin key's delegation is not built",
     ("project.features", "delegation"): "the admin key's delegation is not built",
+    ("project.members_add", "delegation"): "the admin key's delegation is not built",
+    ("project.members_remove", "delegation"): "the admin key's delegation is not built",
     (
         "ticket.edit_text",
         "creator",
@@ -1636,6 +1804,45 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # must give the guard's real refusal; the allowed kinds are then `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review,
 # candidate B): the names of the road variants are read from it, so a road variant is written here and in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
+    "plugin.secrets": {
+        ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): SWEEP,
+    },
+    "project.automations": {
+        ("DELETE", "/api/projects/{slug}/automations/{automation_id}"): SWEEP,
+        ("DELETE", "/api/projects/{slug}/scheduled-tasks/{task_id}"): SWEEP,
+        ("POST", "/api/projects/{slug}/automations"): SWEEP,
+        ("POST", "/api/projects/{slug}/automations/drafts/install"): SWEEP,
+        ("POST", "/api/projects/{slug}/automations/proposals/{proposal_id}/decline"): SWEEP,
+        ("POST", "/api/projects/{slug}/automations/proposals/{proposal_id}/open"): SWEEP,
+        ("POST", "/api/projects/{slug}/scheduled-tasks"): SWEEP,
+        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals/{proposal_id}/decline"): SWEEP,
+        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals/{proposal_id}/open"): SWEEP,
+        ("PUT", "/api/projects/{slug}/automations/layout"): SWEEP,
+        ("PUT", "/api/projects/{slug}/automations/{automation_id}"): SWEEP,
+        ("PUT", "/api/projects/{slug}/scheduled-tasks-settings"): SWEEP,
+        ("PUT", "/api/projects/{slug}/scheduled-tasks/{task_id}"): SWEEP,
+    },
+    "project.image": {
+        ("PUT", "/api/projects/{slug}/image"): "project.image:upload-road",
+    },
+    "project.reports_change": {
+        (
+            "DELETE",
+            "/api/projects/{slug}/reports/{number}",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "DELETE",
+            "/api/projects/{slug}/reports/{number}/comments/{comment_id}",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/archive",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/restore",
+        ): "project.reports_change:delete-archive-restore-comment-roads",
+    },
     "automation.propose": {
         (
             "POST",

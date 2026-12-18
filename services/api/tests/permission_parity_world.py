@@ -9,6 +9,7 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,11 +81,15 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 
 
 def make_client(tmp: Path) -> Iterator[TestClient]:
+    key = tmp / "plugin-secrets.key"  # generated here: a plugin secret is stored under it (never a real key)
+    key.write_bytes(os.urandom(32))
+    key.chmod(0o400)
     settings = Settings(
         state_dir=tmp,
         db_path=Path(":memory:"),
         uploads_dir=tmp / "uploads",
         config_dir=CONFIG,
+        plugin_secrets_key_file=key,
         watchdog_mode="off",
     )
     app = create_app(settings)
