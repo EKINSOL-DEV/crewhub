@@ -79,22 +79,30 @@ class Meta:
     1 when it builds one state for both (it ignores `good`): such a probe can only show `Y` or `-`, except for the
     `admin` kind, whose second state is always the second admin (`ADMIN2`, the owner-only rows). `standing`: per caller
     kind whose catalogue letter is `C` or `O`, what the favourable state grants it (`assignee`, `milestone_owner`,
-    `owner`, ...), so a role or a guard change can be mapped to the probes that rest on it without reading them."""
+    `owner`, ...), so a role or a guard change can be mapped to the probes that rest on it without reading them.
+    `roads`: the (method, route template) the probe sends, needed when its action has more than one road in
+    `ROADS` (rv47 candidate 2); every other road of the action is a named variant (`VARIANT_ROADS`)."""
 
     cond: str = "state"
     states: int = 2
     standing: tuple[tuple[str, str], ...] = ()
+    roads: tuple[tuple[str, str], ...] = ()
 
 
 META: dict[str, Meta] = {}
 
 
 def probe(
-    action_id: str, cond: str = "state", *, states: int = 2, standing: dict[str, str] | None = None
+    action_id: str,
+    cond: str = "state",
+    *,
+    states: int = 2,
+    standing: dict[str, str] | None = None,
+    roads: tuple[tuple[str, str], ...] = (),
 ) -> Any:
     def register(fn: Probe) -> Probe:
         PROBES[action_id] = fn
-        META[action_id] = Meta(cond, states, tuple(sorted((standing or {}).items())))
+        META[action_id] = Meta(cond, states, tuple(sorted((standing or {}).items())), roads)
         return fn
 
     return register
@@ -174,7 +182,7 @@ def _reopen(w: World, who: Any, good: bool) -> Any:
     return w.move(key, "planned", who)
 
 
-@probe("ticket.archive", states=1)
+@probe("ticket.archive", roads=(("POST", "/api/tickets/{ref}/archive"),), states=1)
 def _archive(w: World, who: Any, good: bool) -> Any:
     key = w.done()
     return w.send(who, "POST", f"/api/tickets/{key}/archive", json={"version": w.version(key)})
@@ -213,7 +221,11 @@ def _assign(w: World, who: Any, good: bool) -> Any:
     return w.patch(w.ticket(), who, assigneeId=WHO["agent"].id)
 
 
-@probe("ticket.set_wait", standing={"agent": "assignee", "router": "assignee"})
+@probe(
+    "ticket.set_wait",
+    roads=(("PATCH", "/api/tickets/{ref}"),),
+    standing={"agent": "assignee", "router": "assignee"},
+)
 def _set_wait(w: World, who: Any, good: bool) -> Any:
     key = w.ticket()
     if good and who.kind == "agent":
@@ -339,7 +351,7 @@ def _progress(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("ticket.link")
+@probe("ticket.link", roads=(("POST", "/api/tickets/{ref}/blockers"),))
 def _link(w: World, who: Any, good: bool) -> Any:
     key = w.ticket()
     other = w.ticket()
@@ -364,7 +376,12 @@ def _withdraw(w: World, who: Any, good: bool) -> Any:
 
 
 # -- settings and project administration (people and the owner) -----------------------------------
-@probe("project.links", states=1, standing={"admin": "owner"})
+@probe(
+    "project.links",
+    roads=(("POST", "/api/projects/{slug}/links"),),
+    states=1,
+    standing={"admin": "owner"},
+)
 def _project_links(w: World, who: Any, good: bool) -> Any:
     return w.send(
         who,
@@ -381,7 +398,7 @@ def _brand(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("settings.users", states=1)
+@probe("settings.users", roads=(("POST", "/api/users"),), states=1)
 def _users(w: World, who: Any, good: bool) -> Any:
     return w.send(
         who,
@@ -391,7 +408,9 @@ def _users(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("settings.users_admin", states=1, standing={"admin": "owner"})
+@probe(
+    "settings.users_admin", roads=(("POST", "/api/users"),), states=1, standing={"admin": "owner"}
+)
 def _users_admin(w: World, who: Any, good: bool) -> Any:
     return w.send(
         who,
@@ -401,7 +420,11 @@ def _users_admin(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("ticket.subtask", standing={"agent": "parent_assignee", "router": "parent_assignee"})
+@probe(
+    "ticket.subtask",
+    roads=(("POST", "/api/tickets"),),
+    standing={"agent": "parent_assignee", "router": "parent_assignee"},
+)
 def _subtask(w: World, who: Any, good: bool) -> Any:
     parent = w.ticket()
     if good and who.kind == "agent":
@@ -411,7 +434,7 @@ def _subtask(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("project.reports", states=1)
+@probe("project.reports", roads=(("POST", "/api/projects/{slug}/reports"),), states=1)
 def _report(w: World, who: Any, good: bool) -> Any:
     return w.send(
         who, "POST", f"/api/projects/{PROJECT}/reports", json={"title": "R", "summary": "s"}
@@ -430,7 +453,7 @@ def _features(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("settings.templates", states=1)
+@probe("settings.templates", roads=(("POST", "/api/ticket-templates/starters"),), states=1)
 def _templates(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "POST", "/api/ticket-templates/starters")
 
@@ -594,7 +617,11 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
             )
 
 
-@probe("automation.propose", standing={"agent": "project_member", "operator": "project_member"})
+@probe(
+    "automation.propose",
+    roads=(("POST", "/api/projects/{slug}/automations/proposals"),),
+    standing={"agent": "project_member", "operator": "project_member"},
+)
 def _propose(w: World, who: Any, good: bool) -> Any:
     ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
     if ordinary:
@@ -655,7 +682,7 @@ def _attachment_delete(w: World, who: Any, good: bool) -> Any:
     return w.send(who, "DELETE", f"/api/attachments/{attachment}")
 
 
-@probe("card.answer", states=1)
+@probe("card.answer", roads=(("POST", "/api/tickets/{ref}/grill/{position}/answer"),), states=1)
 def _card_answer(w: World, who: Any, good: bool) -> Any:
     key = w.ticket()
     asker = WHO["agent"]
@@ -672,7 +699,7 @@ def _checklist(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("project.reports_bulk", states=1)
+@probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),), states=1)
 def _reports_bulk(w: World, who: Any, good: bool) -> Any:
     return w.send(
         who,
@@ -694,7 +721,7 @@ def new_project(w: World) -> dict[str, Any]:
     return dict(made.json()["project"])
 
 
-@probe("project.create_archive", states=1)
+@probe("project.create_archive", roads=(("POST", "/api/projects"),), states=1)
 def _project_create(w: World, who: Any, good: bool) -> Any:
     n = next(COUNTER)
     key = "Z" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
@@ -706,7 +733,7 @@ def _project_create(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("project.lead")
+@probe("project.lead", roads=(("PATCH", "/api/projects/{slug}"),))
 def _project_lead(w: World, who: Any, good: bool) -> Any:
     if who.key_scope == "admin" and good:
         who = CREWHUB_LEAD  # the lead-only PATCH is the crewhub lead's own door (no delegation)
@@ -772,6 +799,7 @@ def _milestone_delete(w: World, who: Any, good: bool) -> Any:
 
 @probe(
     "milestone.members",
+    roads=(("POST", "/api/milestones/{ref}/attach"),),
     standing={
         "agent": "milestone_owner",
         "designated_lead": "milestone_owner",
@@ -810,7 +838,7 @@ def _release_held(w: World, who: Any, good: bool) -> Any:
     return w.patch(t["key"], who, held=False)
 
 
-@probe("milestone.handoff", states=1)
+@probe("milestone.handoff", roads=(("POST", "/api/milestones/{ref}/handoff"),), states=1)
 def _milestone_handoff(w: World, who: Any, good: bool) -> Any:
     ms = milestone(w)
     t = held_ticket(w, ms)
@@ -880,7 +908,7 @@ def _release_publish(w: World, who: Any, good: bool) -> Any:
     )
 
 
-@probe("release.draft", states=1)
+@probe("release.draft", roads=(("POST", "/api/releases/{release_id}/publish-request"),), states=1)
 def _release_draft(w: World, who: Any, good: bool) -> Any:
     r = release(w)
     return w.send(
@@ -983,6 +1011,36 @@ ROW_CELLS = sorted(
 )
 
 
+def roads_of(action_id: str) -> tuple[tuple[str, str], ...]:
+    """The roads (method, route template) of an action, from the catalogue's `ROADS`."""
+    return tuple(sorted(road for road, actions in cat.ROADS.items() if action_id in actions))
+
+
+def declared_roads(action_id: str) -> tuple[tuple[str, str], ...]:
+    """The roads a probe sends: its declared `roads`, or the action's only road."""
+    roads = roads_of(action_id)
+    return META[action_id].roads or (roads if len(roads) == 1 else ())
+
+
+@functools.cache
+def _routes_by_method(app: Any) -> dict[str, tuple[tuple[Any, str], ...]]:
+    found: dict[str, list[tuple[Any, str]]] = {}
+    for route in iter_api_routes(app):
+        for method in route.methods or ():
+            found.setdefault(method, []).append((route.path_regex, route.path))
+    return {method: tuple(routes) for method, routes in found.items()}
+
+
+def sent_road(app: Any, response: Any) -> tuple[str, str] | None:
+    """The road of the built app that the probe's own request reached: the first route, in the app's order, whose
+    method and path pattern match it (the setup requests before it do not count)."""
+    request = response.request
+    for pattern, template in _routes_by_method(app).get(request.method, ()):
+        if pattern.match(request.url.path):
+            return str(request.method), template
+    return None
+
+
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
 def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> None:
     assert (
@@ -995,7 +1053,14 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
         if not good and meta.states == 1 and kind != "admin":
             seen.append(seen[0])  # one state: a second request would only repeat the first
             break
-        seen.append(classify(PROBES[action_id](world, who, good), action_id, kind))
+        response = PROBES[action_id](world, who, good)
+        road = sent_road(world.client.app, response)
+        assert road in declared_roads(action_id), (
+            action_id,
+            kind,
+            road,
+        )  # the road it says it sends
+        seen.append(classify(response, action_id, kind))
     assert observed_letter(seen[0], seen[1], meta) == letter(action_id, kind), (
         action_id,
         kind,
@@ -1342,9 +1407,96 @@ REQUIRED_VARIANTS = frozenset(
         "release.delete:published",
         "release.draft:create-and-withdraw-roads",
         "comment.create:plugin-hello-say-hello-person-only",
+        "ticket.archive:archive-done-road",
+        "ticket.set_wait:move-road",
+        "project.links:change-and-delete-roads",
+        "settings.users:change-road",
+        "ticket.subtask:patch-parent-road",
+        "project.reports:comment-road",
+        "settings.templates:template-and-type-roads",
+        "automation.propose:scheduled-task-road",
+        "card.answer:send-road",
+        "project.reports_bulk:undo-road",
+        "project.lead:create-road",
     }
 )
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
+# The ROADS a variant stands for (rv47 candidate 2): every road of a probed action is sent by its probe or named here.
+# A variant inside one road (a transfer, a PATCH field) names no road and is not in this table.
+VARIANT_ROADS: dict[str, tuple[tuple[str, str], ...]] = {
+    "ticket.link:links-and-blockers-roads": (
+        ("POST", "/api/tickets/{ref}/links"),
+        ("DELETE", "/api/tickets/{ref}/links/{link_id}"),
+        ("DELETE", "/api/tickets/{ref}/blockers/{other}"),
+    ),
+    "milestone.handoff:handoff-and-withdraw": (
+        ("POST", "/api/milestones/{ref}/handoffs/{handoff_id}/withdraw"),
+    ),
+    "milestone.members:held-creation-detach": (
+        ("POST", "/api/tickets"),
+        ("POST", "/api/milestones/{ref}/detach"),
+        ("POST", "/api/milestones/{ref}/tickets/new"),
+    ),
+    "release.draft:create-and-withdraw-roads": (
+        ("POST", "/api/projects/{slug}/releases"),
+        ("DELETE", "/api/releases/{release_id}/publish-request"),
+    ),
+    "project.create_archive:archive-and-restore": (
+        ("POST", "/api/projects/{slug}/archive"),
+        ("POST", "/api/projects/{slug}/restore"),
+    ),
+    "settings.users_admin:promote-disable-password": (("PATCH", "/api/users/{user_id}"),),
+    "ticket.archive:archive-done-road": (("POST", "/api/projects/{slug}/archive-done"),),
+    "ticket.set_wait:move-road": (("POST", "/api/tickets/{ref}/move"),),
+    "project.links:change-and-delete-roads": (
+        ("PATCH", "/api/projects/{slug}/links/{link_id}"),
+        ("DELETE", "/api/projects/{slug}/links/{link_id}"),
+    ),
+    "settings.users:change-road": (("PATCH", "/api/users/{user_id}"),),
+    "ticket.subtask:patch-parent-road": (("PATCH", "/api/tickets/{ref}"),),
+    "project.reports:comment-road": (("POST", "/api/projects/{slug}/reports/{number}/comments"),),
+    "settings.templates:template-and-type-roads": (
+        ("DELETE", "/api/project-types/{type_id}"),
+        ("DELETE", "/api/ticket-templates/{name}"),
+        ("POST", "/api/project-types"),
+        ("POST", "/api/project-types/import"),
+        ("POST", "/api/project-types/{type_id}/restore"),
+        ("POST", "/api/ticket-templates"),
+        ("POST", "/api/ticket-templates/{name}/restore"),
+        ("PUT", "/api/project-types/{type_id}"),
+        ("PUT", "/api/project-types/{type_id}/templates"),
+        ("PUT", "/api/ticket-templates/{name}"),
+    ),
+    "automation.propose:scheduled-task-road": (
+        ("POST", "/api/projects/{slug}/scheduled-tasks/proposals"),
+    ),
+    "card.answer:send-road": (("POST", "/api/tickets/{ref}/grill/send"),),
+    "project.reports_bulk:undo-road": (
+        ("POST", "/api/projects/{slug}/reports/archive/{batch}/undo"),
+    ),
+    "project.lead:create-road": (("POST", "/api/projects"),),
+}
+
+
+def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_a_named_variant() -> None:
+    """A cell counts as verified through ONE road of its action; every other road of that action must be a named
+    variant (which keeps the gate shut and the preview honest), so a road no probe sends is never silent."""
+    named: dict[str, set[tuple[str, str]]] = {}
+    for name, roads in VARIANT_ROADS.items():
+        action_id = name.split(":")[0]
+        assert name in REQUIRED_VARIANTS, name
+        assert roads and set(roads) <= set(roads_of(action_id)), name
+        assert not named.get(action_id, set()) & set(roads), name  # a road is named once
+        named.setdefault(action_id, set()).update(roads)
+    assert set(named) <= set(PROBES)  # an unprobed action keeps all its cells listed already
+    for action_id in PROBES:
+        declared, other = set(declared_roads(action_id)), named.get(action_id, set())
+        assert declared and declared <= set(roads_of(action_id)), action_id
+        assert not declared & other, action_id  # sent and named at once
+        assert set(roads_of(action_id)) == declared | other, (
+            action_id,
+            sorted(set(roads_of(action_id)) - declared - other),
+        )
 
 
 def test_every_required_variant_is_listed_with_a_reason() -> None:

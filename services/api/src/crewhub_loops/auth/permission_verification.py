@@ -123,6 +123,43 @@ VARIANTS = {
     "settings.users_admin:promote-disable-password": (
         "promote, disable and the own-password redirect: not built"
     ),
+    "ticket.archive:archive-done-road": (
+        "archiving every Done ticket of a project is its own road (`POST {_P}/archive-done`); "
+        "only the one-ticket archive is probed"
+    ),
+    "ticket.set_wait:move-road": (
+        "a wait set through a move (`POST {_T}/move`) is its own road; only the PATCH is probed"
+    ),
+    "project.links:change-and-delete-roads": (
+        "changing and deleting a link are their own roads; only adding one is probed"
+    ),
+    "settings.users:change-road": (
+        "changing a person (`PATCH /api/users/{user_id}`) is its own road; "
+        "only adding one is probed"
+    ),
+    "ticket.subtask:patch-parent-road": (
+        "setting a parent through the ticket's PATCH is its own road; "
+        "only creating a sub-task is probed"
+    ),
+    "project.reports:comment-road": (
+        "a comment on a report is its own road; only creating a report is probed"
+    ),
+    "settings.templates:template-and-type-roads": (
+        "the ten other ticket-template and project-type roads; "
+        "only installing the starters is probed"
+    ),
+    "automation.propose:scheduled-task-road": (
+        "proposing a scheduled task is its own road; only an automation proposal is probed"
+    ),
+    "card.answer:send-road": (
+        "sending a whole grill round is its own road; only answering one question is probed"
+    ),
+    "project.reports_bulk:undo-road": (
+        "undoing a bulk archive is its own road; only the archive is probed"
+    ),
+    "project.lead:create-road": (
+        "naming the lead while creating a project is its own road; only the PATCH is probed"
+    ),
 }
 
 # BEGIN GENERATED
