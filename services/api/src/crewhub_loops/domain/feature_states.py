@@ -77,6 +77,21 @@ class _Switch:
     same: bool  # the mirror row says the same (or both have none)
 
 
+def _sql_limit(limit: object) -> int:
+    """The number SQLite's `LIMIT ?` made of the bound value: an integer, a whole float or a text
+    that reads as a whole number (a plugin's configuration string); anything else it refused."""
+    if isinstance(limit, bool | int):
+        return int(limit)
+    if isinstance(limit, float | str):
+        try:
+            number = float(limit)
+        except ValueError:
+            number = 0.5
+        if number.is_integer():
+            return int(number)
+    raise ValueError("a limit is a whole number")
+
+
 def _what(c: Comparison) -> str:
     if c.problem is not None:
         return f"{c.feature_id}:{c.problem}"
@@ -129,6 +144,8 @@ class FeatureStateStore:
         the store holds as clean (the mirror can drift after the check). The mirror row is read
         in the same statement; when it differs, the project is marked not clean, loudly, and
         the old row still answers."""
+        if not isinstance(project_id, str):
+            return None  # the old `project_id = ?` matched no row for a None or a non-id
         rows = self._switches(reader, plugin_id, project_id, live_only=False)
         if not rows:
             return None
@@ -144,6 +161,7 @@ class FeatureStateStore:
         (0 gives nothing; a negative limit is no limit, as SQLite's `LIMIT` was). The mirror is
         read in the same statement and compared; a project where it differs is marked not clean.
         A failure on one project is logged by class and counts that project as off."""
+        limit = _sql_limit(limit)
         if limit == 0:
             return []
         out: list[tuple[str, FeatureState]] = []

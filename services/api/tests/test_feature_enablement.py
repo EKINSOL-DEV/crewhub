@@ -55,7 +55,7 @@ def drift(db: Any, project_id: str, plugin_id: str) -> None:
     )
 
 
-def old_enabled_projects(db: Any, plugin_id: str, limit: int) -> list[tuple[str, str]]:
+def old_enabled_projects(db: Any, plugin_id: str, limit: Any) -> list[tuple[str, str]]:
     """The query `PluginContext.enabled_projects` ran before the store read it."""
     rows = db.query(
         "SELECT p.id, pp.updated_by FROM project_plugins pp JOIN projects p ON p.id = pp.project_id"
@@ -120,13 +120,16 @@ def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -
         switch_plugin(project_db, pid, "hello", on, by)
     switch_plugin(project_db, "pr_1", "other", True)  # another plugin's row is not this plugin's
 
-    def new(store: FeatureStateStore, limit: int) -> list[tuple[str, str]]:
+    def new(store: FeatureStateStore, limit: Any) -> list[tuple[str, str]]:
         found = feature_enablement.enabled_in(project_db, store, "hello", limit)
         return [(r.project_id, r.updated_by) for r in found]
 
     store = FeatureStateStore()
-    for limit in (-1, 0, 1, 2, 10):  # a negative limit is no limit, as in SQLite
+    for limit in (-1, 0, 1, 2, 10, "1", " 2", "-1", True, 1.0):  # as SQLite bound them
         assert new(store, limit) == old_enabled_projects(project_db, "hello", limit)
+    for refused in ("x", 1.5, None):  # the old query raised for these; so does the new one
+        with pytest.raises(ValueError):
+            new(store, refused)
     assert new(store, 10) == [("pr_1", "ada"), ("pr_2", "leader")]
     assert new(store, -1) == [("pr_1", "ada"), ("pr_2", "leader")]
     drift(project_db, "pr_2", "hello")  # the mirror drifts AFTER the store knew it clean
@@ -156,6 +159,9 @@ def test_enabled_by_returns_what_the_old_query_returned(project_db: Any) -> None
     for pid in ("pr_1", "pr_2", "pr_3"):  # on, off, never set
         assert feature_enablement.enabled_by(project_db, store, pid, "hello") == old(pid)
     assert (old("pr_1"), old("pr_2"), old("pr_3")) == ("leader", "ada", None)
+    odds: list[Any] = [None, 5, b"pr_1"]
+    for odd in odds:  # the old `project_id = ?` found no row: never a wildcard
+        assert feature_enablement.enabled_by(project_db, store, odd, "hello") is None
     drift(project_db, "pr_1", "hello")  # after the store knew it clean: the old row still names
     assert feature_enablement.enabled_by(project_db, store, "pr_1", "hello") == "leader"
 
