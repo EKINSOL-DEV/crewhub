@@ -18,25 +18,32 @@ say where the value is read from). Its `kind` is:
   and no revision, both null."""
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.feature_catalogue import (
     CatalogueEntryOut,
     CatalogueKind,
+    CatalogueReason,
     CatalogueScope,
     CatalogueSystem,
 )
 from crewhub_loops.domain import automations, features, scheduled_tasks
 from crewhub_loops.domain import plugins as plugin_service
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
     AUTOMATIONS_ID,
     BRAKE_ID,
+    BUILT_IN,
     SCHEDULED_TASKS_ID,
     available_versions,
     built_in_meta,
     feature_id,
 )
+from crewhub_loops.domain.projects import project_is_archived
+from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 from crewhub_loops.semver import normalise
@@ -53,6 +60,65 @@ _SCHEDULED_ROUTE = "PUT /api/projects/{slug}/scheduled-tasks-settings"
 CatalogueEntry = CatalogueEntryOut
 
 
+@dataclass(frozen=True)
+class ProjectView:
+    """Who is looking, and the one server setting the catalogue needs (CL-849). `principal` None =
+    `can_change` is not told."""
+
+    principal: Principal | None
+    watchdog_mode: str  # `settings.watchdog_mode`: off, observe or nudge
+
+
+# ---- who may switch: one predicate per source, the rule of that source's own write -------------
+# Each is the rule its write applies, in the same terms, plus "the project is not archived" (every
+# one of the four writes ends in `require_active_project`, which asks `project_is_archived`). The
+# route still decides; these only let the screen say it first. A change to a write's rule is made
+# in the write AND in its predicate here, until step 6's one write takes both over.
+
+
+def _archived(reader: Reader, project_id: str) -> bool:
+    """A project that does not exist reads as it always did (the defaults): not archived."""
+    row = reader.query_one("SELECT archived_at FROM projects WHERE id = ?", (project_id,))
+    return row is not None and project_is_archived(row)
+
+
+def _active(reader: Reader, project_id: str) -> bool:
+    return not _archived(reader, project_id)
+
+
+def _may_switch_feature(reader: Reader, view: ProjectView, project_id: str) -> bool | None:
+    """`features.set_feature`: `require_human_admin` (domain/features.py:271), then the
+    active-project guard. (A lead's delegated write is an agent's: an agent does not reach this
+    catalogue.)"""
+    if view.principal is None:
+        return None
+    return is_human_admin(reader, view.principal.id) and _active(reader, project_id)
+
+
+def _may_switch_plugin(reader: Reader, view: ProjectView, project_id: str) -> bool | None:
+    """`plugins.set_enabled`: `require_human_admin` (domain/plugins.py:53), then the active-project
+    guard (:56)."""
+    if view.principal is None:
+        return None
+    return is_human_admin(reader, view.principal.id) and _active(reader, project_id)
+
+
+def _may_switch_automations(reader: Reader, view: ProjectView, project_id: str) -> bool | None:
+    """`automations.put_settings`: `_require_admin(principal)` (domain/automations.py:988), then
+    the active-project guard."""
+    if view.principal is None:
+        return None
+    return view.principal.is_admin and _active(reader, project_id)
+
+
+def _may_switch_scheduled(reader: Reader, view: ProjectView, project_id: str) -> bool | None:
+    """`scheduled_tasks.put_settings`: `_require_admin(principal)` (domain/scheduled_tasks.py:531),
+    then the active-project guard (:761)."""
+    if view.principal is None:
+        return None
+    return view.principal.is_admin and _active(reader, project_id)
+
+
 def _available(registry: PluginRegistry) -> Mapping[str, str]:
     return available_versions(
         {i.manifest.id: normalise(i.manifest.version) for i in registry.list()}
@@ -60,7 +126,11 @@ def _available(registry: PluginRegistry) -> Mapping[str, str]:
 
 
 def _feature_entry(
-    state: features.FeatureState, scope: CatalogueScope, route: str, available: Mapping[str, str]
+    state: features.FeatureState,
+    scope: CatalogueScope,
+    route: str,
+    available: Mapping[str, str],
+    can_change: bool | None = None,
 ) -> CatalogueEntry:
     """A project on/off feature is a switch of a built-in feature; every other entry of the
     features system (a number or an option, and every installation control) is a setting."""
@@ -81,6 +151,7 @@ def _feature_entry(
         updated_by=state.updated_by,
         meta=built_in_meta(entry_id, available) if is_switch else None,
         write_route=route,
+        can_change=can_change if is_switch else None,
     )
 
 
@@ -88,20 +159,22 @@ def _feature_entry(
 
 
 def _project_features(
-    reader: Reader, registry: PluginRegistry, project_id: str
+    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
 ) -> list[CatalogueEntry]:
     available = _available(registry)
+    may = _may_switch_feature(reader, view, project_id)
     return [
-        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE, available)
+        _feature_entry(state, "project", _PROJECT_FEATURE_ROUTE, available, may)
         for state in features.list_features(reader, project_id)
     ]
 
 
 def _project_plugins(
-    reader: Reader, registry: PluginRegistry, project_id: str
+    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
 ) -> list[CatalogueEntry]:
     out = []
     available = _available(registry)
+    may = _may_switch_plugin(reader, view, project_id)
     for item in registry.list():
         enabled, revision = plugin_service.state_of(reader, project_id, item.manifest.id)
         out.append(
@@ -117,6 +190,7 @@ def _project_plugins(
                 revision=revision,
                 meta=sdk1_adapter.adapt(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
+                can_change=may,
             )
         )
     return out
@@ -129,6 +203,7 @@ def _settings_entry(
     row: dict[str, Any],
     route: str,
     available: Mapping[str, str],
+    can_change: bool | None,
 ) -> CatalogueEntry:
     return CatalogueEntry(
         id=entry_id,
@@ -144,11 +219,12 @@ def _settings_entry(
         updated_by=row["updatedBy"],
         meta=built_in_meta(entry_id, available),
         write_route=route,
+        can_change=can_change,
     )
 
 
 def _project_automations(
-    reader: Reader, registry: PluginRegistry, project_id: str
+    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
 ) -> list[CatalogueEntry]:
     row = automations.settings(reader, project_id)
     return [
@@ -159,12 +235,13 @@ def _project_automations(
             row,
             _AUTOMATIONS_ROUTE,
             _available(registry),
+            _may_switch_automations(reader, view, project_id),
         )
     ]
 
 
 def _project_scheduled_tasks(
-    reader: Reader, registry: PluginRegistry, project_id: str
+    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView
 ) -> list[CatalogueEntry]:
     row = scheduled_tasks.settings(reader, project_id)
     return [
@@ -175,11 +252,14 @@ def _project_scheduled_tasks(
             row,
             _SCHEDULED_ROUTE,
             _available(registry),
+            _may_switch_scheduled(reader, view, project_id),
         )
     ]
 
 
-_PROJECT_ADAPTERS: tuple[Callable[[Reader, PluginRegistry, str], list[CatalogueEntry]], ...] = (
+_PROJECT_ADAPTERS: tuple[
+    Callable[[Reader, PluginRegistry, str, ProjectView], list[CatalogueEntry]], ...
+] = (
     _project_features,
     _project_plugins,
     _project_automations,
@@ -243,7 +323,112 @@ def installation_catalogue(reader: Reader, registry: PluginRegistry) -> list[Cat
 
 
 def project_catalogue(
-    reader: Reader, registry: PluginRegistry, project_id: str
+    reader: Reader, registry: PluginRegistry, project_id: str, view: ProjectView | None = None
 ) -> list[CatalogueEntry]:
-    """One project's features, plugin switches, automations switch and scheduled-tasks switch."""
-    return [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id)]
+    """One project's features, plugin switches, automations switch and scheduled-tasks switch, in
+    the inventory's order (the built-ins as `BUILT_IN` lists them, then the plugins by ID, then the
+    settings), each switch with the reason it is not working, if it is not."""
+    view = view or ProjectView(principal=None, watchdog_mode="nudge")
+    rows = [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id, view)]
+    archived = _archived(reader, project_id)
+    stops = _Stops(
+        archived=archived,
+        scheduled_paused=features.scheduled_tasks_paused(reader),
+        dispatch_open=dispatch_is_open(reader),
+        watchdog_mode=view.watchdog_mode,
+    )
+    rows = _with_reasons(rows, stops)
+    return sorted(rows, key=_position)
+
+
+_BUILT_IN_ORDER = {entry_id: i for i, entry_id in enumerate(BUILT_IN)}
+
+
+def _position(e: CatalogueEntry) -> tuple[int, int, str]:
+    if e.kind == "switch" and e.id in _BUILT_IN_ORDER:
+        return (0, _BUILT_IN_ORDER[e.id], "")
+    return (1 if e.kind == "switch" else 2, 0, e.id)
+
+
+_WATCHDOG_ID = feature_id(features.WATCHDOG_NUDGE)
+
+
+@dataclass(frozen=True)
+class _Stops:
+    """The installation's and the project's conditions that stop a feature, each read from the place
+    the feature's own code reads it."""
+
+    archived: bool
+    scheduled_paused: bool  # `features.scheduled_tasks_paused`: the operator's brake or the owner's
+    dispatch_open: bool  # `Tx.dispatch_open` (`dispatch_is_open`): scheduled runs and nudges
+    watchdog_mode: str  # `settings.watchdog_mode`: `off` starts no watchdog thread (runner.py)
+
+
+def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
+    """What stops an ON switch whatever the other switches say; each is a condition the feature's
+    own code already reads."""
+    if stops.archived:
+        return "project_archived"
+    if e.id == SCHEDULED_TASKS_ID:
+        # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
+        # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them
+        if stops.scheduled_paused:
+            return "installation_paused"
+        if not stops.dispatch_open:
+            return "dispatch_closed"
+        if stops.watchdog_mode == "off":
+            return "watchdog_off"
+    if e.id == _WATCHDOG_ID:  # `watchdog.py`: only `nudge` sends, and only while dispatch is open
+        if not stops.dispatch_open:
+            return "dispatch_closed"
+        if stops.watchdog_mode != "nudge":
+            return "watchdog_not_nudging"
+    if e.system != "plugins" and e.meta is not None and not e.meta.compatibility.compatible:
+        return "incompatible"
+    return None
+
+
+def _with_reasons(rows: list[CatalogueEntry], stops: _Stops) -> list[CatalogueEntry]:
+    """An ON switch that does not work gets a `reason` (and `blocked_by`, for a dependency); the
+    saved decision stays as it is (CL-844 analysis 2.5).
+
+    A dependency counts only when it is EFFECTIVELY on: present, accepted at its version, on, and
+    itself without a reason, so a chain A -> B -> C is settled by repeating until nothing changes
+    (reasons only grow; a cycle of ON switches stays working).
+
+    A PLUGIN's `requires.features` is declared, not enforced (no code reads it when the plugin
+    runs): a plugin gets no dependency or compatibility reason, and the declaration stays visible
+    in `meta.dependencies[].satisfied`. Only the stop every feature has (an archived project)
+    applies."""
+    switches = {e.id: e for e in rows if e.kind == "switch"}
+    why: dict[str, tuple[CatalogueReason, list[str]]] = {}
+    for e in switches.values():
+        own = _own_reason(e, stops)
+        if e.value is True and own is not None:
+            why[e.id] = (own, [])
+
+    def effective(entry_id: str) -> bool:
+        e = switches.get(entry_id)
+        return e is not None and e.value is True and entry_id not in why
+
+    changed = True
+    while changed:
+        changed = False
+        for e in switches.values():
+            if e.value is not True or e.id in why or e.system == "plugins" or e.meta is None:
+                continue
+            gone = [d.id for d in e.meta.dependencies if d.id not in switches or not d.satisfied]
+            off = [
+                d.id
+                for d in e.meta.dependencies
+                if d.id in switches and d.satisfied and not effective(d.id)
+            ]
+            if gone or off:
+                why[e.id] = ("dependency_off", off) if off else ("dependency_unavailable", gone)
+                changed = True
+    return [
+        e.model_copy(update={"reason": why[e.id][0], "blocked_by": why[e.id][1]})
+        if e.id in why and e.kind == "switch"
+        else e
+        for e in rows
+    ]

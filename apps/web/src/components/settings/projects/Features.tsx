@@ -1,6 +1,6 @@
-/* Project page, Features card (Amendment A1): one row per feature the server knows (label, default, current value, revision), an
-   admin turns a boolean on or off; each save is a compare-and-swap on the revision shown (409 reloads, 413 says so). A server
-   without the endpoint shows "available soon", never made-up rows. Saving refreshes the releases UI's own copy. */
+/* Project page: the Features card is the one table of every switch (FeatureTable, CL-849); the integer settings (agent limit, report retention)
+   stay in their own "Limits and retention" card below it, each a compare-and-swap on the revision shown (409 reloads, 413 says so). A server
+   without the features endpoint shows "available soon", never made-up rows. Saving refreshes the releases UI's own copy. */
 import { useEffect, useState } from "react";
 import type { FeatureOut } from "../../../api/types";
 import { useT } from "../../../i18n";
@@ -10,39 +10,7 @@ import { Button, Card, Field } from "../../primitives";
 import { useToast } from "../../Toast";
 import { isConflict, isTooLarge } from "../../../api/errors";
 import { useFeaturesAdmin, usePutFeature } from "../../../api/projects";
-
-function FeatureRow({ slug, feature, readOnly }: { slug: string; feature: FeatureOut; readOnly: boolean }) {
-  const { t } = useT();
-  const { toast, toastError } = useToast();
-  const put = usePutFeature(slug);
-  const on = feature.value === true;
-  const toggle = () =>
-    put.mutate({ key: feature.key, value: !on, revision: feature.revision }, {
-      onSuccess: () => toast(t("project.features.saved", { label: feature.label, state: t(on ? "project.features.off" : "project.features.on") })),
-      onError: (e) => {
-        if (isConflict(e)) toast(t("project.conflictTitle"), t("project.conflictText"));
-        else if (isTooLarge(e)) toast(t("common.error"), t("project.features.tooLarge"));
-        else toastError(e);
-      },
-    });
-  return (
-    <tr data-feature={feature.key}>
-      <td>{feature.label}</td>
-      <td>
-        <Field
-          control="checkbox"
-          label={<span className="sr-only">{t("project.features.toggle", { label: feature.label })}</span>}
-          checked={on}
-          disabled={readOnly || put.isPending}
-          onChange={toggle}
-          data-testid={`feature-${feature.key}`}
-        />
-      </td>
-      <td>{t(feature.default === true ? "project.features.on" : "project.features.off")}</td>
-      <td className="cell-mono">{feature.revision === 0 ? t("project.features.never") : feature.revision}</td>
-    </tr>
-  );
-}
+import { FeatureTable } from "./FeatureTable";
 
 /* An `int` feature (CL-88: the most agents live at once in the project) is no switch: it has its own number editor under the table. */
 function LimitRow({ slug, feature, readOnly }: { slug: string; feature: FeatureOut; readOnly: boolean }) {
@@ -126,29 +94,23 @@ function RetentionRow({ slug, feature, readOnly }: { slug: string; feature: Feat
 export function Features({ slug, readOnly }: { slug: string; readOnly: boolean }) {
   const { t } = useT();
   const q = useFeaturesAdmin(slug);
+  const limits = q.data?.available ? q.data.features.filter((f) => f.type === "int") : [];
   return (
-    <Card as="section" aria-labelledby="features-title" data-testid="project-features">
-      <Card.Header title={t("project.features")} titleId="features-title" />
-      <Card.State>{t("project.features.help")}</Card.State>
-      {q.isPending ? <Card.State role="status">{t("common.loading")}</Card.State> : null}
-      {q.isError ? <Card.State role="alert">{t("project.features.loadError")}</Card.State> : null}
-      {q.data && !q.data.available ? <Card.State data-testid="features-soon">{t("project.features.unavailable")}</Card.State> : null}
-      {q.data?.available && q.data.features.some((f) => f.type !== "int") ? (
-        <div className="table-wrap">
-          <table className="table features-table" aria-labelledby="features-title">
-            <thead>
-              <tr>
-                <th>{t("project.features.col.feature")}</th>
-                <th>{t("project.features.col.value")}</th>
-                <th>{t("project.features.col.default")}</th>
-                <th>{t("project.features.col.revision")}</th>
-              </tr>
-            </thead>
-            <tbody>{q.data.features.filter((f) => f.type !== "int").map((f) => <FeatureRow key={f.key} slug={slug} feature={f} readOnly={readOnly} />)}</tbody>
-          </table>
-        </div>
+    <>
+      <Card as="section" aria-labelledby="features-title" data-testid="project-features">
+        <Card.Header title={t("project.features")} titleId="features-title" />
+        <Card.State>{t("project.features.help")}</Card.State>
+        {q.isPending ? <Card.State role="status">{t("common.loading")}</Card.State> : null}
+        {q.isError ? <Card.State role="alert">{t("project.features.loadError")}</Card.State> : null}
+        {q.data && !q.data.available ? <Card.State data-testid="features-soon">{t("project.features.unavailable")}</Card.State> : null}
+        {q.data?.available ? <FeatureTable slug={slug} readOnly={readOnly} /> : null}
+      </Card>
+      {limits.length > 0 ? (
+        <Card as="section" aria-labelledby="limits-title" data-testid="project-limits">
+          <Card.Header title={t("project.limits")} titleId="limits-title" />
+          {limits.map((f) => (f.key === "report_retention_days" ? <RetentionRow key={f.key} slug={slug} feature={f} readOnly={readOnly} /> : <LimitRow key={f.key} slug={slug} feature={f} readOnly={readOnly} />))}
+        </Card>
       ) : null}
-      {q.data?.available ? q.data.features.filter((f) => f.type === "int").map((f) => (f.key === "report_retention_days" ? <RetentionRow key={f.key} slug={slug} feature={f} readOnly={readOnly} /> : <LimitRow key={f.key} slug={slug} feature={f} readOnly={readOnly} />)) : null}
-    </Card>
+    </>
   );
 }

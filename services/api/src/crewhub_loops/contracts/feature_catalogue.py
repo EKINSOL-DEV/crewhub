@@ -15,6 +15,21 @@ CatalogueScope = Literal["installation", "project"]
 # own store; a fact (an installed plugin, the effective brake) is read, not switched: it has
 # neither a default nor a revision
 CatalogueKind = Literal["switch", "setting", "fact"]
+# why a switch that is ON does not work now (CL-849; CL-844 analysis 2.5). The saved decision stays;
+# only an existing condition that really stops the feature is a reason. One reason per entry, in
+# this order of precedence: the project is archived, the installation stops it (the brake, the
+# dispatch gate, the watchdog mode), it is incompatible,
+# a dependency is unavailable, a dependency is not effectively on.
+CatalogueReason = Literal[
+    "project_archived",
+    "installation_paused",  # the scheduled-tasks brake (the operator's or the owner's)
+    "dispatch_closed",  # the installation's dispatch gate is closed: no scheduled run, no nudge
+    "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
+    "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
+    "incompatible",
+    "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
+    "dependency_off",  # a dependency is off, or is itself on but not working
+]
 
 
 class FeatureCompatibility(Response):
@@ -62,6 +77,12 @@ class CatalogueEntryOut(Response):
     updated_by: str | None = None
     meta: FeatureMeta | None = None  # version, channel, compatibility, dependencies (CL-848)
     write_route: str | None = None  # where the source's own write lives (information only)
+    # CL-849, project scope: whether the CALLER may use `write_route` (the route's own rule, read
+    # here for the screen; the route still decides) and why an ON switch is not effective. Both
+    # null when not told (installation scope, a setting, a fact).
+    can_change: bool | None = None
+    reason: CatalogueReason | None = None
+    blocked_by: list[str] = []  # the feature IDs behind a dependency reason; empty otherwise
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:

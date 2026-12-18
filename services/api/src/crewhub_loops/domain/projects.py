@@ -98,11 +98,17 @@ def ticket_counts(reader: Reader, project_id: str) -> dict[str, int]:
     return counts
 
 
+def project_is_archived(row: sqlite3.Row) -> bool:
+    """The one test of "archived": `require_active_project` refuses on it, and the feature
+    catalogue's `can_change` reads it, so the screen and the write cannot disagree."""
+    return row["archived_at"] is not None
+
+
 def require_active_project(reader: Reader, project_id: str) -> sqlite3.Row:
     """The project, or 409 `project_archived`: the one guard of every write in a project (tickets,
     comments, links, attachments, progress, labels, milestones, features, releases, requeue)."""
     row = get_project_by_id(reader, project_id)
-    if row["archived_at"] is not None:
+    if project_is_archived(row):
         raise ApiError("project_archived", "This project is archived")
     return row
 

@@ -158,6 +158,11 @@ export const featureKeys = {
   global: (key: string) => ["global-feature", key] as const,
   capacity: ["capacity"] as const,
 };
+/* CL-849: the project's feature table, `GET /api/projects/{slug}/feature-states` (the catalogue of the four switch systems). */
+export const featureStateKeys = {
+  all: ["feature-states"] as const,
+  project: (slug: string) => ["feature-states", slug] as const,
+};
 export const healthKeys = {
   watchdog: ["watchdog"] as const,
   laneWakes: ["health", "lane-wakes"] as const,

@@ -17,13 +17,16 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
+
+if TYPE_CHECKING:  # a runtime import of `domain.common` would be a cycle
+    from crewhub_loops.domain.common import Reader
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,12 @@ DISPATCH_KEY = "dispatch_enabled"
 AUTOMATION_EVENTS = frozenset(
     {"ticket.created", "ticket.moved", "ticket.archived", "release.published", "ticket.quiet"}
 )
+
+
+def dispatch_is_open(reader: "Reader") -> bool:
+    """The one read of the dispatch gate: `Tx.dispatch_open` and the feature catalogue ask it."""
+    row = reader.query_one("SELECT value FROM meta WHERE key = ?", (DISPATCH_KEY,))
+    return row is None or str(row["value"]) != "0"
 
 
 class Tx:
@@ -161,8 +170,7 @@ class Tx:
     def dispatch_open(self) -> bool:
         """`meta.dispatch_enabled` is not `0` (O1a). A missing row is open: only the generic
         profile's fresh bootstrap writes `0`, and the owner opens it again (O6c)."""
-        row = self.query_one("SELECT value FROM meta WHERE key = ?", (DISPATCH_KEY,))
-        return row is None or str(row["value"]) != "0"
+        return dispatch_is_open(self)
 
     def add_delivery(
         self,

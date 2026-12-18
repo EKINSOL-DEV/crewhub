@@ -8,11 +8,13 @@ rule; the automations and scheduled-tasks routes refuse admin-scope keys only, s
 stricter than those two sources.
 No write route, no audit action."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.routers.plugins import _registry
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import require_human
+from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.feature_catalogue import CatalogueEntryOut, FeatureCatalogueResponse
 from crewhub_loops.domain import feature_catalogue as catalogue
 from crewhub_loops.domain.projects import get_project
@@ -31,6 +33,9 @@ def get_installation_catalogue(state: StateDep) -> FeatureCatalogueResponse:
 
 
 @router.get("/projects/{slug}/feature-states")
-def get_project_catalogue(slug: str, state: StateDep) -> FeatureCatalogueResponse:
+def get_project_catalogue(
+    slug: str, state: StateDep, principal: Annotated[Principal, Depends(require_human)]
+) -> FeatureCatalogueResponse:
     project_id = str(get_project(state.db, slug)["id"])
-    return _out(catalogue.project_catalogue(state.db, _registry(state), project_id))
+    view = catalogue.ProjectView(principal=principal, watchdog_mode=state.settings.watchdog_mode)
+    return _out(catalogue.project_catalogue(state.db, _registry(state), project_id, view))

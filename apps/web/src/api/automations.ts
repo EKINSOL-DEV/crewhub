@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, retryOnce } from "./client";
 import { useAgentsDetailList } from "./agents";
-import { automationKeys } from "./keys";
+import { automationKeys, featureStateKeys } from "./keys";
 import { useAuthed } from "./session";
 import type {
   AutomationLayoutResponse, AutomationOut, AutomationResponse, AutomationSchemaResponse, AutomationSettingsResponse, AutomationsResponse, CreateAutomationRequest, PreviewOut, PutAutomationRequest,
@@ -43,9 +43,19 @@ function useReload(slug: string) {
   return () => void qc.invalidateQueries({ queryKey: automationKeys.project(slug) });
 }
 
+/** The project's master switch is a row of the Features table too (CL-849): a write of it refreshes both. */
+function useReloadWithFeatureStates(slug: string) {
+  const qc = useQueryClient();
+  const reload = useReload(slug);
+  return () => {
+    reload();
+    void qc.invalidateQueries({ queryKey: featureStateKeys.project(slug) });
+  };
+}
+
 /** The project's On/Off switch (compare-and-swap on the settings version; 0 = no row yet). */
 export function usePutAutomationSettings(slug: string) {
-  const reload = useReload(slug);
+  const reload = useReloadWithFeatureStates(slug);
   return useMutation({
     mutationFn: (body: PutAutomationSettingsRequest) => api.put<AutomationSettingsResponse>(`/api/projects/${enc(slug)}/automations/settings`, body),
     onSettled: reload,
