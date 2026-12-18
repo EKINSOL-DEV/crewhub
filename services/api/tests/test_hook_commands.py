@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth import write_boundary
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.domain.features import get_global_feature, set_global_feature
 from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
 from crewhub_loops.domain.tx import write_tx
@@ -24,6 +24,10 @@ from crewhub_loops.plugins.errors import PluginError
 ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
 LEADER = Principal(id="leader", kind="agent", display_name="Leader", via="key", agent_role="lead")
 STRANGER = Principal(id="stranger", kind="agent", display_name="S", via="key", agent_role="router")
+PROBE = Principal(id="probe", kind="agent", display_name="P", via="key", agent_role="probe")
+ADMIN_KEY = Principal(
+    id="leader", kind="agent", display_name="L", via="key", agent_role="lead", key_scope="admin"
+)
 READER = Principal(id="ada", kind="user", display_name="Ada", via="key", reader=True)
 TASK = "twg.bitbucket.prs"
 VALUES = {"workspace": "ws", "repo": "repo"}
@@ -38,9 +42,9 @@ def dispatcher(*regs: Registration, table: Any = COMMANDS) -> Dispatcher:
     return Dispatcher(registry, commands=table)
 
 
-def unit(d: Dispatcher, tx: Any, *features: str) -> Session:
+def unit(d: Dispatcher, tx: Any, *features: str, owner: str | None = "ada") -> Session:
     """A session on a write transaction where `features` are effective in every project."""
-    return d.session(TxContext(tx, lambda _project: frozenset(features)))
+    return d.session(TxContext(tx, lambda _project: frozenset(features), lambda: owner))
 
 
 class Reader:
@@ -80,6 +84,20 @@ def test_a_feature_reaches_only_the_commands_it_declared_here_and_while_the_unit
         with d.session(Reader()) as ro:  # a unit that cannot write refuses up front
             with pytest.raises(CommandRefused, match="cannot write"):
                 ro.commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
+    # the transaction ends (commit OR rollback): a delayed call refuses and opens no savepoint
+    with write_tx(project_db, None) as tx:
+        late = unit(d, tx, "aa").commands("aa", ADA, PROJECT)  # the session is never closed
+    with pytest.raises(CommandRefused, match="has ended"):
+        late.execute("audit.record", **AUDIT)
+    with pytest.raises(RuntimeError, match="rolled back"):
+        with write_tx(project_db, None) as tx:
+            doomed = unit(d, tx, "aa").commands("aa", ADA, PROJECT)
+            raise RuntimeError("rolled back")
+    with pytest.raises(CommandRefused, match="has ended"):
+        doomed.execute("audit.record", **AUDIT)
+    with pytest.raises(RuntimeError, match="has ended"):  # nor does the transaction itself open one
+        with tx.savepoint():
+            pass
     # the table is the core's, closed and read-only: one that misses a name is refused at
     # construction, and the dispatcher keeps a copy that no caller can edit
     with pytest.raises(HookError, match="exactly"):
@@ -108,7 +126,7 @@ def test_a_feature_reaches_only_the_commands_it_declared_here_and_while_the_unit
 
 
 def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
-    project_db: Any, monkeypatch: pytest.MonkeyPatch
+    project_db: Any,
 ) -> None:
     d = dispatcher(Registration("aa", commands=("comment.create",)))
     with project_db.write() as conn:
@@ -129,13 +147,34 @@ def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
         with pytest.raises(ApiError) as limited:  # a key that only reads writes nothing
             s.commands("aa", READER, PROJECT).execute("comment.create", ref=key, text="x")
         assert limited.value.code == "forbidden"
-        monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")  # the owner's setting
-        with pytest.raises(ApiError) as outside:  # an agent with no standing: the route's 404
-            s.commands("aa", STRANGER, PROJECT).execute("comment.create", ref=key, text="x")
-        assert outside.value.code == "not_found"
+        for key_holder in (PROBE, ADMIN_KEY):  # the route's key scope: probe and admin keys
+            with pytest.raises(ApiError) as scoped:
+                s.commands("aa", key_holder, PROJECT).execute("comment.create", ref=key, text="x")
+            assert scoped.value.code == "forbidden"
         s.commands("aa", ADA, PROJECT).execute("comment.create", ref=key, text="a person")
+    # the owner's real setting, read the way the route reads it: ON refuses an agent with no
+    # standing with the route's 404; an owner that cannot be read refuses (503), never "log"
+    flag = get_global_feature(project_db, "agent_write_boundary")
+    set_global_feature(
+        project_db,
+        None,
+        "agent_write_boundary",
+        "on",
+        revision=flag.revision,
+        actor_id="ada",
+        owner_user_id="ada",
+    )
+    with write_tx(project_db, None) as tx:
+        for owner, code in (("ada", "not_found"), (None, "unavailable")):
+            lone = unit(d, tx, "aa", owner=owner).commands("aa", STRANGER, PROJECT)
+            with pytest.raises(ApiError) as outside:
+                lone.execute("comment.create", ref=key, text="x")
+            assert outside.value.code == code
+        unit(d, tx, "aa").commands("aa", LEADER, PROJECT).execute(
+            "comment.create", ref=key, text="a lead"
+        )
     texts = [r["body_text"] for r in project_db.query("SELECT body_text FROM comments")]
-    assert sorted(texts) == ["a person", "hello"]  # every refusal left nothing behind
+    assert sorted(texts) == ["a lead", "a person", "hello"]  # every refusal left nothing behind
 
 
 def test_host_task_ask_keeps_its_own_refusals_and_a_refusal_leaves_nothing(

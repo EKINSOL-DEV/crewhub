@@ -421,6 +421,8 @@ def enforce_comment_write(
     is not held to it, as on the route. The record of hits is the request path's: none here."""
     if principal.kind != "agent":
         return
+    if owner_user_id is None:  # the owner is unknown: the mode cannot be read, so fail closed
+        raise _unavailable()
     state = SimpleNamespace(
         db=reader, settings=SimpleNamespace(owner_user_id=owner_user_id), services={}
     )

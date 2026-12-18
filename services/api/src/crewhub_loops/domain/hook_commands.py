@@ -20,6 +20,7 @@ from typing import Any
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
+from crewhub_loops.auth.deps import key_scope_refusal
 from crewhub_loops.domain import audit, comments, host_tasks
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx
@@ -48,6 +49,8 @@ def comment_create(call: Any, *, ref: str, text: str) -> Any:
     ticket = get_ticket(call.tx, ref)
     if str(ticket["project_id"]) != call.project_id:
         raise ApiError("not_found", "Ticket not found")
+    # the key's scope, by the one function the route's dependency uses (probe, admin, lane-watch)
+    key_scope_refusal(call.actor, "POST", f"/api/tickets/{ticket['key']}/comments")
     write_boundary.enforce_comment_write(call.tx, call.actor, ticket, call.owner_user_id)
     body, body_text = comments.plugin_text_envelope(text)
     return comments.create_comment_in_tx(
@@ -116,11 +119,16 @@ class TxContext:
         self,
         tx: Tx,
         enabled: Callable[[str], Collection[str]],
-        owner_of: Callable[[], str | None] = lambda: None,
+        owner_of: Callable[[], str | None],
     ) -> None:
         self._tx = tx
         self._enabled = enabled
         self._owner_of = owner_of  # read per write, never kept (the desktop app's owner changes)
+
+    @property
+    def alive(self) -> bool:
+        """False once the transaction is over (committed or rolled back)."""
+        return not self._tx.ended
 
     def enabled(self, project_id: str) -> Collection[str]:
         return self._enabled(project_id)

@@ -529,6 +529,36 @@ def _is_builder_run_route(request: Request) -> bool:
     return (request.method, getattr(route, "path", "") or "") in builder_run_routes()
 
 
+def key_scope_refusal(
+    principal: Principal, method: str, path: str, *, builder_run: bool = False
+) -> None:
+    """The scope of a KEY, once: an admin-scoped key reaches only the admin routes, the probe key
+    writes only the team snapshot (and the builder run routes it also holds), the lane-watch key
+    only its own route. `scoped_principal` applies it to a request; a feature's `comment.create`
+    command applies it to the path of the comment route. Raises the same 403s."""
+    if principal.kind == "agent" and principal.key_scope == "admin":
+        from crewhub_loops.auth.authorize import admin_route_allowed
+
+        if not admin_route_allowed(method, path):
+            raise ApiError("forbidden", "This route is outside the admin key scope")
+    if (
+        principal.kind == "agent"
+        and principal.agent_role == "probe"
+        and method not in SAFE_METHODS
+        and (method, path) not in probe_writes()
+        and not (principal.builder_reader and builder_run)
+    ):
+        raise ApiError("forbidden", "The probe key may only write the team snapshot")
+    if (
+        principal.kind == "agent"
+        and principal.id == lane_watch_write()[0]
+        and method not in SAFE_METHODS
+        and (method, path) != lane_watch_write()[1]
+    ):
+        # the lane-watch key shares the role `probe`: it writes its own route only
+        raise ApiError("forbidden", "The lane-watch key may only post lane observations")
+
+
 def scoped_principal(
     request: Request, principal: Annotated[Principal, Depends(current_principal)]
 ) -> Principal:
@@ -543,27 +573,9 @@ def scoped_principal(
         )
     ):
         raise ApiError("identity_frozen", "This identity is being migrated", status=409)
-    if principal.kind == "agent" and principal.key_scope == "admin":
-        from crewhub_loops.auth.authorize import admin_route_allowed
-
-        if not admin_route_allowed(request.method, request.url.path):
-            raise ApiError("forbidden", "This route is outside the admin key scope")
-    if (
-        principal.kind == "agent"
-        and principal.agent_role == "probe"
-        and request.method not in SAFE_METHODS
-        and (request.method, request.url.path) not in probe_writes()
-        and not (principal.builder_reader and _is_builder_run_route(request))
-    ):
-        raise ApiError("forbidden", "The probe key may only write the team snapshot")
-    if (
-        principal.kind == "agent"
-        and principal.id == lane_watch_write()[0]
-        and request.method not in SAFE_METHODS
-        and (request.method, request.url.path) != lane_watch_write()[1]
-    ):
-        # the lane-watch key shares the role `probe`: it writes its own route only
-        raise ApiError("forbidden", "The lane-watch key may only post lane observations")
+    key_scope_refusal(
+        principal, request.method, request.url.path, builder_run=_is_builder_run_route(request)
+    )
     ticket = None
     if principal.kind == "agent" and principal.key_scope == "admin":
         ticket = request.headers.get("crewhub-owner-ticket")

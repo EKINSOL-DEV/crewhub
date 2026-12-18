@@ -139,7 +139,8 @@ class Session:
 
     @property
     def alive(self) -> bool:
-        return not self._closed
+        """Open, and the unit of work behind it (its transaction) not over."""
+        return not self._closed and getattr(self._ctx, "alive", True) is not False
 
     def commands(self, feature_id: str, actor: CommandActor, project_id: str) -> Commands:
         """The commands `feature_id` declared, for `project_id`, as `actor`, valid until this
