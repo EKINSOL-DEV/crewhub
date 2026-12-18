@@ -863,10 +863,12 @@ SKIPPED: dict[tuple[str, str], str] = {
     ("ticket.checklist", "member"): "checklist",
     ("ticket.checklist", "admin"): "checklist",
     ("project.reports_bulk", "admin"): "report_age",
-    (
-        "card.ask",
-        "operator",
-    ): "disagrees",  # the guard lets an operator ask anywhere (Y), the catalogue says C
+    # the catalogue letter C against the guard's Y: the operator flag is global (waits.py:79)
+    ("card.ask", "operator"): "disagrees",
+    # the two states of these probes change project AND ownership or assignment at once
+    ("card.ask", "designated_lead"): "lead_standing",
+    ("milestone.members", "designated_lead"): "lead_standing",
+    ("ticket.milestone", "designated_lead"): "lead_standing",
 }
 ROW_CELLS = sorted(
     [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
@@ -1196,6 +1198,10 @@ REQUIRED_VARIANTS = frozenset(
         "ticket.link:links-and-blockers-roads",
         "project.create_archive:archive-and-restore",
         "settings.users_admin:promote-disable-password",
+        "ticket.milestone:transfer-and-clear",
+        "milestone.members:held-creation-detach",
+        "release.delete:published",
+        "release.draft:create-and-withdraw-roads",
         "comment.create:plugin-hello-say-hello-person-only",
     }
 )

@@ -35,8 +35,13 @@ GATE_STATUSES = frozenset(
 REASONS = {
     "planned": "the action is planned: no route performs it yet",
     "disagrees": (
-        "catalogue C, guard Y: disagrees (a permissions decision for the owner); "
+        "the catalogue letter and the guard disagree: a permissions decision for the owner; "
         "no probe until it is decided"
+    ),
+    "lead_standing": (
+        "the lead's own standing is not isolated: the two states differ in project and in "
+        "ownership or assignment at once; no probe until the catalogue-against-guard question "
+        "on this action is decided"
     ),
     "door": (
         "refused by the authentication door before any route runs "
@@ -54,7 +59,6 @@ REASONS = {
         "a project_admin right (a grant, with and without) is not built in the world yet "
         "(part A2); the admin key needs a delegation as well"
     ),
-    "handoff": "a held ticket needs a milestone handoff: not built (part A2)",
     "lead_rights": (
         "the agent is refused by the project_admin right check (domain/rights.py:99-101) before "
         "the lead-change rule: no proof of that rule"
@@ -78,7 +82,23 @@ VARIANTS = {
         "a generic PATCH setting the Ready label (domain/ready_for_deploy.py)"
     ),
     "milestone.handoff:handoff-and-withdraw": (
-        "hand-off and withdraw are human-only routes: not built"
+        "the hand-off is probed; the withdraw road has its own human-only guard and is not probed"
+    ),
+    "ticket.milestone:transfer-and-clear": (
+        "a transfer needs standing on the source AND the target, and a clear needs the source "
+        "(domain/milestone_members.py:132); only setting a milestone is probed"
+    ),
+    "milestone.members:held-creation-detach": (
+        "held creation through POST /api/tickets (domain/milestone_members.py:328-366) and "
+        "detach call the organiser check from their own roads; only attach is probed"
+    ),
+    "release.delete:published": (
+        "deleting a published release has its own admin-only refusal (domain/releases.py:519); "
+        "only the tagged-draft refusal is probed"
+    ),
+    "release.draft:create-and-withdraw-roads": (
+        "creating a release and withdrawing a publish request each carry their own human-only "
+        "dependency (api/routers/releases.py:46, 182); only the publish request is probed"
     ),
     "ticket.link:links-and-blockers-roads": (
         "ordinary links and blockers have different standing checks: the rows probe the "
@@ -112,6 +132,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("card.answer", "service", "smoke_only", "smoke"),
     ("card.ask", "admin_key", "smoke_only", "smoke"),
     ("card.ask", "builder", "credential_door", "door"),
+    ("card.ask", "designated_lead", "unprobed", "lead_standing"),
     ("card.ask", "operator", "unprobed", "disagrees"),
     ("card.ask", "reader", "credential_door", "door"),
     ("card.ask", "service", "smoke_only", "smoke"),
@@ -247,6 +268,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("milestone.handoff", "service", "smoke_only", "smoke"),
     ("milestone.members", "admin_key", "smoke_only", "smoke"),
     ("milestone.members", "builder", "credential_door", "door"),
+    ("milestone.members", "designated_lead", "unprobed", "lead_standing"),
     ("milestone.members", "reader", "credential_door", "door"),
     ("milestone.members", "service", "smoke_only", "smoke"),
     ("plugin.secrets", "admin", "unprobed", "no_probe"),
@@ -539,6 +561,7 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.mark_ready", "service", "smoke_only", "smoke"),
     ("ticket.milestone", "admin_key", "smoke_only", "smoke"),
     ("ticket.milestone", "builder", "credential_door", "door"),
+    ("ticket.milestone", "designated_lead", "unprobed", "lead_standing"),
     ("ticket.milestone", "reader", "credential_door", "door"),
     ("ticket.milestone", "service", "smoke_only", "smoke"),
     ("ticket.move_plan", "admin_key", "smoke_only", "smoke"),
