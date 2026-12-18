@@ -1,6 +1,7 @@
 /* The plugins router's api module (CL-259): the plugin list, the per-project switch, the secrets, and the api helper of one plugin's own routes (`/api/plugins/<id>`). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
+import { featureStateKeys } from "./keys";
 import type { PluginApi } from "../plugins/sdk";
 import type { PluginOut, PluginsResponse, PluginSwitchRequest } from "../plugins/types";
 
@@ -33,7 +34,10 @@ export function useSwitchPlugin(slug: string) {
   return useMutation({
     mutationFn: ({ id, ...body }: PluginSwitchRequest & { id: string }) =>
       api.put<PluginOut>(`/api/projects/${encodeURIComponent(slug)}/plugins/${id}`, body),
-    onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.project(slug) }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: featureStateKeys.project(slug) }); // the Features table shows this switch too (CL-849)
+      return qc.invalidateQueries({ queryKey: pluginKeys.project(slug) });
+    },
   });
 }
 

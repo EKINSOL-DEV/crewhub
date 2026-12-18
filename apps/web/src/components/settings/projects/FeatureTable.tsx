@@ -1,6 +1,6 @@
 /* CL-849: Project settings → Features, the one table (CL-844 analysis 7.1): every switch of the project, from the four systems, with its version, channel, state, default and revision.
    A switch is written through the route of its own system (api/featureStates.ts), so each keeps its permission, its revision check and its disable guard; a refusal shows the server's
-   own sentence. Chips are the existing variants: `chip-model` (version), `chip-label` (channel), `chip-dot` (state). */
+   own sentence (`ApiError.message`; only this table does so, the shared `toastError` is unchanged). Chips are the existing variants: `chip-model` (version), `chip-label` (channel), `chip-dot` (state). */
 import type { CatalogueEntryOut } from "../../../api/types.generated";
 import { useT } from "../../../i18n";
 import { isConflict, isTooLarge } from "../../../api/errors";
@@ -12,32 +12,40 @@ const CHANNEL_TONE = { stable: "ink", beta: "circle", alpha: "tangerine", nightl
 
 function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entry: CatalogueEntryOut; labels: Map<string, string>; readOnly: boolean }) {
   const { t } = useT();
-  const { toast, toastError } = useToast();
+  const { toast } = useToast();
   const put = useSwitchFeatureState(slug);
+  /* A value that is not a boolean is never shown as off: the row says it is unavailable and its switch stays disabled. */
+  const known = typeof entry.value === "boolean";
   const on = entry.value === true;
-  const waiting = on && entry.reason === "dependency_off";
-  const needs = (entry.meta?.dependencies ?? []).map((d) => labels.get(d.id) ?? d.id).join(", ");
+  /* The server says whether an ON switch works (`reason`); any reason makes the chip "On, not working" and the hint names the blocking features, when there are any. */
+  const inactive = on && entry.reason != null;
+  const needs = entry.blockedBy.map((id) => labels.get(id) ?? id).join(", ");
+  const reasonKey = `project.features.reason.${entry.reason}`;
+  const reasonText = entry.reason == null ? null : t(reasonKey, { needs }) !== reasonKey ? t(reasonKey, { needs }) : t("project.features.reason.other");
   const toggle = () =>
     put.mutate({ entry, enabled: !on }, {
       onSuccess: () => toast(t("project.features.saved", { label: entry.label, state: t(on ? "project.features.off" : "project.features.on") })),
       onError: (e) => {
+        /* The server's own sentence (not the translated text a code may have): a refusal such as `feature_in_use` says what blocks, as the server words it. Only this table does so. */
         if (isConflict(e)) toast(t("project.conflictTitle"), t("project.conflictText"));
         else if (isTooLarge(e)) toast(t("common.error"), t("project.features.tooLarge"));
-        else toastError(e);
+        else toast(t("common.error"), e instanceof Error ? e.message : undefined);
       },
     });
+  const stateTone = !known ? "unknown" : inactive ? "maybe" : on ? "done" : "idle";
+  const stateText = !known ? "unavailable" : inactive ? "waiting" : on ? "active" : "off";
   return (
     <tr data-feature={entry.id}>
       <td data-label={t("project.features.col.feature")}>
         {entry.label}
-        {waiting ? <p className="hint">{t("project.features.waiting", { needs })}</p> : null}
+        {inactive && reasonText ? <p className="hint">{reasonText}</p> : null}
       </td>
       <td data-label={t("project.features.col.value")}>
         <Field
           control="checkbox"
           label={<span className="sr-only">{t("project.features.toggle", { label: entry.label })}</span>}
           checked={on}
-          disabled={readOnly || entry.canChange !== true || put.isPending}
+          disabled={readOnly || !known || entry.canChange !== true || put.isPending}
           onChange={toggle}
           data-testid={`feature-${entry.system === "features" ? entry.key : entry.id}`}
         />
@@ -45,9 +53,9 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
       <td data-label={t("project.features.col.version")}>{entry.meta ? <Chip className="chip-model">{entry.meta.version}</Chip> : null}</td>
       <td data-label={t("project.features.col.channel")}>{entry.meta ? <Chip.Label tone={CHANNEL_TONE[entry.meta.channel]}>{t(`project.features.channel.${entry.meta.channel}`)}</Chip.Label> : null}</td>
       <td data-label={t("project.features.col.state")}>
-        <Chip.Dot tone={waiting ? "maybe" : on ? "done" : "idle"}>{t(waiting ? "project.features.state.waiting" : on ? "project.features.state.active" : "project.features.state.off")}</Chip.Dot>
+        <Chip.Dot tone={stateTone}>{t(`project.features.state.${stateText}`)}</Chip.Dot>
       </td>
-      <td data-label={t("project.features.col.default")}>{t(entry.default === true ? "project.features.on" : "project.features.off")}</td>
+      <td data-label={t("project.features.col.default")}>{typeof entry.default === "boolean" ? t(entry.default ? "project.features.on" : "project.features.off") : t("project.features.state.unavailable")}</td>
       <td className="cell-mono" data-label={t("project.features.col.revision")}>{entry.revision === 0 ? t("project.features.never") : entry.revision}</td>
     </tr>
   );

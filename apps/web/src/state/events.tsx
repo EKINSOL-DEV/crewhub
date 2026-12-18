@@ -3,7 +3,7 @@
 import { useQueryClient, type InvalidateQueryFilters, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
-import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
+import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
 import { goTo } from "./nav";
@@ -48,7 +48,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (AGENT_LIST_EVENTS.has(e.type)) out.push(agentKeys.all, agentKeys.inventory);
   if (e.type === "agent.created" || e.type === "agent.updated") out.push(miscKeys.principals);
   /* A project feature was set (the server sends it to human admins only): the project's flags (the Releases, milestones and deploy tabs, the Features card). */
-  if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug)); // the one entry: the tabs, the pages and the Features card
+  if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug), featureStateKeys.project(e.project.slug)); // the tabs and pages; the Limits card; the feature table (CL-849). The plugin, automations and scheduled-tasks switches send no event of their own.
   /* An installation flag was set (CL-724: `feature.updated` without a project, human admins only, the key and never the value): that flag's one entry refetches. */
   if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
   if (e.project) out.push(boardKeys.project(e.project.slug), ticketListKeys.all, projectKeys.all);

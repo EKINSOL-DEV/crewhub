@@ -3,7 +3,7 @@
    `version_conflict` reloads the list. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, retryOnce } from "./client";
-import { scheduledKeys } from "./keys";
+import { featureStateKeys, scheduledKeys } from "./keys";
 import { useAuthed } from "./session";
 import type { AutomationSettings, ScheduledRunsResponse, ScheduledTaskBody, ScheduledTaskOut, ScheduledTaskResponse, ScheduledTasksResponse } from "./types";
 
@@ -33,9 +33,19 @@ function useReload(slug: string) {
   return () => void qc.invalidateQueries({ queryKey: scheduledKeys.project(slug) });
 }
 
+/** The project's switch is a row of the Features table too (CL-849): a write of it refreshes both. */
+function useReloadWithFeatureStates(slug: string) {
+  const qc = useQueryClient();
+  const reload = useReload(slug);
+  return () => {
+    reload();
+    void qc.invalidateQueries({ queryKey: featureStateKeys.project(slug) });
+  };
+}
+
 /** The project's own On/Off switch for scheduled tasks (compare-and-swap on the settings version; 0 = no row yet). */
 export function usePutScheduledSettings(slug: string) {
-  const reload = useReload(slug);
+  const reload = useReloadWithFeatureStates(slug);
   return useMutation({
     mutationFn: (body: { enabled: boolean; version: number }) => api.put<{ settings: AutomationSettings }>(`/api/projects/${enc(slug)}/scheduled-tasks-settings`, body),
     onSettled: reload,

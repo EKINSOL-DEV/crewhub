@@ -9,7 +9,7 @@ import type { CatalogueEntryOut, FeatureCatalogueResponse } from "./types.genera
 
 const enc = encodeURIComponent;
 
-/** The project's switches, in the server's order. A setting or a fact is not a row of the table. */
+/** The project's switches, in the server order (the inventory's). A setting or a fact is not a row of the table. */
 export function useFeatureStates(slug: string) {
   return useQuery({
     queryKey: featureStateKeys.project(slug),
@@ -38,13 +38,14 @@ export function useSwitchFeatureState(slug: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ entry, enabled }: { entry: CatalogueEntryOut; enabled: boolean }) => write(slug, entry, enabled),
+    /* The promise is returned: the mutation stays pending (the row stays disabled) until the table has reloaded, so it never shows the old value as clickable. */
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: featureStateKeys.project(slug) });
       // the screens that read a source themselves
       void qc.invalidateQueries({ queryKey: featureKeys.project(slug) });
       void qc.invalidateQueries({ queryKey: pluginKeys.project(slug) });
       void qc.invalidateQueries({ queryKey: automationKeys.project(slug) });
       void qc.invalidateQueries({ queryKey: scheduledKeys.project(slug) });
+      return qc.invalidateQueries({ queryKey: featureStateKeys.project(slug) });
     },
   });
 }
