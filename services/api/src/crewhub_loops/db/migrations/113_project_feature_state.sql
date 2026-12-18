@@ -21,16 +21,21 @@
 --   updated_at  NOT NULL                        = NOT NULL in all four
 --   updated_by  NOT NULL REFERENCES principals  = NOT NULL and a foreign key in all four
 --
--- THE START REFUSES, ON PURPOSE, in two cases (the batch is rolled back, `user_version` stays 112, the previous release still starts):
---   1. a dangling source row (a project_id or updated_by without its parent): the copy is a NEW foreign key the runner has not seen, and it refuses
---      new violations. The operator reads `PRAGMA foreign_key_check` for the four source tables on a copy, repairs or removes the dangling row, retries.
---   2. a `project_plugins` row whose plugin ID equals a built-in feature ID: it collides on the primary key with the built-in's row of the same
---      project. The operator reads `SELECT plugin_id FROM project_plugins` on a copy and renames or removes the row, retries.
--- (The plugin loader already refuses to load a plugin with a built-in ID.)
+-- THE START REFUSES, ON PURPOSE, in one case (the batch is rolled back, `user_version` stays 112, the previous release still starts):
+--   a dangling source row (a project_id or updated_by without its parent): the copy is a NEW foreign key the runner has not seen, and it refuses
+--   new violations. The operator reads `PRAGMA foreign_key_check` for the four source tables on a copy, repairs or removes the dangling row, retries.
 --
--- AFTER A TABLE REBUILD of one of the four old tables SQLite drops the triggers of that table with it: the rebuilding migration must create
--- them again. `missing_triggers()` in domain/feature_state_store.py lists any of the eight that is absent, and a test fails on it.
--- Deletes of an old row are not copied (no writer deletes one; the compare reports it).
+-- A PLUGIN ROW WITH A BUILT-IN ID (releases, milestones, release-report, watchdog-nudge, deploy, automations, scheduled-tasks) is SKIPPED, by the
+-- backfill and by the triggers (the view leaves it out). It never overwrites a built-in's row and never refuses the start. The plugin loader already
+-- refuses to load such a plugin, so the row is dead; the compare flags it (`reserved_plugin_id`, the loader's wider set of reserved IDs).
+--
+-- A CHANGE OF A ROW'S IDENTITY (its project_id, its key or plugin_id, or a move out of the mirrored set: a key outside the five, a NULL project_id)
+-- removes the mirror row of the OLD identity (a BEFORE UPDATE trigger, which still sees the old row through the view) and the AFTER trigger
+-- upserts the new one. The removal only deletes from the new table. A DELETE of an old row is not copied (no writer deletes one).
+--
+-- AFTER A TABLE REBUILD of one of the four old tables SQLite drops the triggers of that table with it, and a rename re-parses the view, which names all
+-- four tables: the rebuilding migration first drops the view `legacy_feature_state`, and after the rename creates the view and that table's three
+-- triggers again. `missing_triggers()` in domain/feature_state_store.py lists any of the twelve that is absent, and a test fails on it.
 
 CREATE TABLE project_feature_state (
     project_id TEXT NOT NULL REFERENCES projects(id),
@@ -55,7 +60,7 @@ SELECT project_id,
            WHEN 'integer' THEN json_extract(value, '$') <> 0
            WHEN 'real' THEN json_extract(value, '$') <> 0
            WHEN 'text' THEN json_extract(value, '$') <> ''
-           ELSE EXISTS (SELECT 1 FROM json_each(value))
+           ELSE EXISTS (SELECT 1 FROM json_each(project_features.value))
        END AS enabled,
        revision, updated_at, updated_by, 'project_features' AS source, key AS source_key
   FROM project_features
@@ -68,7 +73,8 @@ SELECT project_id, 'scheduled-tasks', enabled, version, updated_at, updated_by, 
   FROM scheduled_tasks_settings WHERE project_id IS NOT NULL
 UNION ALL
 SELECT project_id, plugin_id, enabled, revision, updated_at, updated_by, 'project_plugins', plugin_id
-  FROM project_plugins;
+  FROM project_plugins
+ WHERE plugin_id NOT IN ('releases', 'milestones', 'release-report', 'watchdog-nudge', 'deploy', 'automations', 'scheduled-tasks');
 
 -- the backfill: a collision of two sources on one ID fails on the primary key, inside this transaction
 INSERT INTO project_feature_state (project_id, feature_id, enabled, revision, updated_at, updated_by)
@@ -76,6 +82,35 @@ SELECT project_id, feature_id, enabled, revision, updated_at, updated_by FROM le
 
 -- the triggers: after every insert and update of a source row, its one row is derived again from the view and upserted (never a failure on a
 -- row of an earlier write)
+-- a change of identity: the OLD identity's mirror row goes (BEFORE, while the old row is still there for the view to map)
+CREATE TRIGGER project_feature_state_features_move BEFORE UPDATE ON project_features
+WHEN OLD.project_id IS NOT NEW.project_id OR OLD.key IS NOT NEW.key
+BEGIN
+    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
+        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'project_features' AND project_id = OLD.project_id AND source_key = OLD.key);
+END;
+
+CREATE TRIGGER project_feature_state_plugins_move BEFORE UPDATE ON project_plugins
+WHEN OLD.project_id IS NOT NEW.project_id OR OLD.plugin_id IS NOT NEW.plugin_id
+BEGIN
+    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
+        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'project_plugins' AND project_id = OLD.project_id AND source_key = OLD.plugin_id);
+END;
+
+CREATE TRIGGER project_feature_state_automations_move BEFORE UPDATE ON automation_settings
+WHEN OLD.project_id IS NOT NEW.project_id AND OLD.project_id IS NOT NULL
+BEGIN
+    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
+        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'automation_settings' AND project_id = OLD.project_id);
+END;
+
+CREATE TRIGGER project_feature_state_scheduled_move BEFORE UPDATE ON scheduled_tasks_settings
+WHEN OLD.project_id IS NOT NEW.project_id AND OLD.project_id IS NOT NULL
+BEGIN
+    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
+        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'scheduled_tasks_settings' AND project_id = OLD.project_id);
+END;
+
 CREATE TRIGGER project_feature_state_features_ins AFTER INSERT ON project_features
 WHEN NEW.key IN ('releases', 'milestones', 'release_report', 'watchdog_nudge', 'deploy')
 BEGIN

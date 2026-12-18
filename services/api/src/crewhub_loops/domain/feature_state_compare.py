@@ -10,10 +10,10 @@ The OLD side is what the catalogue reads today, one reader per source:
 
 A row is PRESENT on the old side when the stored row exists (its `updated_by` is not None: a
 never-set feature reads as the default with no actor), whatever its revision. A row differs when
-its value, revision, actor or time differs, or when only one side has it. A plugin row whose ID is
-a built-in feature ID is reported as `problem="reserved_plugin_id"` and never merged into the
-built-in's entry: the plugin loader refuses such a plugin, and migration 113 refuses to start on
-one.
+its value, revision, actor or time differs, or when only one side has it. A plugin row whose ID
+is one the catalogue uses for something else (`reserved_ids()`, the loader's own set) is reported
+as `problem="reserved_plugin_id"` and never merged into that entry: the plugin loader refuses such
+a plugin, and migration 113 skips such a row.
 
 WHEN THIS MODULE GOES: with the legacy readers above, when no code writes the four old tables for
 feature state any more (after the engines move to the store, steps 14 to 17, and before step 18
@@ -27,9 +27,9 @@ from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
     AUTOMATIONS_ID,
-    BUILT_IN,
     SCHEDULED_TASKS_ID,
     feature_id,
+    reserved_ids,
 )
 from crewhub_loops.domain.feature_state_store import FeatureStateRow, read
 
@@ -49,7 +49,8 @@ class Comparison:
 def _old(reader: Reader, project_id: str) -> tuple[dict[str, FeatureStateRow], list[str]]:
     """The old side by feature ID, and the plugin IDs that are built-in IDs."""
     out: dict[str, FeatureStateRow] = {}
-    reserved: list[str] = []
+    reserved_found: list[str] = []
+    reserved = reserved_ids()
     for state in features.list_features(reader, project_id):
         if state.feature.type == "bool" and state.updated_by is not None:
             out[feature_id(state.feature.key)] = FeatureStateRow(
@@ -70,8 +71,8 @@ def _old(reader: Reader, project_id: str) -> tuple[dict[str, FeatureStateRow], l
         stored = plugin_service.switch_row(reader, project_id, plugin_id)
         if stored is None:
             continue
-        if plugin_id in BUILT_IN:
-            reserved.append(plugin_id)
+        if plugin_id in reserved:
+            reserved_found.append(plugin_id)
             continue
         out[plugin_id] = FeatureStateRow(
             bool(stored["enabled"]),
@@ -79,13 +80,15 @@ def _old(reader: Reader, project_id: str) -> tuple[dict[str, FeatureStateRow], l
             str(stored["updated_by"]),
             str(stored["updated_at"]),
         )
-    return out, reserved
+    return out, reserved_found
 
 
 def compare(reader: Reader, project_id: str) -> list[Comparison]:
     """One row per feature ID that either side has, in ID order."""
     old, reserved = _old(reader, project_id)
     new = read(reader, project_id)
-    rows = [Comparison(i, old.get(i), new.get(i)) for i in old.keys() | new.keys()]
+    # an ID that only a reserved plugin row holds is reported once, as the problem it is
+    ids = [i for i in old.keys() | new.keys() if i in old or i not in reserved]
+    rows = [Comparison(i, old.get(i), new.get(i)) for i in ids]
     rows += [Comparison(i, None, new.get(i), "reserved_plugin_id") for i in reserved]
     return sorted(rows, key=lambda c: (c.feature_id, c.problem or ""))

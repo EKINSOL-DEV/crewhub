@@ -13,13 +13,14 @@ from dataclasses import dataclass
 
 from crewhub_loops.domain.common import Reader
 
-# the eight triggers of migration 113: an insert and an update trigger on each of the four old
-# tables. A rebuild of an old table drops its triggers (SQLite drops them with the table), so the
-# rebuilding migration must create them again; `missing_triggers` is how a test sees that.
+# the twelve triggers of migration 113: an insert, an update and a move (change of identity) trigger
+# on each of the four old tables. A rebuild of an old table drops its triggers (SQLite drops them
+# with the table), so the rebuilding migration must create them again; `missing_triggers` is how a
+# test sees that.
 EXPECTED_TRIGGERS = frozenset(
     f"project_feature_state_{source}_{event}"
     for source in ("features", "plugins", "automations", "scheduled")
-    for event in ("ins", "upd")
+    for event in ("ins", "upd", "move")
 )
 
 
@@ -50,7 +51,7 @@ def read(reader: Reader, project_id: str) -> dict[str, FeatureStateRow]:
 
 
 def missing_triggers(reader: Reader) -> list[str]:
-    """The triggers of migration 113 that are not in the database (empty = all eight are there)."""
+    """The triggers of migration 113 that are not in the database (empty = all twelve are there)."""
     present = {
         str(r["name"])
         for r in reader.query("SELECT name FROM sqlite_master WHERE type = 'trigger'")
