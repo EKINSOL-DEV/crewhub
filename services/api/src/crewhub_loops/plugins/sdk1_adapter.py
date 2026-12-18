@@ -13,14 +13,14 @@ from crewhub_loops.contracts.feature_catalogue import (
     FeatureMeta,
 )
 from crewhub_loops.contracts.plugins import SDK_VERSION, PluginManifest
-from crewhub_loops.semver import satisfies
+from crewhub_loops.semver import normalise, satisfies
 
 
 def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
-    """`available` maps each feature ID this installation has to its version."""
+    """`available` maps each feature ID this installation has to its normalised version."""
     hooks = manifest.requires.hooks
     return FeatureMeta(
-        version=manifest.version,
+        version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
         channel=manifest.channel,
         compatibility=FeatureCompatibility(
             sdk=manifest.sdk,

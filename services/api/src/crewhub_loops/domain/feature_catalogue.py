@@ -30,6 +30,7 @@ from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
+from crewhub_loops.semver import normalise
 
 # the templates as the routers mount them (information for the settings table of a later step)
 _PROJECT_FEATURE_ROUTE = "PUT /api/projects/{slug}/features"
@@ -82,7 +83,7 @@ def _built_in_meta(entry_id: str) -> FeatureMeta:
 def available_versions(registry: PluginRegistry) -> Mapping[str, str]:
     """Every feature ID this installation has, with its version: the built-ins and the plugins."""
     out = {entry_id: version for entry_id, (version, _) in BUILT_IN.items()}
-    out.update({item.manifest.id: item.manifest.version for item in registry.list()})
+    out.update({item.manifest.id: normalise(item.manifest.version) for item in registry.list()})
     return out
 
 
