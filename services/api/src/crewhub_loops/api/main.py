@@ -18,6 +18,7 @@ from crewhub_loops.api import routers as routers_package
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.declare import router_modules
 from crewhub_loops.api.errors import ApiError, install_error_handlers
+from crewhub_loops.api.permission_observer_mw import PermissionObserver
 from crewhub_loops.api.refusals import RefusedWriteLog
 from crewhub_loops.api.routers import desktop_sharing as desktop_sharing_router
 from crewhub_loops.api.routers import service_setup as service_setup_router
@@ -43,6 +44,8 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.api.web_static import install_web
 from crewhub_loops.auth import setup_token
 from crewhub_loops.auth.permission_catalogue import assert_permission_catalogue
+from crewhub_loops.auth.permission_observer import FILE_NAME as OBSERVER_FILE
+from crewhub_loops.auth.permission_observer import Observer
 from crewhub_loops.auth.setup import setup as setup_auth
 from crewhub_loops.auth.write_boundary import assert_write_boundary_routes
 from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY_FILE
@@ -297,6 +300,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recorder = Recorder(settings.state_dir / WRITE_BOUNDARY_FILE)
         state.services["write_boundary_recorder"] = recorder
         recorder.start()
+        # CL-865: the roles shadow's own worker and file (shares nothing with the record above)
+        observer = Observer(settings.state_dir / OBSERVER_FILE, settings.db_path)
+        state.services["permission_observer"] = observer
+        observer.start()
         sweeper = asyncio.create_task(
             _pane_sweeper(state)
         )  # CL-532 B: ended views are dropped on time
@@ -314,6 +321,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if sharing is not None:
                 await sharing.shutdown()
             recorder.stop()
+            observer.stop()
             reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
             plugins = state.services.get("plugins")
             if plugins is not None:
@@ -362,6 +370,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for route in iter_api_routes(app)
         if len(parts := route.path.split("/")) > 2 and parts[2] and "{" not in parts[2]
     )
+    app.add_middleware(PermissionObserver)  # CL-865: after the response, a put_nowait
     app.add_middleware(
         RefusedWriteLog, families=families | {"plugins"}
     )  # plugin routes are mounted in the lifespan
