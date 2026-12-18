@@ -51,6 +51,9 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug), featureStateKeys.project(e.project.slug)); // the tabs and pages; the Limits card; the feature table (CL-849). The plugin, automations and scheduled-tasks switches send no event of their own.
   /* An installation flag was set (CL-724: `feature.updated` without a project, human admins only, the key and never the value): that flag's one entry refetches. */
   if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
+  /* The scheduled-tasks brake is a reason on every project's table row (CL-849): its change refreshes every project's catalogue; an archived or restored project changes its own. */
+  if (e.type === "feature.updated" && !e.project && e.payload.key === "scheduled_tasks_paused") out.push(featureStateKeys.all);
+  if ((e.type === "project.archived" || e.type === "project.restored") && e.project) out.push(featureStateKeys.project(e.project.slug));
   if (e.project) out.push(boardKeys.project(e.project.slug), ticketListKeys.all, projectKeys.all);
   /* Milestones (CL-37, R20). Any event of a project can move the lists and their counts; a ticket event also the open
      milestone pages (detail, progress, tickets) and the burn-up (a prefix: whatever is mounted); a ticket that moved between
@@ -103,7 +106,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   return out;
 }
 
-const POLLED: QueryKey[] = [dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all]; // ["tools"] polls itself (useTools)
+const POLLED: QueryKey[] = [featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all]; // ["tools"] polls itself (useTools)
 /* The watchdog's own poll, live or not: a probe that went quiet flips `monitoring` without any event. */
 export const WATCHDOG_POLL_MS = 60_000;
 

@@ -19,7 +19,7 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
   const on = entry.value === true;
   /* The server says whether an ON switch works (`reason`); any reason makes the chip "On, not working" and the hint names the blocking features, when there are any. */
   const inactive = on && entry.reason != null;
-  const needs = entry.blockedBy.map((id) => labels.get(id) ?? id).join(", ");
+  const needs = (entry.blockedBy ?? []).map((id) => labels.get(id) ?? id).join(", ");
   const reasonKey = `project.features.reason.${entry.reason}`;
   const reasonText = entry.reason == null ? null : t(reasonKey, { needs }) !== reasonKey ? t(reasonKey, { needs }) : t("project.features.reason.other");
   const toggle = () =>
