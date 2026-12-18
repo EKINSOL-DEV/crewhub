@@ -49,7 +49,9 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 ```
 
 - `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
-- `version`: `major.minor.patch`, digits only. It is shown on Settings > Plugins and is yours to bump; nothing else reads it.
+- `version`: SemVer, `major.minor.patch` with an optional prerelease (`1.3.0-beta.2`; no `+build`). It is shown on Settings > Plugins and in the feature catalogue (`GET /api/feature-catalogue`) and is yours to bump.
+- `channel` (optional, CL-848): how mature the plugin is: `experimental`, `alpha`, `beta`, `stable` or `nightly`. Without it the plugin is `stable`. It is shown in the catalogue and gives no extra right.
+- `requires` (optional, CL-848): `{"hooks": ">=2.0.0 <3.0.0", "features": {"releases": ">=1.0.0 <2.0.0"}}`: a range of the hook API (SDK 2 and later) and of other features by feature ID. A range is versions joined by spaces, each with `>=`, `<=`, `>`, `<` or `=`. The catalogue reports whether each dependency is met; nothing stops a plugin yet.
 - `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
 - `sdk`: must be `1`, the one SDK version this server speaks. Any other number stops the start.
 - `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
