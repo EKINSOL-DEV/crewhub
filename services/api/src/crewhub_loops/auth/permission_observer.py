@@ -17,7 +17,9 @@ its OWN file (`<state>/permission-observer.db`, its own connection). It shares n
 lock, counter or file with the CL-315 write-boundary record. Its machinery follows
 `write_boundary_record.Recorder` (CL-315); keep the two in step until step 7 extracts one worker.
 The file is never the main database or the boundary file: identity (resolved path, then inode) is
-compared before anything is opened or chmodded; on a collision the observer is off (`failed`).
+compared, for the base files and their `-wal`, `-shm` and `-journal` side files, from the configured
+and the resolved path, before anything is opened or chmodded, and again before every read of the
+report; on a collision the observer is off (`failed`).
 
 The worker reads the main database ONLY through its own read-only connection (`mode=ro`,
 `query_only`, 50 ms busy timeout), one narrow query at a time, never retried. The main database
@@ -237,10 +239,24 @@ def _delta(guard: str, cat: str, prop: str) -> str:
     return "none"
 
 
-def _finding(guard: str, outcome: str, kinds: tuple[str, ...], member: bool) -> str:
+# The `Y` actions (for an ordinary agent and a router) where a guard answers a NON-MEMBER caller
+# with a 403 for its membership: a refusal there is today's rule, not a finding. The one guard:
+# a scheduled run's output is counted in its own transaction (`domain/scheduled_tasks.py:1798`
+# `account_output` -> `_own_run`, 1665-1668), which refuses with 403 an agent that is no longer an
+# enabled lead of the project (`lead_problem` = `domain/automations.py:276-304`, membership or
+# lead). Its callers: `POST /api/projects/{slug}/reports` (`api/routers/reports.py:230-233`) and
+# `POST /api/tickets` (`api/routers/tickets.py:218`). The run's own start and finish roads are
+# exempt from the catalogue (`system_role`). Every other caller-membership 403 is on a `C` row (the
+# wait withdraw, `domain/waits.py:327,338`; an automation proposal, `domain/automations.py:1978`),
+# and the membership rule itself (`auth/write_boundary.py`) is a 404 in `on`, nothing in `log`.
+MEMBERSHIP_403_ACTIONS = frozenset({"project.reports", "ticket.create"})
+
+
+def _finding(guard: str, outcome: str, action: str, kinds: tuple[str, ...], member: bool) -> str:
     if outcome == "deny" and guard == "allowed":
         return "allowed beyond the catalogue ceiling"
-    if outcome == "allow" and guard == "refused" and (member or kinds[0] != "agent"):
+    outside = not member and kinds[0] in ("agent", "router") and action in MEMBERSHIP_403_ACTIONS
+    if outcome == "allow" and guard == "refused" and not outside:
         return "refused (a 403, any reason) within the catalogue ceiling"
     return ""
 
@@ -292,7 +308,7 @@ def judge(event: Event, standing: Standing) -> Judged | None:
     for action_id in actions:
         cat = permission_check.decide(action_id, kinds).outcome
         prop = permission_check.decide_by_roles(action_id, kinds, roles_of).outcome
-        verdicts.add((cat, prop, _finding(guard, cat, kinds, member)))
+        verdicts.add((cat, prop, _finding(guard, cat, action_id, kinds, member)))
     if len(verdicts) != 1:
         return row(kinds[0], label, "unknown", "unknown")
     cat, prop, finding = verdicts.pop()
@@ -308,8 +324,10 @@ class Counts:
     capped: int = 0
 
 
-def write_row(conn: sqlite3.Connection, row: Judged, counts: Counts) -> None:
-    """One judgement into `counts` (and the findings sample), inside the caller's transaction."""
+def write_row(conn: sqlite3.Connection, row: Judged, counts: Counts) -> bool:
+    """One judgement into `counts` (and the findings sample), inside the caller's transaction.
+    False: the count row was refused at the cap (every key is from today); its finding is still
+    kept in the sample, which has its own cap."""
     key = (
         row.day,
         row.project,
@@ -333,7 +351,8 @@ def write_row(conn: sqlite3.Connection, row: Judged, counts: Counts) -> None:
             oldest = conn.execute("SELECT min(day) FROM counts").fetchone()[0]
             counts.capped += 1
             if oldest is None or oldest >= row.day:
-                return  # all keys are from today: refuse the new key, never delete today
+                _write_finding(conn, row, counts)
+                return False  # all keys are from today: refuse the new key, never delete today
             conn.execute("DELETE FROM counts WHERE day = ?", (oldest,))
             conn.execute(
                 "DELETE FROM findings WHERE day = ?", (oldest,)
@@ -342,6 +361,11 @@ def write_row(conn: sqlite3.Connection, row: Judged, counts: Counts) -> None:
             counts.findings = int(conn.execute("SELECT count(*) FROM findings").fetchone()[0])
         conn.execute("INSERT INTO counts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)", key)
         counts.keys += 1
+    _write_finding(conn, row, counts)
+    return True
+
+
+def _write_finding(conn: sqlite3.Connection, row: Judged, counts: Counts) -> None:
     if row.finding:
         if counts.findings >= FINDINGS_CAP:  # rotate: the newest stay, the oldest go
             conn.execute("DELETE FROM findings WHERE id = (SELECT min(id) FROM findings)")
@@ -599,7 +623,7 @@ class Observer:
             return UNKNOWN
         who = event.who.id
         try:
-            if event.slug is not None and PROJECT_SLUG_RE.match(event.slug):
+            if event.slug is not None and PROJECT_SLUG_RE.fullmatch(event.slug):
                 source, where, arg = "projects p", "p.slug = ?", event.slug
             elif (
                 event.ref is not None
@@ -620,10 +644,8 @@ class Observer:
                 " EXISTS(SELECT 1 FROM agent_rights r WHERE r.agent_id = ?"
                 " AND r.\"right\" = 'project_admin' AND r.revoked_at IS NULL"
                 " AND (r.project_id IS NULL OR r.project_id = p.id))"
-                " OR EXISTS(SELECT 1 FROM agents a"
-                " WHERE a.principal_id = ? AND a.is_crewhub_lead = 1)"
                 f" FROM {source} WHERE {where}",
-                (who, who, who, arg),
+                (who, who, arg),
             ).fetchone()
         except Exception:  # noqa: BLE001 - a failed read is unknown, never a refusal
             return UNKNOWN
@@ -646,7 +668,7 @@ class Observer:
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                write_row(conn, row, counts)
+                stored = write_row(conn, row, counts)
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:
@@ -658,7 +680,8 @@ class Observer:
             return
         self._keys, self._findings = counts.keys, counts.findings  # only after the commit
         self._capped += counts.capped
-        self._written += 1
+        if stored:  # `written` is what the file holds: a key refused at the cap is only `capped`
+            self._written += 1
         self.state = "ok"
 
     def _tick(self) -> None:
@@ -735,7 +758,8 @@ def aggregate(conn: sqlite3.Connection, since_day: str) -> dict[str, Any]:
             ],
         }
     finally:
-        conn.execute("COMMIT")
+        if conn.in_transaction:  # a failed query keeps its own error, not "no transaction"
+            conn.execute("COMMIT")
 
 
 def read_observed(
@@ -760,7 +784,7 @@ def read_observed(
     try:
         why = collision(path, main_db, boundary)
         if why:  # the same identity check as the writer's, before EVERY open
-            body["health"] = {"state": "failed", "reason": why}
+            body["health"] = {**(body["health"] or {}), "state": "failed", "reason": why}
             return body
         if not path.is_file():
             return body
@@ -768,7 +792,7 @@ def read_observed(
             f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0, isolation_level=None
         )
         body.update(aggregate(conn, since_day))
-    except (sqlite3.Error, OSError):
+    except Exception:  # noqa: BLE001 - any failure to open or read is `readFailed`, never a 500
         body["readFailed"] = True
     finally:
         if conn is not None:
