@@ -292,6 +292,7 @@ REASONS = frozenset(
         "missing_plugin_py",
         "no_register",
         "prefix_overlap",
+        "reserved_id",
         "register_failed",
         "route_without_project",
         "sdk_removed",

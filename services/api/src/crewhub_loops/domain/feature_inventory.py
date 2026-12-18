@@ -82,7 +82,33 @@ def check_inventory(built_in: Mapping[str, BuiltIn] = BUILT_IN) -> None:
                 )
 
 
+def check_unique_ids() -> None:
+    """Raise `RuntimeError` when two core sources of one scope normalise to the same ID (a set
+    would collapse them silently). Each source is named in the error."""
+    scopes: dict[str, list[tuple[str, list[str]]]] = {
+        "project": [
+            ("features.REGISTRY", [feature_id(k) for k in features.REGISTRY]),
+            ("automations and scheduled tasks", [AUTOMATIONS_ID, SCHEDULED_TASKS_ID]),
+        ],
+        "installation": [
+            ("features.GLOBAL_REGISTRY", [feature_id(k) for k in features.GLOBAL_REGISTRY]),
+            ("the scheduled-tasks brake", [BRAKE_ID]),
+        ],
+    }
+    for scope, sources in scopes.items():
+        seen: dict[str, str] = {}
+        for source, ids in sources:
+            for entry_id in ids:
+                if entry_id in seen:
+                    raise RuntimeError(
+                        f"feature inventory: the {scope} ID {entry_id!r} comes from both"
+                        f" {seen[entry_id]} and {source}"
+                    )
+                seen[entry_id] = source
+
+
 check_inventory()
+check_unique_ids()
 
 
 def reserved_ids() -> set[str]:
@@ -113,10 +139,13 @@ def evaluate(requires: Mapping[str, str], available: Mapping[str, str]) -> list[
 
 def available_versions(plugin_versions: Mapping[str, str]) -> dict[str, str]:
     """Every feature ID this installation has, with its version: the built-ins, then the plugins
-    (`plugin_versions`: ID -> normalised version). A plugin never replaces a built-in: the loader
-    refuses that ID, and here it would still not count."""
+    (`plugin_versions`: ID -> normalised version). An ID that a plugin shares with a built-in is
+    ambiguous (the loader refuses it at start): it counts as available for nobody, so no
+    dependency on it is reported as met."""
     out = {entry_id: row.version for entry_id, row in BUILT_IN.items()}
-    out.update({i: v for i, v in plugin_versions.items() if i not in out})
+    clash = out.keys() & plugin_versions.keys()
+    out = {i: v for i, v in out.items() if i not in clash}
+    out.update({i: v for i, v in plugin_versions.items() if i not in clash})
     return out
 
 
