@@ -30,11 +30,11 @@
 -- refuses to load such a plugin, so the row is dead; the compare flags it (`reserved_plugin_id`, the loader's wider set of reserved IDs).
 --
 -- A CHANGE OF A ROW'S IDENTITY (its project_id, its key or plugin_id, or a move out of the mirrored set: a key outside the five, a NULL project_id)
--- removes the mirror row of the OLD identity (a BEFORE UPDATE trigger, which still sees the old row through the view) and the AFTER trigger
--- upserts the new one. The removal only deletes from the new table. A DELETE of an old row is not copied (no writer deletes one).
+-- removes the mirror row of the OLD identity (an AFTER UPDATE trigger, so an `UPDATE OR IGNORE` that the source skips removes nothing, and only when no source row still holds that identity)
+-- and the insert/update trigger upserts the new one. The removal only deletes from the new table. A DELETE of an old row is not copied (no writer deletes one).
 --
 -- AFTER A TABLE REBUILD of one of the four old tables SQLite drops the triggers of that table with it, and a rename re-parses the view, which names all
--- four tables: the rebuilding migration first drops the view `legacy_feature_state`, and after the rename creates the view and that table's three
+-- four tables: the rebuilding migration first drops the views `legacy_feature_state` and `legacy_feature_key`, and after the rename creates them and that table's three
 -- triggers again. `missing_triggers()` in domain/feature_state_store.py lists any of the twelve that is absent, and a test fails on it.
 
 CREATE TABLE project_feature_state (
@@ -50,21 +50,28 @@ CREATE TABLE project_feature_state (
 -- the feature across projects (which projects have it on)
 CREATE INDEX project_feature_state_feature ON project_feature_state (feature_id, enabled);
 
--- THE MAPPING, once: what the four sources say, in the new table's shape. `source` and `source_key` say which row of which table it is (the
+-- THE MAPPING, once: `legacy_feature_key` (the five keys and their IDs) and `legacy_feature_state` (what the four sources say, in the new table's shape). `source` and `source_key` say which row of which table it is (the
 -- triggers pick their one row by them). Only the five on/off keys of `project_features` (it also holds project rules and numbers).
+CREATE VIEW legacy_feature_key AS
+SELECT 'releases' AS key, 'releases' AS feature_id
+UNION ALL SELECT 'milestones', 'milestones'
+UNION ALL SELECT 'release_report', 'release-report'
+UNION ALL SELECT 'watchdog_nudge', 'watchdog-nudge'
+UNION ALL SELECT 'deploy', 'deploy';
+
 CREATE VIEW legacy_feature_state AS
-SELECT project_id,
-       CASE key WHEN 'release_report' THEN 'release-report' WHEN 'watchdog_nudge' THEN 'watchdog-nudge' ELSE key END AS feature_id,
-       CASE json_type(value)
+SELECT f.project_id AS project_id,
+       k.feature_id AS feature_id,
+       CASE json_type(f.value)
            WHEN 'true' THEN 1 WHEN 'false' THEN 0 WHEN 'null' THEN 0
-           WHEN 'integer' THEN json_extract(value, '$') <> 0
-           WHEN 'real' THEN json_extract(value, '$') <> 0
-           WHEN 'text' THEN json_extract(value, '$') <> ''
-           ELSE EXISTS (SELECT 1 FROM json_each(project_features.value))
+           WHEN 'integer' THEN json_extract(f.value, '$') <> 0
+           WHEN 'real' THEN json_extract(f.value, '$') <> 0
+           WHEN 'text' THEN json_extract(f.value, '$') <> ''
+           ELSE EXISTS (SELECT 1 FROM json_each(f.value))
        END AS enabled,
-       revision, updated_at, updated_by, 'project_features' AS source, key AS source_key
-  FROM project_features
- WHERE key IN ('releases', 'milestones', 'release_report', 'watchdog_nudge', 'deploy')
+       f.revision AS revision, f.updated_at AS updated_at, f.updated_by AS updated_by,
+       'project_features' AS source, f.key AS source_key
+  FROM project_features f JOIN legacy_feature_key k ON k.key = f.key
 UNION ALL
 SELECT project_id, 'automations', enabled, version, updated_at, updated_by, 'automation_settings', NULL
   FROM automation_settings WHERE project_id IS NOT NULL
@@ -82,33 +89,40 @@ SELECT project_id, feature_id, enabled, revision, updated_at, updated_by FROM le
 
 -- the triggers: after every insert and update of a source row, its one row is derived again from the view and upserted (never a failure on a
 -- row of an earlier write)
--- a change of identity: the OLD identity's mirror row goes (BEFORE, while the old row is still there for the view to map)
-CREATE TRIGGER project_feature_state_features_move BEFORE UPDATE ON project_features
+-- a change of identity: after the update really happened (an `UPDATE OR IGNORE` that is skipped fires nothing), the OLD identity's mirror row goes,
+-- unless a source row still holds that identity. A key outside the five, a NULL project_id and a plugin row with a built-in ID never had a mirror row.
+CREATE TRIGGER project_feature_state_features_move AFTER UPDATE ON project_features
 WHEN OLD.project_id IS NOT NEW.project_id OR OLD.key IS NOT NEW.key
 BEGIN
-    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
-        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'project_features' AND project_id = OLD.project_id AND source_key = OLD.key);
+    DELETE FROM project_feature_state
+     WHERE project_id = OLD.project_id
+       AND feature_id = (SELECT feature_id FROM legacy_feature_key WHERE key = OLD.key)
+       AND NOT EXISTS (SELECT 1 FROM project_features WHERE project_id = OLD.project_id AND key = OLD.key);
 END;
 
-CREATE TRIGGER project_feature_state_plugins_move BEFORE UPDATE ON project_plugins
-WHEN OLD.project_id IS NOT NEW.project_id OR OLD.plugin_id IS NOT NEW.plugin_id
+CREATE TRIGGER project_feature_state_plugins_move AFTER UPDATE ON project_plugins
+WHEN (OLD.project_id IS NOT NEW.project_id OR OLD.plugin_id IS NOT NEW.plugin_id)
+ AND OLD.plugin_id NOT IN ('releases', 'milestones', 'release-report', 'watchdog-nudge', 'deploy', 'automations', 'scheduled-tasks')
 BEGIN
-    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
-        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'project_plugins' AND project_id = OLD.project_id AND source_key = OLD.plugin_id);
+    DELETE FROM project_feature_state
+     WHERE project_id = OLD.project_id AND feature_id = OLD.plugin_id
+       AND NOT EXISTS (SELECT 1 FROM project_plugins WHERE project_id = OLD.project_id AND plugin_id = OLD.plugin_id);
 END;
 
-CREATE TRIGGER project_feature_state_automations_move BEFORE UPDATE ON automation_settings
+CREATE TRIGGER project_feature_state_automations_move AFTER UPDATE ON automation_settings
 WHEN OLD.project_id IS NOT NEW.project_id AND OLD.project_id IS NOT NULL
 BEGIN
-    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
-        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'automation_settings' AND project_id = OLD.project_id);
+    DELETE FROM project_feature_state
+     WHERE project_id = OLD.project_id AND feature_id = 'automations'
+       AND NOT EXISTS (SELECT 1 FROM automation_settings WHERE project_id = OLD.project_id);
 END;
 
-CREATE TRIGGER project_feature_state_scheduled_move BEFORE UPDATE ON scheduled_tasks_settings
+CREATE TRIGGER project_feature_state_scheduled_move AFTER UPDATE ON scheduled_tasks_settings
 WHEN OLD.project_id IS NOT NEW.project_id AND OLD.project_id IS NOT NULL
 BEGIN
-    DELETE FROM project_feature_state WHERE (project_id, feature_id) IN
-        (SELECT project_id, feature_id FROM legacy_feature_state WHERE source = 'scheduled_tasks_settings' AND project_id = OLD.project_id);
+    DELETE FROM project_feature_state
+     WHERE project_id = OLD.project_id AND feature_id = 'scheduled-tasks'
+       AND NOT EXISTS (SELECT 1 FROM scheduled_tasks_settings WHERE project_id = OLD.project_id);
 END;
 
 CREATE TRIGGER project_feature_state_features_ins AFTER INSERT ON project_features

@@ -331,6 +331,45 @@ def _by_identity_changes(db: Database, check: Callable[..., int]) -> None:
     check({"deploy", "milestones"})
 
 
+def _by_ignored_moves(db: Database, check: Callable[..., int]) -> None:
+    """An `UPDATE OR IGNORE` onto a row that exists is skipped by the source: both mirror rows stay."""
+    _raw(
+        db,
+        "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+        " VALUES ('pr_2', 'gamma', 'GA', 'Gamma', 'leader', ?, ?)",
+        (TS, TS),
+    )
+    features.set_feature(db, None, "alpha", "releases", True, revision=0, actor_id="ada")
+    features.set_feature(db, None, "alpha", "milestones", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(db, None, "alpha", "hello", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(db, None, "alpha", "other", True, revision=0, actor_id="ada")
+    for project in ("alpha", "gamma"):
+        automations.put_settings(db, None, principal=ADA, slug=project, enabled=True, version=0)
+        scheduled_tasks.put_settings(db, None, principal=ADA, slug=project, enabled=True, version=0)
+    ids = "SELECT project_id, feature_id FROM project_feature_state ORDER BY 1, 2"
+    before = [tuple(r) for r in db.query(ids)]
+    check()
+    for sql in (
+        "UPDATE OR IGNORE project_features SET key = 'milestones' WHERE key = 'releases'",
+        "UPDATE OR IGNORE project_plugins SET plugin_id = 'other' WHERE plugin_id = 'hello'",
+        "UPDATE OR IGNORE automation_settings SET project_id = 'pr_2' WHERE project_id = 'pr_1'",
+        "UPDATE OR IGNORE scheduled_tasks_settings SET project_id = 'pr_2'"
+        " WHERE project_id = 'pr_1'",
+    ):
+        _raw(db, sql)  # skipped: the source keeps both rows
+        assert [tuple(r) for r in db.query(ids)] == before, sql
+        check()
+    # a plugin row with a built-in ID and no built-in row creates no mirror row
+    _raw(
+        db,
+        "INSERT INTO project_plugins (project_id, plugin_id, enabled, revision, updated_at,"
+        " updated_by) VALUES ('pr_2', 'deploy', 1, 1, ?, 'ada')",
+        (TS,),
+    )
+    assert [tuple(r) for r in db.query(ids)] == before
+    check({"deploy"})
+
+
 @pytest.mark.parametrize(
     "write",
     [
@@ -343,6 +382,7 @@ def _by_identity_changes(db: Database, check: Callable[..., int]) -> None:
         _by_raw_sql,
         _by_containers,
         _by_identity_changes,
+        _by_ignored_moves,
     ],
 )
 def test_every_old_writer_goes_through_the_triggers(
