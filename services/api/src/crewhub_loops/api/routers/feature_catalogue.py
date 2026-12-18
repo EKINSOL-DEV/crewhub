@@ -8,12 +8,13 @@ Signed-in people only (`require_human`): every agent key is refused. That is the
 rule; the automations and scheduled-tasks routes refuse admin-scope keys only, so the catalogue is
 stricter than those two sources.
 
-The write holds no rule of its own. It finds the existing service that writes the feature
-(`feature_inventory.writer_for`) and calls it as that service's own route does, so every check
-(a human admin, an active project, the revision, the milestones guard), the audit row and the event
-stay the service's. The four old routes stay: a lead's delegated write still goes through
-`PUT /api/projects/{slug}/features`. A service's 409 reaches the caller unchanged. The route writes
-no audit row of its own."""
+The write holds no rule of its own. `domain/feature_switch.switch` finds the existing service that
+writes the feature and calls it as that service's own route does, so every check (a human admin, an
+active project, the revision, the milestones guard), the audit row and the event stay the service's.
+The four old routes stay: the screens of Settings (plugins, automations, scheduled tasks) and the
+Features card still call them, and a lead's delegated write still goes through
+`PUT /api/projects/{slug}/features`; each goes when its holder has moved (a later step). A service's
+409 reaches the caller unchanged. The route writes no audit row of its own."""
 
 from typing import Annotated
 
@@ -30,11 +31,8 @@ from crewhub_loops.contracts.feature_catalogue import (
     FeatureCatalogueResponse,
     PutFeatureStateRequest,
 )
-from crewhub_loops.domain import automations, scheduled_tasks
 from crewhub_loops.domain import feature_catalogue as catalogue
-from crewhub_loops.domain import features as feature_service
-from crewhub_loops.domain import plugins as plugin_service
-from crewhub_loops.domain.feature_inventory import writer_for
+from crewhub_loops.domain import feature_switch
 from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 710  # after the assistant router (700)
@@ -66,13 +64,42 @@ def get_project_catalogue(
 MAX_SWITCH_BODY_BYTES = 8 * 1024
 
 
-def _entry(state: StateDep, slug: str, principal: Principal, feature_id: str) -> CatalogueEntryOut:
+def _switch_and_read(
+    state: StateDep, slug: str, feature_id: str, body: PutFeatureStateRequest, principal: Principal
+) -> CatalogueEntryOut:
+    """After the door: the write, the check of the table and the entry read back, in one worker
+    thread (the SQLite waits stay off the event loop). The project is resolved once.
+
+    A 409 also runs the check: a project whose table drifted while its flag still said clean shows
+    the table's revision, the service compares against the old tables and refuses; the check turns
+    the flag, so the screen's next read shows the old tables and the next click can succeed."""
+    registry = _registry(state)
+    installed = {i.manifest.id for i in registry.list()}
     project_id = str(get_project(state.db, slug)["id"])
+    try:
+        feature_switch.switch(
+            state.db,
+            state.bus,
+            slug=slug,
+            feature_id=feature_id,
+            enabled=body.enabled,
+            revision=body.revision,
+            principal=principal,
+            installed=installed,
+            owner_user_id=state.settings.owner_user_id,
+        )
+    except ApiError as exc:
+        if exc.code == "version_conflict":
+            state.feature_states.verify(state.db, project_id)
+        raise
+    # the triggers mirrored the write in its own transaction; say so now, once, for this project
+    state.feature_states.verify(state.db, project_id)
     view = catalogue.ProjectView(principal=principal, watchdog_mode=state.settings.watchdog_mode)
-    rows = catalogue.project_catalogue(
-        state.db, _registry(state), project_id, view, state.feature_states
-    )
-    return next(e for e in rows if e.kind == "switch" and e.id == feature_id)
+    rows = catalogue.project_catalogue(state.db, registry, project_id, view, state.feature_states)
+    entry = next((e for e in rows if e.kind == "switch" and e.id == feature_id), None)
+    if entry is None:
+        raise ApiError("not_found", "No such feature")
+    return entry
 
 
 @router.put("/projects/{slug}/features/{feature_id}")
@@ -84,49 +111,16 @@ async def put_feature_state(
     principal: Annotated[Principal, Depends(require_human)],
 ) -> CatalogueEntryOut:
     """Switch one feature of a project: compare-and-swap on `revision` (409), through the service
-    that owns the feature's write. The answer is the feature's catalogue entry afterwards."""
-    body = await parse_capped(request, PutFeatureStateRequest, MAX_SWITCH_BODY_BYTES)
-    registry = _registry(state)
-    writer = writer_for(feature_id, {i.manifest.id for i in registry.list()})
-    if writer is None:
+    that owns the feature. The answer is the feature's catalogue entry afterwards.
+
+    The door is the old route's own, per system: a human admin before the body is read for a
+    feature, automations and scheduled tasks; a person for a plugin (its service asks for the
+    admin inside the write). The checks inside the write stay the service's."""
+    installed = {i.manifest.id for i in _registry(state).list()}
+    system = feature_switch.system_of(feature_id, installed)
+    if system is None:
         raise ApiError("not_found", "No such feature")
-    system, key = writer
-    if system == "features":
-        await run_in_threadpool(
-            feature_service.set_feature,
-            state.db,
-            state.bus,
-            slug,
-            key,
-            body.enabled,
-            revision=body.revision,
-            actor_id=principal.id,
-            authorization=principal,
-            owner_user_id=state.settings.owner_user_id,
-        )
-    elif system == "plugins":
-        await run_in_threadpool(
-            plugin_service.set_enabled,
-            state.db,
-            state.bus,
-            slug,
-            key,
-            body.enabled,
-            revision=body.revision,
-            actor_id=principal.id,
-        )
-    else:
-        put = automations.put_settings if system == "automations" else scheduled_tasks.put_settings
-        await run_in_threadpool(
-            put,
-            state.db,
-            state.bus,
-            principal=principal,
-            slug=slug,
-            enabled=body.enabled,
-            version=body.revision,
-        )
-    # the triggers mirrored the write in its own transaction; say so now, once, for this project
-    project_id = str(get_project(state.db, slug)["id"])
-    await run_in_threadpool(state.feature_states.verify, state.db, project_id)
-    return _entry(state, slug, principal, feature_id)
+    if system in feature_switch.ADMIN_AT_THE_DOOR and not principal.is_admin:
+        raise ApiError("forbidden", "Admin only")
+    body = await parse_capped(request, PutFeatureStateRequest, MAX_SWITCH_BODY_BYTES)
+    return await run_in_threadpool(_switch_and_read, state, slug, feature_id, body, principal)

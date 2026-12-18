@@ -1594,6 +1594,14 @@ export interface FeatureCatalogueResponse {
   entries: CatalogueEntryOut[]
 }
 
+/** CL-851 (6d): switch one feature of a project through the one write route. `revision` is the one the caller saw (0 for a feature never set), as in each of the four writes it calls. */
+export interface PutFeatureStateRequest {
+  /** a real boolean: 1 and "on" are refused, as the old routes refuse them */
+  enabled: boolean
+  /** a real integer, not a boolean or a string */
+  revision: number
+}
+
 export interface GrillQuestionOut {
   position: number
   questionCommentId: string

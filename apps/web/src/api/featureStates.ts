@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
 import { automationKeys, featureKeys, featureStateKeys, scheduledKeys } from "./keys";
 import { pluginKeys } from "./plugins";
-import type { CatalogueEntryOut, FeatureCatalogueResponse } from "./types.generated";
+import type { CatalogueEntryOut, FeatureCatalogueResponse, PutFeatureStateRequest } from "./types.generated";
 
 const enc = encodeURIComponent;
 
@@ -21,7 +21,8 @@ export function useFeatureStates(slug: string) {
 
 /** One switch, written through the ONE route with the revision the row showed (a stale one is the server's 409). The server finds the system that owns the feature. */
 function write(slug: string, entry: CatalogueEntryOut, enabled: boolean): Promise<unknown> {
-  return api.put(`/api/projects/${enc(slug)}/features/${enc(entry.id)}`, { enabled, revision: entry.revision ?? 0 });
+  const body: PutFeatureStateRequest = { enabled, revision: entry.revision ?? 0 };
+  return api.put(`/api/projects/${enc(slug)}/features/${enc(entry.id)}`, body);
 }
 
 export function useSwitchFeatureState(slug: string) {
