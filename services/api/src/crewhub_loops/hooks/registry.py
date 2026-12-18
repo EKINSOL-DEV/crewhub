@@ -49,7 +49,10 @@ class Registration:
     core: bool = False
     declared: tuple[Declaration, ...] = ()
     commands: tuple[str, ...] = ()  # the commands of `hooks.commands` this feature may ask for
-    host_tasks: tuple[str, ...] = ()  # the host tasks `host_task.ask` may ask for
+    # the host tasks `host_task.ask` may ask for. For an SDK 2 plugin the loader (step 13) must pass
+    # EXACTLY `manifest.host_tasks`, and the commands from the manifest too, so the list a plugin
+    # was reviewed with is the list it can reach; the feature ID is the plugin ID.
+    host_tasks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
