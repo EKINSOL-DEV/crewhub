@@ -52,7 +52,7 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
         judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
     ]
     assert all(row is not None for row in judged)
-    assert judge(event("POST", comment, 403, ROUTER), OUTSIDE).finding == ""  # type: ignore[union-attr]
+    assert judge(event("POST", comment, 403, ROUTER), OUTSIDE).finding != ""  # type: ignore[union-attr]
     outsider, member, patch, create, operator, progress = judged
     assert (outsider.guard, outsider.catalogue, outsider.proposed, outsider.finding) == (  # type: ignore[union-attr]
         "refused",

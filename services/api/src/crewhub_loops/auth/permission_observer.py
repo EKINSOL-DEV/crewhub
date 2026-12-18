@@ -242,10 +242,11 @@ def _delta(guard: str, cat: str, prop: str) -> str:
 def _finding(guard: str, outcome: str, kinds: tuple[str, ...], member: bool) -> str:
     if outcome == "deny" and guard == "allowed":
         return "allowed beyond the catalogue ceiling"
-    # a non-member ordinary agent or router: today's membership rule (`auth/write_boundary.py`
-    # `judge`, every agent key, routers included) may be what refused it, so it is not a finding
-    outside = not member and kinds[0] in ("agent", "router")
-    if outcome == "allow" and guard == "refused" and not outside:
+    # a non-member ordinary agent is left out (the round-1 rule of CL-865). A router stays eligible:
+    # no guard answers a non-member router with a 403 on a `Y` action. The membership rule
+    # (`auth/write_boundary.py`) refuses with a 404 in `on` and passes in `log` and `off`, and the
+    # one 403 that reads the caller's membership (`domain/waits.py` withdraw) is on a `C` row.
+    if outcome == "allow" and guard == "refused" and (member or kinds[0] != "agent"):
         return "refused (a 403, any reason) within the catalogue ceiling"
     return ""
 

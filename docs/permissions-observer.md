@@ -6,8 +6,9 @@
 
 For every write request on `/api` (POST, PUT, PATCH, DELETE) it records ONE judgement, per day, project, principal and catalogue action:
 
-- **what today's guard did**, from the response status alone: `2xx` is `allowed`, `403` is `refused` (**a 403 for any reason**, not always the permission
-  guard: a disabled account, an expired delegation or the write boundary also give 403), `404` is `not_found` (never a refusal), anything else `other`;
+- **what today's guard did**, from the response status alone: `2xx` is `allowed`, `403` is `refused` (**a 403 for any reason** on a matched route, not
+  always the permission guard: an expired or invalid delegation also gives 403), `404` is `not_found` (never a refusal; the write boundary's membership
+  refusal is a 404, so it is counted here), anything else `other`. A disabled account is refused before routing and is not counted at all;
 - **what the catalogue says** (`auth/permission_check.py` `decide`): `allow`, `deny`, `conditional` (a `C` or `O` letter, never counted as a yes or a no);
 - **what the proposed roles would say** (`permission_check.decide_by_roles`, the one function step 8 enforces, fed by `permission_roles.roles_for`).
   A `C` or `O` letter stays `conditional` before any role is looked at; an installation-scope action and a kind that holds no role (`admin_key`,
@@ -21,8 +22,9 @@ The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `unde
 - **Unknown, never a refusal:** an agent whose kind depends on its standing in the project (an ordinary agent, an operator, a router) gets `unknown` when
   the project, its membership, its lead or its project-admin right could not be read. A write whose project is in the body (a ticket create) is `unknown`.
 - A **finding** is a difference between the guard and the catalogue: allowed where the ceiling says no, or refused (a 403) where the ceiling says yes and
-  the caller is a member, a lead, or neither an ordinary agent nor a router. A non-member ordinary agent or router is left out: today's membership rule
-  (`auth/write_boundary.py`, every agent key, routers included) may be what refused it. The sample holds the newest 50.
+  the caller is a member, a lead or not an ordinary agent. A non-member ordinary agent is left out. A router stays eligible: no guard answers a
+  non-member router with a 403 on a `Y` action (the membership rule, `auth/write_boundary.py`, answers a 404 in `on` and lets the write pass in `log` and
+  `off`), so its 403 there is a real finding. The sample holds the newest 50.
 
 ## Not verified
 
@@ -38,12 +40,15 @@ literal, changed by hand together with the note when the owner accepts the roles
 - The standing is read after the response: a request that itself changes a lead or a membership is judged against the new state.
 - A ticket reference is looked up only on the `/api/tickets/{ref}` family; any other `{ref}` (a milestone, a release) gives `unknown` standing.
 - A plugin's own routes (the catalogue's exemption) are not counted.
-- A request refused before routing (the security middlewares answer before a route is matched: authentication, origin) has no route template and is
-  not counted. The write boundary's refusal (mode `on`) is a 404: it is counted as `not_found`, never as `refused`.
+- A request refused before routing (the security middlewares answer before a route is matched: authentication, a disabled account, origin) has no
+  route template and is not counted. A membership refusal of the write boundary (mode `on`) is a 404 on a matched route: it is counted as `not_found`,
+  never as `refused`.
 - Roads that carry no project in the path: `/api/releases/{release_id}`, `/api/labels/{label_id}`, `/api/comments/{comment_id}`, `/api/deploys/{ident}`
-  and `/api/attachments/{attachment_id}` (and the milestones above). An agent there is `unknown`; a person is counted under the project `-`.
-- Every agent ticket move, ticket PATCH and ticket create is `undetermined` (several actions on one road, or the project in the body), so the agent
-  part of the report is thin. A later step can pass the action actually performed from the core function.
+  and `/api/attachments/{attachment_id}` (and the milestones above). An agent whose kind depends on its project standing (an ordinary agent, a router,
+  an operator) is `unknown` there; a person, and a credential of a fixed kind (`admin_key`, `builder`, `reader`, `service`), is judged and counted
+  under the project `-`.
+- Every ticket move, ticket PATCH and ticket create of an agent whose kind depends on its standing is `undetermined` (several actions on one road, or
+  the project in the body), so that part of the report is thin. A credential of a fixed kind is judged there like a person. A later step can pass the action actually performed from the core function.
 - This does not meet the CL-850 acceptance line "every write goes through one check in the core functions". That stays open for step 8.
 
 ## How it stays off the request path
@@ -71,7 +76,8 @@ literal, changed by hand together with the note when the owner accepts the roles
 
 A new file in the data folder, **not** in the backup's must-have list, safe to delete at any time (the counts start empty again). No migration in the
 main database. Rows older than 30 days go once a day; above 20 000 count rows the **oldest day** goes first, with its findings, in one transaction (`capped`); when every key is from today a
-new key is refused instead, never today's rows deleted.
+new key is refused instead, never today's rows deleted. Such a refused key is counted only in `capped`, not in `written` or the counts; if it was a
+finding, the finding still enters the sample (it has its own cap of 50), so the sample can hold a finding with no matching `mismatches` count.
 
 ## The read route
 
