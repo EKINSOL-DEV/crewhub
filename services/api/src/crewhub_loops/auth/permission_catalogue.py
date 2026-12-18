@@ -482,7 +482,7 @@ ACTIONS: tuple[Action, ...] = (
         "release.edit",
         "project",
         "Edit a release",
-        "YYCCC----",
+        "CYCCC----",
         router="-",
         note="a person (reassigning the lead: an admin); an agent: only the release's "
         "requested lead, on a draft, without changing members or the lead",

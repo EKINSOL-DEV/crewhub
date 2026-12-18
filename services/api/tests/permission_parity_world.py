@@ -98,6 +98,8 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
             json={"id": "admin-b", "displayName": "B", "role": "admin"},
         )
         assert made.status_code == 201, made.text
+        label = c.post("/api/labels", json={"name": "board", "color": "coral"})  # a rule's label
+        assert label.status_code == 201, label.text
         yield c
 
 

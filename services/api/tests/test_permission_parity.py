@@ -26,11 +26,14 @@ from crewhub_loops.auth import permission_catalogue as cat
 from crewhub_loops.auth import permission_check
 from permission_parity_world import (
     ADMIN2,
+    OTHER_AGENT,
     OUTSIDER,
     PROJECT,
+    PROJECT_LEAD,
     WHO,
     Probe,
     World,
+    as_,
     make_client,
     refused,
 )
@@ -57,7 +60,7 @@ COUNTER = itertools.count(1)
 PROBES: dict[str, Probe] = {}
 # A row whose letter is Y or - but whose probe also builds an UNFAVOURABLE state: the guard must give the same
 # answer in both states, or the letter hides a condition (a doubtful row of the step 2 reviews).
-BOTH_STATES: set[str] = {"ticket.reorder", "comment.delete", "ticket.link"}
+BOTH_STATES: set[str] = {"ticket.reorder", "comment.delete", "ticket.link", "release.edit"}
 # Probes whose unfavourable state is built by the probe itself: the runner does not swap the lead for an outsider.
 NO_SWAP: set[str] = {"ticket.link"}
 
@@ -369,6 +372,224 @@ def _global_feature(w: World, who: Any, good: bool) -> Any:
     )
 
 
+# -- the ten rows the step 2 reviews doubted most (CL-850, the coordinator's condition d) ---------
+def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[str, Any]:
+    """A draft release on a project of its own (a project holds one draft), led by the project's
+    designated lead: the project, its releases feature, a repo and target, one Done ticket, the release."""
+    n = next(COUNTER)
+    slug, key = f"par{n}", "P" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    base = f"/api/projects/{slug}"
+    ok = lambda r, code: (r.status_code == code and r) or pytest.fail(r.text)  # noqa: E731
+    ok(
+        w.admin(
+            "POST",
+            "/api/projects",
+            json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
+        ),
+        201,
+    )
+    ok(
+        w.admin("PUT", f"{base}/features", json={"key": "releases", "value": True, "revision": 0}),
+        200,
+    )
+    repo = ok(
+        w.admin(
+            "POST",
+            f"{base}/repos",
+            json={
+                "owner": "acme",
+                "name": slug,
+                "defaultBranch": "main",
+                "releaseScheme": "semver",
+            },
+        ),
+        201,
+    ).json()["repo"]["id"]
+    revision = w.admin("GET", base).json()["project"]["revision"]
+    ok(
+        w.admin(
+            "PUT",
+            f"{base}/release-target",
+            json={"projectRevision": revision, "repoId": repo},
+        ),
+        200,
+    )
+    if own_note:
+        revision = w.admin("GET", base).json()["project"]["revision"]
+        ok(w.admin("PATCH", base, json={"appNote": "own", "revision": revision}), 200)
+    made = ok(w.admin("POST", "/api/tickets", json={"project": slug, "title": "Ship"}), 201)
+    ticket = made.json()["ticket"]
+    for status in ("planned", "in_progress", "done"):
+        moved = w.admin(
+            "POST",
+            f"/api/tickets/{ticket['key']}/move",
+            json={"status": status, "afterId": None, "version": ticket["version"]},
+        )
+        ok(moved, 200)
+        ticket["version"] = moved.json()["ticket"]["version"]
+    created = ok(
+        w.admin(
+            "POST",
+            f"{base}/releases",
+            json={
+                "tickets": [{"id": ticket["id"], "version": ticket["version"]}],
+                "version": "1.0.0",
+            },
+        ),
+        201,
+    ).json()["release"]
+    rid = created["id"]
+    shown = lambda: w.admin("GET", f"/api/releases/{rid}").json()["release"]  # noqa: E731
+    if request:
+        ok(
+            w.admin(
+                "POST",
+                f"/api/releases/{rid}/publish-request",
+                json={"revision": shown()["revision"]},
+            ),
+            200,
+        )
+    return {"id": rid, "slug": slug, "repo": slug, "revision": shown()["revision"]}
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"  # a fixed 40-hex test value, no secret
+
+
+@probe("release.tag")
+def _release_tag(w: World, who: Any, good: bool) -> Any:
+    r = release(w, request=good)  # the designated lead records a tag only while a request is open
+    return w.send(
+        who,
+        "POST",
+        f"/api/releases/{r['id']}/tag",
+        json={
+            "revision": r["revision"],
+            "url": f"https://github.com/acme/{r['repo']}/releases/tag/v1.0.0",
+            "sha": SHA,
+        },
+    )
+
+
+@probe("release.app_note")
+def _release_app_note(w: World, who: Any, good: bool) -> Any:
+    r = release(w, own_note=True)
+    return w.send(
+        who,
+        "POST",
+        f"/api/releases/{r['id']}/app-note",
+        json={"revision": r["revision"], "skipped": "no app note"},
+    )
+
+
+@probe("release.edit")
+def _release_edit(w: World, who: Any, good: bool) -> Any:
+    r = release(w)
+    if who.kind == "agent" and who.agent_role == "lead" and good:  # only as the requested lead
+        done = w.admin(
+            "PATCH",
+            f"/api/releases/{r['id']}",
+            json={"revision": r["revision"], "requestedLeadId": who.id},
+        )
+        assert done.status_code == 200, done.text
+        r["revision"] = done.json()["release"]["revision"]
+    change = (
+        {"title": "T"} if good else {"requestedLeadId": OTHER_AGENT}
+    )  # a lead change is an admin's
+    return w.send(
+        who, "PATCH", f"/api/releases/{r['id']}", json={"revision": r["revision"], **change}
+    )
+
+
+@probe("automation.propose")
+def _propose(w: World, who: Any, good: bool) -> Any:
+    if not good and who.kind == "agent" and who.id == WHO["agent"].id:
+        who = OUTSIDER  # no longer a member of the project
+    return w.send(
+        who,
+        "POST",
+        f"/api/projects/{PROJECT}/automations/proposals",
+        json={
+            "reason": "r",
+            "automation": {
+                "name": "Label new tickets",
+                "when": {"type": "created"},
+                "actions": [{"type": "add_label", "label": "board"}],
+            },
+        },
+    )
+
+
+@probe("attachment.delete")
+def _attachment_delete(w: World, who: Any, good: bool) -> Any:
+    uploader = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
+    as_(w.client, uploader)
+    made = w.client.post("/api/attachments", files={"file": ("n.txt", b"hello", "text/plain")})
+    assert made.status_code == 201, made.text
+    return w.send(who, "DELETE", f"/api/attachments/{made.json()['attachment']['id']}")
+
+
+@probe("card.answer")
+def _card_answer(w: World, who: Any, good: bool) -> Any:
+    key = w.ticket()
+    asker = WHO["agent"]
+    give(w, key, asker)
+    asked = w.send(asker, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
+    assert asked.status_code in (200, 201), asked.text
+    return w.send(who, "POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "Because"})
+
+
+@probe("ticket.checklist")
+def _checklist(w: World, who: Any, good: bool) -> Any:
+    return w.send(
+        who, "PUT", f"/api/tickets/{w.ticket()}/checklists/x/items/y", json={"done": True}
+    )
+
+
+@probe("project.reports_bulk")
+def _reports_bulk(w: World, who: Any, good: bool) -> Any:
+    return w.send(
+        who,
+        "POST",
+        f"/api/projects/{PROJECT}/reports/archive",
+        json={"olderThanDays": 7, "reports": [{"number": 1, "version": 1}]},
+    )
+
+
+def new_project(w: World) -> dict[str, Any]:
+    n = next(COUNTER)
+    key = "Q" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    made = w.admin(
+        "POST",
+        "/api/projects",
+        json={"slug": f"prj{n}", "key": key, "name": f"prj{n}", "leadId": PROJECT_LEAD},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json()["project"])
+
+
+@probe("project.create_archive")
+def _project_create(w: World, who: Any, good: bool) -> Any:
+    n = next(COUNTER)
+    key = "Z" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    return w.send(
+        who,
+        "POST",
+        "/api/projects",
+        json={"slug": f"new{n}", "key": key, "name": f"new{n}", "leadId": PROJECT_LEAD},
+    )
+
+
+@probe("project.lead")
+def _project_lead(w: World, who: Any, good: bool) -> Any:
+    p = new_project(w)
+    return w.send(
+        who,
+        "PATCH",
+        f"/api/projects/{p['slug']}",
+        json={"revision": p["revision"], "leadId": "loop-lead"},
+    )
+
+
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 def expected(action_id: str, kind: str, good: bool) -> bool:
     """True: allowed, False: refused, from the catalogue's letter and the state."""
@@ -379,11 +600,22 @@ def expected(action_id: str, kind: str, good: bool) -> bool:
 
 
 def states(action_id: str, kind: str) -> tuple[bool, ...]:
+    if kind == "admin_key":
+        return (False,)
     both = cat.ceiling(action_id, kind) in "CO" or action_id in BOTH_STATES
     return (True, False) if both else (True,)
 
 
-ROW_CELLS = sorted((a, k) for a in PROBES for k in PROBED)
+# An admin key is judged by the delegation behind it (an owner-confirmed, single-use word) that these tests do not
+# build: it is probed in the UNFAVOURABLE state only (no delegation), and the favourable state stays unbuilt.
+ADMIN_KEY_BAD_ONLY = ("project.lead", "project.create_archive")
+# A request that got past the guards and then failed on a later, named domain check proves the guard let it in.
+# A file the caller did not upload is answered 404 "not found" (nothing says it exists), the way the boundary hides a ticket.
+HIDES_BY_404 = {"attachment.delete"}
+LATE = {"ticket.checklist": "No such line on this ticket"}
+ROW_CELLS = sorted(
+    [(a, k) for a in PROBES for k in PROBED] + [(a, "admin_key") for a in ADMIN_KEY_BAD_ONLY]
+)
 
 
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
@@ -396,6 +628,12 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
         if not good and action_id not in NO_SWAP:
             who = {"designated_lead": OUTSIDER, "admin": ADMIN2}.get(kind, who)
         response = PROBES[action_id](world, who, good)
+        if LATE.get(action_id, "\0") in response.text:
+            response.status_code = 200  # it passed every guard (see LATE)
+        if not good and action_id in HIDES_BY_404 and response.status_code == 404:
+            response.status_code = (
+                403  # the domain hides what the caller may not touch (see HIDES_BY_404)
+            )
         if not refused(response) and response.status_code >= 300:
             # neither a refusal nor a success: the request proves nothing about the guard
             wrong.append((good, "INCONCLUSIVE", response.status_code, response.text[:160]))
