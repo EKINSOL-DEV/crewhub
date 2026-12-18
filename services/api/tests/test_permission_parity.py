@@ -14,6 +14,7 @@ the test asserts, so a new row never joins it silently, and enforcement never st
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,11 +22,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from starlette.requests import Request
 
 from conftest import record_in_memory_for_module_app
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import permission_catalogue as cat
 from crewhub_loops.auth import permission_check
 from crewhub_loops.auth import permission_verification as verification
+from crewhub_loops.auth.deps import Principal, current_principal
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -1100,14 +1105,29 @@ def written_block() -> str:
     return text.split("# BEGIN GENERATED\n")[1].split("# END GENERATED\n")[0]
 
 
-def test_the_unverified_cells_are_exactly_the_listed_ones() -> None:
+PERMITTED_STATUSES = frozenset({"planned_no_route", "credential_door", "smoke_only", "unprobed"})
+
+
+def derived_rows() -> tuple[tuple[str, str, str, str], ...]:
+    return tuple((a, k, *status_and_reason(a, k)) for a, k in (c.split() for c in unprobed_cells()))
+
+
+def test_the_unverified_cells_are_exactly_the_listed_ones(world: World) -> None:
     """Every (action, caller kind) cell is probed or listed in `auth/permission_verification.py` WITH a status and a
     reason, at the boundary mode `log` (the agent-open rows are probed in all three modes above). A new row, a new
-    kind, a lost probe or a changed status fails here until the module says so (`--write`)."""
+    kind, a lost probe or a changed status fails here until the module says so (`--write`). The imported tuple is
+    compared directly (not only its generated text), every status is justified by its own proof, and the four
+    permitted statuses are pinned here, so a status may run empty (the last open cell verified) but never be added."""
     assert written_block() == render_block()
-    assert set(verification.STATUSES) == {s for _, _, s, _ in verification.UNVERIFIED}
+    assert verification.UNVERIFIED == derived_rows()
+    assert set(verification.STATUSES) == PERMITTED_STATUSES
+    assert {s for _, _, s, _ in verification.UNVERIFIED} <= PERMITTED_STATUSES
     for _, _, _, reason in verification.UNVERIFIED:
         assert reason in verification.REASONS, reason
+    app = world.client.app
+    assert not unjustified_rows(verification.UNVERIFIED, performed_actions(app), door_leaks(app))
+    for a, k, status, _ in verification.UNVERIFIED:
+        assert verification.status_of(a, k) == status
 
 
 # -- credential_door: the rule behind the status, proved ----------------------------------------------------
@@ -1172,6 +1192,155 @@ def test_the_builder_door_refuses_every_catalogue_road() -> None:
             method,
             template,
         )
+
+
+# -- the built app: the routes the statuses are proved against (never a fixed list) --------------------------
+VIEWER = Principal(
+    id="viewer-x", kind="agent", display_name="v", via="key", agent_role="lead", viewer=True
+)
+DOOR_PRINCIPALS: dict[str, tuple[Principal, ...]] = {
+    "reader": (WHO["reader"], VIEWER),
+    "builder": (WHO["builder"],),
+}
+
+
+@functools.cache
+def app_roads(app: Any) -> tuple[tuple[str, Any, tuple[str, ...]], ...]:
+    """Every write route of the BUILT app (`create_app`, the plugin routes the loader mounted included) that performs
+    a catalogue action, with its actions. A write route that nobody classified fails here."""
+    roads = []
+    for route in iter_api_routes(app):
+        plugin = cat.is_plugin_route(app, route)
+        for method in sorted(route.methods or ()):
+            if method not in cat.WRITE_METHODS:
+                continue
+            actions = cat.actions_for(method, route.path, plugin_route=plugin)
+            assert actions is not None, ("unclassified", method, route.path)
+            if actions:
+                roads.append((method, route, actions))
+    return tuple(roads)
+
+
+def performed_actions(app: Any) -> frozenset[str]:
+    return frozenset(a for _, _, actions in app_roads(app) for a in actions)
+
+
+def _door_request(app: Any, method: str, route: Any, who: Principal) -> Request:
+    request = Request(
+        {
+            "type": "http",
+            "method": method,
+            "path": route.path,
+            "headers": [],
+            "query_string": b"",
+            "app": app,
+            "route": route,
+            "path_params": {},
+        }
+    )
+    request.state.principal = who  # what `_resolved` reads: a resolved credential of that kind
+    return request
+
+
+@functools.cache
+def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
+    """For each door kind: the roads of the built app that its credentials get through, or that do not
+    depend on `current_principal` at all. Each probe is a FRESH request through the real `current_principal`
+    (its credential dispatch, its `builder_checked` flag and its order), as the route's dependency would call it."""
+    leaks: dict[str, list[tuple[str, str, str]]] = {kind: [] for kind in DOOR_PRINCIPALS}
+    for method, route, _ in app_roads(app):
+        uses_door = _depends_on(route.dependant, current_principal)
+        for kind, principals in DOOR_PRINCIPALS.items():
+            if not uses_door:
+                leaks[kind].append((method, route.path, "no current_principal"))
+                continue
+            for who in principals:
+                try:
+                    current_principal(_door_request(app, method, route, who))
+                except ApiError as err:
+                    if not (err.status == 403 and err.code == "forbidden"):
+                        leaks[kind].append((method, route.path, f"{who.id}: {err.code}"))
+                else:
+                    leaks[kind].append((method, route.path, who.id))
+    return {kind: tuple(found) for kind, found in leaks.items()}
+
+
+def justified(
+    action_id: str,
+    kind: str,
+    status: str,
+    performed: frozenset[str],
+    leaks: dict[str, tuple[tuple[str, str, str], ...]],
+) -> bool:
+    """The proof each status rests on. `unprobed` and `smoke_only` claim nothing, so they need none."""
+    if status == "planned_no_route":
+        return cat.action(action_id).status == "planned" and action_id not in performed
+    if status == "credential_door":
+        return (
+            kind in DOOR_PRINCIPALS
+            and not leaks[kind]
+            and all(a.ceilings[kind] == "-" for a in cat.ACTIONS)
+        )
+    return status in {"smoke_only", "unprobed"}
+
+
+def unjustified_rows(
+    rows: tuple[tuple[str, str, str, str], ...],
+    performed: frozenset[str],
+    leaks: dict[str, tuple[tuple[str, str, str], ...]],
+) -> list[tuple[str, str, str, str]]:
+    return [r for r in rows if not justified(r[0], r[1], r[2], performed, leaks)]
+
+
+def test_the_door_refuses_every_route_of_every_action_through_current_principal(
+    world: World,
+) -> None:
+    """COORDINATOR CONDITION 2. Reader, viewer and builder credentials, in fresh requests through the real
+    `current_principal`, on EVERY write route of the built app that performs a catalogue action (a new route is
+    probed the day it exists; no fixed list). Each must also depend on `current_principal`, or the door never runs."""
+    app = world.client.app
+    assert {(m, r.path) for m, r, _ in app_roads(app)} >= set(
+        cat.ROADS
+    )  # every road is a mounted route
+    assert door_leaks(app) == {"reader": (), "builder": ()}
+
+
+def test_a_planned_action_has_no_route_in_the_built_app(world: World) -> None:
+    """COORDINATOR CONDITION 1. `planned_no_route` is checked against the REAL routes of the built app (plugin
+    routes included): a planned action that gains a route fails here."""
+    planned = {a.id for a in cat.actions(status="planned")}
+    assert planned
+    assert not planned & performed_actions(world.client.app)
+    assert not any(a in planned for acts in cat.ROADS.values() for a in acts)
+
+
+def test_a_status_moved_without_its_proof_fails_the_suite(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """COORDINATOR CONDITION 3, the negative test. A cell moved to `planned_no_route` while a route exists, to
+    `credential_door` for a kind that is no door kind, or to `credential_door` while the door does not refuse,
+    is caught by the same check the exact test runs over every row."""
+    app = world.client.app
+    performed, leaks = performed_actions(app), door_leaks(app)
+    has_route = sorted(performed)[0]
+    planned = sorted(a.id for a in cat.actions(status="planned"))[0]
+    assert justified(planned, "member", "planned_no_route", performed, leaks)  # the controls
+    assert justified(has_route, "reader", "credential_door", performed, leaks)
+    assert not justified(
+        has_route, "member", "planned_no_route", performed, leaks
+    )  # a route exists
+    for kind in ("member", "admin_key", "service"):
+        assert not justified(has_route, kind, "credential_door", performed, leaks)  # no door kind
+    moved = tuple(
+        (a, k, "planned_no_route", r) for a, k, s, r in verification.UNVERIFIED if s == "unprobed"
+    )
+    assert unjustified_rows(moved[:5], performed, leaks)  # moved by hand, with the routes present
+    # the door does not refuse (the check is switched off): the same cells are no longer justified
+    monkeypatch.setattr("crewhub_loops.auth.builder.check_builder_read", lambda *a, **k: None)
+    open_door = door_leaks.__wrapped__(app)
+    assert open_door["reader"] and open_door["builder"]
+    assert not justified(has_route, "reader", "credential_door", performed, open_door)
+    assert not justified(has_route, "builder", "credential_door", performed, open_door)
 
 
 def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified() -> None:
