@@ -239,14 +239,24 @@ def _delta(guard: str, cat: str, prop: str) -> str:
     return "none"
 
 
-def _finding(guard: str, outcome: str) -> str:
+# The `Y` actions (for an ordinary agent and a router) where a guard answers a NON-MEMBER caller
+# with a 403 for its membership: a refusal there is today's rule, not a finding. The one guard:
+# a scheduled run's output is counted in its own transaction (`domain/scheduled_tasks.py:1798`
+# `account_output` -> `_own_run`, 1665-1668), which refuses with 403 an agent that is no longer an
+# enabled lead of the project (`lead_problem` = `domain/automations.py:276-304`, membership or
+# lead). Its callers: `POST /api/projects/{slug}/reports` (`api/routers/reports.py:230-233`) and
+# `POST /api/tickets` (`api/routers/tickets.py:218`). The run's own start and finish roads are
+# exempt from the catalogue (`system_role`). Every other caller-membership 403 is on a `C` row (the
+# wait withdraw, `domain/waits.py:327,338`; an automation proposal, `domain/automations.py:1978`),
+# and the membership rule itself (`auth/write_boundary.py`) is a 404 in `on`, nothing in `log`.
+MEMBERSHIP_403_ACTIONS = frozenset({"project.reports", "ticket.create"})
+
+
+def _finding(guard: str, outcome: str, action: str, kinds: tuple[str, ...], member: bool) -> str:
     if outcome == "deny" and guard == "allowed":
         return "allowed beyond the catalogue ceiling"
-    # every 403 within the ceiling, whoever the caller: no guard answers a non-member agent or
-    # router with a 403 on a `Y` action. The membership rule (`auth/write_boundary.py`) refuses
-    # with a 404 in `on` and lets the write pass in `log` and `off`; the 403s that read the
-    # caller's membership (the wait withdraw, an automation proposal) are on `C` rows.
-    if outcome == "allow" and guard == "refused":
+    outside = not member and kinds[0] in ("agent", "router") and action in MEMBERSHIP_403_ACTIONS
+    if outcome == "allow" and guard == "refused" and not outside:
         return "refused (a 403, any reason) within the catalogue ceiling"
     return ""
 
@@ -298,7 +308,7 @@ def judge(event: Event, standing: Standing) -> Judged | None:
     for action_id in actions:
         cat = permission_check.decide(action_id, kinds).outcome
         prop = permission_check.decide_by_roles(action_id, kinds, roles_of).outcome
-        verdicts.add((cat, prop, _finding(guard, cat)))
+        verdicts.add((cat, prop, _finding(guard, cat, action_id, kinds, member)))
     if len(verdicts) != 1:
         return row(kinds[0], label, "unknown", "unknown")
     cat, prop, finding = verdicts.pop()

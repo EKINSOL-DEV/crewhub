@@ -22,9 +22,12 @@ The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `unde
 - **Unknown, never a refusal:** an agent whose kind depends on its standing in the project (an ordinary agent, an operator, a router) gets `unknown` when
   the project, its membership, its lead or its project-admin right could not be read. A write whose project is in the body (a ticket create) is `unknown`.
 - A **finding** is a difference between the guard and the catalogue: allowed where the ceiling says no, or refused (a 403) where the ceiling says yes and
-  whoever the caller is, a non-member agent or router included. No guard answers a non-member agent with a 403 on a `Y` action: the membership rule
-  (`auth/write_boundary.py`) answers a 404 in `on` and lets the write pass in `log` and `off`, and the 403s that read the caller's membership (the wait
-  withdraw, an automation proposal) are on `C` rows, which are never a finding. The sample holds the newest 50.
+  whoever the caller is, a non-member agent or router included, with ONE named exception (`MEMBERSHIP_403_ACTIONS` in
+  `auth/permission_observer.py`): `project.reports` and `ticket.create`. There a scheduled run's output is counted in its own transaction
+  (`domain/scheduled_tasks.py` `account_output` -> `_own_run`), which refuses with 403 an agent that is no longer an enabled lead of the project
+  (`lead_problem`: membership or lead), so a non-member ordinary agent's or router's 403 on those two actions is today's rule, not a finding. Everywhere
+  else: the membership rule (`auth/write_boundary.py`) answers a 404 in `on` and lets the write pass in `log` and `off`, and the other 403s that read the
+  caller's membership (the wait withdraw, an automation proposal) are on `C` rows, which are never a finding. The sample holds the newest 50.
 
 ## Not verified
 
