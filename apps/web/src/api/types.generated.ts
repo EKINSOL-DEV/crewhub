@@ -292,7 +292,7 @@ type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'watchdog_not_nudging' | 'incompatible' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'incompatible' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 

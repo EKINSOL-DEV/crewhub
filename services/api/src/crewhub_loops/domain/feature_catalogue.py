@@ -43,6 +43,7 @@ from crewhub_loops.domain.feature_inventory import (
     feature_id,
 )
 from crewhub_loops.domain.projects import project_is_archived
+from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
 from crewhub_loops.semver import normalise
@@ -330,8 +331,13 @@ def project_catalogue(
     view = view or ProjectView(principal=None, watchdog_mode="nudge")
     rows = [e for adapter in _PROJECT_ADAPTERS for e in adapter(reader, registry, project_id, view)]
     archived = _archived(reader, project_id)
-    paused = features.scheduled_tasks_paused(reader)
-    rows = _with_reasons(rows, archived=archived, scheduled_paused=paused, view=view)
+    stops = _Stops(
+        archived=archived,
+        scheduled_paused=features.scheduled_tasks_paused(reader),
+        dispatch_open=dispatch_is_open(reader),
+        watchdog_mode=view.watchdog_mode,
+    )
+    rows = _with_reasons(rows, stops)
     return sorted(rows, key=_position)
 
 
@@ -347,29 +353,42 @@ def _position(e: CatalogueEntry) -> tuple[int, int, str]:
 _WATCHDOG_ID = feature_id(features.WATCHDOG_NUDGE)
 
 
-def _own_reason(
-    e: CatalogueEntry, *, archived: bool, scheduled_paused: bool, watchdog_mode: str
-) -> CatalogueReason | None:
+@dataclass(frozen=True)
+class _Stops:
+    """The installation's and the project's conditions that stop a feature, each read from the place
+    the feature's own code reads it."""
+
+    archived: bool
+    scheduled_paused: bool  # `features.scheduled_tasks_paused`: the operator's brake or the owner's
+    dispatch_open: bool  # `Tx.dispatch_open` (`dispatch_is_open`): scheduled runs and nudges
+    watchdog_mode: str  # `settings.watchdog_mode`: `off` starts no watchdog thread (runner.py)
+
+
+def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
     """What stops an ON switch whatever the other switches say; each is a condition the feature's
     own code already reads."""
-    if archived:
+    if stops.archived:
         return "project_archived"
-    if e.id == SCHEDULED_TASKS_ID and scheduled_paused:  # `features.scheduled_tasks_paused`
-        return "installation_paused"
-    if e.id == _WATCHDOG_ID and watchdog_mode != "nudge":  # `watchdog.py`: only `nudge` sends
-        return "watchdog_not_nudging"
+    if e.id == SCHEDULED_TASKS_ID:
+        # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
+        # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them
+        if stops.scheduled_paused:
+            return "installation_paused"
+        if not stops.dispatch_open:
+            return "dispatch_closed"
+        if stops.watchdog_mode == "off":
+            return "watchdog_off"
+    if e.id == _WATCHDOG_ID:  # `watchdog.py`: only `nudge` sends, and only while dispatch is open
+        if not stops.dispatch_open:
+            return "dispatch_closed"
+        if stops.watchdog_mode != "nudge":
+            return "watchdog_not_nudging"
     if e.system != "plugins" and e.meta is not None and not e.meta.compatibility.compatible:
         return "incompatible"
     return None
 
 
-def _with_reasons(
-    rows: list[CatalogueEntry],
-    *,
-    archived: bool,
-    scheduled_paused: bool,
-    view: ProjectView,
-) -> list[CatalogueEntry]:
+def _with_reasons(rows: list[CatalogueEntry], stops: _Stops) -> list[CatalogueEntry]:
     """An ON switch that does not work gets a `reason` (and `blocked_by`, for a dependency); the
     saved decision stays as it is (CL-844 analysis 2.5).
 
@@ -384,12 +403,7 @@ def _with_reasons(
     switches = {e.id: e for e in rows if e.kind == "switch"}
     why: dict[str, tuple[CatalogueReason, list[str]]] = {}
     for e in switches.values():
-        own = _own_reason(
-            e,
-            archived=archived,
-            scheduled_paused=scheduled_paused,
-            watchdog_mode=view.watchdog_mode,
-        )
+        own = _own_reason(e, stops)
         if e.value is True and own is not None:
             why[e.id] = (own, [])
 

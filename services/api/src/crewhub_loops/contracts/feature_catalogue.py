@@ -17,11 +17,14 @@ CatalogueScope = Literal["installation", "project"]
 CatalogueKind = Literal["switch", "setting", "fact"]
 # why a switch that is ON does not work now (CL-849; CL-844 analysis 2.5). The saved decision stays;
 # only an existing condition that really stops the feature is a reason. One reason per entry, in
-# this order of precedence: the project is archived, the installation stops it, it is incompatible,
+# this order of precedence: the project is archived, the installation stops it (the brake, the
+# dispatch gate, the watchdog mode), it is incompatible,
 # a dependency is unavailable, a dependency is not effectively on.
 CatalogueReason = Literal[
     "project_archived",
     "installation_paused",  # the scheduled-tasks brake (the operator's or the owner's)
+    "dispatch_closed",  # the installation's dispatch gate is closed: no scheduled run, no nudge
+    "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
     "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
     "incompatible",
     "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
