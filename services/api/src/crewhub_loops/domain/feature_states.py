@@ -165,7 +165,14 @@ class FeatureStateStore:
 
     def _check_triggers(self, reader: Reader) -> None:
         """Look for the twelve triggers. Missing: every flag is false and stays so while they are
-        missing; found again: every flag is forgotten, so each project is checked afresh."""
+        missing; found again: every flag is forgotten, so each project is checked afresh.
+
+        The generation is taken BEFORE the query. A "missing" answer always applies. A "found"
+        answer that would end a missing state (a recovery) applies only if no other check changed
+        the state since this one started: otherwise a newer check knows more, and this one is
+        dropped."""
+        with self._lock:
+            started = self._generation
         try:
             missing = missing_triggers(reader)
         except Exception:  # noqa: BLE001 - a check that fails is not clean
@@ -173,6 +180,8 @@ class FeatureStateStore:
             missing = ["check failed"]
         with self._lock:
             was = self._missing
+            if not missing and was and self._generation != started:
+                return  # a stale recovery: a newer check found a trigger missing
             self._missing = missing
             if missing or was:
                 self._generation += 1  # a verify that started before this must not publish clean

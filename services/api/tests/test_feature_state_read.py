@@ -31,7 +31,7 @@ def _shown(rows: list[catalogue.CatalogueEntry]) -> list[dict[str, Any]]:
 
 
 def test_a_drifted_table_never_reaches_the_screen(
-    project_db: Any, caplog: pytest.LogCaptureFixture
+    project_db: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry = _world(project_db)
     store = FeatureStateStore()
@@ -55,6 +55,21 @@ def test_a_drifted_table_never_reaches_the_screen(
     lazy = FeatureStateStore()
     assert _shown(catalogue.project_catalogue(project_db, registry, "pr_1", None, lazy)) == clean
     assert lazy.unclean() == ["pr_1"]
+    # an older trigger check that read "all there" before a newer one found one missing is dropped
+    stale = FeatureStateStore()
+    real = feature_states.missing_triggers
+    calls: list[int] = []
+
+    def fake(reader: Any) -> list[str]:
+        calls.append(1)
+        if len(calls) == 1:  # the older check is reading: a newer one runs and finds it missing
+            stale._check_triggers(reader)
+            return []
+        return real(reader)
+
+    monkeypatch.setattr(feature_states, "missing_triggers", fake)
+    stale._check_triggers(project_db)
+    assert stale._missing == ["project_feature_state_scheduled_move"]
 
 
 def test_a_reserved_plugin_row_does_not_hide_a_stale_built_in_row(project_db: Any) -> None:
