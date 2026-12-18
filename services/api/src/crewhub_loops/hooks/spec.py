@@ -1,0 +1,96 @@
+"""CL-852 (S1): what a hook IS: its name, its failure policy and its arguments.
+
+The policy follows the analysis (CL-844 §3, "Failure rules"). A spec is plain data, so the
+generated docs of a later step can list every hook from `Registry.describe()`.
+
+* `veto`: a mandatory guard or effect. Any exception from an implementation stops the call and
+  reaches the caller unchanged; the caller's transaction rolls back.
+* `isolate`: an optional transactional subscriber. One savepoint per implementation; on an
+  exception the savepoint and the unit's in-memory bookkeeping are rolled back, the failure is
+  recorded and the next implementation runs.
+* `collect`: an optional read. An exception omits that implementation's result and marks the
+  answer degraded; the others still answer.
+* `deferred`: work that runs after commit (a durable worker, a later slice). It is declared here
+  so it can be registered and observed; this dispatcher never executes it.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import IntEnum, StrEnum
+from typing import TypeVar
+
+F = TypeVar("F", bound=Callable[..., object])
+
+
+class Kind(StrEnum):
+    VETO = "veto"
+    ISOLATE = "isolate"
+    COLLECT = "collect"
+    DEFERRED = "deferred"
+
+
+class Scope(StrEnum):
+    PROJECT = "project"  # filtered by the project's effective features
+    INSTALLATION = "installation"  # not about one project: every registered feature takes part
+
+
+class Mode(StrEnum):
+    OBSERVE = "observe"  # resolve, order, filter and record; call nothing (the default)
+    EXECUTE = "execute"
+
+
+class Priority(IntEnum):
+    """`tryfirst` before normal before `trylast`, inside one phase and feature rank."""
+
+    TRYFIRST = -1
+    NORMAL = 0
+    TRYLAST = 1
+
+
+@dataclass(frozen=True)
+class HookSpec:
+    """One hook. `args` are the keyword names a call passes; an implementation may take any
+    subset of them. `result` is the type an implementation may return (None is always "no
+    opinion"); `firstresult` stops at the first non-None result."""
+
+    name: str
+    kind: Kind
+    args: tuple[str, ...] = ()
+    result: type | None = None
+    firstresult: bool = False
+    scope: Scope = Scope.PROJECT
+    doc: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.name or self.name != self.name.strip():
+            raise ValueError("a hook has a name")
+        if len(set(self.args)) != len(self.args):
+            raise ValueError(f"hook {self.name}: an argument is named twice")
+        if self.firstresult and self.kind is not Kind.VETO and self.kind is not Kind.COLLECT:
+            raise ValueError(f"hook {self.name}: firstresult is for veto and collect hooks")
+
+
+@dataclass(frozen=True)
+class ImplMark:
+    """What `hookimpl` stores on a function: the hook it implements and its place in the order."""
+
+    spec: str
+    priority: Priority = Priority.NORMAL
+    phase: int = 0  # an explicit group: lower runs first, before feature rank and priority
+    wrapper: bool = False
+
+
+MARK = "__chl_hookimpl__"
+
+
+def hookimpl(
+    spec: str, *, priority: Priority = Priority.NORMAL, phase: int = 0, wrapper: bool = False
+) -> Callable[[F], F]:
+    """Mark a function as an implementation of the hook `spec`. A wrapper is a generator with ONE
+    `yield` around the call; only a core-owned registration may hold one."""
+
+    def mark(fn: F) -> F:
+        setattr(fn, MARK, ImplMark(spec, priority, phase, wrapper))
+        return fn
+
+    return mark
