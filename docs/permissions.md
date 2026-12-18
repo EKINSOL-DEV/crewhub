@@ -74,7 +74,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `comment.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | project | existing | Comment or reply |
 | `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | project | existing | Edit a live normal comment (the author) |
 | `comment.delete` | O | Y | O | O | O | O | - | - | - | - | project | existing | Soft-delete a comment (the author or an admin) |
-| `card.ask` | - | - | C | C | C | C | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
+| `card.ask` | - | - | C | C | C | Y | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
 | `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | project | existing | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
 | `card.answer` | Y | Y | - | - | - | - | - | - | - | - | project | existing | Answer or send a Grill card (any enabled person, whoever the question addressed) |
 | `project.configure` | - | Y | C | C | C | C | - | - | C | - | project | existing | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |
@@ -153,10 +153,13 @@ because that right opens it today.
   because the owner's preview needs today's answer for those rows from the real guards.
 - **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
   `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
-  state, and derives the letter from the two outcomes (allowed twice: `Y`; allowed then refused: `C`, or `O` when the probe says the
-  condition is authorship; refused twice: `-`), then compares it with the catalogue. The one exception: a probe that builds one state for both
-  (`states=1`) sends it once and uses its outcome twice, so it can only show `Y` or `-`; as the admin, its second request (the second admin) is
-  always sent. A refusal counts only when it is the cell's pinned refusal (below), never any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
+  state, and derives the letter from the outcomes (allowed in all: `Y`; allowed in every favourable state and refused in the unfavourable
+  one: `C`, or `O` when the probe says the condition is authorship; refused in all: `-`), then compares it with the catalogue. A probe names
+  its favourable states (a closed vocabulary of standings and conditions), and a `C` or `O` cell is sent in each one its standing names.
+  The one exception: a probe that builds one state for both (it names none) sends it once and uses its outcome twice, so it can only show
+  `Y` or `-`; as the admin, its unfavourable request (the second admin) is always sent. The clauses of each probed conditional row are
+  written by hand from its catalogue note (`CLAUSES`, with the note it was read from pinned, so a changed note fails until it is read
+  again); each is shown by the standing of a cell the rows send, or listed with a reason. A refusal counts only when it is the cell's pinned refusal (below), never any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.
