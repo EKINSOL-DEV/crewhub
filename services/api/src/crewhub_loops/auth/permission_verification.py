@@ -34,6 +34,15 @@ GATE_STATUSES = frozenset(
 
 REASONS = {
     "planned": "the action is planned: no route performs it yet",
+    "disagrees": (
+        "the catalogue letter and the guard disagree: a permissions decision for the owner; "
+        "no probe until it is decided"
+    ),
+    "lead_standing": (
+        "the lead's own standing is not isolated: the two states differ in project and in "
+        "ownership or assignment at once; no probe until the catalogue-against-guard question "
+        "on this action is decided"
+    ),
     "door": (
         "refused by the authentication door before any route runs "
         "(auth/builder.py, auth/deps.py current_principal); asserted by the door tests"
@@ -50,7 +59,6 @@ REASONS = {
         "a project_admin right (a grant, with and without) is not built in the world yet "
         "(part A2); the admin key needs a delegation as well"
     ),
-    "handoff": "a held ticket needs a milestone handoff: not built (part A2)",
     "lead_rights": (
         "the agent is refused by the project_admin right check (domain/rights.py:99-101) before "
         "the lead-change rule: no proof of that rule"
@@ -74,7 +82,27 @@ VARIANTS = {
         "a generic PATCH setting the Ready label (domain/ready_for_deploy.py)"
     ),
     "milestone.handoff:handoff-and-withdraw": (
-        "hand-off and withdraw are human-only routes: not built"
+        "the hand-off is probed; the withdraw road has its own human-only guard and is not probed"
+    ),
+    "ticket.milestone:transfer-and-clear": (
+        "a transfer needs standing on the source AND the target, and a clear needs the source "
+        "(domain/milestone_members.py:132); only setting a milestone is probed"
+    ),
+    "milestone.members:held-creation-detach": (
+        "held creation through POST /api/tickets (domain/milestone_members.py:328-366) and "
+        "detach call the organiser check from their own roads; only attach is probed"
+    ),
+    "milestone.members:transfer-source-check": (
+        "attaching a ticket that sits in another milestone also needs standing on that source "
+        "(domain/milestone_members.py:267 -> 132); only a ticket without a milestone is probed"
+    ),
+    "release.delete:published": (
+        "deleting a published release has its own admin-only refusal (domain/releases.py:519); "
+        "only the tagged-draft refusal is probed"
+    ),
+    "release.draft:create-and-withdraw-roads": (
+        "creating a release and withdrawing a publish request each carry their own human-only "
+        "dependency (api/routers/releases.py:46, 182); only the publish request is probed"
     ),
     "ticket.link:links-and-blockers-roads": (
         "ordinary links and blockers have different standing checks: the rows probe the "
@@ -106,15 +134,11 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("card.answer", "builder", "credential_door", "door"),
     ("card.answer", "reader", "credential_door", "door"),
     ("card.answer", "service", "smoke_only", "smoke"),
-    ("card.ask", "admin", "unprobed", "no_probe"),
     ("card.ask", "admin_key", "smoke_only", "smoke"),
-    ("card.ask", "agent", "unprobed", "no_probe"),
     ("card.ask", "builder", "credential_door", "door"),
-    ("card.ask", "designated_lead", "unprobed", "no_probe"),
-    ("card.ask", "member", "unprobed", "no_probe"),
-    ("card.ask", "operator", "unprobed", "no_probe"),
+    ("card.ask", "designated_lead", "unprobed", "lead_standing"),
+    ("card.ask", "operator", "unprobed", "disagrees"),
     ("card.ask", "reader", "credential_door", "door"),
-    ("card.ask", "router", "unprobed", "no_probe"),
     ("card.ask", "service", "smoke_only", "smoke"),
     ("comment.create", "admin_key", "smoke_only", "smoke"),
     ("comment.create", "builder", "credential_door", "door"),
@@ -238,35 +262,18 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("milestone.admin", "reader", "credential_door", "door"),
     ("milestone.admin", "router", "unprobed", "grant_world"),
     ("milestone.admin", "service", "smoke_only", "smoke"),
-    ("milestone.delete", "admin", "unprobed", "no_probe"),
     ("milestone.delete", "admin_key", "smoke_only", "smoke"),
-    ("milestone.delete", "agent", "unprobed", "no_probe"),
     ("milestone.delete", "builder", "credential_door", "door"),
-    ("milestone.delete", "designated_lead", "unprobed", "no_probe"),
-    ("milestone.delete", "member", "unprobed", "no_probe"),
-    ("milestone.delete", "operator", "unprobed", "no_probe"),
     ("milestone.delete", "reader", "credential_door", "door"),
-    ("milestone.delete", "router", "unprobed", "no_probe"),
     ("milestone.delete", "service", "smoke_only", "smoke"),
-    ("milestone.handoff", "admin", "unprobed", "no_probe"),
     ("milestone.handoff", "admin_key", "smoke_only", "smoke"),
-    ("milestone.handoff", "agent", "unprobed", "no_probe"),
     ("milestone.handoff", "builder", "credential_door", "door"),
-    ("milestone.handoff", "designated_lead", "unprobed", "no_probe"),
-    ("milestone.handoff", "member", "unprobed", "no_probe"),
-    ("milestone.handoff", "operator", "unprobed", "no_probe"),
     ("milestone.handoff", "reader", "credential_door", "door"),
-    ("milestone.handoff", "router", "unprobed", "no_probe"),
     ("milestone.handoff", "service", "smoke_only", "smoke"),
-    ("milestone.members", "admin", "unprobed", "no_probe"),
     ("milestone.members", "admin_key", "smoke_only", "smoke"),
-    ("milestone.members", "agent", "unprobed", "no_probe"),
     ("milestone.members", "builder", "credential_door", "door"),
-    ("milestone.members", "designated_lead", "unprobed", "no_probe"),
-    ("milestone.members", "member", "unprobed", "no_probe"),
-    ("milestone.members", "operator", "unprobed", "no_probe"),
+    ("milestone.members", "designated_lead", "unprobed", "lead_standing"),
     ("milestone.members", "reader", "credential_door", "door"),
-    ("milestone.members", "router", "unprobed", "no_probe"),
     ("milestone.members", "service", "smoke_only", "smoke"),
     ("plugin.secrets", "admin", "unprobed", "no_probe"),
     ("plugin.secrets", "admin_key", "smoke_only", "smoke"),
@@ -460,39 +467,21 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("release.app_note", "builder", "credential_door", "door"),
     ("release.app_note", "reader", "credential_door", "door"),
     ("release.app_note", "service", "smoke_only", "smoke"),
-    ("release.delete", "admin", "unprobed", "no_probe"),
     ("release.delete", "admin_key", "smoke_only", "smoke"),
-    ("release.delete", "agent", "unprobed", "no_probe"),
     ("release.delete", "builder", "credential_door", "door"),
-    ("release.delete", "designated_lead", "unprobed", "no_probe"),
-    ("release.delete", "member", "unprobed", "no_probe"),
-    ("release.delete", "operator", "unprobed", "no_probe"),
     ("release.delete", "reader", "credential_door", "door"),
-    ("release.delete", "router", "unprobed", "no_probe"),
     ("release.delete", "service", "smoke_only", "smoke"),
-    ("release.draft", "admin", "unprobed", "no_probe"),
     ("release.draft", "admin_key", "smoke_only", "smoke"),
-    ("release.draft", "agent", "unprobed", "no_probe"),
     ("release.draft", "builder", "credential_door", "door"),
-    ("release.draft", "designated_lead", "unprobed", "no_probe"),
-    ("release.draft", "member", "unprobed", "no_probe"),
-    ("release.draft", "operator", "unprobed", "no_probe"),
     ("release.draft", "reader", "credential_door", "door"),
-    ("release.draft", "router", "unprobed", "no_probe"),
     ("release.draft", "service", "smoke_only", "smoke"),
     ("release.edit", "admin_key", "smoke_only", "smoke"),
     ("release.edit", "builder", "credential_door", "door"),
     ("release.edit", "reader", "credential_door", "door"),
     ("release.edit", "service", "smoke_only", "smoke"),
-    ("release.publish", "admin", "unprobed", "no_probe"),
     ("release.publish", "admin_key", "smoke_only", "smoke"),
-    ("release.publish", "agent", "unprobed", "no_probe"),
     ("release.publish", "builder", "credential_door", "door"),
-    ("release.publish", "designated_lead", "unprobed", "no_probe"),
-    ("release.publish", "member", "unprobed", "no_probe"),
-    ("release.publish", "operator", "unprobed", "no_probe"),
     ("release.publish", "reader", "credential_door", "door"),
-    ("release.publish", "router", "unprobed", "no_probe"),
     ("release.publish", "service", "smoke_only", "smoke"),
     ("release.tag", "admin_key", "smoke_only", "smoke"),
     ("release.tag", "builder", "credential_door", "door"),
@@ -574,15 +563,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.mark_ready", "builder", "credential_door", "door"),
     ("ticket.mark_ready", "reader", "credential_door", "door"),
     ("ticket.mark_ready", "service", "smoke_only", "smoke"),
-    ("ticket.milestone", "admin", "unprobed", "no_probe"),
     ("ticket.milestone", "admin_key", "smoke_only", "smoke"),
-    ("ticket.milestone", "agent", "unprobed", "no_probe"),
     ("ticket.milestone", "builder", "credential_door", "door"),
-    ("ticket.milestone", "designated_lead", "unprobed", "no_probe"),
-    ("ticket.milestone", "member", "unprobed", "no_probe"),
-    ("ticket.milestone", "operator", "unprobed", "no_probe"),
+    ("ticket.milestone", "designated_lead", "unprobed", "lead_standing"),
     ("ticket.milestone", "reader", "credential_door", "door"),
-    ("ticket.milestone", "router", "unprobed", "no_probe"),
     ("ticket.milestone", "service", "smoke_only", "smoke"),
     ("ticket.move_plan", "admin_key", "smoke_only", "smoke"),
     ("ticket.move_plan", "builder", "credential_door", "door"),
@@ -612,15 +596,9 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.reject", "builder", "credential_door", "door"),
     ("ticket.reject", "reader", "credential_door", "door"),
     ("ticket.reject", "service", "smoke_only", "smoke"),
-    ("ticket.release_held", "admin", "unprobed", "handoff"),
     ("ticket.release_held", "admin_key", "smoke_only", "smoke"),
-    ("ticket.release_held", "agent", "unprobed", "handoff"),
     ("ticket.release_held", "builder", "credential_door", "door"),
-    ("ticket.release_held", "designated_lead", "unprobed", "handoff"),
-    ("ticket.release_held", "member", "unprobed", "handoff"),
-    ("ticket.release_held", "operator", "unprobed", "handoff"),
     ("ticket.release_held", "reader", "credential_door", "door"),
-    ("ticket.release_held", "router", "unprobed", "handoff"),
     ("ticket.release_held", "service", "smoke_only", "smoke"),
     ("ticket.reopen", "admin_key", "smoke_only", "smoke"),
     ("ticket.reopen", "builder", "credential_door", "door"),

@@ -642,6 +642,165 @@ def _project_lead(w: World, who: Any, good: bool) -> Any:
     )
 
 
+# -- batch 1 (CL-850 part B): milestones, held tickets, grill cards, releases -----------------------
+def milestones_on(w: World, project: str = PROJECT) -> None:
+    """The project's `milestones` feature on (every milestone route answers 409 `feature_off` without it)."""
+    done: set[str] = w.__dict__.setdefault("_milestones_on", set())
+    if project in done:
+        return
+    got = w.admin("GET", f"/api/projects/{project}/features").json()["features"]
+    revision = next((f["revision"] for f in got if f["key"] == "milestones"), 0)
+    made = w.admin(
+        "PUT",
+        f"/api/projects/{project}/features",
+        json={"key": "milestones", "value": True, "revision": revision},
+    )
+    assert made.status_code == 200, made.text
+    done.add(project)
+
+
+def milestone(w: World, owner: str | None = None, project: str = PROJECT) -> dict[str, Any]:
+    milestones_on(w, project)
+    body: dict[str, Any] = {"title": "M"}
+    if owner:
+        body["ownerId"] = owner
+    made = w.admin("POST", f"/api/projects/{project}/milestones", json=body)
+    assert made.status_code == 201, made.text
+    return dict(made.json()["milestone"])
+
+
+def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
+    made = w.admin("POST", f"/api/milestones/{ms['key']}/tickets/new", json={"title": "H"})
+    assert made.status_code == 201, made.text
+    return dict(made.json()["ticket"])
+
+
+def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A milestone and a ticket of its project: `who` may organise it (favourable: its owner agent, in PROJECT) or may
+    not (the other project's, which no agent of the world leads)."""
+    slug = PROJECT if good else OTHER
+    leads = (
+        good and who.kind == "agent" and who.agent_role == "lead"
+    )  # only a lead agent can own one
+    ms = milestone(w, who.id if leads else None, slug)
+    made = w.admin("POST", "/api/tickets", json={"project": slug, "title": "T"})
+    assert made.status_code == 201, made.text
+    return ms, dict(made.json()["ticket"])
+
+
+@probe("milestone.delete")
+def _milestone_delete(w: World, who: Any, good: bool) -> Any:
+    ms = milestone(w)
+    return w.send(who, "DELETE", f"/api/milestones/{ms['key']}?revision={ms['revision']}")
+
+
+@probe("milestone.members")
+def _milestone_members(w: World, who: Any, good: bool) -> Any:
+    ms, t = organiser_state(w, who, good)
+    return w.send(
+        who,
+        "POST",
+        f"/api/milestones/{ms['key']}/attach",
+        json={"revision": ms["revision"], "tickets": [{"id": t["id"], "version": t["version"]}]},
+    )
+
+
+@probe("ticket.milestone")
+def _ticket_milestone(w: World, who: Any, good: bool) -> Any:
+    ms, t = organiser_state(w, who, good)
+    if who.kind == "agent":
+        give(w, t["key"], who)
+        w.changed(t["key"])
+    return w.patch(t["key"], who, milestoneId=ms["id"])
+
+
+@probe("ticket.release_held")
+def _release_held(w: World, who: Any, good: bool) -> Any:
+    t = held_ticket(w, milestone(w))
+    return w.patch(t["key"], who, held=False)
+
+
+@probe("milestone.handoff")
+def _milestone_handoff(w: World, who: Any, good: bool) -> Any:
+    ms = milestone(w)
+    t = held_ticket(w, ms)
+    return w.send(
+        who,
+        "POST",
+        f"/api/milestones/{ms['key']}/handoff",
+        json={
+            "revision": ms["revision"],
+            "tickets": [{"id": t["id"], "version": t["version"]}],
+            "requestId": f"req-{next(COUNTER):06d}",
+        },
+    )
+
+
+@probe("card.ask")
+def _card_ask(w: World, who: Any, good: bool) -> Any:
+    if good:
+        key = w.ticket()
+        if who.kind == "agent":
+            give(w, key, who)  # the assignee may ask (the project's lead too, an operator anywhere)
+    else:  # a ticket of the other project, assigned to nobody: only an operator may ask there
+        made = w.admin("POST", "/api/tickets", json={"project": OTHER, "title": "Q"})
+        assert made.status_code == 201, made.text
+        key = str(made.json()["ticket"]["key"])
+    return w.send(who, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
+
+
+@probe("release.publish")
+def _release_publish(w: World, who: Any, good: bool) -> Any:
+    """An admin forces it; an agent only as the requested lead, while a publish request is open."""
+    r = release(w)
+    lead = who.id if good and who.kind == "agent" and who.agent_role == "lead" else PROJECT_LEAD
+    prepared = w.admin(
+        "PATCH",
+        f"/api/releases/{r['id']}",
+        json={"revision": r["revision"], "bodyMarkdown": "Notes", "requestedLeadId": lead},
+    )
+    assert prepared.status_code == 200, prepared.text
+    revision = prepared.json()["release"]["revision"]
+    if good:  # the request is open
+        asked = w.admin(
+            "POST", f"/api/releases/{r['id']}/publish-request", json={"revision": revision}
+        )
+        assert asked.status_code == 200, asked.text
+        revision = asked.json()["release"]["revision"]
+    return w.send(
+        who,
+        "POST",
+        f"/api/releases/{r['id']}/publish",
+        json={"revision": revision, "force": not who.kind == "agent"},
+    )
+
+
+@probe("release.draft")
+def _release_draft(w: World, who: Any, good: bool) -> Any:
+    r = release(w)
+    return w.send(
+        who, "POST", f"/api/releases/{r['id']}/publish-request", json={"revision": r["revision"]}
+    )
+
+
+@probe("release.delete")
+def _release_delete(w: World, who: Any, good: bool) -> Any:
+    r = release(w, request=not good)
+    if not good:  # a tagged release is an admin's to delete
+        tagged = w.admin(
+            "POST",
+            f"/api/releases/{r['id']}/tag",
+            json={
+                "revision": r["revision"],
+                "url": f"https://github.com/acme/{r['repo']}/releases/tag/v1.0.0",
+                "sha": SHA,
+            },
+        )
+        assert tagged.status_code == 200, tagged.text
+        r["revision"] = tagged.json()["release"]["revision"]
+    return w.send(who, "DELETE", f"/api/releases/{r['id']}?revision={r['revision']}")
+
+
 # -- the rows: one test per (row, caller kind), each well under 50 ms -------------------------------
 # A cell is VERIFIED only when a probe shows the real guard giving the letter's answer, with a refusal that comes from
 # THAT guard: the favourable and the unfavourable state are ALWAYS both sent, the letter is derived from the two outcomes
@@ -704,6 +863,12 @@ SKIPPED: dict[tuple[str, str], str] = {
     ("ticket.checklist", "member"): "checklist",
     ("ticket.checklist", "admin"): "checklist",
     ("project.reports_bulk", "admin"): "report_age",
+    # the catalogue letter C against the guard's Y: the operator flag is global (waits.py:79)
+    ("card.ask", "operator"): "disagrees",
+    # the two states of these probes change project AND ownership or assignment at once
+    ("card.ask", "designated_lead"): "lead_standing",
+    ("milestone.members", "designated_lead"): "lead_standing",
+    ("ticket.milestone", "designated_lead"): "lead_standing",
 }
 ROW_CELLS = sorted(
     [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
@@ -972,7 +1137,6 @@ MUST_COVER_LISTED: dict[str, str] = {
     "project.repos": PROJECT_ADMIN_WHY,
     "project.labels": PROJECT_ADMIN_WHY,
     "milestone.admin": PROJECT_ADMIN_WHY,
-    "ticket.release_held": "handoff",
 }
 
 
@@ -1034,6 +1198,11 @@ REQUIRED_VARIANTS = frozenset(
         "ticket.link:links-and-blockers-roads",
         "project.create_archive:archive-and-restore",
         "settings.users_admin:promote-disable-password",
+        "ticket.milestone:transfer-and-clear",
+        "milestone.members:held-creation-detach",
+        "milestone.members:transfer-source-check",
+        "release.delete:published",
+        "release.draft:create-and-withdraw-roads",
         "comment.create:plugin-hello-say-hello-person-only",
     }
 )

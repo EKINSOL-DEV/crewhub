@@ -12,6 +12,10 @@ card.answer agent | 403 forbidden | Only a person answers a grill
 card.answer designated_lead | 403 forbidden | Only a person answers a grill
 card.answer operator | 403 forbidden | Only a person answers a grill
 card.answer router | 403 forbidden | Only a person answers a grill
+card.ask admin | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.ask agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.ask member | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.ask router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 comment.delete agent | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete designated_lead | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete member | 403 forbidden | Only the author or an admin can delete a comment
@@ -23,6 +27,17 @@ comment.edit_own designated_lead | 403 forbidden | Only the author can edit a co
 comment.edit_own member | 403 forbidden | Only the author can edit a comment
 comment.edit_own operator | 403 forbidden | Only the author can edit a comment
 comment.edit_own router | 403 forbidden | Only the author can edit a comment
+milestone.delete agent | 403 forbidden | Humans only
+milestone.delete designated_lead | 403 forbidden | Humans only
+milestone.delete operator | 403 forbidden | Humans only
+milestone.delete router | 403 forbidden | Humans only
+milestone.handoff agent | 403 forbidden | Humans only
+milestone.handoff designated_lead | 403 forbidden | Humans only
+milestone.handoff operator | 403 forbidden | Humans only
+milestone.handoff router | 403 forbidden | Humans only
+milestone.members agent | 403 forbidden | You may not organise this milestone
+milestone.members operator | 403 forbidden | You may not organise this milestone
+milestone.members router | 403 forbidden | Only a person or a lead agent can do this
 project.create_archive agent | 403 forbidden | Admin only
 project.create_archive designated_lead | 403 forbidden | Admin only
 project.create_archive member | 403 forbidden | Admin only
@@ -49,11 +64,25 @@ release.app_note agent | 403 forbidden | Only the project lead can record it
 release.app_note member | 403 forbidden | Only an admin or the project lead can record it
 release.app_note operator | 403 forbidden | Only the project lead can record it
 release.app_note router | 403 forbidden | Only a person or a lead agent can do this
+release.delete agent | 403 forbidden | Humans only
+release.delete designated_lead | 403 forbidden | Humans only
+release.delete member | 403 forbidden | Only an admin can delete a tagged release
+release.delete operator | 403 forbidden | Humans only
+release.delete router | 403 forbidden | Humans only
+release.draft agent | 403 forbidden | Humans only
+release.draft designated_lead | 403 forbidden | Humans only
+release.draft operator | 403 forbidden | Humans only
+release.draft router | 403 forbidden | Humans only
 release.edit agent | 403 forbidden | Only the requested lead can edit this release
 release.edit designated_lead | 403 forbidden | A lead agent cannot change members or the lead
 release.edit member | 403 forbidden | Only an admin can reassign the lead
 release.edit operator | 403 forbidden | Only the requested lead can edit this release
 release.edit router | 403 forbidden | Only a person or a lead agent can do this
+release.publish agent | 403 forbidden | Only the requested lead can publish this release
+release.publish designated_lead | 403 publish_not_requested | No person has asked for this publish
+release.publish member | 403 publish_not_requested | Ask the lead to publish (publish request); only an admin can force it
+release.publish operator | 403 forbidden | Only the requested lead can publish this release
+release.publish router | 403 forbidden | Only a person or a lead agent can do this
 release.tag agent | 403 forbidden | Only the project lead can record a tag
 release.tag designated_lead | 403 publish_not_requested | No person has asked for this publish
 release.tag member | 403 forbidden | Only an admin or the project lead can record a tag
@@ -118,6 +147,9 @@ ticket.edit_text router | 403 forbidden | Only the ticket's creator, its assigne
 ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
+ticket.milestone agent | 403 forbidden | You may not organise this milestone
+ticket.milestone operator | 403 forbidden | You may not organise this milestone
+ticket.milestone router | 403 forbidden | You may not organise this milestone
 ticket.override_rules agent | 403 forbidden | Admin only
 ticket.override_rules designated_lead | 403 forbidden | Admin only
 ticket.override_rules member | 403 forbidden | Admin only
@@ -139,6 +171,10 @@ ticket.reject agent | 403 human_only_done | Only a person can set a ticket to Do
 ticket.reject designated_lead | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reject operator | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reject router | 403 human_only_done | Only a person can set a ticket to Done
+ticket.release_held agent | 403 forbidden | Only a person releases a prepared ticket
+ticket.release_held designated_lead | 403 forbidden | Only a person releases a prepared ticket
+ticket.release_held operator | 403 forbidden | Only a person releases a prepared ticket
+ticket.release_held router | 403 forbidden | Only a person releases a prepared ticket
 ticket.reopen agent | 403 human_only_done | Only a person can take back a rejection
 ticket.reopen designated_lead | 403 human_only_done | Only a person can take back a rejection
 ticket.reopen operator | 403 human_only_done | Only a person can take back a rejection
