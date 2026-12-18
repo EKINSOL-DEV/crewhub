@@ -1,9 +1,13 @@
-"""CL-852 (S1): the hook dispatcher alone. Pure and in memory: no app, no file, no process. The
-two last tests keep the package honest: it imports nothing of the server, and nothing calls it."""
+"""CL-852 (S1): the hook dispatcher alone. Pure and in memory: no app, no database file, no
+process. The two last tests keep the package honest: it imports nothing of the server, and nothing
+calls it (they read the source files of the repository).
+
+The threat model of the guards below: honest mistakes by our own builders and by plugin authors,
+not hostile code."""
 
 import ast
-import itertools
 import json
+import random
 import re
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -15,13 +19,10 @@ import pytest
 
 from crewhub_loops.hooks import (
     Dispatcher,
-    HookError,
-    HookRegistrationError,
     HookSpec,
     Kind,
     Mode,
     Observation,
-    Outcome,
     Priority,
     Refusal,
     Registration,
@@ -29,6 +30,8 @@ from crewhub_loops.hooks import (
     Scope,
     hookimpl,
 )
+from crewhub_loops.hooks.dispatch import Outcome, Session
+from crewhub_loops.hooks.errors import HookError, HookRegistrationError
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -39,30 +42,40 @@ SPECS = (GUARD, FIRST, NOTE, READ, JOB)
 
 
 class Unit:
-    """A unit of work on in-memory SQLite: a savepoint and one in-memory counter to restore."""
+    """The caller's unit of work (a `Context`) on in-memory SQLite: the project's features, a
+    savepoint, and one in-memory counter that a savepoint does not undo. `fail` makes the unit
+    misbehave: `enter` (cannot isolate), `restore` (cannot undo), `swallow` (hides the failure)."""
 
-    def __init__(self) -> None:
+    def __init__(self, on: dict[str, set[str]] | None = None, fail: str = "") -> None:
         self.conn = sqlite3.connect(":memory:", isolation_level=None)
         self.conn.execute("CREATE TABLE t (v TEXT)")
         self.counter = 0
+        self.on = on or {}
+        self.fail = fail
+        self.reads: list[str] = []
+
+    def enabled(self, project_id: str) -> set[str]:
+        self.reads.append(project_id)
+        return self.on[project_id]  # a project that is not listed cannot be read
 
     @contextmanager
-    def savepoint(self) -> Iterator[None]:
+    def isolated(self) -> Iterator[None]:
+        if self.fail == "enter":
+            raise RuntimeError("no savepoint here")
+        snapshot = self.counter
         self.conn.execute("SAVEPOINT s")
         try:
             yield
         except BaseException:
             self.conn.execute("ROLLBACK TO s")
             self.conn.execute("RELEASE s")
+            if self.fail == "restore":
+                raise RuntimeError("cannot restore") from None
+            self.counter = snapshot
+            if self.fail == "swallow":
+                return
             raise
         self.conn.execute("RELEASE s")
-
-    def snapshot(self) -> int:
-        return self.counter
-
-    def restore(self, snapshot: object) -> None:
-        assert isinstance(snapshot, int)
-        self.counter = snapshot
 
     def rows(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT v FROM t ORDER BY rowid")]
@@ -70,26 +83,22 @@ class Unit:
 
 def setup(
     *regs: Registration, on: dict[str, set[str]] | None = None, unit: Unit | None = None
-) -> tuple[Registry, Observation, Any]:
+) -> tuple[Registry, Observation, Session]:
     registry = Registry(SPECS)
     registry.publish(regs)
     obs = Observation()
-    enabled = on if on is not None else {}
-    d = Dispatcher(registry, lambda project: enabled[project], obs)
+    d = Dispatcher(registry, obs)
     for spec in SPECS:
         d.set_mode(spec.name, Mode.EXECUTE)
-    return registry, obs, d.session(unit)
+    return registry, obs, d.session(unit or Unit(on))
 
 
-_names = itertools.count()
-
-
-def logger(spec: str, fid: str, **mark: Any) -> Callable[..., None]:
+def logger(spec: str, fid: str, label: str | None = None, **mark: Any) -> Callable[..., None]:
     @hookimpl(spec, **mark)
     def impl(log: list[str]) -> None:
-        log.append(fid)
+        log.append(label or fid)
 
-    impl.__qualname__ = impl.__name__ = f"{fid}_{spec}_{next(_names)}"  # one name per function
+    impl.__qualname__ = impl.__name__ = label or f"{fid}_{spec}"
     return impl
 
 
@@ -102,6 +111,13 @@ def feature(fid: str, *impls: Callable[..., object], **kw: Any) -> Registration:
 
 @hookimpl("guard")
 async def _async_impl(log: list[str]) -> None: ...
+
+
+class _AsyncCallable:
+    async def __call__(self, log: list[str]) -> None: ...
+
+
+_async_object = hookimpl("guard")(_AsyncCallable())
 
 
 @hookimpl("guard")
@@ -125,9 +141,31 @@ def _a_wrapper(log: list[str]) -> Iterator[None]:
 def _wrapper_that_returns(log: list[str]) -> None: ...
 
 
+@hookimpl("guard", wrapper=True)
+def _wrapper_with_two_yields(log: list[str]) -> Iterator[None]:
+    yield
+    yield
+
+
 @hookimpl("guard")
 def _generator_impl(log: list[str]) -> Iterator[None]:
     yield
+
+
+@hookimpl("guard", priority=-99)  # type: ignore[arg-type]
+def _unknown_priority(log: list[str]) -> None: ...
+
+
+@hookimpl("guard", priority="tryfirst")  # type: ignore[arg-type]
+def _priority_by_word(log: list[str]) -> None: ...
+
+
+@hookimpl("guard", phase="early")  # type: ignore[arg-type]
+def _phase_by_word(log: list[str]) -> None: ...
+
+
+@hookimpl("guard", phase=3)
+def _phase_for_a_plugin(log: list[str]) -> None: ...
 
 
 def _unmarked(log: list[str]) -> None: ...
@@ -144,9 +182,15 @@ _same = logger("guard", "a")
         ((feature("a", _extra_argument),), "not an argument"),
         ((feature("a", _star_args),), "named arguments only"),
         ((feature("a", _async_impl),), "synchronous"),
+        ((feature("a", _async_object),), "synchronous"),
         ((feature("a", _generator_impl),), "only for a wrapper"),
         ((feature("a", _a_wrapper),), "only the core"),
         ((feature("a", _wrapper_that_returns, core=True),), "generator with one yield"),
+        ((feature("a", _wrapper_with_two_yields, core=True),), "generator with one yield"),
+        ((feature("a", _unknown_priority),), "tryfirst, normal or trylast"),
+        ((feature("a", _priority_by_word),), "tryfirst, normal or trylast"),
+        ((feature("a", _phase_by_word),), "whole number"),
+        ((feature("a", _phase_for_a_plugin),), "only the core's own registration sets a phase"),
         ((feature("a", _same, _same),), "twice"),
         ((feature("a"), feature("a")), "registered twice"),
     ],
@@ -160,7 +204,7 @@ def test_registration_refuses_what_cannot_be_dispatched(
     assert registry.table.impls == {}
 
 
-def test_a_failed_publish_keeps_the_live_registry() -> None:
+def test_a_failed_publish_keeps_the_live_registry_and_the_table_is_read_only() -> None:
     registry = Registry(SPECS)
     good = registry.publish([feature("a", logger("guard", "a"))])
     before = registry.describe()
@@ -168,6 +212,10 @@ def test_a_failed_publish_keeps_the_live_registry() -> None:
         registry.publish([feature("b", logger("guard", "b")), feature("c", _unmarked)])
     assert registry.table is good
     assert registry.describe() == before
+    with pytest.raises(TypeError):
+        registry.table.impls["guard"] = ()  # type: ignore[index]
+    with pytest.raises(TypeError):
+        Registry(SPECS).table.impls["guard"] = ()  # type: ignore[index]  # also the empty one
     registry.publish([feature("b", logger("guard", "b"))])
     assert [i.feature_id for i in registry.table.impls["guard"]] == ["b"]  # replaced whole
 
@@ -177,39 +225,40 @@ def test_a_cycle_of_requirements_is_refused_and_an_unregistered_one_is_not_a_nod
     with pytest.raises(HookRegistrationError, match="cycle: a -> b -> a"):
         registry.publish([feature("a", requires=("b",)), feature("b", requires=("a",))])
     table = registry.publish([feature("a", requires=("builtin",))])
-    assert table.ranks == {"a": 0}
+    assert dict(table.ranks) == {"a": 0}
 
 
 # ---- order, wrappers, filter ------------------------------------------------------------------
 
 
 def test_the_order_is_total_and_does_not_depend_on_registration_order() -> None:
-    def regs() -> list[Registration]:
-        return [
-            feature("zeta", logger("guard", "zeta")),
-            feature(
-                "alpha",
-                logger("guard", "alpha"),
-                logger("guard", "alpha-early", phase=-1),
-                requires=("zeta",),
-            ),
-            feature("mid", logger("guard", "mid", priority=Priority.TRYLAST)),
-            feature("first", logger("guard", "first", priority=Priority.TRYFIRST)),
-        ]
-
+    regs = [
+        feature("zeta", logger("guard", "zeta")),
+        feature("alpha", logger("guard", "alpha"), requires=("zeta",)),
+        feature("mid", logger("guard", "mid", priority=Priority.TRYLAST)),
+        feature("first", logger("guard", "first", priority=Priority.TRYFIRST)),
+        feature("core-early", logger("guard", "core-early", phase=-1), core=True),
+        # a full tie on phase, rank and priority: the feature ID decides, then the function name
+        feature("tie-b", logger("guard", "tie-b")),
+        feature("tie-a", logger("guard", "tie-a")),
+        feature("pair", logger("guard", "pair", "p2"), logger("guard", "pair", "p1")),
+    ]
+    rng = random.Random(7)
     seen = set()
-    for perm in itertools.permutations(regs()):
+    for _ in range(40):
+        rng.shuffle(regs)
         log: list[str] = []
-        _, _, session = setup(*perm, on={"p": {"zeta", "alpha", "mid", "first"}})
+        on = {"p": {r.feature_id for r in regs}}
+        _, _, session = setup(*regs, on=on)
         session.call("guard", project_id="p", log=log)
         seen.add(tuple(log))
-    assert seen == {("alpha-early", "first", "zeta", "mid", "alpha")}
+    assert seen == {("core-early", "first", "p1", "p2", "tie-a", "tie-b", "zeta", "mid", "alpha")}
 
 
-def test_a_wrapper_surrounds_the_call_and_cannot_swallow_a_veto_or_change_the_result() -> None:
+def test_a_wrapper_surrounds_the_call_and_cannot_swallow_or_replace_a_veto() -> None:
     seen: list[object] = []
 
-    @hookimpl("guard", wrapper=True)
+    @hookimpl("guard", wrapper=True, phase=1)
     def watch(log: list[str]) -> Iterator[Outcome]:
         log.append("in")
         try:
@@ -219,6 +268,25 @@ def test_a_wrapper_surrounds_the_call_and_cannot_swallow_a_veto_or_change_the_re
             return  # tries to swallow it
         seen.append(outcome.called)
         log.append("out")
+
+    @hookimpl("guard", wrapper=True, phase=2)
+    def replace(log: list[str]) -> Iterator[None]:
+        try:
+            yield
+        except Refusal:
+            raise RuntimeError("a different error") from None
+
+    @hookimpl("guard", wrapper=True, phase=-1)
+    def outer(log: list[str]) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            seen.append("outer-ended")
+
+    @hookimpl("guard", wrapper=True, phase=3)
+    def breaks_on_the_way_out(log: list[str]) -> Iterator[None]:
+        yield
+        raise RuntimeError("late failure")
 
     ok: list[str] = []
     _, _, session = setup(
@@ -232,54 +300,63 @@ def test_a_wrapper_surrounds_the_call_and_cannot_swallow_a_veto_or_change_the_re
     def no(log: list[str]) -> None:
         raise Refusal("held")
 
-    _, _, session = setup(feature("core", watch, core=True), feature("a", no), on={"p": {"a"}})
-    with pytest.raises(Refusal):
+    wrappers = feature("core", watch, replace, outer, core=True)
+    _, _, session = setup(wrappers, feature("a", no), on={"p": {"a"}})
+    with pytest.raises(Refusal):  # neither the swallowing nor the replacing wrapper changes it
         session.call("guard", project_id="p", log=[])
-    assert seen[-1] == "refused"
+    assert seen[-2:] == ["refused", "outer-ended"]  # every started wrapper ended
+
+    seen.clear()
+    late = feature("core", outer, breaks_on_the_way_out, core=True)
+    _, _, session = setup(late, feature("a", logger("guard", "a")), on={"p": {"a"}})
+    with pytest.raises(RuntimeError, match="late failure"):
+        session.call("guard", project_id="p", log=[])
+    assert seen == ["outer-ended"]  # the outer wrapper was ended although an inner one failed
 
 
 def test_a_disabled_feature_is_never_called_and_a_project_that_cannot_be_read_fails_closed() -> (
     None
 ):
     log: list[str] = []
-    reads: list[str] = []
+    entered: list[str] = []
+
+    @hookimpl("guard", wrapper=True)
+    def watch(log: list[str]) -> Iterator[None]:
+        entered.append("wrapper")
+        yield
+
     registry = Registry(SPECS)
     registry.publish(
         [
             feature("on", logger("guard", "on"), logger("job", "on")),
             feature("off", logger("guard", "off"), logger("job", "off")),
-            feature("core", logger("guard", "core"), core=True),
+            feature("core", logger("guard", "core"), watch, core=True),
         ]
     )
-
-    def enablement(project: str) -> set[str]:
-        reads.append(project)
-        if project == "broken":
-            raise RuntimeError("no state")
-        return {"on"}
-
-    d = Dispatcher(registry, enablement, Observation())
+    unit = Unit({"p": {"on"}})
+    d = Dispatcher(registry)
     d.set_mode("guard", Mode.EXECUTE)
-    session = d.session()
+    session = d.session(unit)
     session.call("guard", project_id="p", log=log)
     session.call("guard", project_id="p", log=log)
     assert log == ["core", "on", "core", "on"]  # never "off"; "core" is always on
-    assert reads == ["p"]  # resolved once per session
+    assert entered == ["wrapper", "wrapper"]
+    assert unit.reads == ["p"]  # resolved once per session
     with pytest.raises(HookError, match="could not be read"):
         session.call("guard", project_id="broken", log=log)
+    assert entered == ["wrapper", "wrapper"]  # no wrapper is entered when the filter cannot run
     with pytest.raises(HookError, match="called for a project"):
         session.call("guard", log=log)
-    d.set_mode("guard", Mode.OBSERVE)  # observing: the same failure is counted, not raised
-    assert d.session().call("guard", project_id="broken", log=log).observed
-    assert d.observation is not None and d.observation.errors == 1
+    d.set_mode("guard", Mode.OBSERVE)  # observing: the same failures are counted, not raised
+    assert d.session(unit).call("guard", project_id="broken", log=log).observed
+    assert d.session(unit).call("guard", log=log).observed
+    assert d.observation.errors == 2
 
 
 # ---- failure policy per kind ------------------------------------------------------------------
 
 
-def test_a_veto_reaches_the_caller_unchanged_and_the_callers_transaction_rolls_back() -> None:
-    unit = Unit()
-
+def test_a_veto_reaches_the_caller_unchanged_and_stops_what_comes_after() -> None:
     @hookimpl("guard")
     def refuse(log: list[str]) -> None:
         raise Refusal("held")
@@ -295,15 +372,12 @@ def test_a_veto_reaches_the_caller_unchanged_and_the_callers_transaction_rolls_b
             feature("b", logger("guard", "b"), requires=("a",)),
             on={"p": {"a", "b"}},
         )
-        unit.conn.execute("BEGIN")
-        unit.conn.execute("INSERT INTO t VALUES ('written before the guard')")
         with pytest.raises(kind):
             session.call("guard", project_id="p", log=after)
-        unit.conn.execute("ROLLBACK")  # the caller's job on any exception
-    assert unit.rows() == [] and after == []  # nothing stayed, and `b` after the veto never ran
+    assert after == []  # `b` runs after `a` and never ran
 
 
-def test_firstresult_stops_at_the_first_answer_and_a_wrong_result_type_is_refused() -> None:
+def test_firstresult_a_wrong_result_and_an_unawaited_coroutine_are_refused() -> None:
     @hookimpl("first")
     def one(log: list[str]) -> str:
         log.append("one")
@@ -318,55 +392,84 @@ def test_firstresult_stops_at_the_first_answer_and_a_wrong_result_type_is_refuse
     def silent(log: list[str]) -> None:
         log.append("silent")
 
-    @hookimpl("first", priority=Priority.TRYFIRST)
+    @hookimpl("first")
     def wrong(log: list[str]) -> int:
         return 3
 
     log: list[str] = []
-    _, _, session = setup(
-        feature("a", silent), feature("b", one), feature("c", two), on={"p": {"a", "b", "c"}}
-    )
+    on = {"p": {"a", "b", "c"}}
+    _, _, session = setup(feature("a", silent), feature("b", one), feature("c", two), on=on)
     out = session.call("first", project_id="p", log=log)
     assert (out.values, log) == (("yes",), ["silent", "one"])
     _, _, session = setup(feature("a", wrong), on={"p": {"a"}})
     with pytest.raises(HookError, match="returned a int"):
         session.call("first", project_id="p", log=[])
 
+    async def helper() -> None: ...
+
+    @hookimpl("guard")
+    def returns_a_coroutine(log: list[str]) -> Any:
+        return helper()  # a plain function the registry cannot see is async
+
+    @hookimpl("guard")
+    def answers_a_hook_without_answers(log: list[str]) -> Any:
+        return "an answer"
+
+    for bad, why in ((returns_a_coroutine, "awaitable"), (answers_a_hook_without_answers, "str")):
+        _, _, session = setup(feature("a", bad), on={"p": {"a"}})
+        with pytest.raises(HookError, match=why):  # a veto that does not answer cleanly is refused
+            session.call("guard", project_id="p", log=[])
+
 
 def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_the_next_one_runs() -> (
     None
 ):
-    unit = Unit()
+    unit = Unit({"p": {"a", "b", "c"}})
 
-    @hookimpl("note", phase=0)
+    @hookimpl("note")
     def broken(log: list[str]) -> None:
         unit.conn.execute("INSERT INTO t VALUES ('broken')")
         unit.counter += 10
         raise RuntimeError("secret text of a person")
 
-    @hookimpl("note", phase=1)
+    @hookimpl("note")
     def declines(log: list[str]) -> None:
         unit.counter += 100
         raise Refusal("no")
 
-    @hookimpl("note", phase=2)
+    @hookimpl("note")
     def fine(log: list[str]) -> None:
         unit.conn.execute("INSERT INTO t VALUES ('fine')")
         unit.counter += 1
+        log.append("fine")
 
-    _, obs, session = setup(feature("a", broken, declines, fine), on={"p": {"a"}}, unit=unit)
+    regs = (
+        feature("a", broken),
+        feature("b", declines, requires=("a",)),
+        feature("c", fine, requires=("b",)),
+    )
+    _, obs, session = setup(*regs, unit=unit)
     out = session.call("note", project_id="p", log=[])
     assert unit.rows() == ["fine"] and unit.counter == 1  # the failures left nothing behind
     assert [(f.kind, f.error) for f in out.failures] == [
         ("crash", "RuntimeError"),
         ("refusal", "Refusal"),
     ]
-    assert out.degraded and out.called == ("a",)
+    assert out.degraded and out.called == ("c",)
     assert [r.kind for r in obs.failures] == ["crash", "refusal"]
+    assert obs.failures[0].project_id == "p"
     assert "secret" not in repr(obs.snapshot())  # the class name only, never the text
-    _, _, no_unit = setup(feature("a", fine), on={"p": {"a"}})
-    with pytest.raises(HookError, match="unit of work"):
-        no_unit.call("note", project_id="p", log=[])
+
+    # the unit itself failing is not the implementation's failure: it stops, and nothing runs after
+    for fail in ("enter", "restore", "swallow"):
+        ran: list[str] = []
+        failing = Unit({"p": {"a", "c"}}, fail=fail)
+        _, _, session = setup(
+            feature("a", broken), feature("c", fine, requires=("a",)), unit=failing
+        )
+        with pytest.raises(HookError, match="unit of work"):
+            session.call("note", project_id="p", log=ran)
+        assert ran == [], fail  # the second implementation never ran
 
 
 def test_a_failing_read_is_left_out_and_the_answer_says_it_is_degraded() -> None:
@@ -407,30 +510,36 @@ def test_observing_calls_nothing_records_who_would_run_and_a_broken_record_never
     registry.publish(
         [feature("a", logger("guard", "a"), logger("job", "a")), feature("b", logger("guard", "b"))]
     )
-    obs = Observation()
-    d = Dispatcher(registry, lambda project: {"a"}, obs)
+    d = Dispatcher(registry)  # no recorder given: the dispatcher keeps its own, it never discards
+    unit = Unit({"p": {"a"}})
     assert d.mode("guard") is Mode.OBSERVE  # the default
-    out = d.session().call("guard", project_id="p", log=log)
-    d.session().call("guard", project_id="p", log=log)
-    d.session().call("job", log=log)  # an installation hook: every feature that registered
+    out = d.session(unit).call("guard", project_id="p", log=log)
+    d.session(unit).call("guard", project_id="p", log=log)
+    d.session(unit).call("job", log=log)  # an installation hook: every feature that registered
     assert log == [] and out == Outcome(observed=True)
-    assert obs.snapshot()["calls"] == {("guard", "a", "p"): 2, ("job", "a", None): 1}
-    d.set_mode("job", Mode.EXECUTE)
+    assert d.observation.snapshot()["calls"] == {("guard", "a", "p"): 2, ("job", "a", None): 1}
+    # a call that does not fit the hook is counted too, never raised, while observing
+    assert d.session(unit).call("guard", project_id="p", wrong=1).observed
+    assert d.observation.errors == 1
+    d.set_mode("job", "execute")  # type: ignore[arg-type]  # a word is read through the enum
+    assert d.mode("job") is Mode.EXECUTE
     with pytest.raises(HookError, match="deferred"):
-        d.session().call("job", log=log)
+        d.session(unit).call("job", log=log)
+    with pytest.raises(ValueError, match="bogus"):
+        d.set_mode("job", "bogus")  # type: ignore[arg-type]
 
     class Broken(Observation):
         def would_call(self, spec: str, feature_id: str, project_id: str | None) -> None:
             raise RuntimeError("disk full")
 
-    d2 = Dispatcher(registry, lambda project: {"a"}, Broken())
-    assert d2.session().call("guard", project_id="p", log=log).observed  # no exception
-    assert d2.observation is not None and d2.observation.errors == 1
+    d2 = Dispatcher(registry, Broken())
+    assert d2.session(unit).call("guard", project_id="p", log=log).observed  # no exception
+    assert d2.observation.errors == 1
     with pytest.raises(HookError, match="no hook named"):
         d2.set_mode("nope", Mode.EXECUTE)
 
 
-def test_the_registry_describes_itself_as_plain_data() -> None:
+def test_the_registry_describes_itself_as_plain_data_and_a_spec_reads_its_words() -> None:
     registry = Registry(SPECS)
     registry.publish([feature("a", logger("guard", "a", priority=Priority.TRYFIRST))])
     data = registry.describe()
@@ -448,59 +557,105 @@ def test_the_registry_describes_itself_as_plain_data() -> None:
             "core": False,
         }
     ]
+    # a word where an enum belongs is read through the enum, never compared with `is`
+    assert HookSpec("x", "veto").kind is Kind.VETO  # type: ignore[arg-type]
+    assert HookSpec("x", Kind.VETO, scope="installation").scope is Scope.INSTALLATION  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        HookSpec("x", "bogus")  # type: ignore[arg-type]
+    for reserved in ("project_id", "spec_name", "self"):  # the names of `Session.call`
+        with pytest.raises(ValueError, match="names of the call"):
+            HookSpec("x", Kind.VETO, args=(reserved,))
 
 
 # ---- the package keeps to itself --------------------------------------------------------------
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
 HOOKS = SRC / "hooks"
+TOP = ["crewhub_loops"]  # the package every import below is resolved against
+
+
+def _named(source: bytes | str, package: list[str] | None) -> Iterator[list[str]]:
+    """The dotted names (as parts) that the imports of a source name: `import a.b`, `from a import
+    b` (both `a` and `a.b`), and a relative form resolved against the importing file's `package`
+    (None for a file outside crewhub_loops, whose relative imports cannot name it)."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name.split(".")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module.split(".") if node.module else []
+            if node.level:
+                if package is None:
+                    continue
+                keep = len(package) - (node.level - 1)
+                base = ["<above the package>"] if keep < 0 else [*package[:keep], *module]
+            else:
+                base = module
+            yield base
+            for alias in node.names:
+                yield [*base, alias.name]
 
 
 def test_the_hooks_package_imports_nothing_of_the_server() -> None:
     """Read from the files, not from a convention: no import of `api`, `domain`, `plugins` or any
-    other part of crewhub_loops, no import that leaves the package, no dynamic import."""
-    files = sorted(HOOKS.glob("*.py"))
+    other part of crewhub_loops, and none that leaves the package, in every file under `hooks/`
+    (sub-packages too). Calling `importlib` with a string is out of the threat model."""
+    files = sorted(HOOKS.rglob("*.py"))
     assert len(files) >= 6
     for path in files:
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom):
-                assert node.level <= 1, (path.name, "leaves the package")
-                mod = node.module or ""
-                if node.level == 0:
-                    assert not mod.startswith("crewhub_loops") or mod.split(".")[:2] == [
-                        "crewhub_loops",
-                        "hooks",
-                    ], (path.name, mod)
-            elif isinstance(node, ast.Import):
-                for a in node.names:
-                    assert not a.name.startswith("crewhub_loops") or a.name.startswith(
-                        "crewhub_loops.hooks"
-                    ), (path.name, a.name)
-            elif isinstance(node, ast.Call):
-                name = getattr(node.func, "id", None) or getattr(node.func, "attr", "")
-                assert name not in {"__import__", "import_module"}, (path.name, name)
+        package = list(path.parent.relative_to(SRC.parent).parts)
+        for parts in _named(path.read_text(), package):
+            if parts[0] == "crewhub_loops" or parts[0].startswith("<"):
+                assert parts[:2] == ["crewhub_loops", "hooks"] and len(parts) >= 2, (path, parts)
 
 
-# every way to name the package: its dotted path anywhere (an import, a string, a dynamic import),
-# `from crewhub_loops import hooks` (also over several lines), and the relative forms
-_CALLS_IT = re.compile(
-    rb"crewhub_loops\.hooks"
-    rb"|from\s+crewhub_loops\s+import\s+(?:\([^)]*\)|[^\n]*)\bhooks\b"
-    rb"|from\s+\.+\s*hooks\b"
-    rb"|from\s+\.+\s+import\s+(?:\([^)]*\)|[^\n]*)\bhooks\b"
+# every statement that imports: `from X import ...` (a bracketed list over several lines) or
+# `import ...`. Only a statement that holds the word is parsed: parsing every file would take
+# longer than a test may.
+_IMPORTS = re.compile(
+    rb"^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:\([^)]*\)|[^\n]*)|import[ \t]+[^\n]*)", re.M
 )
 
 
+def _calls_hooks(source: bytes, package: list[str] | None) -> bool:
+    for found in _IMPORTS.finditer(source):
+        if b"hooks" not in found.group():
+            continue
+        try:
+            names = list(_named(found.group().lstrip(), package))
+        except SyntaxError:  # a line of prose that starts like an import
+            continue
+        if any(parts[:2] == ["crewhub_loops", "hooks"] for parts in names):
+            return True
+    return False
+
+
 def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
-    """A grep over the server, the plugins and the clients (a text scan: parsing every file would
-    take longer than this test may). Only files that hold the word at all are searched."""
+    """Every import statement that names the package, in the server, the plugins and the clients:
+    absolute, aliased, over several lines, and relative forms resolved against the importing
+    file. Calling `importlib` with a string is out of the threat model."""
+    # the scan itself, on invented sources: what it must catch and what it must leave alone
+    multi_line = b"from crewhub_loops import (\n    domain,\n    hooks as h,\n)\n"
+    assert _calls_hooks(multi_line, None)
+    assert _calls_hooks(b"import crewhub_loops.hooks.spec as s\n", None)
+    assert _calls_hooks(b"def f():\n    from crewhub_loops.hooks import Registry\n", None)
+    assert _calls_hooks(b"from .. import hooks\n", ["crewhub_loops", "domain"])
+    assert _calls_hooks(b"from ..hooks.spec import Kind\n", ["crewhub_loops", "domain"])
+    assert _calls_hooks(b"from . import hooks\n", TOP)
+    assert not _calls_hooks(
+        b"from .hooks import x\n", ["git"]
+    )  # a plugin's own module of that name
+    assert not _calls_hooks(b"from crewhub_loops import domain\nhooks = []\n", None)
     root = SRC.parents[3]
     scanned = 0
     for top in (SRC, root / "plugins", root / "clients"):
         for path in top.rglob("*.py"):
+            if HOOKS in path.parents:
+                continue
             data = path.read_bytes()
-            if b"hooks" not in data or HOOKS in path.parents:
+            if b"hooks" not in data:
                 continue
             scanned += 1
-            assert _CALLS_IT.search(data) is None, path
+            package = list(path.parent.relative_to(SRC.parent).parts) if top == SRC else None
+            assert not _calls_hooks(data, package), path
     assert scanned >= 1  # the scan did find files that mention the word

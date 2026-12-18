@@ -22,6 +22,9 @@ from typing import TypeVar
 F = TypeVar("F", bound=Callable[..., object])
 
 
+RESERVED_ARGS = frozenset({"project_id", "spec_name", "self"})  # the names `Session.call` uses
+
+
 class Kind(StrEnum):
     VETO = "veto"
     ISOLATE = "isolate"
@@ -62,8 +65,16 @@ class HookSpec:
     doc: str = ""
 
     def __post_init__(self) -> None:
+        # a string where an enum belongs is read through the enum (an unknown word is an error),
+        # never compared by identity with the string later
+        object.__setattr__(self, "kind", Kind(self.kind))
+        object.__setattr__(self, "scope", Scope(self.scope))
         if not self.name or self.name != self.name.strip():
             raise ValueError("a hook has a name")
+        if set(self.args) & RESERVED_ARGS:
+            raise ValueError(
+                f"hook {self.name}: {sorted(set(self.args) & RESERVED_ARGS)} are names of the call"
+            )
         if len(set(self.args)) != len(self.args):
             raise ValueError(f"hook {self.name}: an argument is named twice")
         if self.firstresult and self.kind is not Kind.VETO and self.kind is not Kind.COLLECT:

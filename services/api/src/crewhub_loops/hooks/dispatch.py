@@ -1,55 +1,55 @@
-"""CL-852 (S1): the dispatcher. One `Session` is one unit of work (one transaction, one request):
-the effective features of a project are resolved once and kept on it.
+"""CL-852 (S1): the dispatcher. One `Session` is one unit of work (one transaction, one request),
+made from the caller's `Context`: the context knows which connection the project's features are
+read from and what a rollback does not undo, so the dispatcher holds neither.
 
 What a call does, in order:
 
-1. find the hook, check the keyword arguments are exactly the hook's;
-2. take the live table once (a publish during the call does not change it);
-3. FILTER before any invocation, wrappers included: only the core's own implementations and the
+1. find the hook (an unknown name is an error: a call site that names no hook is a bug);
+2. read its mode; in `observe` mode (the default) nothing below may raise into the caller: a
+   failure is counted and logged once;
+3. check the keyword arguments are exactly the hook's, take the live table once (a publish during
+   the call does not change it);
+4. FILTER before any invocation, wrappers included: only the core's own implementations and the
    features the project has effective take part (an installation hook is not filtered by project);
-4. in `observe` mode (the default) record who would be called and call nothing;
-5. in `execute` mode run the wrappers around the implementations, by the failure policy of the
+5. in `observe` mode record who would be called and call nothing;
+6. in `execute` mode run the wrappers around the implementations, by the failure policy of the
    hook's kind (`spec.py`).
 
-Fail closed: a project whose effective features cannot be read is an error (`execute`) or an
-unrecorded call (`observe`), never "everyone is enabled". Implementations are synchronous; the
+Fail closed: a project whose effective features cannot be read is an error (`execute`) or a
+counted call (`observe`), never "everyone is enabled". Implementations are synchronous; the
 dispatcher is called inside the thread that owns the transaction.
 """
 
+import inspect
 import logging
-from collections.abc import Callable, Collection, Generator
+from collections.abc import Collection, Generator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from crewhub_loops.hooks.errors import HookError, classify
-from crewhub_loops.hooks.observe import FailureRecord, Observation
+from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
 
 log = logging.getLogger(__name__)
 
-Enablement = Callable[[str], Collection[str]]  # project id -> its effective feature ids
 
+class Context(Protocol):
+    """The caller's unit of work (a `Tx`, a reader, a test fake).
 
-class WorkUnit(Protocol):
-    """What the caller's transaction offers an isolated hook: a savepoint that rolls back on an
-    exception, and a copy and restore of the in-memory bookkeeping that a savepoint does not
-    cover (a transaction's counters and queues)."""
+    `enabled(project_id)`: the project's effective feature IDs, read from THIS unit's connection
+    (so a write sees its own uncommitted switch).
 
-    def savepoint(self) -> AbstractContextManager[object]: ...
+    `isolated()`: a context manager for one isolated implementation. It takes whatever a rollback
+    must restore (a savepoint, and the in-memory bookkeeping a savepoint does not cover); when the
+    body raises it undoes all of that and re-raises THE SAME exception. If it cannot undo, or
+    cannot start (a read-only context), it raises something else: the dispatcher then stops with
+    a `HookError` and runs no further implementation."""
 
-    def snapshot(self) -> object: ...
+    def enabled(self, project_id: str) -> Collection[str]: ...
 
-    def restore(self, snapshot: object) -> None: ...
-
-
-@dataclass(frozen=True)
-class Failure:
-    spec: str
-    feature_id: str
-    kind: str  # "refusal" or "crash"
-    error: str  # the exception class name
+    def isolated(self) -> AbstractContextManager[None]: ...
 
 
 @dataclass(frozen=True)
@@ -69,16 +69,12 @@ class Outcome:
 
 
 class Dispatcher:
-    def __init__(
-        self,
-        registry: Registry,
-        enablement: Enablement,
-        observation: Observation | None = None,
-    ) -> None:
+    def __init__(self, registry: Registry, observation: Observation | None = None) -> None:
         self.registry = registry
-        self.enablement = enablement
-        self.observation = observation
+        # never a silent discard: without a recorder of its own the dispatcher keeps one in memory
+        self.observation = Observation() if observation is None else observation
         self._modes: dict[str, Mode] = {}
+        self._warned: set[tuple[str, str]] = set()
 
     def mode(self, spec: str) -> Mode:
         return self._modes.get(spec, Mode.OBSERVE)
@@ -86,44 +82,71 @@ class Dispatcher:
     def set_mode(self, spec: str, mode: Mode) -> None:
         if self.registry.spec(spec) is None:
             raise HookError(f"there is no hook named {spec!r}")
-        self._modes[spec] = mode
+        self._modes[spec] = Mode(mode)  # a string is read through the enum; an unknown word fails
 
-    def session(self, unit: WorkUnit | None = None) -> "Session":
-        return Session(self, unit)
+    def session(self, ctx: Context) -> "Session":
+        return Session(self, ctx)
+
+    def warn_once(self, spec: str, what: str, exc: BaseException | None = None) -> None:
+        """One log line per hook and kind of trouble: which hook, the exception CLASS only."""
+        key = (spec, what)
+        if key not in self._warned:
+            self._warned.add(key)
+            log.warning("hooks: %s: %s%s", spec, what, f" ({type(exc).__name__})" if exc else "")
 
 
 class Session:
-    def __init__(self, dispatcher: Dispatcher, unit: WorkUnit | None) -> None:
+    def __init__(self, dispatcher: Dispatcher, ctx: Context) -> None:
         self._d = dispatcher
-        self._unit = unit
+        self._ctx = ctx
         self._effective: dict[str, frozenset[str]] = {}
 
     def effective(self, project_id: str) -> frozenset[str]:
         """The project's effective features, resolved once per session."""
         found = self._effective.get(project_id)
         if found is None:
-            found = self._effective[project_id] = frozenset(self._d.enablement(project_id))
+            read = self._ctx.enabled(project_id)
+            if isinstance(read, str | bytes):
+                raise TypeError("the effective features are a collection of IDs")
+            found = self._effective[project_id] = frozenset(read)
         return found
 
-    def call(self, spec_name: str, *, project_id: str | None = None, **kwargs: Any) -> Outcome:
+    def call(self, spec_name: str, /, *, project_id: str | None = None, **kwargs: Any) -> Outcome:
         d = self._d
         spec = d.registry.spec(spec_name)
         if spec is None:
             raise HookError(f"there is no hook named {spec_name!r}")
+        mode = d.mode(spec.name)
+        try:
+            return self._call(spec, mode, project_id, kwargs)
+        except Exception as exc:  # noqa: BLE001 - observing never disturbs the caller
+            if mode is not Mode.OBSERVE:
+                raise
+            return self._noted(spec, "a call that could not be observed", exc)
+
+    def _noted(self, spec: HookSpec, what: str, exc: BaseException) -> Outcome:
+        try:
+            d = self._d
+            d.observation.error()
+            d.warn_once(spec.name, what, exc)
+        except Exception:  # noqa: BLE001
+            log.warning("hooks: the observation record failed")
+        return Outcome(observed=True)
+
+    def _call(
+        self, spec: HookSpec, mode: Mode, project_id: str | None, kwargs: dict[str, Any]
+    ) -> Outcome:
+        d = self._d
         if set(kwargs) != set(spec.args):
             raise HookError(f"hook {spec.name}: a call passes exactly {list(spec.args)}")
         if spec.scope is Scope.PROJECT and not project_id:
             raise HookError(f"hook {spec.name}: a project hook is called for a project")
         impls = d.registry.table.impls.get(spec.name, ())  # the table is read once
         if not impls:
-            return Outcome()
-        mode = d.mode(spec.name)
+            return Outcome(observed=mode is Mode.OBSERVE)
         try:
             chosen = self._filter(spec, impls, project_id)
         except Exception as exc:
-            if mode is Mode.OBSERVE:
-                self._noted_error()
-                return Outcome(observed=True)
             raise HookError(f"hook {spec.name}: the project's features could not be read") from exc
         if mode is Mode.OBSERVE:
             self._observe(spec, chosen, project_id)
@@ -143,22 +166,9 @@ class Session:
         return [i for i in impls if i.core or i.feature_id in on]
 
     def _observe(self, spec: HookSpec, chosen: list[Impl], project_id: str | None) -> None:
-        obs = self._d.observation
-        if obs is None:
-            return
-        try:
-            for i in chosen:
-                if not i.wrapper:
-                    obs.would_call(spec.name, i.feature_id, project_id)
-        except Exception:  # noqa: BLE001 - recording never disturbs the caller
-            self._noted_error()
-
-    def _noted_error(self) -> None:
-        try:
-            if self._d.observation is not None:
-                self._d.observation.error()
-        except Exception:  # noqa: BLE001
-            log.warning("hooks: the observation record failed")
+        for i in chosen:
+            if not i.wrapper:
+                self._d.observation.would_call(spec.name, i.feature_id, project_id)
 
     # ---- execute -----------------------------------------------------------------------------
 
@@ -167,8 +177,6 @@ class Session:
     ) -> Outcome:
         wrappers = [i for i in chosen if i.wrapper]
         impls = [i for i in chosen if not i.wrapper]
-        if spec.kind is Kind.ISOLATE and self._unit is None:
-            raise HookError(f"hook {spec.name}: an isolated hook is called inside a unit of work")
         started: list[Generator[None, Outcome]] = []
         try:
             for w in wrappers:  # the first in order is the outermost
@@ -182,11 +190,11 @@ class Session:
                 started.append(gen)
             outcome = self._body(spec, impls, project_id, kwargs)
         except BaseException as exc:
-            for gen in reversed(started):
-                _finish_with_error(spec, gen, exc)
+            _unwind_with_error(started, exc)
             raise
-        for gen in reversed(started):
-            _finish(spec, gen, outcome)
+        pending = _unwind(spec, started, outcome)
+        if pending is not None:
+            raise pending
         return outcome
 
     def _body(
@@ -212,7 +220,13 @@ class Session:
 
     def _run(self, spec: HookSpec, impl: Impl, kwargs: dict[str, Any]) -> object:
         result = impl.fn(**_pick(impl, kwargs))
-        if result is not None and spec.result is not None and not isinstance(result, spec.result):
+        if result is None:
+            return None
+        if inspect.isawaitable(result):  # an async callable the registry could not see
+            if inspect.iscoroutine(result):
+                result.close()
+            raise HookError(f"hook {spec.name}: {impl.feature_id} returned an awaitable")
+        if spec.result is None or not isinstance(result, spec.result):
             raise HookError(
                 f"hook {spec.name}: {impl.feature_id} returned a {type(result).__name__}"
             )
@@ -221,54 +235,86 @@ class Session:
     def _run_guarded(
         self, spec: HookSpec, impl: Impl, project_id: str | None, kwargs: dict[str, Any]
     ) -> tuple[object, Failure | None]:
-        unit = self._unit
+        """One implementation of an `isolate` or `collect` hook. Only the implementation's OWN
+        exception is caught; a failure of the context (start, rollback, restore) is a `HookError`
+        that reaches the caller, and no further implementation runs."""
+        own: Exception | None = None
+        result: object = None
+        if spec.kind is Kind.ISOLATE:
+            try:
+                with self._ctx.isolated():
+                    try:
+                        result = self._run(spec, impl, kwargs)
+                    except Exception as exc:
+                        own = exc
+                        raise
+            except Exception as exc:
+                if exc is not own:  # the context failed (to start, or to undo what it should)
+                    raise HookError(
+                        f"hook {spec.name}: the unit of work could not isolate"
+                    ) from exc
+            else:
+                if own is not None:  # the context swallowed the exception: the undo is unknown
+                    raise HookError(f"hook {spec.name}: the unit of work hid a failure")
+        else:
+            try:
+                result = self._run(spec, impl, kwargs)
+            except Exception as exc:  # noqa: BLE001 - isolated by the hook's kind
+                own = exc
+        if own is None:
+            return result, None
+        failure = Failure(spec.name, impl.feature_id, project_id, classify(own), type(own).__name__)
         try:
-            if spec.kind is Kind.ISOLATE:
-                assert unit is not None  # checked in `_execute`
-                snap = unit.snapshot()
-                try:
-                    with unit.savepoint():
-                        return self._run(spec, impl, kwargs), None
-                except Exception:
-                    unit.restore(snap)  # if THIS fails the unit is unknown: it propagates
-                    raise
-            return self._run(spec, impl, kwargs), None
-        except Exception as exc:  # noqa: BLE001 - isolated by the hook's kind
-            kind = classify(exc)
-            name = type(exc).__name__
-            self._record_failure(FailureRecord(spec.name, impl.feature_id, project_id, kind, name))
-            return None, Failure(spec.name, impl.feature_id, kind, name)
-
-    def _record_failure(self, record: FailureRecord) -> None:
-        try:
-            if self._d.observation is not None:
-                self._d.observation.failure(record)
+            self._d.observation.failure(failure)
         except Exception:  # noqa: BLE001
-            self._noted_error()
+            self._noted(spec, "a failure that could not be recorded", own)
+        return None, failure
 
 
 def _pick(impl: Impl, kwargs: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if k in impl.params}
 
 
-def _finish(spec: HookSpec, gen: Generator[None, Outcome], outcome: Outcome) -> None:
-    """End a wrapper after a normal call: it sees the outcome and cannot change it."""
-    try:
-        gen.send(outcome)
-    except StopIteration:
-        return
-    gen.close()
-    raise HookError(f"hook {spec.name}: a wrapper yields once")
+def _unwind(
+    spec: HookSpec, started: list[Generator[None, Outcome]], outcome: Outcome
+) -> BaseException | None:
+    """End every started wrapper after a normal call, innermost first. A wrapper sees the outcome
+    and cannot change it. A wrapper that raises or yields again does not stop the others: they are
+    ended with that error, and the first error is returned for the caller to raise."""
+    pending: BaseException | None = None
+    for gen in reversed(started):
+        if pending is not None:
+            _end_with_error(gen, pending)
+            continue
+        try:
+            gen.send(outcome)
+        except StopIteration:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            pending = exc
+            continue
+        _close(gen)
+        pending = HookError(f"hook {spec.name}: a wrapper yields once")
+    return pending
 
 
-def _finish_with_error(spec: HookSpec, gen: Generator[None, Outcome], exc: BaseException) -> None:
-    """End a wrapper after the call raised: it sees the exception and cannot swallow it. A wrapper
-    that handles it and returns is ignored; the original exception still reaches the caller. A
-    wrapper that raises another exception while the call failed does not hide the first one."""
+def _unwind_with_error(started: list[Generator[None, Outcome]], exc: BaseException) -> None:
+    """End every started wrapper after the call raised: each sees the exception and cannot swallow
+    it. Nothing a wrapper does here replaces `exc`: the caller re-raises it."""
+    for gen in reversed(started):
+        _end_with_error(gen, exc)
+
+
+def _end_with_error(gen: Generator[None, Outcome], exc: BaseException) -> None:
     try:
         gen.throw(exc)
-    except StopIteration:
+    except BaseException:  # noqa: BLE001 - it returned, raised or yielded again: all ignored
         return
-    except BaseException:  # noqa: BLE001
-        return
-    gen.close()
+    _close(gen)
+
+
+def _close(gen: Generator[None, Outcome]) -> None:
+    try:
+        gen.close()
+    except Exception:  # noqa: BLE001 - a generator that ignores the close
+        log.warning("hooks: a wrapper ignored the end of its call")

@@ -11,7 +11,10 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class FailureRecord:
+class Failure:
+    """What a hook implementation lost: one record, shared by the call's `Outcome` and by the
+    observation's sample."""
+
     spec: str
     feature_id: str
     project_id: str | None
@@ -24,7 +27,7 @@ class Observation:
         self._lock = threading.Lock()
         self._max_keys = max_keys
         self.calls: dict[tuple[str, str, str | None], int] = {}
-        self.failures: deque[FailureRecord] = deque(maxlen=max_failures)
+        self.failures: deque[Failure] = deque(maxlen=max_failures)
         self.failure_count = 0
         self.dropped = 0  # a key beyond the limit: counted, not stored
         self.errors = 0  # a recording that itself failed
@@ -39,7 +42,7 @@ class Observation:
             else:
                 self.dropped += 1
 
-    def failure(self, record: FailureRecord) -> None:
+    def failure(self, record: Failure) -> None:
         with self._lock:
             self.failure_count += 1
             self.failures.append(record)
