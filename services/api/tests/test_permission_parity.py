@@ -1034,6 +1034,7 @@ REQUIRED_VARIANTS = frozenset(
         "ticket.link:links-and-blockers-roads",
         "project.create_archive:archive-and-restore",
         "settings.users_admin:promote-disable-password",
+        "comment.create:plugin-hello-say-hello-person-only",
     }
 )
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
@@ -1217,6 +1218,8 @@ def app_roads(app: Any) -> tuple[tuple[str, Any, tuple[str, ...]], ...]:
                 continue
             actions = cat.actions_for(method, route.path, plugin_route=plugin)
             assert actions is not None, ("unclassified", method, route.path)
+            if plugin and not actions:
+                actions = PLUGIN_WRITE_ACTIONS.get((method, route.path), ())
             if actions:
                 roads.append((method, route, actions))
     return tuple(roads)
@@ -1227,12 +1230,19 @@ def app_roads(app: Any) -> tuple[tuple[str, Any, tuple[str, ...]], ...]:
 _OWN = (
     "a plugin's own route, no catalogue action; its permission declaration comes with CL-845 step 9"
 )
+# A plugin write route that DOES perform a catalogue action but is no road (its guard differs from the core road's:
+# the core comment road is open to agents, this route is human only). It joins the door proof and `performed_actions`,
+# and its guard is a listed VARIANT of the action until a probe verifies it.
+PLUGIN_WRITE_ACTIONS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("POST", "/api/plugins/hello/tickets/{ref}/say-hello"): (
+        "comment.create",
+    ),  # ctx.comment -> create_comment
+}
 PLUGIN_WRITES_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/plugins/bitbucket/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
     ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): _OWN + " (sets the repo link)",
     ("POST", "/api/plugins/git/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
     ("POST", "/api/plugins/git/projects/{slug}/tickets/{ref}/git/search"): _OWN + " (a search)",
-    ("POST", "/api/plugins/hello/tickets/{ref}/say-hello"): _OWN + " (the example plugin)",
     ("PUT", "/api/plugins/hello/projects/{slug}/greeting"): _OWN + " (the example plugin)",
 }
 
@@ -1251,11 +1261,25 @@ def plugin_write_problems(
     mounted: list[tuple[str, str]],
     roads: Any = cat.ROADS,
     exempt: dict[tuple[str, str], str] = PLUGIN_WRITES_EXEMPT,
+    declared: dict[tuple[str, str], tuple[str, ...]] = PLUGIN_WRITE_ACTIONS,
 ) -> list[str]:
     found = [
         f"{m} {p}: a plugin write route with no action and no exemption"
         for m, p in mounted
-        if (m, p) not in roads and (m, p) not in exempt
+        if (m, p) not in roads and (m, p) not in exempt and (m, p) not in declared
+    ]
+    found += [
+        f"{m} {p}: declared but not mounted (stale)" for m, p in declared if (m, p) not in mounted
+    ]
+    found += [
+        f"{m} {p}: declared and also a road or exempt"
+        for m, p in declared
+        if (m, p) in roads or (m, p) in exempt
+    ]
+    found += [
+        f"{m} {p}: declared with an unknown action"
+        for (m, p), acts in declared.items()
+        if not acts or any(a not in {x.id for x in cat.ACTIONS} for a in acts)
     ]
     found += [f"{m} {p}: exempt without a reason" for (m, p), why in exempt.items() if not why]
     found += [f"{m} {p}: exempt but also a road" for m, p in exempt if (m, p) in roads]
@@ -1353,6 +1377,9 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
     assert {(m, r.path) for m, r, _ in app_roads(app)} >= set(
         cat.ROADS
     )  # every road is a mounted route
+    assert set(PLUGIN_WRITE_ACTIONS) <= {
+        (m, r.path) for m, r, _ in app_roads(app)
+    }  # in the door proof
     assert door_leaks(app) == {"reader": (), "builder": ()}
 
 
@@ -1429,7 +1456,7 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
         clean,
         frozenset({victim}),
     )
-    stray = plugin_write_problems(plugin_writes(plugin_app), exempt={})
+    stray = plugin_write_problems(plugin_writes(plugin_app), exempt={}, declared={})
     assert stray == [
         "POST /api/plugins/zz/stray: a plugin write route with no action and no exemption"
     ]

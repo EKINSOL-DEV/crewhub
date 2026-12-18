@@ -83,6 +83,10 @@ VARIANTS = {
     "project.create_archive:archive-and-restore": (
         "the delegated archive needs an owner-authored request: not built"
     ),
+    "comment.create:plugin-hello-say-hello-person-only": (
+        "the hello plugin's say-hello route creates a comment behind its own human-only guard "
+        "(plugins/hello/plugin.py, ctx.person); the core comment road is open to agents"
+    ),
     "settings.users_admin:promote-disable-password": (
         "promote, disable and the own-password redirect: not built"
     ),
