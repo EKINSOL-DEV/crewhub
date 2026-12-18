@@ -139,6 +139,7 @@ def _unarchive(w: World, who: Any, good: bool) -> Any:
     key = w.done()
     arch = w.admin("POST", f"/api/tickets/{key}/archive", json={"version": w.version(key)})
     assert arch.status_code == 200, arch.text
+    w.changed(key)
     return w.send(who, "POST", f"/api/tickets/{key}/unarchive", json={"version": w.version(key)})
 
 
@@ -196,6 +197,7 @@ def _unpark(w: World, who: Any, good: bool) -> Any:
         json={"version": w.version(key), "until": soon(), "reason": "later"},
     )
     assert parked.status_code == 200, parked.text
+    w.changed(key)
     return w.send(who, "DELETE", f"/api/tickets/{key}/park?version={w.version(key)}")
 
 
@@ -429,32 +431,41 @@ MODE_CELLS = [
 
 
 def set_mode(w: World, mode: str) -> None:
-    got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
+    if not w.mode_revision:
+        got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
+        w.mode_revision = int(got["revision"])
     done = w.admin(
         "PUT",
         "/api/features/global/agent_write_boundary",
-        json={"value": mode, "revision": got["revision"]},
+        json={"value": mode, "revision": w.mode_revision},
     )
     assert done.status_code == 200, done.text
+    w.mode_revision = int(done.json()["feature"]["revision"])
 
 
-@pytest.mark.parametrize(("action_id", "kind"), MODE_CELLS, ids=[f"{a}-{k}" for a, k in MODE_CELLS])
-def test_an_agent_open_row_under_the_three_boundary_modes(
-    world: World, action_id: str, kind: str
+MODE_CASES = [(a, k, m) for a, k in MODE_CELLS for m in MODES]
+
+
+@pytest.mark.parametrize(
+    ("action_id", "kind", "mode"), MODE_CASES, ids=[f"{a}-{k}-{m}" for a, k, m in MODE_CASES]
+)
+def test_an_agent_open_row_under_a_boundary_mode(
+    world: World, action_id: str, kind: str, mode: str
 ) -> None:
-    wrong: list[tuple[Any, ...]] = []
     try:
-        for mode in MODES:
-            set_mode(world, mode)
-            response = PROBES[action_id](world, WHO[kind], True)
-            if response.status_code >= 300 and response.status_code not in (403, 404):
-                wrong.append((mode, "INCONCLUSIVE", response.status_code))
-                continue
-            if (response.status_code < 300) != (mode != "on" or kind in STANDING_KINDS):
-                wrong.append((mode, response.status_code))
+        set_mode(world, mode)
+        response = PROBES[action_id](world, WHO[kind], True)
     finally:
         set_mode(world, "log")
-    assert not wrong, f"{action_id} {kind}: {wrong}"
+    assert response.status_code < 300 or response.status_code in (403, 404), (
+        action_id,
+        kind,
+        mode,
+        "INCONCLUSIVE",
+        response.status_code,
+    )
+    want = mode != "on" or kind in STANDING_KINDS
+    assert (response.status_code < 300) == want, (action_id, kind, mode, response.status_code)
 
 
 # -- the credentials no route lets in: builder, service and the admin key ---------------------------

@@ -10,7 +10,7 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +114,10 @@ def refused(response: Any) -> bool:
 @dataclass
 class World:
     client: TestClient
+    versions: dict[str, int] = field(
+        default_factory=dict
+    )  # the version each ticket has (speeds the setup)
+    mode_revision: int = 0
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
         as_(self.client, who)
@@ -125,18 +129,30 @@ class World:
     def ticket(self, **extra: Any) -> str:
         made = self.admin("POST", "/api/tickets", json={"project": PROJECT, "title": "P", **extra})
         assert made.status_code == 201, made.text
-        return str(made.json()["ticket"]["key"])
+        key = str(made.json()["ticket"]["key"])
+        self.versions[key] = int(made.json()["ticket"]["version"])
+        return key
 
     def version(self, key: str) -> int:
-        return int(self.admin("GET", f"/api/tickets/{key}").json()["ticket"]["version"])
+        if key not in self.versions:
+            got = self.admin("GET", f"/api/tickets/{key}").json()["ticket"]["version"]
+            self.versions[key] = int(got)
+        return self.versions[key]
+
+    def changed(self, key: str) -> None:
+        """A request outside this class changed the ticket: its version is read again."""
+        self.versions.pop(key, None)
 
     def move(self, key: str, status: str, who: Principal | None = None, **extra: Any) -> Any:
-        return self.send(
+        got = self.send(
             who or WHO["admin"],
             "POST",
             f"/api/tickets/{key}/move",
             json={"status": status, "afterId": None, "version": self.version(key), **extra},
         )
+        if got.status_code == 200:
+            self.versions[key] = int(got.json()["ticket"]["version"])
+        return got
 
     def planned(self) -> str:
         key = self.ticket()
@@ -154,12 +170,15 @@ class World:
         return key
 
     def patch(self, key: str, who: Principal, **fields: Any) -> Any:
-        return self.send(
+        got = self.send(
             who,
             "PATCH",
             f"/api/tickets/{key}",
             json={"version": self.version(key), **fields},
         )
+        if got.status_code == 200:
+            self.versions[key] = int(got.json()["ticket"]["version"])
+        return got
 
 
 Probe = Callable[[World, Principal, bool], Any]
