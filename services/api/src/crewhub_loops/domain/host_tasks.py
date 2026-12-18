@@ -13,6 +13,7 @@ entry's transition. The result is never in an audit row, an event or a log line.
 
 import json
 import sqlite3
+from collections.abc import Collection
 from datetime import timedelta
 from typing import Any
 
@@ -27,7 +28,8 @@ from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.hosts import is_folders_only, working_host
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
-from crewhub_loops.plugins.host_tasks import CORE_PLUGIN, CORE_TASKS
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
 # the machine answers three a pass (the CLI's own limit): the rest stay open for the next read
@@ -133,6 +135,33 @@ def view(row: Any) -> dict[str, Any]:
         "requested_at": row["requested_at"],
         "answered_at": row["answered_at"],
     }
+
+
+def plugin_ask_host(
+    reader: Reader,
+    *,
+    plugin: str,
+    declared: Collection[str],
+    task: str,
+    is_human: bool,
+    host: str | None,
+) -> str:
+    """The ONE place the rules of a plugin's host-task ask live (`ctx.host_task` of an SDK 1 plugin
+    and the `host_task.ask` command of a feature): the task is one the plugin declared AND the
+    core's closed list knows and is not core-only; a person asks; the host is THIS computer
+    (`host` None) or, for a plugin made for the older SDK, the id it names (anything but this
+    computer is the core's `not_found`, checked again by the ask). Returns the host id to ask.
+    `plugin` is the plugin's ID, which is the feature ID of that plugin (`hook_load`)."""
+    if task not in declared or task not in CORE_TASKS or task in CORE_ONLY_TASKS:
+        raise PluginError(
+            f"plugin {plugin}: {task!r} is not a host task it declares in plugin.json"
+        )
+    if not is_human:
+        raise ApiError("forbidden", "A person asks for a host task")
+    found = working_host(reader) if host is None else host
+    if found is None:
+        raise ApiError("not_found", "No such host")
+    return found
 
 
 def ask_tx(

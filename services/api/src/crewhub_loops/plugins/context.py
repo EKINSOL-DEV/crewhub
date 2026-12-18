@@ -57,7 +57,6 @@ from crewhub_loops.domain.projects import get_project, get_project_by_id, requir
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_TASKS
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.timeutil import now_iso
@@ -350,20 +349,14 @@ class PluginContext:
         returns the open one, with ITS values. `asked_by` is the person whose request this is (the
         route's own principal): a person, else refused. `asked_by` is not proof against a hostile
         plugin: plugins are trusted code."""
-        if (
-            name not in self.manifest.host_tasks
-            or name not in CORE_TASKS
-            or name in CORE_ONLY_TASKS
-        ):
-            raise PluginError(
-                f"plugin {self.id}: {name!r} is not a host task it declares in plugin.json"
-            )
-        if not asked_by.is_human:
-            raise ApiError("forbidden", "A person asks for a host task")
-        if host is None:
-            host = working_host(self._db)
-        if host is None:
-            raise ApiError("not_found", "No such host")
+        host = host_tasks.plugin_ask_host(
+            self._db,
+            plugin=self.id,
+            declared=self.manifest.host_tasks,
+            task=name,
+            is_human=asked_by.is_human,
+            host=host,
+        )
         return host_tasks.ask(
             self._db,
             self._bus,

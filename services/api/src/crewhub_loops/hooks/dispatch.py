@@ -25,9 +25,17 @@ import logging
 from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Protocol
 
-from crewhub_loops.hooks.commands import Capabilities, CommandActor, Commands
+from crewhub_loops.hooks.commands import (
+    COMMAND_NAMES,
+    Capabilities,
+    CommandActor,
+    CommandRefused,
+    Commands,
+    WriteScope,
+)
 from crewhub_loops.hooks.errors import HookError, classify
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
@@ -70,8 +78,18 @@ class Outcome:
 
 
 class Dispatcher:
-    def __init__(self, registry: Registry, observation: Observation | None = None) -> None:
+    def __init__(
+        self,
+        registry: Registry,
+        observation: Observation | None = None,
+        commands: Mapping[str, Callable[..., Any]] | None = None,
+    ) -> None:
         self.registry = registry
+        # the core's command wrappers, handed in ONCE: a read-only copy that must hold exactly the
+        # closed names; without it every command is refused
+        if commands is not None and set(commands) != COMMAND_NAMES:
+            raise HookError("the command table must hold exactly the closed command names")
+        self._commands: Mapping[str, Callable[..., Any]] = MappingProxyType(dict(commands or {}))
         # never a silent discard: without a recorder of its own the dispatcher keeps one in memory
         self.observation = Observation() if observation is None else observation
         self._modes: dict[str, Mode] = {}
@@ -84,19 +102,6 @@ class Dispatcher:
         if self.registry.spec(spec) is None:
             raise HookError(f"there is no hook named {spec!r}")
         self._modes[spec] = Mode(mode)  # a string is read through the enum; an unknown word fails
-
-    def commands(
-        self,
-        feature_id: str,
-        tx: Any,
-        actor: CommandActor,
-        table: Mapping[str, Callable[..., Any]],
-    ) -> Commands:
-        """The commands `feature_id` declared, in the caller's unit of work `tx`, as `actor`. A
-        feature that declared none (or is not registered) reaches none. `table` is the core's
-        wrappers (`domain/hook_commands.COMMANDS`): this package imports no server code."""
-        caps = self.registry.table.capabilities.get(feature_id, Capabilities())
-        return Commands(feature_id, caps, table, tx, actor)
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)
@@ -119,7 +124,38 @@ class Session:
         self._d = dispatcher
         self._ctx = ctx
         self._effective: dict[str, frozenset[str]] = {}
+        self._closed = False
         self.vetoer: str | None = None
+
+    def __enter__(self) -> "Session":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """The unit of work is over: every `Commands` of this session refuses from now on."""
+        self._closed = True
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed
+
+    def commands(self, feature_id: str, actor: CommandActor, project_id: str) -> Commands:
+        """The commands `feature_id` declared, for `project_id`, as `actor`, valid until this
+        session is closed. A feature that declared none (or is not registered) reaches none."""
+        d = self._d
+        caps = d.registry.table.capabilities.get(feature_id, Capabilities())
+        return Commands(feature_id, caps, d._commands, self, actor, project_id)
+
+    def write(self) -> AbstractContextManager[WriteScope]:
+        """The unit's writing scope (a savepoint of its transaction), or a refusal when this unit
+        of work cannot write."""
+        opener = getattr(self._ctx, "write", None)
+        if opener is None:
+            raise CommandRefused("this unit of work cannot write")
+        scope: AbstractContextManager[WriteScope] = opener()
+        return scope
 
     def effective(self, project_id: str) -> frozenset[str]:
         """The project's effective features, resolved once per session."""

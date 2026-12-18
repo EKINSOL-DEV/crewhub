@@ -1,127 +1,216 @@
 """CL-852 (S4): the closed table of domain commands and a feature's declaration of which it reaches.
-In memory; four tests."""
+A command does no more than the same actor could do through the normal route. In memory; four
+tests."""
 
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import write_boundary
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
-from crewhub_loops.domain.hook_commands import COMMANDS
+from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks import Dispatcher, Registration, Registry
 from crewhub_loops.hooks.commands import COMMAND_NAMES, CommandRefused
-from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.dispatch import Session
+from crewhub_loops.hooks.errors import HookError, HookRegistrationError
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
 
-ADA = SimpleNamespace(id="ada", is_human=True)
-LEADER = SimpleNamespace(id="leader", is_human=False)
+ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
+LEADER = Principal(id="leader", kind="agent", display_name="Leader", via="key", agent_role="lead")
+STRANGER = Principal(id="stranger", kind="agent", display_name="S", via="key", agent_role="router")
+READER = Principal(id="ada", kind="user", display_name="Ada", via="key", reader=True)
 TASK = "twg.bitbucket.prs"
 VALUES = {"workspace": "ws", "repo": "repo"}
+GH = {"owner": "o", "repo": "r", "branch": "main", "page": "1"}
+PROJECT = "pr_1"  # the project of the `project_db` fixture
+AUDIT = {"target_id": PROJECT, "outcome": "ok", "command": "x"}
 
 
-def dispatcher(*regs: Registration) -> Dispatcher:
+def dispatcher(*regs: Registration, table: Any = COMMANDS) -> Dispatcher:
     registry = Registry(SPECS)
     registry.publish(regs)
-    return Dispatcher(registry)
+    return Dispatcher(registry, commands=table)
 
 
-def test_a_feature_reaches_only_the_commands_it_declared(project_db: Any) -> None:
+def unit(d: Dispatcher, tx: Any, *features: str) -> Session:
+    """A session on a write transaction where `features` are effective in every project."""
+    return d.session(TxContext(tx, lambda _project: frozenset(features)))
+
+
+class Reader:
+    """A unit of work with no `write`: a reader."""
+
+    def enabled(self, project_id: str) -> frozenset[str]:
+        return frozenset({"aa"})
+
+    def isolated(self) -> Any:
+        raise RuntimeError("a reader has no savepoint")
+
+
+def test_a_feature_reaches_only_the_commands_it_declared_here_and_while_the_unit_lives(
+    project_db: Any,
+) -> None:
     assert COMMAND_NAMES == set(COMMANDS)  # the names of the package and the core's wrappers agree
-    d = dispatcher(
-        Registration("a", commands=("audit.record",)),
-        Registration("b"),
-    )
+    d = dispatcher(Registration("aa", commands=("audit.record",)), Registration("bb"))
     with write_tx(project_db, None) as tx:
-        mine = d.commands("a", tx, ADA, COMMANDS)
-        for name in ("comment.create", "host_task.ask", "nope"):  # not declared by `a`
-            with pytest.raises(CommandRefused, match="did not declare"):
-                mine.execute(name, ref="AL-1", text="x")
-        for feature in ("b", "unknown"):  # declared nothing, and not registered at all
-            with pytest.raises(CommandRefused, match="did not declare"):
-                d.commands(feature, tx, ADA, COMMANDS).execute("audit.record")
-        with pytest.raises(CommandRefused, match="inputs"):  # an actor is never an input
-            mine.execute("audit.record", target_id="pr_1", outcome="ok", what="x", actor_id="x")
-        with pytest.raises(CommandRefused, match="no command"):  # declared, but no core wrapper
-            d.commands("a", tx, ADA, {}).execute("audit.record")
+        with unit(d, tx, "aa", "bb") as s:
+            mine = s.commands("aa", ADA, PROJECT)
+            for name in ("comment.create", "host_task.ask", "nope"):  # `aa` did not declare them
+                with pytest.raises(CommandRefused, match="did not declare"):
+                    mine.execute(name, ref="AL-1", text="x")
+            for feature in ("bb", "unknown"):  # declared nothing, and not registered at all
+                with pytest.raises(CommandRefused, match="did not declare"):
+                    s.commands(feature, ADA, PROJECT).execute("audit.record", **AUDIT)
+            with pytest.raises(CommandRefused, match="inputs"):  # an actor is never an input
+                mine.execute("audit.record", **AUDIT, actor_id="x")
+            with pytest.raises(CommandRefused, match="inputs"):  # nor is the name's own word
+                mine.execute("audit.record", **AUDIT, name="x")
+            mine.execute("audit.record", **AUDIT)
+        with pytest.raises(CommandRefused, match="has ended"):  # the unit of work is over
+            mine.execute("audit.record", **AUDIT)
+        with unit(d, tx) as off:  # not effective for the project: refused
+            with pytest.raises(CommandRefused, match="not on"):
+                off.commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
+        with d.session(Reader()) as ro:  # a unit that cannot write refuses up front
+            with pytest.raises(CommandRefused, match="cannot write"):
+                ro.commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
+    # the table is the core's, closed and read-only: one that misses a name is refused at
+    # construction, and the dispatcher keeps a copy that no caller can edit
+    with pytest.raises(HookError, match="exactly"):
+        dispatcher(table={"audit.record": COMMANDS["audit.record"]})
+    with pytest.raises(TypeError):
+        COMMANDS["audit.record"] = COMMANDS["comment.create"]  # type: ignore[index]
+    own = dict(COMMANDS)
+    d2 = dispatcher(Registration("aa", commands=("audit.record",)), table=own)
+    own["audit.record"] = COMMANDS["comment.create"]  # editing the caller's dict changes nothing
+    with write_tx(project_db, None) as tx:
+        unit(d2, tx, "aa").commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
     for bad in (
-        Registration("x", commands=("drop.table",)),  # not in the closed table
-        Registration("x", commands=("audit.record", "audit.record")),
-        Registration("x", commands=("audit.record",), host_tasks=(TASK,)),  # tasks need the ask
-        Registration("x", commands=("host_task.ask",)),  # the ask needs its tasks
+        Registration("xx", commands=("drop.table",)),  # not in the closed table
+        Registration("xx", commands=("audit.record", "audit.record")),
+        Registration("xx", commands=("audit.record",), host_tasks=(TASK,)),  # tasks need the ask
+        Registration("xx", commands=("host_task.ask",)),  # the ask needs its tasks
     ):
         with pytest.raises(HookRegistrationError) as refused:
             dispatcher(bad)
-        assert refused.value.feature_id == "x"
+        assert refused.value.feature_id == "xx"
     data = d.registry.describe()
     assert json.loads(json.dumps(data)) == data
     assert data["capabilities"] == [
-        {"feature": "a", "commands": ["audit.record"], "host_tasks": []}
+        {"feature": "aa", "commands": ["audit.record"], "host_tasks": []}
     ]
-    with pytest.raises(TypeError):
-        d.registry.table.capabilities["z"] = None  # type: ignore[index]
 
 
-def test_comment_create_writes_as_the_commands_actor_through_the_comment_function(
-    project_db: Any,
+def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    d = dispatcher(Registration("a", commands=("comment.create",)))
+    d = dispatcher(Registration("aa", commands=("comment.create",)))
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_2', 'beta', 'BE', 'Beta', 'leader', 'x', 'x')"
+        )
     with write_tx(project_db, None) as tx:
         key = create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")["key"]
-        row = d.commands("a", tx, LEADER, COMMANDS).execute("comment.create", ref=key, text="hello")
+        elsewhere = create_ticket_in_tx(tx, actor_id="ada", project="beta", title="U")["key"]
+        s = unit(d, tx, "aa")
+        row = s.commands("aa", LEADER, PROJECT).execute("comment.create", ref=key, text="hello")
         assert row["author_id"] == "leader"  # the command's actor, not a name the feature gave
-        with pytest.raises(ApiError) as missing:  # the comment function's own refusals stand
-            d.commands("a", tx, LEADER, COMMANDS).execute("comment.create", ref="AL-99", text="x")
-        assert missing.value.code == "not_found"
-    stored = project_db.query_one(
-        "SELECT author_id, body_text FROM comments WHERE id = ?", (row["id"],)
+        for ref in (elsewhere, "AL-99"):  # another project's ticket, and one that is not there
+            with pytest.raises(ApiError) as missing:
+                s.commands("aa", LEADER, PROJECT).execute("comment.create", ref=ref, text="x")
+            assert missing.value.code == "not_found"
+        with pytest.raises(ApiError) as limited:  # a key that only reads writes nothing
+            s.commands("aa", READER, PROJECT).execute("comment.create", ref=key, text="x")
+        assert limited.value.code == "forbidden"
+        monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")  # the owner's setting
+        with pytest.raises(ApiError) as outside:  # an agent with no standing: the route's 404
+            s.commands("aa", STRANGER, PROJECT).execute("comment.create", ref=key, text="x")
+        assert outside.value.code == "not_found"
+        s.commands("aa", ADA, PROJECT).execute("comment.create", ref=key, text="a person")
+    texts = [r["body_text"] for r in project_db.query("SELECT body_text FROM comments")]
+    assert sorted(texts) == ["a person", "hello"]  # every refusal left nothing behind
+
+
+def test_host_task_ask_keeps_its_own_refusals_and_a_refusal_leaves_nothing(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = dispatcher(
+        Registration(
+            "aa",
+            commands=("host_task.ask",),
+            host_tasks=(TASK, "unknown.task", "git.clone", "git.gh.commits"),
+        )
     )
-    assert (stored["author_id"], stored["body_text"]) == ("leader", "hello")
-
-
-def test_host_task_ask_keeps_its_own_refusals(project_db: Any) -> None:
-    d = dispatcher(Registration("aa", commands=("host_task.ask",), host_tasks=(TASK, "git.clone")))
     with write_tx(project_db, None) as tx:
-        asking = d.commands("aa", tx, ADA, COMMANDS)
-        for task in (
-            "git.gh.commits",
-            "unknown.task",
-            "git.clone",
-        ):  # not declared / not core / core-only
+        s = unit(d, tx, "aa")
+        asking = s.commands("aa", ADA, PROJECT)
+        # declared but not in the core's list, core-only, and not declared at all
+        for task in ("unknown.task", "git.clone", "not.declared"):
             with pytest.raises(PluginError):
                 asking.execute("host_task.ask", task=task, values=VALUES)
         with pytest.raises(ApiError) as agent:  # a person asks
-            d.commands("aa", tx, LEADER, COMMANDS).execute(
-                "host_task.ask", task=TASK, values=VALUES
-            )
+            s.commands("aa", LEADER, PROJECT).execute("host_task.ask", task=TASK, values=VALUES)
         assert agent.value.code == "forbidden"
         with pytest.raises(ApiError) as nobody:  # no working computer yet
             asking.execute("host_task.ask", task=TASK, values=VALUES)
         assert nobody.value.code == "not_found"
     HostKeys(project_db).enroll("mac", host_key_digest("chh_" + "T" * 43), local=True)
     with write_tx(project_db, None) as tx:
-        asking = d.commands("aa", tx, ADA, COMMANDS)
+        asking = unit(d, tx, "aa").commands("aa", ADA, PROJECT)
         with pytest.raises(ApiError) as bad:  # the core checks the values by its own rule
             asking.execute("host_task.ask", task=TASK, values={"workspace": "ws"})
         assert bad.value.code == "validation_error"
         first = asking.execute("host_task.ask", task=TASK, values=VALUES)
+        # one open task per plugin, host and task name: the second ask returns the open one
         again = asking.execute("host_task.ask", task=TASK, values=VALUES)
-    assert first["task"] == TASK and again["id"] == first["id"]  # one open task per plugin
+    assert first["task"] == TASK and again["id"] == first["id"]
+    assert project_db.query_one("SELECT COUNT(*) AS n FROM host_tasks")["n"] == 1
 
+    def refuse(*_: Any, **__: Any) -> None:
+        raise ApiError("validation_error", "refused")
 
-def test_audit_record_writes_one_entry_by_the_actor_naming_the_feature(project_db: Any) -> None:
-    d = dispatcher(Registration("a", commands=("audit.record",)))
+    # a refusal INSIDE the command (here the audit, after the task row is written) leaves no task
+    monkeypatch.setattr("crewhub_loops.domain.host_tasks.audit.record", refuse)
     with write_tx(project_db, None) as tx:
-        d.commands("a", tx, ADA, COMMANDS).execute(
-            "audit.record", target_id="pr_1", outcome="done", what="nudged"
-        )
-    row = project_db.query_one(
-        "SELECT actor_id, action, target_id, outcome, evidence FROM audit_entries"
+        other = unit(d, tx, "aa").commands("aa", ADA, PROJECT)
+        with pytest.raises(ApiError):
+            other.execute("host_task.ask", task="git.gh.commits", values=GH)
+        assert len(tx.query("SELECT id FROM host_tasks")) == 1  # undone inside the unit
+    assert project_db.query_one("SELECT COUNT(*) AS n FROM host_tasks")["n"] == 1
+
+
+def test_audit_record_takes_only_short_identifiers_and_writes_one_entry_by_the_actor(
+    project_db: Any,
+) -> None:
+    d = dispatcher(Registration("aa", commands=("audit.record",)))
+    with write_tx(project_db, None) as tx:
+        record = unit(d, tx, "aa").commands("aa", ADA, PROJECT).execute
+        record("audit.record", target_id=PROJECT, outcome="done", command="nudged")
+        for field, value in (
+            ("command", {"nested": "x"}),  # a structure
+            ("outcome", "free text with spaces and a long story " * 4),
+            ("target_id", "x" * 200),
+            ("command", "Upper Case"),
+        ):
+            inputs = {"target_id": PROJECT, "outcome": "done", "command": "nudged", field: value}
+            with pytest.raises(ApiError) as bad:
+                record("audit.record", **inputs)
+            assert bad.value.code == "validation_error"
+    rows = project_db.query(
+        "SELECT actor_id, target_id, outcome, evidence FROM audit_entries"
         " WHERE action = 'plugins.feature.command'"
     )
-    assert (row["actor_id"], row["target_id"], row["outcome"]) == ("ada", "pr_1", "done")
-    assert json.loads(row["evidence"]) == {"feature": "a", "command": "nudged"}
+    assert len(rows) == 1
+    assert (rows[0]["actor_id"], rows[0]["target_id"], rows[0]["outcome"]) == (
+        "ada",
+        PROJECT,
+        "done",
+    )
+    assert json.loads(rows[0]["evidence"]) == {"feature": "aa", "command": "nudged"}

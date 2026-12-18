@@ -63,6 +63,27 @@ class Tx:
         # CL-424: the quiet job's deadline (time.monotonic): the hook starts no event after it; an
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
+        self._savepoints = 0
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """A nested unit inside this transaction: a failure inside rolls back everything the unit
+        wrote AND the bookkeeping a rollback does not cover (`max_seq`, the automation candidates),
+        then re-raises THE SAME exception. Success keeps it all, for the outer transaction."""
+        self._savepoints += 1
+        name = f"tx_sp_{self._savepoints}"
+        max_seq = self.max_seq
+        candidates = list(self.automation_candidates)
+        self.conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            self.conn.execute(f"ROLLBACK TO {name}")
+            self.conn.execute(f"RELEASE {name}")
+            self.max_seq = max_seq
+            self.automation_candidates[:] = candidates
+            raise
+        self.conn.execute(f"RELEASE {name}")
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
