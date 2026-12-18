@@ -1,341 +1,345 @@
-attachment.delete reader
-automation.propose reader
-card.answer reader
-card.ask admin
-card.ask agent
-card.ask designated_lead
-card.ask member
-card.ask operator
-card.ask reader
-card.ask router
-comment.create reader
-comment.delete reader
-comment.edit_own reader
-deploy.manage admin
-deploy.manage agent
-deploy.manage designated_lead
-deploy.manage member
-deploy.manage operator
-deploy.manage reader
-deploy.manage router
-intake.admit admin
-intake.admit admin_key
-intake.admit agent
-intake.admit builder
-intake.admit designated_lead
-intake.admit member
-intake.admit operator
-intake.admit reader
-intake.admit router
-intake.admit service
-intake.ask admin
-intake.ask admin_key
-intake.ask agent
-intake.ask builder
-intake.ask designated_lead
-intake.ask member
-intake.ask operator
-intake.ask reader
-intake.ask router
-intake.ask service
-intake.classify admin
-intake.classify admin_key
-intake.classify agent
-intake.classify builder
-intake.classify designated_lead
-intake.classify member
-intake.classify operator
-intake.classify reader
-intake.classify router
-intake.classify service
-intake.correct admin
-intake.correct admin_key
-intake.correct agent
-intake.correct builder
-intake.correct designated_lead
-intake.correct member
-intake.correct operator
-intake.correct reader
-intake.correct router
-intake.correct service
-intake.decline admin
-intake.decline admin_key
-intake.decline agent
-intake.decline builder
-intake.decline designated_lead
-intake.decline member
-intake.decline operator
-intake.decline reader
-intake.decline router
-intake.decline service
-intake.escalate admin
-intake.escalate admin_key
-intake.escalate agent
-intake.escalate builder
-intake.escalate designated_lead
-intake.escalate member
-intake.escalate operator
-intake.escalate reader
-intake.escalate router
-intake.escalate service
-intake.lead_delivery admin
-intake.lead_delivery admin_key
-intake.lead_delivery agent
-intake.lead_delivery builder
-intake.lead_delivery designated_lead
-intake.lead_delivery member
-intake.lead_delivery operator
-intake.lead_delivery reader
-intake.lead_delivery router
-intake.lead_delivery service
-intake.policy_publish admin
-intake.policy_publish admin_key
-intake.policy_publish agent
-intake.policy_publish builder
-intake.policy_publish designated_lead
-intake.policy_publish member
-intake.policy_publish operator
-intake.policy_publish reader
-intake.policy_publish router
-intake.policy_publish service
-intake.submit admin
-intake.submit admin_key
-intake.submit agent
-intake.submit builder
-intake.submit designated_lead
-intake.submit member
-intake.submit operator
-intake.submit reader
-intake.submit router
-intake.submit service
-milestone.admin admin
-milestone.admin admin_key
-milestone.admin agent
-milestone.admin designated_lead
-milestone.admin member
-milestone.admin operator
-milestone.admin reader
-milestone.admin router
-milestone.delete admin
-milestone.delete agent
-milestone.delete designated_lead
-milestone.delete member
-milestone.delete operator
-milestone.delete reader
-milestone.delete router
-milestone.handoff admin
-milestone.handoff agent
-milestone.handoff designated_lead
-milestone.handoff member
-milestone.handoff operator
-milestone.handoff reader
-milestone.handoff router
-milestone.members admin
-milestone.members agent
-milestone.members designated_lead
-milestone.members member
-milestone.members operator
-milestone.members reader
-milestone.members router
-plugin.secrets admin
-plugin.secrets agent
-plugin.secrets designated_lead
-plugin.secrets member
-plugin.secrets operator
-plugin.secrets reader
-plugin.secrets router
-plugin.switch admin
-plugin.switch agent
-plugin.switch designated_lead
-plugin.switch member
-plugin.switch operator
-plugin.switch reader
-plugin.switch router
-project.admin_fields admin
-project.admin_fields admin_key
-project.admin_fields agent
-project.admin_fields designated_lead
-project.admin_fields member
-project.admin_fields operator
-project.admin_fields reader
-project.admin_fields router
-project.automations admin
-project.automations agent
-project.automations designated_lead
-project.automations member
-project.automations operator
-project.automations reader
-project.automations router
-project.configure admin
-project.configure admin_key
-project.configure agent
-project.configure designated_lead
-project.configure member
-project.configure operator
-project.configure reader
-project.configure router
-project.create_archive reader
-project.create_setup admin
-project.create_setup agent
-project.create_setup designated_lead
-project.create_setup member
-project.create_setup operator
-project.create_setup reader
-project.create_setup router
-project.features admin_key
-project.features reader
-project.image admin
-project.image agent
-project.image designated_lead
-project.image member
-project.image operator
-project.image reader
-project.image router
-project.labels admin
-project.labels admin_key
-project.labels agent
-project.labels designated_lead
-project.labels member
-project.labels operator
-project.labels reader
-project.labels router
-project.lead reader
-project.links reader
-project.members_add admin
-project.members_add admin_key
-project.members_add agent
-project.members_add designated_lead
-project.members_add member
-project.members_add operator
-project.members_add reader
-project.members_add router
-project.members_remove admin
-project.members_remove admin_key
-project.members_remove agent
-project.members_remove designated_lead
-project.members_remove member
-project.members_remove operator
-project.members_remove reader
-project.members_remove router
-project.repo_admin admin
-project.repo_admin admin_key
-project.repo_admin agent
-project.repo_admin designated_lead
-project.repo_admin member
-project.repo_admin operator
-project.repo_admin reader
-project.repo_admin router
-project.report_comment_edit admin
-project.report_comment_edit agent
-project.report_comment_edit designated_lead
-project.report_comment_edit member
-project.report_comment_edit operator
-project.report_comment_edit reader
-project.report_comment_edit router
-project.reports reader
-project.reports_bulk reader
-project.reports_change admin
-project.reports_change agent
-project.reports_change designated_lead
-project.reports_change member
-project.reports_change operator
-project.reports_change reader
-project.reports_change router
-project.reports_export admin
-project.reports_export agent
-project.reports_export designated_lead
-project.reports_export member
-project.reports_export operator
-project.reports_export reader
-project.reports_export router
-project.repos admin
-project.repos admin_key
-project.repos agent
-project.repos designated_lead
-project.repos member
-project.repos operator
-project.repos reader
-project.repos router
-project.rules admin
-project.rules agent
-project.rules designated_lead
-project.rules member
-project.rules operator
-project.rules reader
-project.rules router
-release.app_note reader
-release.delete admin
-release.delete agent
-release.delete designated_lead
-release.delete member
-release.delete operator
-release.delete reader
-release.delete router
-release.draft admin
-release.draft agent
-release.draft designated_lead
-release.draft member
-release.draft operator
-release.draft reader
-release.draft router
-release.edit reader
-release.publish admin
-release.publish agent
-release.publish designated_lead
-release.publish member
-release.publish operator
-release.publish reader
-release.publish router
-release.tag reader
-settings.assistant reader
-settings.global_feature reader
-settings.instance_brand reader
-settings.project_order admin
-settings.project_order agent
-settings.project_order designated_lead
-settings.project_order member
-settings.project_order operator
-settings.project_order reader
-settings.project_order router
-settings.templates reader
-settings.users reader
-settings.users_admin reader
-ticket.archive reader
-ticket.assign reader
-ticket.checklist reader
-ticket.close reader
-ticket.create reader
-ticket.create_done reader
-ticket.create_override_rules reader
-ticket.edit_text reader
-ticket.link reader
-ticket.mark_ready reader
-ticket.milestone admin
-ticket.milestone agent
-ticket.milestone designated_lead
-ticket.milestone member
-ticket.milestone operator
-ticket.milestone reader
-ticket.milestone router
-ticket.move_plan reader
-ticket.move_work reader
-ticket.override_rules reader
-ticket.park reader
-ticket.progress reader
-ticket.quick_ask reader
-ticket.reject reader
-ticket.release_held admin
-ticket.release_held agent
-ticket.release_held designated_lead
-ticket.release_held member
-ticket.release_held operator
-ticket.release_held reader
-ticket.release_held router
-ticket.reopen reader
-ticket.reorder reader
-ticket.set_fields reader
-ticket.set_wait reader
-ticket.subtask reader
-ticket.unarchive reader
-ticket.unpark reader
-ticket.withdraw_wait reader
+attachment.delete reader # reader is judged in current_principal, which the in-memory test replaces
+automation.propose reader # reader is judged in current_principal, which the in-memory test replaces
+card.answer reader # reader is judged in current_principal, which the in-memory test replaces
+card.ask admin # no probe for this row yet (part A2)
+card.ask agent # no probe for this row yet (part A2)
+card.ask designated_lead # no probe for this row yet (part A2)
+card.ask member # no probe for this row yet (part A2)
+card.ask operator # no probe for this row yet (part A2)
+card.ask reader # reader is judged in current_principal, which the in-memory test replaces
+card.ask router # no probe for this row yet (part A2)
+comment.create reader # reader is judged in current_principal, which the in-memory test replaces
+comment.delete reader # reader is judged in current_principal, which the in-memory test replaces
+comment.edit_own reader # reader is judged in current_principal, which the in-memory test replaces
+deploy.manage admin # no probe for this row yet (part A2)
+deploy.manage agent # no probe for this row yet (part A2)
+deploy.manage designated_lead # no probe for this row yet (part A2)
+deploy.manage member # no probe for this row yet (part A2)
+deploy.manage operator # no probe for this row yet (part A2)
+deploy.manage reader # reader is judged in current_principal, which the in-memory test replaces
+deploy.manage router # no probe for this row yet (part A2)
+intake.admit admin # no probe for this row yet (part A2)
+intake.admit admin_key # no probe for this row yet (part A2)
+intake.admit agent # no probe for this row yet (part A2)
+intake.admit builder # no probe for this row yet (part A2)
+intake.admit designated_lead # no probe for this row yet (part A2)
+intake.admit member # no probe for this row yet (part A2)
+intake.admit operator # no probe for this row yet (part A2)
+intake.admit reader # reader is judged in current_principal, which the in-memory test replaces
+intake.admit router # no probe for this row yet (part A2)
+intake.admit service # no probe for this row yet (part A2)
+intake.ask admin # no probe for this row yet (part A2)
+intake.ask admin_key # no probe for this row yet (part A2)
+intake.ask agent # no probe for this row yet (part A2)
+intake.ask builder # no probe for this row yet (part A2)
+intake.ask designated_lead # no probe for this row yet (part A2)
+intake.ask member # no probe for this row yet (part A2)
+intake.ask operator # no probe for this row yet (part A2)
+intake.ask reader # reader is judged in current_principal, which the in-memory test replaces
+intake.ask router # no probe for this row yet (part A2)
+intake.ask service # no probe for this row yet (part A2)
+intake.classify admin # no probe for this row yet (part A2)
+intake.classify admin_key # no probe for this row yet (part A2)
+intake.classify agent # no probe for this row yet (part A2)
+intake.classify builder # no probe for this row yet (part A2)
+intake.classify designated_lead # no probe for this row yet (part A2)
+intake.classify member # no probe for this row yet (part A2)
+intake.classify operator # no probe for this row yet (part A2)
+intake.classify reader # reader is judged in current_principal, which the in-memory test replaces
+intake.classify router # no probe for this row yet (part A2)
+intake.classify service # no probe for this row yet (part A2)
+intake.correct admin # no probe for this row yet (part A2)
+intake.correct admin_key # no probe for this row yet (part A2)
+intake.correct agent # no probe for this row yet (part A2)
+intake.correct builder # no probe for this row yet (part A2)
+intake.correct designated_lead # no probe for this row yet (part A2)
+intake.correct member # no probe for this row yet (part A2)
+intake.correct operator # no probe for this row yet (part A2)
+intake.correct reader # reader is judged in current_principal, which the in-memory test replaces
+intake.correct router # no probe for this row yet (part A2)
+intake.correct service # no probe for this row yet (part A2)
+intake.decline admin # no probe for this row yet (part A2)
+intake.decline admin_key # no probe for this row yet (part A2)
+intake.decline agent # no probe for this row yet (part A2)
+intake.decline builder # no probe for this row yet (part A2)
+intake.decline designated_lead # no probe for this row yet (part A2)
+intake.decline member # no probe for this row yet (part A2)
+intake.decline operator # no probe for this row yet (part A2)
+intake.decline reader # reader is judged in current_principal, which the in-memory test replaces
+intake.decline router # no probe for this row yet (part A2)
+intake.decline service # no probe for this row yet (part A2)
+intake.escalate admin # no probe for this row yet (part A2)
+intake.escalate admin_key # no probe for this row yet (part A2)
+intake.escalate agent # no probe for this row yet (part A2)
+intake.escalate builder # no probe for this row yet (part A2)
+intake.escalate designated_lead # no probe for this row yet (part A2)
+intake.escalate member # no probe for this row yet (part A2)
+intake.escalate operator # no probe for this row yet (part A2)
+intake.escalate reader # reader is judged in current_principal, which the in-memory test replaces
+intake.escalate router # no probe for this row yet (part A2)
+intake.escalate service # no probe for this row yet (part A2)
+intake.lead_delivery admin # no probe for this row yet (part A2)
+intake.lead_delivery admin_key # no probe for this row yet (part A2)
+intake.lead_delivery agent # no probe for this row yet (part A2)
+intake.lead_delivery builder # no probe for this row yet (part A2)
+intake.lead_delivery designated_lead # no probe for this row yet (part A2)
+intake.lead_delivery member # no probe for this row yet (part A2)
+intake.lead_delivery operator # no probe for this row yet (part A2)
+intake.lead_delivery reader # reader is judged in current_principal, which the in-memory test replaces
+intake.lead_delivery router # no probe for this row yet (part A2)
+intake.lead_delivery service # no probe for this row yet (part A2)
+intake.policy_publish admin # no probe for this row yet (part A2)
+intake.policy_publish admin_key # no probe for this row yet (part A2)
+intake.policy_publish agent # no probe for this row yet (part A2)
+intake.policy_publish builder # no probe for this row yet (part A2)
+intake.policy_publish designated_lead # no probe for this row yet (part A2)
+intake.policy_publish member # no probe for this row yet (part A2)
+intake.policy_publish operator # no probe for this row yet (part A2)
+intake.policy_publish reader # reader is judged in current_principal, which the in-memory test replaces
+intake.policy_publish router # no probe for this row yet (part A2)
+intake.policy_publish service # no probe for this row yet (part A2)
+intake.submit admin # no probe for this row yet (part A2)
+intake.submit admin_key # no probe for this row yet (part A2)
+intake.submit agent # no probe for this row yet (part A2)
+intake.submit builder # no probe for this row yet (part A2)
+intake.submit designated_lead # no probe for this row yet (part A2)
+intake.submit member # no probe for this row yet (part A2)
+intake.submit operator # no probe for this row yet (part A2)
+intake.submit reader # reader is judged in current_principal, which the in-memory test replaces
+intake.submit router # no probe for this row yet (part A2)
+intake.submit service # no probe for this row yet (part A2)
+milestone.admin admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.admin reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.admin router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+milestone.delete admin # no probe for this row yet (part A2)
+milestone.delete agent # no probe for this row yet (part A2)
+milestone.delete designated_lead # no probe for this row yet (part A2)
+milestone.delete member # no probe for this row yet (part A2)
+milestone.delete operator # no probe for this row yet (part A2)
+milestone.delete reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.delete router # no probe for this row yet (part A2)
+milestone.handoff admin # no probe for this row yet (part A2)
+milestone.handoff agent # no probe for this row yet (part A2)
+milestone.handoff designated_lead # no probe for this row yet (part A2)
+milestone.handoff member # no probe for this row yet (part A2)
+milestone.handoff operator # no probe for this row yet (part A2)
+milestone.handoff reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.handoff router # no probe for this row yet (part A2)
+milestone.members admin # no probe for this row yet (part A2)
+milestone.members agent # no probe for this row yet (part A2)
+milestone.members designated_lead # no probe for this row yet (part A2)
+milestone.members member # no probe for this row yet (part A2)
+milestone.members operator # no probe for this row yet (part A2)
+milestone.members reader # reader is judged in current_principal, which the in-memory test replaces
+milestone.members router # no probe for this row yet (part A2)
+plugin.secrets admin # no probe for this row yet (part A2)
+plugin.secrets agent # no probe for this row yet (part A2)
+plugin.secrets designated_lead # no probe for this row yet (part A2)
+plugin.secrets member # no probe for this row yet (part A2)
+plugin.secrets operator # no probe for this row yet (part A2)
+plugin.secrets reader # reader is judged in current_principal, which the in-memory test replaces
+plugin.secrets router # no probe for this row yet (part A2)
+plugin.switch admin # no probe for this row yet (part A2)
+plugin.switch agent # no probe for this row yet (part A2)
+plugin.switch designated_lead # no probe for this row yet (part A2)
+plugin.switch member # no probe for this row yet (part A2)
+plugin.switch operator # no probe for this row yet (part A2)
+plugin.switch reader # reader is judged in current_principal, which the in-memory test replaces
+plugin.switch router # no probe for this row yet (part A2)
+project.admin_fields admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.admin_fields reader # reader is judged in current_principal, which the in-memory test replaces
+project.admin_fields router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.automations admin # no probe for this row yet (part A2)
+project.automations agent # no probe for this row yet (part A2)
+project.automations designated_lead # no probe for this row yet (part A2)
+project.automations member # no probe for this row yet (part A2)
+project.automations operator # no probe for this row yet (part A2)
+project.automations reader # reader is judged in current_principal, which the in-memory test replaces
+project.automations router # no probe for this row yet (part A2)
+project.configure admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.configure reader # reader is judged in current_principal, which the in-memory test replaces
+project.configure router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.create_archive admin_key # the admin key needs an owner-confirmed delegation (not built)
+project.create_archive reader # reader is judged in current_principal, which the in-memory test replaces
+project.create_setup admin # no probe for this row yet (part A2)
+project.create_setup agent # no probe for this row yet (part A2)
+project.create_setup designated_lead # no probe for this row yet (part A2)
+project.create_setup member # no probe for this row yet (part A2)
+project.create_setup operator # no probe for this row yet (part A2)
+project.create_setup reader # reader is judged in current_principal, which the in-memory test replaces
+project.create_setup router # no probe for this row yet (part A2)
+project.features admin_key # the admin key needs an owner-confirmed delegation (not built)
+project.features reader # reader is judged in current_principal, which the in-memory test replaces
+project.image admin # no probe for this row yet (part A2)
+project.image agent # no probe for this row yet (part A2)
+project.image designated_lead # no probe for this row yet (part A2)
+project.image member # no probe for this row yet (part A2)
+project.image operator # no probe for this row yet (part A2)
+project.image reader # reader is judged in current_principal, which the in-memory test replaces
+project.image router # no probe for this row yet (part A2)
+project.labels admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.labels reader # reader is judged in current_principal, which the in-memory test replaces
+project.labels router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.lead reader # reader is judged in current_principal, which the in-memory test replaces
+project.links reader # reader is judged in current_principal, which the in-memory test replaces
+project.members_add admin # no probe for this row yet (part A2)
+project.members_add admin_key # no probe for this row yet (part A2)
+project.members_add agent # no probe for this row yet (part A2)
+project.members_add designated_lead # no probe for this row yet (part A2)
+project.members_add member # no probe for this row yet (part A2)
+project.members_add operator # no probe for this row yet (part A2)
+project.members_add reader # reader is judged in current_principal, which the in-memory test replaces
+project.members_add router # no probe for this row yet (part A2)
+project.members_remove admin # no probe for this row yet (part A2)
+project.members_remove admin_key # no probe for this row yet (part A2)
+project.members_remove agent # no probe for this row yet (part A2)
+project.members_remove designated_lead # no probe for this row yet (part A2)
+project.members_remove member # no probe for this row yet (part A2)
+project.members_remove operator # no probe for this row yet (part A2)
+project.members_remove reader # reader is judged in current_principal, which the in-memory test replaces
+project.members_remove router # no probe for this row yet (part A2)
+project.repo_admin admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin member # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.repo_admin reader # reader is judged in current_principal, which the in-memory test replaces
+project.repo_admin router # a project_admin right (a grant, with and without) is not built in the world yet (part A2); the admin key needs a delegation as well
+project.report_comment_edit admin # no probe for this row yet (part A2)
+project.report_comment_edit agent # no probe for this row yet (part A2)
+project.report_comment_edit designated_lead # no probe for this row yet (part A2)
+project.report_comment_edit member # no probe for this row yet (part A2)
+project.report_comment_edit operator # no probe for this row yet (part A2)
+project.report_comment_edit reader # reader is judged in current_principal, which the in-memory test replaces
+project.report_comment_edit router # no probe for this row yet (part A2)
+project.reports reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_bulk admin # a report old enough to archive is not built: no success to assert
+project.reports_bulk reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_change admin # no probe for this row yet (part A2)
+project.reports_change agent # no probe for this row yet (part A2)
+project.reports_change designated_lead # no probe for this row yet (part A2)
+project.reports_change member # no probe for this row yet (part A2)
+project.reports_change operator # no probe for this row yet (part A2)
+project.reports_change reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_change router # no probe for this row yet (part A2)
+project.reports_export admin # no probe for this row yet (part A2)
+project.reports_export agent # no probe for this row yet (part A2)
+project.reports_export designated_lead # no probe for this row yet (part A2)
+project.reports_export member # no probe for this row yet (part A2)
+project.reports_export operator # no probe for this row yet (part A2)
+project.reports_export reader # reader is judged in current_principal, which the in-memory test replaces
+project.reports_export router # no probe for this row yet (part A2)
+project.repos admin # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos admin_key # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos agent # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos designated_lead # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos member # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos operator # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.repos reader # reader is judged in current_principal, which the in-memory test replaces
+project.repos router # a project_admin right (a grant, with and without) is not built in the world yet (part A2)
+project.rules admin # no probe for this row yet (part A2)
+project.rules agent # no probe for this row yet (part A2)
+project.rules designated_lead # no probe for this row yet (part A2)
+project.rules member # no probe for this row yet (part A2)
+project.rules operator # no probe for this row yet (part A2)
+project.rules reader # reader is judged in current_principal, which the in-memory test replaces
+project.rules router # no probe for this row yet (part A2)
+release.app_note reader # reader is judged in current_principal, which the in-memory test replaces
+release.delete admin # no probe for this row yet (part A2)
+release.delete agent # no probe for this row yet (part A2)
+release.delete designated_lead # no probe for this row yet (part A2)
+release.delete member # no probe for this row yet (part A2)
+release.delete operator # no probe for this row yet (part A2)
+release.delete reader # reader is judged in current_principal, which the in-memory test replaces
+release.delete router # no probe for this row yet (part A2)
+release.draft admin # no probe for this row yet (part A2)
+release.draft agent # no probe for this row yet (part A2)
+release.draft designated_lead # no probe for this row yet (part A2)
+release.draft member # no probe for this row yet (part A2)
+release.draft operator # no probe for this row yet (part A2)
+release.draft reader # reader is judged in current_principal, which the in-memory test replaces
+release.draft router # no probe for this row yet (part A2)
+release.edit reader # reader is judged in current_principal, which the in-memory test replaces
+release.publish admin # no probe for this row yet (part A2)
+release.publish agent # no probe for this row yet (part A2)
+release.publish designated_lead # no probe for this row yet (part A2)
+release.publish member # no probe for this row yet (part A2)
+release.publish operator # no probe for this row yet (part A2)
+release.publish reader # reader is judged in current_principal, which the in-memory test replaces
+release.publish router # no probe for this row yet (part A2)
+release.tag reader # reader is judged in current_principal, which the in-memory test replaces
+settings.assistant reader # reader is judged in current_principal, which the in-memory test replaces
+settings.global_feature reader # reader is judged in current_principal, which the in-memory test replaces
+settings.instance_brand reader # reader is judged in current_principal, which the in-memory test replaces
+settings.project_order admin # no probe for this row yet (part A2)
+settings.project_order agent # no probe for this row yet (part A2)
+settings.project_order designated_lead # no probe for this row yet (part A2)
+settings.project_order member # no probe for this row yet (part A2)
+settings.project_order operator # no probe for this row yet (part A2)
+settings.project_order reader # reader is judged in current_principal, which the in-memory test replaces
+settings.project_order router # no probe for this row yet (part A2)
+settings.templates reader # reader is judged in current_principal, which the in-memory test replaces
+settings.users reader # reader is judged in current_principal, which the in-memory test replaces
+settings.users_admin reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.archive reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.assign reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.checklist admin # a real checklist line needs an automation: no success to assert
+ticket.checklist member # a real checklist line needs an automation: no success to assert
+ticket.checklist reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.close reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create_done reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.create_override_rules reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.edit_text reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.link reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.mark_ready reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.milestone admin # no probe for this row yet (part A2)
+ticket.milestone agent # no probe for this row yet (part A2)
+ticket.milestone designated_lead # no probe for this row yet (part A2)
+ticket.milestone member # no probe for this row yet (part A2)
+ticket.milestone operator # no probe for this row yet (part A2)
+ticket.milestone reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.milestone router # no probe for this row yet (part A2)
+ticket.move_plan reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.move_work reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.override_rules reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.park reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.progress reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.quick_ask reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.reject reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.release_held admin # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held agent # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held designated_lead # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held member # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held operator # a held ticket needs a milestone handoff: not built (part A2)
+ticket.release_held reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.release_held router # a held ticket needs a milestone handoff: not built (part A2)
+ticket.reopen reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.reorder reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.set_fields reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.set_wait reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.subtask reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.unarchive reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.unpark reader # reader is judged in current_principal, which the in-memory test replaces
+ticket.withdraw_wait reader # reader is judged in current_principal, which the in-memory test replaces

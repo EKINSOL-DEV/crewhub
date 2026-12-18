@@ -66,6 +66,15 @@ WHO: dict[str, Principal] = {
     ),
 }
 OUTSIDER = _agent(OTHER_AGENT)
+# the crewhub lead's own admin-scope key (the agent carries `is_crewhub_lead`, set in `make_client`)
+CREWHUB_LEAD = Principal(
+    id="tools-lead",
+    kind="agent",
+    display_name="t",
+    via="key",
+    agent_role="lead",
+    key_scope="admin",
+)
 # a second human admin who is not the owner (the unfavourable state of every "the owner only" row)
 ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", role="admin")
 
@@ -92,6 +101,8 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
         features.set_feature(
             state.db, state.bus, PROJECT, "deploy", True, revision=0, actor_id=OWNER_ID
         )
+        with app.state.chl.db.write() as conn:
+            conn.execute("UPDATE agents SET is_crewhub_lead = 1 WHERE principal_id = 'tools-lead'")
         as_(c, WHO["admin"])  # the second admin (the unfavourable state of the owner-only rows)
         made = c.post(
             "/api/users",
@@ -116,10 +127,10 @@ def refused(response: Any) -> bool:
 @dataclass
 class World:
     client: TestClient
+    mode: str = "log"  # the agent write boundary mode now set in the app
     versions: dict[str, int] = field(
         default_factory=dict
     )  # the version each ticket has (speeds the setup)
-    mode_revision: int = 0
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
         as_(self.client, who)
