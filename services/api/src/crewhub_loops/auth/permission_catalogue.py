@@ -24,8 +24,8 @@ letters by position.
 
 THE CEILINGS ARE VERIFIED ONLY WHERE THE PARITY TEST SAYS SO (CL-850, part A):
 `tests/test_permission_parity.py` sends the real request of each probed row, as each caller
-kind, and fails on any difference; the cells it could not probe are listed in
-`tests/permission_parity_unprobed.txt` and asserted. The letters describe the agent write
+kind, and fails on any difference; the cells it could not probe are listed, each with a
+status, in `auth/permission_verification.py` and asserted. The letters describe the agent write
 boundary modes `off` and `log`; in `on` an agent also needs standing in the project. Until a
 cell is probed no code and no UI reads it as truth (the boot check reads the road table, and the
 agent, router, designated-lead and operator letters only to refuse an agent-open action on a
