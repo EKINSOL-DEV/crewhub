@@ -270,9 +270,10 @@ def test_a_failed_stop_a_lock_that_is_not_the_proof_a_holder_or_docker_removes_n
     w.fs.unlink(XS / "state/.owner.lock")
     assert delete(w)[0] == 6 and "owner lock file is missing" in capsys.readouterr().err
     w = data_with_keys()
-    assert delete(w, holders=[4242])[0] == 6
+    holder = os.getpid() + 1  # never our own pid: the purge drops that one from the holders
+    assert delete(w, holders=[holder])[0] == 6
     assert (
-        "(pid 4242): nothing was removed (the service was stopped and is left stopped"
+        f"(pid {holder}): nothing was removed (the service was stopped and is left stopped"
         in capsys.readouterr().err
     )
     w = data_with_keys()
