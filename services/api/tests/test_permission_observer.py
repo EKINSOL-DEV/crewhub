@@ -1,67 +1,105 @@
 """CL-865: the roles shadow. Two behaviours, in memory, no file, no process, no waiting."""
 
 import asyncio
+import sqlite3
+from typing import Any
 
 from crewhub_loops.api.permission_observer_mw import PermissionObserver
+from crewhub_loops.auth import permission_observer as po
 from crewhub_loops.auth.permission_observer import (
     QUEUE_MAX,
     UNKNOWN,
+    Counts,
     Event,
     Observer,
     Standing,
     Who,
+    aggregate,
     judge,
+    write_row,
 )
 
 AGENT = Who("ag_1", "agent", None, "lead", "agent", False, False, False, False)
+OPERATOR = Who("ag_2", "agent", None, "lead", "agent", True, False, False, False)
+MEMBER_STANDING = Standing("p", True, False, False)
+OUTSIDE = Standing("p", False, False, False)
 
 
 def event(method: str, template: str, status: int, who: Who = AGENT) -> Event:
     return Event("2026-12-18", method, template, status, who, None, None)
 
 
-def test_an_outside_agent_loses_and_a_create_without_a_project_is_never_a_loss() -> None:
-    outside = judge(event("POST", "/api/tickets/{ref}/comments", 403), Standing("p", False, False))
-    assert [(r.guard, r.catalogue, r.proposed, r.problem) for r in outside] == [
-        ("refused", "allow", "deny", None)
+def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said() -> None:
+    comment = "/api/tickets/{ref}/comments"
+    judged = [
+        judge(event("POST", comment, 403), OUTSIDE),  # an outsider refused: no finding, no loss
+        judge(event("POST", comment, 201), MEMBER_STANDING),
+        judge(event("PATCH", "/api/tickets/{ref}", 200), MEMBER_STANDING),  # several actions
+        judge(event("POST", "/api/tickets", 201), UNKNOWN),  # the project is in the body
+        judge(event("POST", "/api/releases/{release_id}/app-note", 201, OPERATOR), UNKNOWN),
+        judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
     ]
-    unresolved = judge(event("POST", "/api/tickets", 201), UNKNOWN)
-    assert unresolved  # a create names several actions: every one is undetermined, none a loss
-    assert {(r.kind, r.catalogue, r.proposed) for r in unresolved} == {
-        ("agent?", "unknown", "unknown")
-    }
-    member = judge(event("POST", "/api/tickets/{ref}/comments", 201), Standing("p", True, False))
-    assert [(r.guard, r.proposed) for r in member] == [("allowed", "allow")]
+    assert all(row is not None for row in judged)
+    outsider, member, patch, create, operator, progress = judged
+    assert (outsider.guard, outsider.catalogue, outsider.proposed, outsider.finding) == (  # type: ignore[union-attr]
+        "refused",
+        "allow",
+        "deny",
+        "",
+    )
+    assert (member.guard, member.proposed, member.delta) == ("allowed", "allow", "none")  # type: ignore[union-attr]
+    assert (patch.catalogue, patch.proposed, patch.delta) == ("unknown", "unknown", "undetermined")  # type: ignore[union-attr]
+    assert patch.action == "PATCH /api/tickets/{ref}"  # type: ignore[union-attr]
+    assert create.kind.endswith("?") and create.delta == "undetermined"  # type: ignore[union-attr]
+    assert operator.kind == "operator?" and operator.finding == ""  # type: ignore[union-attr]
+    assert progress.proposed == "conditional"  # type: ignore[union-attr]
+    # the stored rows and the route's sums: one request counted once, no re-derived rule
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.executescript(po._SCHEMA)
+    counts = Counts(0, 0)
+    for row in judged:
+        write_row(conn, row, counts)  # type: ignore[arg-type]
+    total = aggregate(conn, "2026-12-18")
+    by_project = {r["project"]: r for r in total["perProject"]}
+    assert sum(r["writes"] for r in total["perProject"]) == len(judged)
+    assert by_project["p"]["writes"] == 4 and by_project["-"]["writes"] == 2
+    assert all(r["mismatches"] == 0 and r["wouldLose"] == 0 for r in total["perProject"])
+    assert total["findings"] == []
+    conn.close()
 
 
 def test_a_full_queue_drops_and_a_failing_observer_never_touches_the_request() -> None:
     observer = Observer(path=None)  # type: ignore[arg-type]  # never started: no file is opened
     for _ in range(QUEUE_MAX + 1):
         observer.submit(event("POST", "/api/tickets", 201))
-    assert observer.health()["droppedQueueFull"] == 1
+    assert observer.health()["droppedQueueFull"] == 1 and observer.health()["queued"] == QUEUE_MAX
 
-    def broken(_: Event) -> None:
+    calls: list[Event] = []
+
+    def broken(item: Event) -> None:
+        calls.append(item)
         raise RuntimeError("the sink fails")
 
     class Route:
         path = "/api/tickets"
 
-    sent: list[dict[str, object]] = []
+    sent: list[dict[str, Any]] = []
+    start = {"type": "http.response.start", "status": 201, "headers": [(b"x-a", b"1")]}
+    body = {"type": "http.response.body", "body": b"ok", "more_body": False}
 
     async def app(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
         scope["route"] = Route()
         scope["state"] = {"principal": AGENT}
-        await send({"type": "http.response.start", "status": 201, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})
+        await send(dict(start))
+        await send(dict(body))
 
-    async def send(message: dict[str, object]) -> None:
+    async def send(message: dict[str, Any]) -> None:
         sent.append(message)
 
-    async def receive() -> dict[str, object]:
+    async def receive() -> dict[str, Any]:
         return {"type": "http.request"}
 
-    asyncio.run(
-        PermissionObserver(app, sink=broken)({"type": "http", "method": "POST"}, receive, send)  # type: ignore[arg-type]
-    )
-    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
-    assert sent[0]["status"] == 201
+    scope = {"type": "http", "method": "POST"}
+    asyncio.run(PermissionObserver(app, sink=broken)(scope, receive, send))  # type: ignore[arg-type]
+    assert sent == [start, body]  # the very messages, headers and body included
+    assert len(calls) == 1 and calls[0].status == 201 and calls[0].template == "/api/tickets"

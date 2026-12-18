@@ -4,53 +4,74 @@
 
 ## What it records
 
-For every write request on `/api` (POST, PUT, PATCH, DELETE) it records, per day, project, principal, catalogue action:
+For every write request on `/api` (POST, PUT, PATCH, DELETE) it records ONE judgement, per day, project, principal and catalogue action:
 
-- **what today's guard did**: from the response status alone. `2xx` is `allowed`, `403` is `refused`, `404` is `not_found` (never a refusal),
-  anything else is `other`;
-- **what the catalogue says** (`auth/permission_check.py`): `allow`, `deny`, `conditional` (a `C` or `O` letter, never counted as a yes or a no);
-- **what the proposed roles would say** (`auth/permission_roles.py`, cut to the caller kind's ceiling): `allow`, `deny`, `conditional`, `unknown`.
+- **what today's guard did**, from the response status alone: `2xx` is `allowed`, `403` is `refused` (**a 403 for any reason**, not always the permission
+  guard: a disabled account, an expired delegation or the write boundary also give 403), `404` is `not_found` (never a refusal), anything else `other`;
+- **what the catalogue says** (`auth/permission_check.py` `decide`): `allow`, `deny`, `conditional` (a `C` or `O` letter, never counted as a yes or a no);
+- **what the proposed roles would say** (`permission_check.decide_by_roles`, the one function step 8 enforces, fed by `permission_roles.roles_for`).
+  A `C` or `O` letter stays `conditional` before any role is looked at; an installation-scope action and a kind that holds no role (`admin_key`,
+  `builder`, `reader`, `service`) keep the ceiling's own outcome; the project-admin grant of an agent counts.
 
-A **finding** is a difference between the guard and the catalogue: a write that was allowed where the ceiling says no, or refused where the
-ceiling says yes and the caller is a member. Findings are a capped sample (50 rows).
+The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `undetermined`, `none`; `finding`); the read route only sums what was stored.
+
+- **A road with several actions** (a ticket move, a ticket create) is ONE request. A `delta` of `lose` or `gain` and a finding exist only when EVERY action
+  of the road gives the same answer; otherwise the row is `undetermined` and is stored once under the road (`PATCH /api/tickets/{ref}`).
+- **Unknown, never a refusal:** an agent whose kind depends on its standing in the project (an ordinary agent, an operator, a router) gets `unknown` when
+  the project, its membership, its lead or its project-admin right could not be read. A write whose project is in the body (a ticket create) is `unknown`.
+- A **finding** is a difference between the guard and the catalogue: allowed where the ceiling says no, or refused (a 403) where the ceiling says yes and
+  the caller is a member, a lead or not an ordinary agent. The sample holds the newest 50.
 
 ## Not verified
 
 **The counts never claim to be verified.** The catalogue and the proposed roles are typed by hand, and the parity test
-(`tests/test_permission_parity.py`) still lists cells it could not probe. The read route answers `"verified": false` with a note, and
-`VERIFIED` follows `permission_check.ENFORCING`, which stays false exactly while that list is not empty.
+(`tests/test_permission_parity.py`) still lists cells it could not probe. The read route answers `"verified": false` with a note. `VERIFIED` is a
+literal, changed by hand together with the note when the owner accepts the roles.
 
 ## What it does not see
 
 - Writes that do not come through a request: the postman, the watchdog, scheduled runs and the `system` actor.
-- An indirect transition (a release, a deploy, a milestone) shows only as the request that caused it.
-- A write whose project is in the request body (a ticket create) has no project in the path: it is counted with the project `-` and as
-  `unknown`, never as a loss.
+- An indirect transition (a release, a deploy, a milestone) shows only as the request that caused it. A milestone reference never resolves to a project
+  here, so a milestone write of an ordinary agent is `unknown` and the rest are counted under the project `-`.
+- The standing is read after the response: a request that itself changes a lead or a membership is judged against the new state.
+- A plugin's own routes (the catalogue's exemption) are not counted.
 - This does not meet the CL-850 acceptance line "every write goes through one check in the core functions". That stays open for step 8.
 
 ## How it stays off the request path
 
-- One pure ASGI middleware (`api/permission_observer_mw.py`) forwards every message unchanged. After the response has been sent it reads
-  attributes only (route template, status, a few facts of the principal, the project slug and ticket reference of the path) and calls
-  `put_nowait` on a bounded in-memory queue (1000). **A full queue drops the event** and counts it (`droppedQueueFull`). Nothing waits.
+- One pure ASGI middleware (`api/permission_observer_mw.py`) forwards every message unchanged. After the response has been sent it reads attributes only
+  (route template, status, a few facts of the principal, the path's project slug and ticket reference, each capped at 64 characters) and calls
+  `Observer.submit`. **`submit` takes no lock at all:** it compares the length of a deque, appends to it (both atomic) and increments a counter that only
+  the event-loop thread writes. The queue holds 1000 events; **a full queue drops the event** and counts it (`droppedQueueFull`). The worker polls every
+  100 ms, so nothing signals it. The locks the request thread can touch through the observer: none.
 - An exception in the observer is swallowed there; it cannot change a status, a body, a header or a latency.
-- The event holds no body, query, header, ticket text, message or key. The route is the TEMPLATE, never the real path.
-- **One worker thread** (`auth/permission_observer.py`), started and stopped by the app's lifespan, judges the event and writes it to its
-  **own file** `<state folder>/permission-observer.db` (with `-wal` and `-shm`). It shares no queue, thread, lock, counter or file with the
-  write-boundary record (CL-315), which is unchanged.
-- The worker reads the main database only through **its own read-only connection** (`mode=ro`, `query_only`, 50 ms timeout), one narrow
-  query at a time, never retried. The main database runs in WAL mode (`db/connection.py`), where a reader never blocks the writer; the reader
-  refuses to open when the file is not in WAL mode. A lookup that fails makes the cell `unknown`.
-- A worker that cannot start or crashes: the state shows `failed`, events are dropped and counted, the app keeps running, nothing restarts in
-  a request.
+- The event holds no body, query, header, ticket text, message or key. The route is the TEMPLATE, never the real path. **The path segments are never
+  stored:** the worker validates them (project slug and ticket reference rules) before a lookup, and the file holds only the canonical slug of a project
+  row, or `-`.
+- **One worker thread** (`auth/permission_observer.py`), started and stopped by the app's lifespan, judges the event and writes it to its **own file**
+  `<state folder>/permission-observer.db` (with `-wal` and `-shm`). It shares no queue, thread, lock, counter or file with the write-boundary record
+  (CL-315), which is unchanged. Before it opens anything the file is compared (resolved path and inode) with the main database and the boundary file; on a
+  collision the observer is off (`failed`, with the reason in the health answer).
+- The worker reads the main database only through **its own read-only connection** (`mode=ro`, `query_only`, 50 ms timeout), one narrow query at a time,
+  never retried. The main database runs in WAL mode (`db/connection.py`), where a reader never blocks the writer; the reader refuses to open when the
+  file is not in WAL mode. A lookup that fails makes the cell `unknown`.
+- Stop: an independent stop signal, checked every turn of the worker, which closes both connections when it leaves. A worker that dies makes the observer
+  `failed`; what is sent to it afterwards is counted (`droppedFailed`). A worker that cannot start or open its file never stops the app.
 
 ## The file (for whoever deploys)
 
-A new file in the data folder, **not** in the backup's must-have list, safe to delete at any time (the counts start empty again). No
-migration in the main database. Rows older than 30 days go once a day; above 20 000 count rows the **oldest day** goes first (`capped`).
+A new file in the data folder, **not** in the backup's must-have list, safe to delete at any time (the counts start empty again). No migration in the
+main database. Rows older than 30 days go once a day; above 20 000 count rows the **oldest day** goes first (`capped`); when every key is from today a
+new key is refused instead, never today's rows deleted.
 
 ## The read route
 
-`GET /api/permissions/observed?days=7` (1 to 90), **human admins only** (an operator agent is refused). It answers the health of the observer
-and the counts per project, per principal and per action (`writes`, `allowed`, `refused`, `notFound`, `wouldLose`, `wouldGain`,
-`conditional`, `undetermined`, `mismatches`), plus the findings sample.
+`GET /api/permissions/observed?days=7` (1 to 90; `days` UTC dates, today included), **human admins only** (an operator agent is refused). It answers the
+health of the observer and the counts per project, per principal and per action (`writes`, `allowed`, `refused`, `notFound`, `wouldLose`, `wouldGain`,
+`conditional`, `undetermined`, `mismatches`), plus the findings sample. A file that cannot be read gives `readFailed`, not an error.
+
+## When it goes
+
+The observer is a leaf. It is **deleted one observation window after the step 8 switch**: once the roles enforce, "what today's guard did" and "what the
+roles would say" are the same function and the comparison tells nothing. `decide_by_roles` stays; the middleware, the worker, the route, the route-access
+line, this note and the state file go.
