@@ -25,16 +25,26 @@ from pydantic import ValidationError
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, require_human
-from crewhub_loops.contracts.plugins import PLUGIN_ID, SDK_VERSION, PluginManifest
+from crewhub_loops.contracts.plugins import (
+    HOOK_API_VERSION,
+    PLUGIN_ID,
+    SDK_VERSION,
+    SUPPORTED_SDKS,
+    PluginManifest,
+)
 from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
 from crewhub_loops.domain.plugins import plugin_enabled
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import migrations
+from crewhub_loops.hooks.dispatch import Dispatcher
+from crewhub_loops.hooks.registry import Registration
+from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
+from crewhub_loops.plugins.sdk1_adapter import declarations
 from crewhub_loops.plugins.secrets import SecretStore
+from crewhub_loops.semver import satisfies
 from crewhub_loops.settings import Settings
 
 MAX_MANIFEST_BYTES = 16 * 1024
@@ -116,13 +126,15 @@ def read_manifest(folder: Path) -> PluginManifest:
             reason="invalid_manifest",
             plugin=name,
         )
-    if manifest.sdk != SDK_VERSION:
+    if manifest.sdk not in SUPPORTED_SDKS:
         raise PluginError(
             f"plugin {name}: it is made for sdk {manifest.sdk},"
-            f" this server speaks sdk {SDK_VERSION}",
+            f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}",
             reason="invalid_manifest",
             plugin=name,
         )
+    if manifest.sdk != SDK_VERSION:
+        _refuse_sdk2_manifest(manifest)
     if manifest.secrets and not manifest.hosts:
         raise PluginError(
             f"plugin {name}: it declares secrets, so it must declare the hosts it calls (`hosts`)",
@@ -146,6 +158,27 @@ def read_manifest(folder: Path) -> PluginManifest:
             f"plugin {name}: a plugin folder holds no symlink", reason="symlink", plugin=name
         )
     return manifest
+
+
+def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
+    """CL-852: an SDK 2 plugin gets a `ctx` with hooks only: no secrets, hosts, host tasks or
+    routes, so a manifest that declares them is refused (it could never use them), and the hook
+    API it asks for must be the one this server has."""
+    name = manifest.id
+    if manifest.secrets or manifest.hosts or manifest.host_tasks or manifest.installation_wide:
+        raise PluginError(
+            f"plugin {name}: an sdk 2 plugin declares no secrets, hosts, host tasks or"
+            " installation-wide routes yet",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    wanted = manifest.requires.hooks
+    if wanted is not None and not satisfies(HOOK_API_VERSION, wanted):
+        raise PluginError(
+            f"plugin {name}: it needs the hook API {wanted}, this server has {HOOK_API_VERSION}",
+            reason="invalid_manifest",
+            plugin=name,
+        )
 
 
 def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
@@ -285,6 +318,7 @@ REASONS = frozenset(
         "refused",
         "migration_refused",
         "duplicate_id",
+        "hooks_invalid",
         "import_failed",
         "invalid_folder_name",
         "invalid_manifest",
@@ -325,9 +359,15 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     directory = plugins_dir(state.settings)
     stopped_at = ""
     try:
-        for folder, manifest in discover_plugins(directory):
-            stopped_at = folder.name
-            _load_one(app, state, registry, secrets, transport, folder, manifest)
+        found = discover_plugins(directory)
+        for folder, manifest in found:
+            if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
+                stopped_at = folder.name
+                _load_one(app, state, registry, secrets, transport, folder, manifest)
+        stopped_at = ""  # an SDK 2 refusal names its own plugin
+        state.services["hooks"] = _load_hooks(
+            state, registry, [(f, m) for f, m in found if m.sdk != SDK_VERSION]
+        )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
         # our own code and the class; the sentence stays out (a migration error embeds the text
@@ -356,6 +396,56 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     assert_routes_guarded(app)  # the boot check holds for what a plugin added too
     assert_route_kinds_known(app)  # CL-615: and only route kinds the checks judge
     return registry
+
+
+def _load_hooks(
+    state: AppState, registry: PluginRegistry, sdk2: list[tuple[Path, PluginManifest]]
+) -> Dispatcher:
+    """CL-852 (S2): the hook registry. What each SDK 1 plugin already contributes is declared for
+    observation; then the SDK 2 plugins load in two phases: (1) every plugin is imported and its
+    `register(ctx)` run, and every registration validated, with no database access and before
+    any SDK 2 migration; (2) their migrations, in dependency order. Last, all is published at
+    once. Returns the dispatcher (every hook in `observe` mode); nothing calls it yet."""
+    regs: list[Registration] = []
+    for installed in registry.list():  # the SDK 1 plugins loaded above
+        if installed.context is not None:
+            regs.append(
+                Registration(installed.manifest.id, declared=declarations(installed.context))
+            )
+    ids = {m.id for _, m in sdk2}
+    ranks = hook_load.dependency_ranks(
+        {m.id: [r for r in m.requires.features if r in ids] for _, m in sdk2}
+    )
+    collected: list[tuple[Path, PluginManifest]] = sorted(
+        sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id)
+    )
+    for folder, manifest in collected:
+        module = _load_module(manifest, folder)
+        reg = hook_load.collect(manifest, module, ranks[manifest.id])
+        hook_load.validate(reg)
+        regs.append(reg)
+    for folder, manifest in collected:  # phase 2: only now does an SDK 2 plugin touch the database
+        installed = Installed(manifest, folder)
+        row = state.db.query_one(
+            "SELECT version FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
+        )
+        before = int(row["version"]) if row is not None else 0
+        try:
+            installed.version_applied = migrations.apply(state.db, manifest.id, folder)
+        except PluginError as exc:
+            if exc.reason == "refused":
+                exc.reason = "migration_refused"
+            exc.plugin = exc.plugin or manifest.id
+            raise
+        registry.installed[manifest.id] = installed
+        log.info(
+            "plugin %s: loaded (sdk 2), version %s, schema version %d, %d migration(s) applied now",
+            manifest.id,
+            manifest.version,
+            installed.version_applied,
+            installed.version_applied - before,
+        )
+    return hook_load.publish(regs)
 
 
 def _load_one(  # type: ignore[no-untyped-def]

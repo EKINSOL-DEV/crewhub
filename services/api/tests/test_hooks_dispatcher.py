@@ -1,6 +1,6 @@
 """CL-852 (S1): the hook dispatcher alone. Pure and in memory: no app, no database file, no
-process. The two last tests keep the package honest: it imports nothing of the server, and nothing
-calls it (they read the source files of the repository).
+process. The two last tests keep the package honest: it imports nothing of the server, and only the plugin
+loader calls it (they read the source files of the repository).
 
 The threat model of the guards below: honest mistakes by our own builders and by plugin authors,
 not hostile code."""
@@ -32,6 +32,7 @@ from crewhub_loops.hooks import (
 )
 from crewhub_loops.hooks.dispatch import Outcome, Session
 from crewhub_loops.hooks.errors import HookError, HookRegistrationError
+from crewhub_loops.hooks.registry import Declaration
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -220,12 +221,17 @@ def test_a_failed_publish_keeps_the_live_registry_and_the_table_is_read_only() -
     assert [i.feature_id for i in registry.table.impls["guard"]] == ["b"]  # replaced whole
 
 
-def test_a_cycle_of_requirements_is_refused_and_an_unregistered_one_is_not_a_node() -> None:
+def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> None:
     registry = Registry(SPECS)
-    with pytest.raises(HookRegistrationError, match="cycle: a -> b -> a"):
-        registry.publish([feature("a", requires=("b",)), feature("b", requires=("a",))])
-    table = registry.publish([feature("a", requires=("builtin",))])
-    assert dict(table.ranks) == {"a": 0}
+    for bad in (-1, True, "1"):
+        with pytest.raises(HookRegistrationError, match="rank is 0 or more"):
+            registry.publish([feature("a", rank=bad)])  # type: ignore[arg-type]
+    with pytest.raises(HookRegistrationError, match="not declarable"):
+        registry.publish([feature("a", declared=(Declaration("web", "x"),))])
+    with pytest.raises(HookRegistrationError, match="twice"):
+        registry.publish([feature("a", declared=(Declaration("job", "x"),) * 2)])
+    registry.publish([feature("b", rank=2, declared=(Declaration("route", "GET /x"),))])
+    assert registry.describe()["declared"] == [{"feature": "b", "kind": "route", "name": "GET /x"}]
 
 
 # ---- order, wrappers, filter ------------------------------------------------------------------
@@ -234,7 +240,7 @@ def test_a_cycle_of_requirements_is_refused_and_an_unregistered_one_is_not_a_nod
 def test_the_order_is_total_and_does_not_depend_on_registration_order() -> None:
     regs = [
         feature("zeta", logger("guard", "zeta")),
-        feature("alpha", logger("guard", "alpha"), requires=("zeta",)),
+        feature("alpha", logger("guard", "alpha"), rank=1),
         feature("mid", logger("guard", "mid", priority=Priority.TRYLAST)),
         feature("first", logger("guard", "first", priority=Priority.TRYFIRST)),
         feature("core-early", logger("guard", "core-early", phase=-1), core=True),
@@ -389,11 +395,12 @@ def test_a_veto_reaches_the_caller_unchanged_and_stops_what_comes_after() -> Non
     for raising, kind in ((refuse, Refusal), (crash, ValueError)):
         _, _, session = setup(
             feature("a", raising),
-            feature("b", logger("guard", "b"), requires=("a",)),
+            feature("b", logger("guard", "b"), rank=1),
             on={"p": {"a", "b"}},
         )
         with pytest.raises(kind):
             session.call("guard", project_id="p", log=after)
+        assert session.vetoer == "a"  # the exception is unchanged; the session says whose it was
     assert after == []  # `b` runs after `a` and never ran
 
 
@@ -465,8 +472,8 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     regs = (
         feature("a", broken),
-        feature("b", declines, requires=("a",)),
-        feature("c", fine, requires=("b",)),
+        feature("b", declines, rank=1),
+        feature("c", fine, rank=2),
     )
     _, obs, session = setup(*regs, unit=unit)
     out = session.call("note", project_id="p", log=[])
@@ -484,9 +491,7 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
     for fail in ("enter", "restore", "swallow"):
         ran: list[str] = []
         failing = Unit({"p": {"a", "c"}}, fail=fail)
-        _, _, session = setup(
-            feature("a", broken), feature("c", fine, requires=("a",)), unit=failing
-        )
+        _, _, session = setup(feature("a", broken), feature("c", fine, rank=1), unit=failing)
         with pytest.raises(HookError, match="unit of work"):
             session.call("note", project_id="p", log=ran)
         assert ran == [], fail  # the second implementation never ran
@@ -642,7 +647,7 @@ def _calls_hooks(source: bytes, package: list[str] | None) -> bool:
     return any(parts[:2] == ["crewhub_loops", "hooks"] for parts in _named(source, package))
 
 
-def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
+def test_only_the_plugin_loader_calls_the_hooks_package() -> None:
     """Every import that names the package (each file that holds the word `hooks` is parsed whole), in the server, the plugins and the clients:
     absolute, aliased, over several lines, and relative forms resolved against the importing
     file. Calling `importlib` with a string is out of the threat model."""
@@ -665,7 +670,7 @@ def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
     with pytest.raises(SyntaxError):
         _calls_hooks(b"from crewhub_loops.hooks import (\n", None)
     root = SRC.parents[3]
-    scanned = 0
+    callers: set[str] = set()
     for top in (SRC, root / "plugins", root / "clients"):
         for path in top.rglob("*.py"):
             if HOOKS in path.parents:
@@ -673,7 +678,14 @@ def test_nothing_outside_the_hooks_package_calls_it_yet() -> None:
             data = path.read_bytes()
             if b"hooks" not in data:
                 continue
-            scanned += 1
             package = list(path.parent.relative_to(SRC.parent).parts) if top == SRC else None
-            assert not _calls_hooks(data, package), path
-    assert scanned >= 1  # the scan did find files that mention the word
+            if _calls_hooks(data, package):
+                callers.add(str(path.relative_to(SRC)))
+    # S2: only the plugin loader may import the package, and it is the whole list: `loader.py`
+    # builds the registry, `hook_load.py` is its SDK 2 half, `sdk1_adapter.py` writes down what an
+    # SDK 1 plugin contributes. No domain, route, plugin or client file calls it.
+    assert callers == {
+        "plugins/hook_load.py",
+        "plugins/loader.py",
+        "plugins/sdk1_adapter.py",
+    }

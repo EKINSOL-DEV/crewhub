@@ -8,8 +8,9 @@ depends on the order of registration or on folder order:
 
     (phase, feature rank, priority class, feature id, function name)
 
-`rank` is the depth of a feature in the `requires` graph among the registered features (a feature
-comes after what it requires); a cycle is refused.
+`rank` is the depth of a feature in the `requires` graph. The CALLER supplies it (the plugin
+loader walks the manifests' graph once, and refuses a cycle there): this registry has no graph
+walker of its own, so there is one order and one cycle message.
 """
 
 import dis
@@ -23,16 +24,29 @@ from typing import Any
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
+DECLARATION_KINDS = frozenset({"route", "job", "shutdown"})
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """Something a feature already contributes that is not a callable of a hook: an SDK 1 plugin's
+    route, timer or undo, written down for observation. Plain data; nothing here is ever called."""
+
+    kind: str  # one of DECLARATION_KINDS
+    name: str  # unique within the feature and kind
+
 
 @dataclass(frozen=True)
 class Registration:
     """What one feature registers. `core=True` is for the core's own registrations (always on, and
-    the only ones that may hold a wrapper); no loader of a plugin sets it."""
+    the only ones that may hold a wrapper); no loader of a plugin sets it. `rank` is the feature's
+    depth in the dependency graph, given by the caller."""
 
     feature_id: str
-    impls: tuple[Callable[..., object], ...]
-    requires: tuple[str, ...] = ()
+    impls: tuple[Callable[..., object], ...] = ()
+    rank: int = 0
     core: bool = False
+    declared: tuple[Declaration, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,7 +68,7 @@ class Table:
     """The live, immutable registry: implementations by hook, already in dispatch order."""
 
     impls: Mapping[str, tuple[Impl, ...]] = field(default_factory=lambda: MappingProxyType({}))
-    ranks: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    declared: tuple[tuple[str, Declaration], ...] = ()  # (feature ID, declaration), sorted
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -79,16 +93,23 @@ class Registry:
 
     def publish(self, registrations: Iterable[Registration]) -> Table:
         """Validate all, then replace the live table. Raises `HookRegistrationError` and changes
-        nothing when anything is wrong. The caller passes EVERY loaded feature, also one without
-        implementations: a `requires` that goes through an unlisted feature loses the dependency
-        in the rank (the loader of a later slice owns that; see the plan, S2)."""
+        nothing when anything is wrong."""
         regs = tuple(registrations)
-        ranks = _ranks(regs)
         built: dict[str, list[Impl]] = {}
+        declared: list[tuple[str, Declaration]] = []
+        features: set[str] = set()
         for reg in regs:
+            if not reg.feature_id:
+                raise HookRegistrationError("a registration has a feature id")
+            if reg.feature_id in features:
+                raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
+            features.add(reg.feature_id)
+            if type(reg.rank) is not int or reg.rank < 0:
+                raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
+            declared.extend((reg.feature_id, d) for d in _declarations(reg))
             seen: set[tuple[str, str]] = set()
             for fn in reg.impls:
-                impl = self._impl(reg, fn, ranks[reg.feature_id])
+                impl = self._impl(reg, fn, reg.rank)
                 if (impl.spec, impl.name) in seen:
                     raise HookRegistrationError(
                         f"feature {reg.feature_id}, hook {impl.spec}: {impl.name} twice"
@@ -99,7 +120,7 @@ class Registry:
             impls=MappingProxyType(
                 {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
             ),
-            ranks=MappingProxyType(dict(ranks)),
+            declared=tuple(sorted(declared, key=lambda p: (p[0], p[1].kind, p[1].name))),
         )
         self._table = table  # one reference swap: a reader sees the old table or the new one
         return table
@@ -172,6 +193,9 @@ class Registry:
                 for impls in self._table.impls.values()
                 for i in impls
             ],
+            "declared": [
+                {"feature": fid, "kind": d.kind, "name": d.name} for fid, d in self._table.declared
+            ],
         }
 
 
@@ -206,34 +230,15 @@ def _params(where: str, fn: Callable[..., object], spec: HookSpec) -> frozenset[
     return frozenset(names)
 
 
-def _ranks(regs: tuple[Registration, ...]) -> dict[str, int]:
-    """Depth of each feature in the `requires` graph (a requirement that is not registered here
-    is not a node). Duplicates and cycles are refused."""
-    by_id: dict[str, Registration] = {}
-    for reg in regs:
-        if not reg.feature_id:
-            raise HookRegistrationError("a registration has a feature id")
-        if reg.feature_id in by_id:
-            raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
-        by_id[reg.feature_id] = reg
-    ranks: dict[str, int] = {}
-    visiting: list[str] = []
-
-    def depth(fid: str) -> int:
-        if fid in ranks:
-            return ranks[fid]
-        if fid in visiting:
-            cycle = " -> ".join([*visiting[visiting.index(fid) :], fid])
-            raise HookRegistrationError(f"features require each other in a cycle: {cycle}")
-        visiting.append(fid)
-        deps = [depth(r) for r in by_id[fid].requires if r in by_id]
-        visiting.pop()
-        ranks[fid] = 1 + max(deps) if deps else 0
-        return ranks[fid]
-
-    for fid in sorted(by_id):
-        depth(fid)
-    return ranks
+def _declarations(reg: Registration) -> tuple[Declaration, ...]:
+    seen: set[tuple[str, str]] = set()
+    for d in reg.declared:
+        if d.kind not in DECLARATION_KINDS:
+            raise HookRegistrationError(f"feature {reg.feature_id}: {d.kind!r} is not declarable")
+        if (d.kind, d.name) in seen:
+            raise HookRegistrationError(f"feature {reg.feature_id}: {d.kind} {d.name} twice")
+        seen.add((d.kind, d.name))
+    return reg.declared
 
 
-__all__ = ["Impl", "Registration", "Registry", "Table"]
+__all__ = ["Declaration", "Impl", "Registration", "Registry", "Table"]

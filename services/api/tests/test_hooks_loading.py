@@ -1,0 +1,221 @@
+"""CL-852 (S2): SDK 2 manifests, the hook registry the plugin loader builds, and the proof that an
+SDK 1 plugin loads as it did. Five tests; the plugin folders are built here or are the repository's
+own three. Nothing here calls a hook: every hook is in observe mode."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+from crewhub_loops.api.main import create_app
+from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.hooks import Mode
+from crewhub_loops.hooks.registry import Registration, Registry
+from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins import hook_load, migrations
+from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.hook_context import HookContext
+from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
+from crewhub_loops.plugins.sdk1_adapter import adapt, declarations
+from crewhub_loops.settings import Settings
+
+ROOT = Path(__file__).resolve().parents[3]
+
+SDK2_PLUGIN = """
+from crewhub_loops.hooks import hookimpl
+
+def register(ctx):
+    @hookimpl("on_state_changed")
+    def changed(feature_id, enabled):
+        pass
+
+    ctx.hooks.register(changed)
+"""
+SDK1_PLUGIN = """
+def register(ctx):
+    @ctx.router.get("/projects/{slug}/notes")
+    def notes(slug: str):
+        return {}
+
+    ctx.every(120, lambda: None)
+    ctx.on_unload(lambda: None)
+"""
+
+
+def plugin(
+    directory: Path, plugin_id: str, code: str, sdk: int = 2, sql: str = "", **manifest: Any
+) -> Path:
+    folder = directory / plugin_id
+    (folder / "migrations").mkdir(parents=True)
+    body = {"id": plugin_id, "version": "0.1.0", "title": plugin_id.title(), "sdk": sdk, **manifest}
+    (folder / "plugin.json").write_text(json.dumps(body))
+    (folder / "plugin.py").write_text(code)
+    if sql:
+        (folder / "migrations" / "001_init.sql").write_text(sql)
+    return folder
+
+
+def app_for(tmp_path: Path, plugins: Path) -> Any:
+    return create_app(
+        Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=plugins,
+            watchdog_mode="off",
+        )
+    )
+
+
+def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api(
+    tmp_path: Path,
+) -> None:
+    ok = plugin(tmp_path, "newer", SDK2_PLUGIN, requires={"hooks": ">=2.0.0 <3.0.0"})
+    manifest = read_manifest(ok)
+    assert (manifest.sdk, manifest.requires.hooks) == (2, ">=2.0.0 <3.0.0")
+    assert adapt(manifest, {}).compatibility.compatible  # the range holds for 2.0.0
+    cases = [
+        (plugin(tmp_path, "future", SDK2_PLUGIN, requires={"hooks": ">=3.0.0"}), "hook API"),
+        (plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3), "this server speaks sdk 1 and 2"),
+        (plugin(tmp_path, "keyed", SDK2_PLUGIN, secrets=["k"], hosts=["a.com"]), "declares no"),
+    ]
+    for folder, why in cases:
+        with pytest.raises(PluginError, match=why) as stopped:
+            read_manifest(folder)
+        assert stopped.value.reason == "invalid_manifest"
+    # an SDK 1 plugin keeps its answer: a range of hooks is not one it can meet
+    old = PluginManifest.model_validate(
+        {
+            "id": "old",
+            "version": "1.0.0",
+            "title": "Old",
+            "sdk": 1,
+            "requires": {"hooks": ">=2.0.0"},
+        }
+    )
+    assert not adapt(old, {}).compatibility.compatible
+
+
+def test_the_three_real_plugins_are_declared_as_they_are_today() -> None:
+    """Their routes, timers and undos, read from the context the loader builds: the registry
+    snapshot. The plugin files are not edited; this is what the adapter reads of them."""
+    regs = []
+    for plugin_id in ("bitbucket", "git", "hello"):
+        folder = ROOT / "plugins" / plugin_id
+        manifest = read_manifest(folder)
+        router = APIRouter(prefix=f"/api/plugins/{plugin_id}")
+        ctx = PluginContext(manifest, None, None, router, lambda _: None)  # type: ignore[arg-type]
+        _load_module(manifest, folder).register(ctx)
+        regs.append(Registration(plugin_id, declared=declarations(ctx)))
+    registry = Registry(SPECS)
+    registry.publish(regs)
+    seen = [(d["feature"], d["kind"], d["name"]) for d in registry.describe()["declared"]]
+    assert seen == [
+        ("bitbucket", "route", "GET /projects/{slug}/machine"),
+        ("bitbucket", "route", "GET /projects/{slug}/pull-requests"),
+        ("bitbucket", "route", "GET /projects/{slug}/repo"),
+        ("bitbucket", "route", "POST /projects/{slug}/refresh"),
+        ("bitbucket", "route", "PUT /projects/{slug}/repo"),
+        ("git", "job", "every 60s"),
+        ("git", "route", "GET /projects/{slug}/commits"),
+        ("git", "route", "GET /projects/{slug}/issues"),
+        ("git", "route", "GET /projects/{slug}/overview"),
+        ("git", "route", "GET /projects/{slug}/pull-requests"),
+        ("git", "route", "GET /projects/{slug}/tickets/{ref}/git"),
+        ("git", "route", "POST /projects/{slug}/refresh"),
+        ("git", "route", "POST /projects/{slug}/tickets/{ref}/git/search"),
+        ("hello", "route", "GET /projects/{slug}/greeting"),
+        ("hello", "route", "POST /tickets/{ref}/say-hello"),
+        ("hello", "route", "PUT /projects/{slug}/greeting"),
+    ]
+
+
+def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "aaa", SDK2_PLUGIN, sql="CREATE TABLE p_aaa_t (x TEXT);")
+    bad = SDK2_PLUGIN.replace("on_state_changed", "no_such_hook")
+    plugin(plugins, "zzz", bad, sql="CREATE TABLE p_zzz_t (x TEXT);")
+    ran: list[str] = []
+    real = migrations.apply
+
+    def spy(db: Any, plugin_id: str, folder: Path) -> int:
+        ran.append(plugin_id)
+        return real(db, plugin_id, folder)
+
+    monkeypatch.setattr(migrations, "apply", spy)
+    with pytest.raises(PluginError) as stopped:
+        with TestClient(app_for(tmp_path, plugins)):
+            pass
+    assert (stopped.value.reason, stopped.value.plugin) == ("hooks_invalid", "zzz")
+    assert "plugin zzz: its hooks are not valid" in str(stopped.value)
+    assert ran == []  # the good plugin is before the bad one in order, and still not migrated
+
+
+def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_observing(
+    tmp_path: Path,
+) -> None:
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "old", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_t (x TEXT);")
+    plugin(
+        plugins,
+        "new",
+        SDK2_PLUGIN,
+        sql="CREATE TABLE p_new_t (x TEXT);",
+        requires={"features": {"old": ">=0.1.0"}},
+    )
+    app = app_for(tmp_path, plugins)
+    with TestClient(app):
+        services = app.state.chl.services
+        loaded = services["plugins"]
+        assert [(i.manifest.id, i.manifest.sdk, i.version_applied) for i in loaded.list()] == [
+            ("new", 2, 1),
+            ("old", 1, 1),
+        ]
+        assert loaded.get("old").context is not None and loaded.get("new").context is None
+        dispatcher = services["hooks"]
+        assert {s.name: dispatcher.mode(s.name) for s in SPECS} == {
+            s.name: Mode.OBSERVE for s in SPECS
+        }
+        data = dispatcher.registry.describe()
+        # it requires `old`, which is not an SDK 2 plugin: not a node of the SDK 2 graph, rank 0
+        assert [(i["feature"], i["spec"], i["rank"]) for i in data["impls"]] == [
+            ("new", "on_state_changed", 0)
+        ]
+        assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
+            ("old", "job", "every 120s"),
+            ("old", "route", "GET /projects/{slug}/notes"),
+            ("old", "shutdown", "undo 1"),
+        ]
+        assert services["plugins"].timers  # the SDK 1 timer started as always
+
+
+def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_sentence(
+    tmp_path: Path,
+) -> None:
+    assert hook_load.dependency_ranks({"a": [], "b": ["a"], "c": ["b", "a"], "d": []}) == {
+        "a": 0,
+        "b": 1,
+        "c": 2,
+        "d": 0,
+    }
+    with pytest.raises(PluginError, match="cycle: a -> b -> a") as cycle:
+        hook_load.dependency_ranks({"a": ["b"], "b": ["a"]})
+    assert cycle.value.reason == "hooks_invalid"
+    plugins = tmp_path / "plugins"
+    boom = plugin(plugins, "boom", "def register(ctx):\n    raise ValueError('no')\n")
+    manifest = discover_plugins(plugins)[0][1]
+    with pytest.raises(PluginError, match=r"plugin boom: register\(ctx\) failed") as failed:
+        hook_load.collect(manifest, _load_module(manifest, boom), 0)
+    assert failed.value.reason == "register_failed"
+    ctx = HookContext("late")
+    ctx.hooks.close()
+    with pytest.raises(PluginError, match="inside register") as late:
+        ctx.hooks.register(lambda: None)
+    assert (late.value.reason, late.value.plugin) == ("hooks_invalid", "late")

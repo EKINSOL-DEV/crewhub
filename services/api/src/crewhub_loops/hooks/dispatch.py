@@ -96,10 +96,16 @@ class Dispatcher:
 
 
 class Session:
+    """One unit of work's dispatches. `vetoer` is the feature ID whose implementation raised in
+    the last `call` of a veto hook (None when none did): the exception itself reaches the caller
+    unchanged, so a call site can apply a rule like "a crash of a feature's own guard does not
+    block switching that feature off"."""
+
     def __init__(self, dispatcher: Dispatcher, ctx: Context) -> None:
         self._d = dispatcher
         self._ctx = ctx
         self._effective: dict[str, frozenset[str]] = {}
+        self.vetoer: str | None = None
 
     def effective(self, project_id: str) -> frozenset[str]:
         """The project's effective features, resolved once per session."""
@@ -113,6 +119,7 @@ class Session:
 
     def call(self, spec_name: str, /, *, project_id: str | None = None, **kwargs: Any) -> Outcome:
         d = self._d
+        self.vetoer = None
         spec = d.registry.spec(spec_name)
         if spec is None:
             raise HookError(f"there is no hook named {spec_name!r}")
@@ -205,7 +212,11 @@ class Session:
         failures: list[Failure] = []
         for impl in impls:
             if spec.kind is Kind.VETO:
-                result = self._run(spec, impl, kwargs)  # any exception reaches the caller as it is
+                try:
+                    result = self._run(spec, impl, kwargs)
+                except Exception:
+                    self.vetoer = impl.feature_id  # the call site can tell WHO (same exception)
+                    raise
             else:
                 result, failure = self._run_guarded(spec, impl, project_id, kwargs)
                 if failure is not None:
