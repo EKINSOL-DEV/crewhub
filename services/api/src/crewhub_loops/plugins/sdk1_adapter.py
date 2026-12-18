@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from crewhub_loops.contracts.feature_catalogue import FeatureCompatibility, FeatureMeta
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SDK_VERSION, PluginManifest
 from crewhub_loops.domain.feature_inventory import evaluate
+from crewhub_loops.hooks.jobs import Job
 from crewhub_loops.hooks.registry import Declaration
 from crewhub_loops.semver import normalise, satisfies
 
@@ -36,6 +37,19 @@ def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta
         compatibility=FeatureCompatibility(sdk=manifest.sdk, hooks=hooks, compatible=compatible),
         dependencies=evaluate(manifest.requires.features, available),
     )
+
+
+def timer_jobs(ctx: "PluginContext") -> tuple[Job, ...]:
+    """The `ctx.every` timers as jobs, for the start-list comparison only (the handler is the
+    plugin's own function and is never called through the registry). Named as `declarations`
+    names them: `every 60s`, then `every 60s #2`."""
+    seen: dict[int, int] = {}
+    out: list[Job] = []
+    for seconds, fn in ctx.timers:
+        seen[seconds] = seen.get(seconds, 0) + 1
+        name = f"every {seconds}s" if seen[seconds] == 1 else f"every {seconds}s #{seen[seconds]}"
+        out.append(Job(name, seconds, fn))
+    return tuple(out)
 
 
 def declarations(ctx: "PluginContext") -> tuple[Declaration, ...]:

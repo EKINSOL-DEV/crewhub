@@ -14,7 +14,7 @@ import importlib.util
 import json
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -66,6 +66,10 @@ class Installed:
 class PluginRegistry:
     installed: dict[str, Installed] = field(default_factory=dict)
     timers: list["_Timer"] = field(default_factory=list)  # CL-501 S2: the `ctx.every` timers
+    # CL-852 S6: set by `setup_plugins` from the hook loader. The first compares the registry's job
+    # list with the timers started; the second runs the registry's `on_unload` undos.
+    observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
+    unload_registered: Callable[[], int] | None = None
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -430,6 +434,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         ", ".join(sorted(registry.installed)) or "none",
     )
     state.services["plugins"] = registry
+    registry.observe_start = hook_load.start_observer(state.services)
+    registry.unload_registered = hook_load.unloader(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
     assert_routes_guarded(app)  # the boot check holds for what a plugin added too
     assert_route_kinds_known(app)  # CL-615: and only route kinds the checks judge
@@ -535,6 +541,11 @@ def unload_plugins(registry: PluginRegistry) -> None:
             for undo in reversed(installed.context.undo):
                 undo()
             installed.context.undo.clear()
+    if registry.unload_registered is not None:
+        try:  # observation-grade: it runs the registry's own undos and never stops the shutdown
+            registry.unload_registered()
+        except Exception:  # noqa: BLE001
+            log.warning("plugins: the registry's undos could not run")
 
 
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
@@ -596,6 +607,11 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
             timer = _Timer(installed.manifest.id, seconds, fn)
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
+    if registry.observe_start is not None:
+        try:  # observation only: the start list of the registry against what was just started
+            registry.observe_start([(t.plugin_id, t.seconds) for t in registry.timers])
+        except Exception:  # noqa: BLE001 - never stops a start
+            log.warning("plugins: the start list could not be compared")
 
 
 async def stop_plugin_timers(registry: PluginRegistry) -> None:

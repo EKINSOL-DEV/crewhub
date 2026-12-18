@@ -23,6 +23,7 @@ from typing import Any
 
 from crewhub_loops.hooks.commands import COMMAND_NAMES, Capabilities
 from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.jobs import Job, check_job
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
 DECLARATION_KINDS = frozenset({"route", "job", "shutdown"})
@@ -53,6 +54,18 @@ class Registration:
     # EXACTLY `manifest.host_tasks`, and the commands from the manifest too, so the list a plugin
     # was reviewed with is the list it can reach; the feature ID is the plugin ID.
     host_tasks: tuple[str, ...] = ()
+    jobs: tuple[Job, ...] = ()  # S6: the timers this feature wants (observed, never started here)
+
+
+@dataclass(frozen=True)
+class JobEntry:
+    """One job of the live table. The start list of the scheduler is these, in order."""
+
+    feature_id: str
+    id: str
+    cadence: int
+    budget: int | None
+    handler: Callable[[], object] = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -78,6 +91,7 @@ class Table:
     capabilities: Mapping[str, Capabilities] = field(
         default_factory=lambda: MappingProxyType({})
     )  # only the features that declared a command
+    jobs: tuple[JobEntry, ...] = ()  # S6: by (rank, feature ID, job ID): the start list
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -107,6 +121,7 @@ class Registry:
         built: dict[str, list[Impl]] = {}
         declared: list[tuple[str, Declaration]] = []
         capabilities: dict[str, Capabilities] = {}
+        jobs: list[tuple[int, JobEntry]] = []
         features: set[str] = set()
         for reg in regs:
             try:
@@ -121,6 +136,20 @@ class Registry:
                 caps = _capabilities(reg)
                 if caps.commands:
                     capabilities[reg.feature_id] = caps
+                job_ids: set[str] = set()
+                for job in reg.jobs:
+                    check_job(reg.feature_id, job, core=reg.core)
+                    if job.id in job_ids:
+                        raise HookRegistrationError(
+                            f"feature {reg.feature_id}: job {job.id!r} twice"
+                        )
+                    job_ids.add(job.id)
+                    jobs.append(
+                        (
+                            reg.rank,
+                            JobEntry(reg.feature_id, job.id, job.cadence, job.budget, job.handler),
+                        )
+                    )
                 seen: set[tuple[str, str]] = set()
                 for fn in reg.impls:
                     impl = self._impl(reg, fn, reg.rank)
@@ -139,6 +168,7 @@ class Registry:
             ),
             declared=tuple(sorted(declared, key=lambda p: (p[0], p[1].kind, p[1].name))),
             capabilities=MappingProxyType(dict(sorted(capabilities.items()))),
+            jobs=tuple(e for _, e in sorted(jobs, key=lambda p: (p[0], p[1].feature_id, p[1].id))),
         )
         self._table = table  # one reference swap: a reader sees the old table or the new one
         return table
@@ -290,4 +320,4 @@ def _declarations(reg: Registration) -> tuple[Declaration, ...]:
     return reg.declared
 
 
-__all__ = ["Declaration", "Impl", "Registration", "Registry", "Table"]
+__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table"]

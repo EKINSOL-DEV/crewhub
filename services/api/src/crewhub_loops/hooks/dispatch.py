@@ -41,6 +41,7 @@ from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
+from crewhub_loops.hooks.specs import ON_UNLOAD
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +113,50 @@ class Dispatcher:
         """Any feature registered `on_event` or `after_event` (a wrapper is not a subscriber)."""
         impls = self.registry.table.impls
         return any(not i.wrapper for h in EVENT_HOOKS for i in impls.get(h.name, ()))
+
+    def observe_start_list(self, started: Iterable[tuple[str, int]]) -> None:
+        """S6, observation only: the registry's job list (feature, cadence) against the timers the
+        loader STARTED. The same multiset is silence; any difference is a mismatch per (feature,
+        cadence), counted and logged once. Never raises, never starts or stops anything."""
+        try:
+            want: dict[tuple[str, int], int] = {}
+            for e in self.registry.table.jobs:
+                want[(e.feature_id, e.cadence)] = want.get((e.feature_id, e.cadence), 0) + 1
+            got: dict[tuple[str, int], int] = {}
+            for key in started:
+                got[key] = got.get(key, 0) + 1
+            for key in sorted(want.keys() | got.keys()):
+                if want.get(key, 0) != got.get(key, 0):
+                    feature_id, cadence = key
+                    if self.observation.mismatch("job_start", feature_id, f"{cadence}s"):
+                        self.warn_once("job_start", f"start list differs for {feature_id}")
+        except Exception:  # noqa: BLE001 - observing never reaches the start
+            try:
+                self.observation.error()
+            except Exception:  # noqa: BLE001
+                log.warning("hooks: the observation record failed")
+
+    def unload(self) -> int:
+        """The server is stopping: run EVERY `on_unload` implementation of the registry, the
+        dependents of a feature before the feature (the reverse of the dispatch order), and go on
+        after one raises: its failure is recorded and counted, never stops the rest. Returns how
+        many failed. Only what was registered through the registry runs here; an SDK 1 plugin's
+        `ctx.on_unload` undos are the loader's own, unchanged."""
+        failed = 0
+        for impl in reversed(self.registry.table.impls.get(ON_UNLOAD.name, ())):
+            try:
+                impl.fn()
+            except Exception as exc:  # noqa: BLE001 - one undo failing never stops the others
+                failed += 1
+                record = Failure(
+                    ON_UNLOAD.name, impl.feature_id, None, classify(exc), type(exc).__name__
+                )
+                try:
+                    self.observation.failure(record)
+                    self.warn_once(ON_UNLOAD.name, f"an undo of {impl.feature_id} failed", exc)
+                except Exception:  # noqa: BLE001
+                    log.warning("hooks: an undo failure could not be recorded")
+        return failed
 
     def observing(self, ctx: Context) -> "Session":
         """The session an observer keeps for one unit of work (its events share one enablement)."""

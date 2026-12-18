@@ -32,7 +32,7 @@ from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
-from crewhub_loops.plugins.sdk1_adapter import declarations
+from crewhub_loops.plugins.sdk1_adapter import declarations, timer_jobs
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.context import PluginContext
@@ -107,7 +107,7 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
     start that worked before (the plugin is then registered with no declarations)."""
     try:
-        return Registration(plugin_id, declared=declarations(ctx), rank=rank)
+        return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=timer_jobs(ctx))
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "plugin %s: its contributions were not recorded (%s)", plugin_id, type(exc).__name__
@@ -128,6 +128,24 @@ def _automations_observed(event_type: str) -> None:
     """The core's automations as a subscriber of every event, in observation only (nothing is
     ever executed): so a normal start compares the hard-wired automation candidates with the
     dispatcher's view (`Observation.mismatches`) before step 14 lets the dispatcher decide."""
+
+
+def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[str, int]]], None]:
+    """What the loader calls with the timers it started (feature, seconds): the registry's job list
+    is compared with them, in observation. Nothing when the registry is not there."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        return dispatcher.observe_start_list
+    return lambda started: None
+
+
+def unloader(services: Mapping[str, object]) -> Callable[[], int]:
+    """What the loader calls when the server stops, after the SDK 1 undos: every `on_unload` of the
+    registry, one failing never stopping the others. Returns how many failed."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        return dispatcher.unload
+    return lambda: 0
 
 
 def _observe_events(
