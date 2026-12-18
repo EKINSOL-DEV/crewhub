@@ -129,17 +129,20 @@ def load(
     for folder, manifest in ordered:
         regs.append(collect(manifest, load_module(manifest, folder), ranks[manifest.id]))
     registry = Registry(SPECS)
+    refused: HookRegistrationError | None = None
     try:
         registry.publish(regs)  # the whole set, once; the table the server will use
     except HookRegistrationError as exc:
-        who = exc.feature_id or ""
+        refused = exc  # the sentence is ours (the log line never carries it, only the reason word)
+    if refused is not None:
+        who = refused.feature_id
         raise PluginError(
-            f"plugin {who}: its hooks are not valid ({exc})"
+            f"plugin {who}: its hooks are not valid ({refused})"
             if who
-            else f"the plugins' hooks are not valid together ({exc})",
+            else f"the plugins' hooks are not valid together ({refused})",
             reason="hooks_invalid",
-            plugin=who,
-        ) from None
+            plugin=who or "",
+        )
     for folder, manifest in ordered:  # only now does an SDK 2 plugin touch the database
         migrate(manifest, folder)
     return Dispatcher(registry)
