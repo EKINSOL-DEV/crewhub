@@ -197,4 +197,4 @@ class World:
         return got
 
 
-Probe = Callable[[World, Principal, bool], Any]
+Probe = Callable[[World, Principal, str | None], Any]  # the state: a favourable name, or None

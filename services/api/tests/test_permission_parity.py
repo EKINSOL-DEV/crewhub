@@ -808,7 +808,9 @@ def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
 
 def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dict[str, Any]]:
     """A milestone and a ticket of its project: `who` may organise it (favourable: its owner agent, in PROJECT) or may
-    not (the other project's, which no agent of the world leads)."""
+    not (the other project's, which no agent of the world leads). The two states change the project AND the
+    ownership; that is sound for the kinds sent here (agent, operator), which lead neither project, and their pin is
+    the guard's own sentence. It is not for the designated lead, whose cells are listed (`disagrees`)."""
     slug = PROJECT if good else OTHER
     leads = (
         good and who.kind == "agent" and who.agent_role == "lead"
@@ -887,6 +889,7 @@ def _card_ask(w: World, who: Any, state: str | None) -> Any:
         if who.kind == "agent":
             give(w, key, who)  # the assignee may ask (the project's lead too, an operator anywhere)
     else:  # a ticket of the other project, assigned to nobody: only an operator may ask there
+        # (the project changes with the assignment: sound for agent and router, which lead neither project)
         made = w.admin("POST", "/api/tickets", json={"project": OTHER, "title": "Q"})
         assert made.status_code == 201, made.text
         key = str(made.json()["ticket"]["key"])
