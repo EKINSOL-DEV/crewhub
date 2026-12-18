@@ -72,6 +72,14 @@ REASONS = {
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
+    "project.create_setup:start-from-repo": (
+        "starting a project from a repo (startFrom) has its own admin check; "
+        "only installing the type's draft rules is probed"
+    ),
+    "project.feature_switch:plugin-system": (
+        "a plugin's switch is decided by the plugin service's own admin check (plugin.switch "
+        "probes it on its road); the row sends a built-in feature, refused at the door"
+    ),
     "plugin.secrets:delete-road": (
         "removing a plugin secret is its own road; its admin check is in the handler, "
         "not a dependency, so it is not swept; only setting a secret is probed"

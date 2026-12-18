@@ -45,6 +45,7 @@ from permission_parity_world import (
     OUTSIDER,
     PROJECT,
     PROJECT_LEAD,
+    VAULT,
     WHO,
     Probe,
     World,
@@ -340,7 +341,7 @@ def _comment(w: World, who: Any, state: str | None) -> Any:
 def _comment_edit(w: World, who: Any, state: str | None) -> Any:
     good = state == "author"
     key = w.ticket()
-    author = who if good else WHO["admin"]
+    author = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
     if who.kind == "agent" and good:
         give(w, key, who)
     cid = comment_by(w, author, key)
@@ -982,25 +983,12 @@ def _project_order(w: World, who: Any, state: str | None) -> Any:
     )
 
 
-VAULT = "parity-vault"  # a test plugin that declares one secret: no files, no routes
-
-
-def vault(w: World) -> None:
-    from crewhub_loops.plugins.loader import Installed, PluginManifest
-
-    installed = w.client.app.state.chl.services["plugins"].installed  # type: ignore[attr-defined]
-    if VAULT not in installed:
-        manifest = PluginManifest(
-            id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
-        )
-        installed[VAULT] = Installed(manifest, Path("."))
-
-
 @probe("plugin.secrets", roads=(("PUT", "/api/plugins/{plugin_id}/secrets/{name}"),))
 def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
-    vault(w)
     value = f"value-{next(COUNTER)}"  # a test value, no secret
-    return w.send(who, "PUT", f"/api/plugins/{VAULT}/secrets/token", json={"value": value})
+    return w.send(
+        who, "PUT", f"/api/plugins/{VAULT}/secrets/token", json={"value": value}
+    )  # the world's vault
 
 
 @probe("plugin.switch")
@@ -1024,11 +1012,20 @@ def _automations(w: World, who: Any, state: str | None) -> Any:
 
 @probe("project.create_setup", roads=(("POST", "/api/projects"),))
 def _create_setup(w: World, who: Any, state: str | None) -> Any:
-    kind = w.admin("GET", "/api/project-types").json()["types"][0]["id"]
+    kinds = {t["id"] for t in w.admin("GET", "/api/project-types").json()["types"]}
+    assert "development" in kinds, sorted(kinds)
     n = next(COUNTER)
     key = "S" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
     body = {"slug": f"set{n}", "key": key, "name": f"set{n}", "leadId": PROJECT_LEAD}
-    return w.send(who, "POST", "/api/projects", json={**body, "type": kind, "installDrafts": True})
+    made = w.send(
+        who, "POST", "/api/projects", json={**body, "type": "development", "installDrafts": True}
+    )
+    if (
+        made.status_code == 201
+    ):  # the project is made even when the install is refused: the install is the cell
+        drafts = made.json()["drafts"]
+        assert drafts["created"] and drafts["skipped"] == [], drafts
+    return made
 
 
 @probe("project.members_remove")
@@ -1039,13 +1036,15 @@ def _members_remove(w: World, who: Any, state: str | None) -> Any:
 
 @probe("project.feature_switch")
 def _feature_switch(w: World, who: Any, state: str | None) -> Any:
+    # a built-in feature (deploy, on in the world, unchanged): the door's admin check decides the features,
+    # automations and scheduled-tasks systems; a plugin's switch is the plugin service's (a listed variant)
     got = w.admin("GET", f"/api/projects/{PROJECT}/feature-states").json()["entries"]
-    hello = next(f for f in got if f["id"] == "hello")
+    deploy = next(f for f in got if f["id"] == "deploy")
     return w.send(
         who,
         "PUT",
-        f"/api/projects/{PROJECT}/features/hello",
-        json={"enabled": bool(hello["value"]), "revision": hello["revision"]},
+        f"/api/projects/{PROJECT}/features/deploy",
+        json={"enabled": bool(deploy["value"]), "revision": deploy["revision"]},
     )
 
 
@@ -1073,11 +1072,16 @@ def report_by(w: World, author: Any) -> int:
 
 
 def someone_else(who: Any) -> Any:
-    return WHO["admin"] if who is not WHO["admin"] else WHO["member"]
+    """Another author of the caller's own sort: a person for a person, a member agent of PROJECT for an agent, so a
+    report or comment keeps its source (`agent` or `human`) and only its author changes."""
+    if who.kind != "agent":
+        return WHO["member"] if who is WHO["admin"] else WHO["admin"]
+    return WHO["designated_lead"] if who.id == WHO["agent"].id else WHO["agent"]
 
 
 @probe("project.report_comment_edit", cond="author", states=("author",))
 def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
+    """The same report (the owner's) and the same caller in both states: only the comment's author changes."""
     number = report_by(w, WHO["admin"])
     base = f"/api/projects/{PROJECT}/reports/{number}/comments"
     author = who if state == "author" else someone_else(who)
@@ -1094,6 +1098,7 @@ def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
     states=("author",),
 )
 def _reports_change(w: World, who: Any, state: str | None) -> Any:
+    """Authorship only: the other author is of the caller's own sort, so the report's source is the same."""
     number = report_by(w, who if state == "author" else someone_else(who))
     return w.send(
         who, "PATCH", f"/api/projects/{PROJECT}/reports/{number}", json={"title": "Changed"}
@@ -1264,9 +1269,12 @@ def fill(template: str) -> str:
 
 def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     """The requests of one row, the unfavourable one last: a `C` or `O` kind is sent in each favourable state it
-    names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin."""
+    names; any other kind in the probe's first favourable state; the admin's unfavourable request is the second admin,
+    except for an authorship probe (`cond="author"`), which keeps the admin."""
     meta, who = META[action_id], WHO[kind]
-    bad = ADMIN2 if kind == "admin" else who
+    # the second admin is the unfavourable caller of the owner-only rows; an authorship probe keeps its caller, and
+    # the body makes someone else the author, so the two states differ in authorship alone
+    bad = ADMIN2 if kind == "admin" and meta.cond != "author" else who
     if not meta.states:  # one state
         return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
     return [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]] + [
@@ -1912,6 +1920,8 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
 IN_ROAD_VARIANTS = frozenset(
     {
         "milestone.members:transfer-source-check",
+        "project.create_setup:start-from-repo",
+        "project.feature_switch:plugin-system",
         "release.delete:published",
         "ticket.create:fields-assignee-wait-links",
         "ticket.mark_ready:generic-patch-label",
@@ -1942,7 +1952,9 @@ def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None
         declared, covered = set(declared_roads(action_id)), ROAD_COVERAGE.get(action_id, {})
         assert not declared & set(covered), action_id  # sent and covered at once
         roads = set(cat.roads_of(action_id)) | plugin_roads(action_id)
-        swept = set(swept_roads(action_id))
+        swept = set(
+            swept_roads(action_id)
+        )  # for a swept action this checks only stale variant names
         assert roads == declared | set(covered) | swept, (
             action_id,
             sorted(roads - declared - set(covered) - swept),

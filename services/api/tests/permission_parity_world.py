@@ -28,6 +28,7 @@ PROJECT = "acme-press"  # its designated lead (press-lead) is no operator
 PROJECT_LEAD = "press-lead"
 OPERATOR = "triage-lead"  # the operator flag; leads another project
 MEMBER_AGENT = "catalog-lead"  # an ordinary agent, made a member of PROJECT
+VAULT = "parity-vault"  # a test plugin that declares one secret: no files, no routes
 OTHER_AGENT = "news-lead"  # an ordinary agent that is no member of PROJECT
 
 
@@ -109,6 +110,12 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
         )
         with app.state.chl.db.write() as conn:
             conn.execute("UPDATE agents SET is_crewhub_lead = 1 WHERE principal_id = 'tools-lead'")
+        from crewhub_loops.plugins.loader import Installed, PluginManifest
+
+        manifest = PluginManifest(
+            id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
+        )
+        state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
         as_(c, WHO["admin"])  # the second admin (the unfavourable state of the owner-only rows)
         made = c.post(
             "/api/users",

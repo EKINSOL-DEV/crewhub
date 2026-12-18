@@ -163,6 +163,8 @@ because that right opens it today.
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.
+  Several guards share a sentence ("Admin only" is said by `require_admin`, `require_admin_or_lead`, `require_human_admin` and the
+  feature door), so a pin shows that the refusal is a real guard's, not which of those guards gave it.
 - **Refused on every road, allowed on one.** Every road of a probed action that its probe does not send is covered in the test's
   `ROAD_COVERAGE` by a named variant (listed with its reason; it keeps the gate shut), or, for an action the test sweeps (`SWEPT_BY`), by
   the **sweep**: its swept roads are not written out but read from `ROADS`, every road of it that is neither sent nor named, so a new
