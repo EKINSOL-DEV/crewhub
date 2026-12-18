@@ -14,9 +14,12 @@ the test asserts, so a new row never joins it silently, and enforcement never st
 
 from __future__ import annotations
 
-import dis
+import ast
 import functools
+import hashlib
+import inspect
 import itertools
+import textwrap
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,25 +78,33 @@ PROBES: dict[str, Probe] = {}
 STANDINGS: dict[str, str] = {
     "assignee": "the ticket's current assignee",
     "author": "the author of the comment",
+    "creator": "the agent that created the ticket",
     "crewhub_lead": "the crewhub lead's own admin-scope key",
+    "delegation": "an owner-confirmed delegation to the admin key",
     "milestone_owner": "the milestone's owner agent",
+    "not_assignee": "an agent that is not the ticket's assignee",
+    "original_asker": "the agent that asked the wait, while still a member of the project",
     "owner": "the instance owner (the unfavourable admin is the second admin, ADMIN2)",
     "parent_assignee": "the assignee of the parent ticket",
+    "project_lead": "the project's own lead agent",
     "project_member": "a member of the project",
     "requested_lead": "the release's requested lead",
-    "requested_lead_with_open_request": "the release's requested lead, while a publish request is open",
     "uploader": "the uploader of the attachment",
     "wait_addressed_to_them": "the person the ticket's wait is addressed to",
 }
 CONDITIONS: dict[str, str] = {
+    "asks_a_person": "the wait or the question is addressed to a person",
+    "draft": "the release is a draft",
     "no_lead_change": "the change does not touch the requested lead",
-    "not_assignee": "the caller is not the ticket's assignee",
+    "no_member_change": "the change does not touch the release's members",
     "not_rejected": "the ticket was not rejected",
     "open_publish_request": "a publish request is open",
     "outside_done": "the move is not inside Done",
+    "plain_update": "a plain progress update, not a question card",
     "same_project": "both tickets are of the same project",
     "untagged": "the release has no tag",
 }
+CONDS = ("state", "author")  # what a probe's unfavourable state is
 
 
 @dataclass(frozen=True)
@@ -632,7 +643,7 @@ def _release_app_note(w: World, who: Any, state: str | None) -> Any:
     standing={
         "member": "no_lead_change",
         "agent": "requested_lead",
-        "designated_lead": "requested_lead",
+        "designated_lead": "no_lead_change",  # the project's lead is the release's requested lead in both states
         "operator": "requested_lead",
     },
     states=("requested_lead", "no_lead_change"),
@@ -945,17 +956,20 @@ def _card_ask(w: World, who: Any, state: str | None) -> Any:
 @probe(
     "release.publish",
     standing={
-        "agent": "requested_lead_with_open_request",
-        "designated_lead": "requested_lead_with_open_request",
-        "operator": "requested_lead_with_open_request",
+        "agent": "requested_lead",
+        "designated_lead": "open_publish_request",
+        "operator": "requested_lead",
     },
-    states=("requested_lead_with_open_request",),
+    states=("requested_lead", "open_publish_request"),
 )
 def _release_publish(w: World, who: Any, state: str | None) -> Any:
-    """An admin forces it; an agent only as the requested lead, while a publish request is open."""
-    good = state == "requested_lead_with_open_request"
+    """An admin forces it; an agent only as the requested lead, while a publish request is open. The favourable state
+    holds both clauses; the unfavourable one removes ONE per kind: an agent that is not the project's lead is not the
+    requested lead (the request stays open); the designated lead, the requested lead in both, has no open request."""
+    good = state in ("requested_lead", "open_publish_request")
+    lead_agent = who.kind == "agent" and who.agent_role == "lead"
     r = release(w)
-    lead = who.id if good and who.kind == "agent" and who.agent_role == "lead" else PROJECT_LEAD
+    lead = who.id if good and lead_agent else PROJECT_LEAD
     prepared = w.admin(
         "PATCH",
         f"/api/releases/{r['id']}",
@@ -963,7 +977,7 @@ def _release_publish(w: World, who: Any, state: str | None) -> Any:
     )
     assert prepared.status_code == 200, prepared.text
     revision = prepared.json()["release"]["revision"]
-    if good:  # the request is open
+    if good or (lead_agent and who.id != PROJECT_LEAD):  # the request is open
         asked = w.admin(
             "POST", f"/api/releases/{r['id']}/publish-request", json={"revision": revision}
         )
@@ -1153,46 +1167,60 @@ def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> Non
     )
 
 
+def _body(fn: Probe) -> Any:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return next(n for n in tree.body if isinstance(n, ast.FunctionDef))
+
+
 def reads_state(fn: Probe) -> bool:
-    """Whether a probe's body reads its `state` argument, from its bytecode. Written for the pinned Python 3.13
-    (`LOAD_FAST*`, and the name tuple of `LOAD_FAST_LOAD_FAST`); the test's two controls fail first if an interpreter
-    upgrade changes the opcodes."""
-    for ins in dis.get_instructions(fn):
-        names = ins.argval if isinstance(ins.argval, tuple) else (ins.argval,)
-        if ins.opname.startswith("LOAD_FAST") and "state" in names:
-            return True
-    return False
+    """Whether a probe's body reads its `state` argument (from its source, so no interpreter detail)."""
+    return any(isinstance(n, ast.Name) and n.id == "state" for n in ast.walk(_body(fn)))
 
 
-def body_names(fn: Probe) -> set[str]:
-    """The string constants of a probe's body (a tuple of them flattened): where it tests a state by its name."""
+def compared_names(fn: Probe) -> set[str]:
+    """The state names a probe's body compares `state` with (`state == "x"`, `state in ("x", "y")`): what it
+    builds by name. Any other string of the body does not count."""
     out: set[str] = set()
-    for const in fn.__code__.co_consts:
-        out.update(
-            c for c in (const if isinstance(const, tuple) else (const,)) if isinstance(c, str)
-        )
+    for node in ast.walk(_body(fn)):
+        if not isinstance(node, ast.Compare):
+            continue
+        operands = [node.left, *node.comparators]
+        if not any(isinstance(o, ast.Name) and o.id == "state" for o in operands):
+            continue
+        for o in operands:
+            for c in o.elts if isinstance(o, ast.Tuple) else [o]:
+                if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                    out.add(c.value)
     return out
 
 
 def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind() -> None:
-    """A probe's favourable states are names from the closed vocabulary, each tested by name in its body (a body that
-    takes no state names none); a one-state probe is used only where the letter is `Y` or `-` (the admin's second state
-    is the second admin); every `C` or `O` cell of `ROW_CELLS` names the favourable states it is shown in, from the
-    probe's own, and no standing is named for a kind whose letter is not `C` or `O`."""
-    assert reads_state(_reorder) and not reads_state(_create)  # the controls
+    """A probe's favourable states are names from the closed vocabulary, exactly the names its body compares `state`
+    with (a body that takes no state names none); `cond` is one of its two values; a one-state probe is used only
+    where the letter is `Y` or `-` (the admin's second state is the second admin); every `C` or `O` cell of `ROW_CELLS`
+    names the favourable states it is shown in, from the probe's own; a standing is named only for a cell the rows
+    send, and only for a kind whose letter is `C` or `O`."""
+    assert compared_names(_reorder) == {"outside_done"} and not reads_state(_create)  # the controls
     assert not set(STANDINGS) & set(CONDITIONS)
     for action_id, fn in PROBES.items():
         meta = META[action_id]
+        cells = {k for a, k in ROW_CELLS if a == action_id}
+        assert meta.cond in CONDS, action_id
         assert reads_state(fn) == bool(meta.states), action_id
+        assert compared_names(fn) == set(meta.states), (action_id, compared_names(fn))
         assert len(set(meta.states)) == len(meta.states), action_id
-        for name in meta.states:
-            assert name in STANDINGS or name in CONDITIONS, (action_id, name)
-            assert name in body_names(fn), (action_id, name)  # the body builds it by that name
+        assert set(meta.states) <= set(STANDINGS) | set(CONDITIONS), action_id
         for kind, names in meta.standing:
+            assert kind in cells, (
+                action_id,
+                kind,
+            )  # a standing on a cell no row sends shows nothing
             assert names and cat.ceiling(action_id, kind) in "CO", (action_id, kind)
-            own = names == ("owner",) and kind == "admin"  # the second admin, built by the row
+            own = (
+                not meta.states and kind == "admin" and names == ("owner",)
+            )  # the second admin, built by the row
             assert own or set(names) <= set(meta.states), (action_id, kind, names)
-        for kind in (k for a, k in ROW_CELLS if a == action_id):
+        for kind in cells:
             if not meta.states and kind != "admin":
                 assert letter(action_id, kind) in "Y-", (action_id, kind)
             if letter(action_id, kind) in "CO":
@@ -1206,7 +1234,7 @@ DISAGREES = "the catalogue letter against the guard: an owner question (CL-850)"
 CLAUSES: dict[str, tuple[str, ...]] = {
     "attachment.delete": ("uploader",),
     "automation.propose": ("project_member",),
-    "card.ask": ("assignee", "project_lead"),
+    "card.ask": ("assignee", "project_lead", "asks_a_person"),
     "comment.delete": ("author",),
     "comment.edit_own": ("author",),
     "milestone.members": ("milestone_owner", "project_lead"),
@@ -1215,8 +1243,8 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "project.lead": ("crewhub_lead",),
     "project.links": ("owner",),
     "release.delete": ("untagged",),
-    "release.edit": ("requested_lead", "no_lead_change"),
-    "release.publish": ("requested_lead_with_open_request",),
+    "release.edit": ("requested_lead", "no_lead_change", "no_member_change", "draft"),
+    "release.publish": ("requested_lead", "open_publish_request"),
     "release.tag": ("open_publish_request",),
     "settings.assistant": ("owner",),
     "settings.global_feature": ("owner",),
@@ -1225,14 +1253,30 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "ticket.edit_text": ("assignee", "creator"),
     "ticket.milestone": ("milestone_owner", "project_lead"),
     "ticket.park": ("not_assignee",),
-    "ticket.progress": ("assignee",),
+    "ticket.progress": ("assignee", "plain_update"),
     "ticket.reopen": ("not_rejected",),
     "ticket.reorder": ("outside_done",),
-    "ticket.set_wait": ("assignee",),
+    "ticket.set_wait": ("assignee", "asks_a_person"),
     "ticket.subtask": ("parent_assignee",),
     "ticket.withdraw_wait": ("assignee", "wait_addressed_to_them", "original_asker"),
 }
 CLAUSES_LISTED: dict[tuple[str, str], str] = {
+    (
+        "card.ask",
+        "asks_a_person",
+    ): "the probe asks the board, not a person: the extra ask checks are not built",
+    ("release.edit", "no_member_change"): (
+        "the unfavourable state is the lead change; a members change is refused by its own check"
+        " (domain/release_actions.py:244) and is not sent"
+    ),
+    ("release.edit", "draft"): "a release that is no longer a draft is not built for this row",
+    ("ticket.progress", "plain_update"): (
+        "a plain update is sent per agent kind and boundary mode by the mode test (MODE_ROWS); the row sends a"
+        " question card"
+    ),
+    ("ticket.set_wait", "asks_a_person"): (
+        "the probe's wait is on a person, the clause's own case; a wait on an agent is not under this clause"
+    ),
     ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
@@ -1247,15 +1291,56 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
         "original_asker",
     ): "an agent that asked the wait (still a member) is not built",
 }
+# The note each entry of `CLAUSES` was read from (sha256, first 12): a changed note fails until it is read again.
+CLAUSES_READ: dict[str, str] = {
+    "attachment.delete": "dbdfd2884a05",
+    "automation.propose": "626aba969f42",
+    "card.ask": "30ea61db3e90",
+    "comment.delete": "0dc102594982",
+    "comment.edit_own": "36e93749111f",
+    "milestone.members": "86b8d3f7835e",
+    "project.create_archive": "50c394d7d88e",
+    "project.features": "14cc735bacc4",
+    "project.lead": "854ec0342ab3",
+    "project.links": "9e2cd2c279ba",
+    "release.delete": "ab3ab22a3d77",
+    "release.edit": "e228a6cb1513",
+    "release.publish": "d47f772d86c9",
+    "release.tag": "003f8e725156",
+    "settings.assistant": "7f42aa55681a",
+    "settings.global_feature": "7f42aa55681a",
+    "settings.instance_brand": "f74b518016f8",
+    "settings.users_admin": "bb8513e3eccb",
+    "ticket.edit_text": "6a23271286c8",
+    "ticket.milestone": "1e752b0604cd",
+    "ticket.park": "35d29e428604",
+    "ticket.progress": "05c1aac192a2",
+    "ticket.reopen": "5924c6b42813",
+    "ticket.reorder": "6b1b8fb4607f",
+    "ticket.set_wait": "48c33077f16f",
+    "ticket.subtask": "636b919a54c8",
+    "ticket.withdraw_wait": "7f9776cf8b24",
+}
+
+
+def note_pin(action_id: str) -> str:
+    return hashlib.sha256(cat.action(action_id).note.encode()).hexdigest()[:12]
 
 
 def test_every_clause_of_a_conditional_row_is_shown_or_listed() -> None:
+    """`CLAUSES` is written by hand from each note; the note it was read from is pinned (`CLAUSES_READ`), so a changed
+    note fails until its clauses are read again. Each clause is a vocabulary name, shown by the standing of a cell the
+    rows send, or listed with a reason."""
     conditional = {a for a in PROBES if any(cat.ceiling(a, k) in "CO" for k in cat.kinds())}
     assert set(CLAUSES) == conditional
+    assert {a: note_pin(a) for a in CLAUSES} == CLAUSES_READ
     assert set(CLAUSES_LISTED) <= {(a, c) for a, cs in CLAUSES.items() for c in cs}
     assert all(CLAUSES_LISTED.values())
     for action_id, clauses in CLAUSES.items():
-        shown = {name for _, names in META[action_id].standing for name in names}
+        assert set(clauses) <= set(STANDINGS) | set(CONDITIONS), action_id
+        meta = META[action_id]
+        sent = {k for a, k in ROW_CELLS if a == action_id}
+        shown = {name for kind in sent for name in meta.standing_of(kind)}
         assert shown <= set(clauses), (
             action_id,
             shown - set(clauses),

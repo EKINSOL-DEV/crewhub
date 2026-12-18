@@ -157,8 +157,9 @@ because that right opens it today.
   one: `C`, or `O` when the probe says the condition is authorship; refused in all: `-`), then compares it with the catalogue. A probe names
   its favourable states (a closed vocabulary of standings and conditions), and a `C` or `O` cell is sent in each one its standing names.
   The one exception: a probe that builds one state for both (it names none) sends it once and uses its outcome twice, so it can only show
-  `Y` or `-`; as the admin, its unfavourable request (the second admin) is always sent. Every clause a conditional row's note names is
-  shown by a probe's standing or listed with a reason (`CLAUSES`). A refusal counts only when it is the cell's pinned refusal (below), never any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
+  `Y` or `-`; as the admin, its unfavourable request (the second admin) is always sent. The clauses of each probed conditional row are
+  written by hand from its catalogue note (`CLAUSES`, with the note it was read from pinned, so a changed note fails until it is read
+  again); each is shown by the standing of a cell the rows send, or listed with a reason. A refusal counts only when it is the cell's pinned refusal (below), never any 403 or 404. A response that is neither is inconclusive and fails. The designated lead is never swapped for another principal: the state
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.
