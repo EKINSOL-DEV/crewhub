@@ -682,6 +682,8 @@ GET	/api/projects/{slug}/features	viewer-read	-	all
 PUT	/api/projects/{slug}/features	admin-scope	-	all
 PUT	/api/projects/{slug}/features	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/features	write-boundary	exempt:agent_administration	all
+PUT	/api/projects/{slug}/features/{feature_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/projects/{slug}/features/{feature_id}	write-boundary	person-only	all
 GET	/api/projects/{slug}/folders	admin-scope	-	all
 GET	/api/projects/{slug}/folders	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/history	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all

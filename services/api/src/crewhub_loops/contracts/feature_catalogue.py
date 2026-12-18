@@ -2,11 +2,11 @@
 automations, scheduled tasks), per installation and per project. It only reports what each
 system's own reader says; nothing is written through it."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
-from crewhub_loops.contracts.common import Response
+from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.contracts.plugins import Channel, SemVer
 
 CatalogueSystem = Literal["features", "plugins", "automations", "scheduledTasks"]
@@ -95,3 +95,11 @@ class CatalogueEntryOut(Response):
 
 class FeatureCatalogueResponse(Response):
     entries: list[CatalogueEntryOut]
+
+
+class PutFeatureStateRequest(Request):
+    """CL-851 (6d): switch one feature of a project through the one write route. `revision` is the
+    one the caller saw (0 for a feature never set), as in each of the four writes it calls."""
+
+    enabled: bool
+    revision: Annotated[int, Field(ge=0)]
