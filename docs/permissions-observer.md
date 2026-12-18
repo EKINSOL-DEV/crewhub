@@ -34,6 +34,7 @@ literal, changed by hand together with the note when the owner accepts the roles
 - An indirect transition (a release, a deploy, a milestone) shows only as the request that caused it. A milestone reference never resolves to a project
   here, so a milestone write of an ordinary agent is `unknown` and the rest are counted under the project `-`.
 - The standing is read after the response: a request that itself changes a lead or a membership is judged against the new state.
+- A ticket reference is looked up only on the `/api/tickets/{ref}` family; any other `{ref}` (a milestone, a release) gives `unknown` standing.
 - A plugin's own routes (the catalogue's exemption) are not counted.
 - This does not meet the CL-850 acceptance line "every write goes through one check in the core functions". That stays open for step 8.
 
@@ -51,7 +52,7 @@ literal, changed by hand together with the note when the owner accepts the roles
 - **One worker thread** (`auth/permission_observer.py`), started and stopped by the app's lifespan, judges the event and writes it to its **own file**
   `<state folder>/permission-observer.db` (with `-wal` and `-shm`). It shares no queue, thread, lock, counter or file with the write-boundary record
   (CL-315), which is unchanged. Before it opens anything the file is compared (resolved path and inode) with the main database and the boundary file; on a
-  collision the observer is off (`failed`, with the reason in the health answer).
+  collision the observer is off (`failed`, with the reason in the health answer). The check covers the base file and the `-wal`, `-shm` and `-journal` side files of the three files, and it runs again before EVERY read of the report, which then answers failed health without opening the file.
 - The worker reads the main database only through **its own read-only connection** (`mode=ro`, `query_only`, 50 ms timeout), one narrow query at a time,
   never retried. The main database runs in WAL mode (`db/connection.py`), where a reader never blocks the writer; the reader refuses to open when the
   file is not in WAL mode. A lookup that fails makes the cell `unknown`.
@@ -61,13 +62,13 @@ literal, changed by hand together with the note when the owner accepts the roles
 ## The file (for whoever deploys)
 
 A new file in the data folder, **not** in the backup's must-have list, safe to delete at any time (the counts start empty again). No migration in the
-main database. Rows older than 30 days go once a day; above 20 000 count rows the **oldest day** goes first (`capped`); when every key is from today a
+main database. Rows older than 30 days go once a day; above 20 000 count rows the **oldest day** goes first, with its findings, in one transaction (`capped`); when every key is from today a
 new key is refused instead, never today's rows deleted.
 
 ## The read route
 
 `GET /api/permissions/observed?days=7` (1 to 90; `days` UTC dates, today included), **human admins only** (an operator agent is refused). It answers the
-health of the observer and the counts per project, per principal and per action (`writes`, `allowed`, `refused`, `notFound`, `wouldLose`, `wouldGain`,
+health of the observer and the counts per project, per principal and per action, all four answers from ONE read snapshot (`writes`, `allowed`, `refused`, `notFound`, `wouldLose`, `wouldGain`,
 `conditional`, `undetermined`, `mismatches`), plus the findings sample. A file that cannot be read gives `readFailed`, not an error.
 
 ## When it goes

@@ -2,7 +2,11 @@
 
 import asyncio
 import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from crewhub_loops.api.permission_observer_mw import PermissionObserver
 from crewhub_loops.auth import permission_observer as po
@@ -11,10 +15,12 @@ from crewhub_loops.auth.permission_observer import (
     UNKNOWN,
     Counts,
     Event,
+    Judged,
     Observer,
     Standing,
     Who,
     aggregate,
+    collision,
     judge,
     write_row,
 )
@@ -25,11 +31,16 @@ MEMBER_STANDING = Standing("p", True, False, False)
 OUTSIDE = Standing("p", False, False, False)
 
 
+NOON = int(datetime(2026, 12, 18, 12, tzinfo=UTC).timestamp() * 1e9)
+
+
 def event(method: str, template: str, status: int, who: Who = AGENT) -> Event:
-    return Event("2026-12-18", method, template, status, who, None, None)
+    return Event(NOON, method, template, status, who, None, None)
 
 
-def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said() -> None:
+def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     comment = "/api/tickets/{ref}/comments"
     judged = [
         judge(event("POST", comment, 403), OUTSIDE),  # an outsider refused: no finding, no loss
@@ -65,6 +76,19 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
     assert by_project["p"]["writes"] == 4 and by_project["-"]["writes"] == 2
     assert all(r["mismatches"] == 0 and r["wouldLose"] == 0 for r in total["perProject"])
     assert total["findings"] == []
+    assert not conn.in_transaction  # the report's snapshot is closed again
+    assert event("POST", "/api/tickets", 201).day == "2026-12-18"  # the date comes from the stamp
+    # at the cap the oldest day goes with its findings, in one transaction; sizes follow the commit
+    monkeypatch.setattr(po, "KEY_CAP", 1)
+    seed = Judged("2026-12-01", "p", "a", "agent", "x", "allowed", "deny", "deny", "none", "bad")
+    conn.executescript("DELETE FROM counts; DELETE FROM findings;")
+    counts = Counts(0, 0)
+    conn.execute("BEGIN")
+    write_row(conn, seed, counts)
+    write_row(conn, Judged(**{**seed.__dict__, "day": "2026-12-02", "finding": ""}), counts)
+    conn.execute("COMMIT")
+    assert (counts.keys, counts.findings, counts.capped) == (1, 0, 1)
+    assert conn.execute("SELECT count(*) FROM findings").fetchone()[0] == 0
     conn.close()
 
 
@@ -103,3 +127,8 @@ def test_a_full_queue_drops_and_a_failing_observer_never_touches_the_request() -
     asyncio.run(PermissionObserver(app, sink=broken)(scope, receive, send))  # type: ignore[arg-type]
     assert sent == [start, body]  # the very messages, headers and body included
     assert len(calls) == 1 and calls[0].status == 201 and calls[0].template == "/api/tickets"
+    # the observer's file may not be, or sit on a side file of, the main database or the boundary file
+    mine = Path("/s/permission-observer.db")
+    assert collision(mine, Path("/s/permission-observer.db-shm"), None)
+    assert collision(mine, None, Path("/s/permission-observer.db"))
+    assert not collision(mine, Path("/s/crewhub.db"), Path("/s/write-boundary.db"))
