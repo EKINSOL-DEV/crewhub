@@ -158,12 +158,17 @@ because that right opens it today.
   varies (for example no open publish request on `release.tag`).
 - Each cell pins the ONE refusal it must give (status, code and the guard's own sentence, `tests/permission_parity_refusals.txt`); any other
   refusal is inconclusive and fails.
-- Builder cells are listed (the principal override skips the real builder authentication). The service and admin-key cells that only read or
-  serve are one refusal-only smoke request each: they are **not** verification and stay in the not-yet-probed list.
+- The service and admin-key cells that only read or serve are one refusal-only smoke request each (`smoke_only`): they are **not** verification.
 - The agent-open rows are also probed per agent kind (an ordinary member, an ordinary NON-member, a router, the designated lead, an operator) under
   the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
-- **Not yet probed** cells are listed with a reason in `tests/permission_parity_unprobed.txt` and asserted both ways. **Enforcement never starts
-  while that list is not empty.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
+- Every cell that no probe verified is listed in `auth/permission_verification.py` with ONE status and a reason, and the parity test asserts the
+  list both ways (a generated block, rewritten with `--write`):
+  - `planned_no_route`: the action is planned and no route performs it. Asserted per cell from the catalogue; it leaves the status the day it gets a road.
+  - `credential_door`: `reader` and `builder`. The authentication door refuses them before any route runs. Asserted: every catalogue letter of the kind
+    is `-`, the door functions refuse every catalogue road, and the door's tables are reads only; the one write exception (two scheduled-run routes of the
+    builder key) has no catalogue action.
+  - `smoke_only`: one refused request, not a verification. `unprobed`: no probe yet, with the reason.
+  **Enforcement never starts while a cell of an existing action is `unprobed` or `smoke_only`.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
   asserted: each is probed or listed with a reason, and for the doubted caller kinds per kind. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
   setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet; listed variants block enforcement like listed cells.
-- `reader` is judged in the authentication layer, which the in-memory test replaces by a principal: the real-door tests cover it.
+- `reader` and `builder` are judged in the authentication layer, which the in-memory test replaces by a principal: the door tests above call the real door functions.
