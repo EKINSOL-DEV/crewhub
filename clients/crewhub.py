@@ -12939,7 +12939,7 @@ def run_twg_prs(values: Any, run: Callable[..., tuple[str, bytes]] = run_bounded
 
 
 # -- CL-501: the GitHub tasks (`git.gh.*`), read by `gh` on THIS machine with the person's own login. READ-ONLY: every argv below is one fixed list (no shell; a checked value is one argument), `gh api` gets ONE path and no
-# option (GET by gh's default), and nothing here can write, comment, close, label, push or fetch. gh is found ONLY at its fixed places and only when it passes the same ownership rule as twg; its child gets the minimal environment plus
+# option (GET by gh's default; CL-888: the two commits argvs also carry one fixed `--jq` filter, `GH_COMMITS_JQ`, no value of input), and nothing here can write, comment, close, label, push or fetch. gh is found ONLY at its fixed places and only when it passes the same ownership rule as twg; its child gets the minimal environment plus
 # two gh switches and NEVER a token (no GH_TOKEN, GITHUB_TOKEN or GH_HOST: gh reads its own login from its config or the Keychain through HOME). Its raw JSON never leaves the machine: it is reduced here to the wire shape, and the LINKS are built
 # here from the checked owner/repo and the number or sha (never taken from gh's text), so a link cannot point anywhere else. stderr is never read. The exit code 4 of gh ("not signed in") is the word `not_signed_in`; gh missing is `ok` with {"status": "no_gh"}.
 
@@ -12956,8 +12956,9 @@ GH_PR_FIELDS = "number,title,author,headRefName,baseRefName,createdAt,updatedAt,
 GH_ISSUE_FIELDS = "number,title,author,createdAt,updatedAt,labels,url"
 GH_SEARCH_COMMIT_FIELDS = "sha,commit,author,url"
 # CL-888: gh itself cuts a commit down to what `reduce_gh_commits` reads (the sha, the FIRST line of the message, the commit author's name and date, the login). Without it gh prints the full commit objects, and a squash merge carries its whole PR body:
-# one page of the crewhub develop branch was 263,127 bytes against the 256 KiB read cap, `too_big`. The reducer is unchanged and still checks every field.
-GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | split("\n")[0]), author: {name: .commit.author.name, date: .commit.author.date}}, author: {login: .author.login}}]'
+# one page of the crewhub develop branch was 263,127 bytes against the 256 KiB read cap, `too_big`. The reducer is unchanged and still checks every field. The first line and the name are also cut here at 1000 and 500 characters, far above the reducer's 300 and 200,
+# so what it shows is unchanged, but 30 rows stay under about 180 KB (4 bytes a character at the very worst) whatever the messages are.
+GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | split("\n")[0] | .[0:1000]), author: {name: .commit.author.name[0:500], date: .commit.author.date}}, author: {login: .author.login}}]'
 GH_SEARCH_PR_FIELDS = "number,title,author,createdAt,updatedAt,isDraft,state,url"
 GH_EXIT_NOT_SIGNED_IN = 4
 
@@ -13710,7 +13711,7 @@ def run_gh_rate(values: Any, run: Callable[..., tuple[str, bytes, int | None]] =
 
 def run_gh_search(values: Any, run: Callable[..., tuple[str, bytes, int | None]] = run_bounded_code) -> tuple[str, dict[str, Any] | None]:
     """`git.gh.search` (CL-521, "Search older" on a ticket's Git card): the commits and the pull requests of ONE repo that name ONE ticket key. TWO fixed argvs, one after the other, each a list with no shell:
-    `search commits --repo <owner>/<repo> --limit 30 --sort committer-date --order desc --json sha,commit,author,url -- "<KEY>"` and `search prs --repo <owner>/<repo> --limit 30 --match title --sort created --order desc
+    `search commits --repo <owner>/<repo> --limit 30 --sort committer-date --order desc --json sha,commit,author,url --jq <GH_COMMITS_JQ, CL-888> -- "<KEY>"` and `search prs --repo <owner>/<repo> --limit 30 --match title --sort created --order desc
     --json number,title,author,createdAt,updatedAt,isDraft,state,url -- "<KEY>"`. The key is the ONE value that comes from input and it is checked by a full match (`GH_KEY`: a letter first, then letters and digits, a hyphen, digits); it stands after `--`
     inside our own double quotes (an exact phrase), so gh can never read it as a flag. Every other word of both argvs is ours; no flag takes a value from input. A failure of either run is the task's word; the answer is
     {"commits": [...], "pullRequests": [...]}, at most 30 of each, links built here, the whole body within the budget."""
