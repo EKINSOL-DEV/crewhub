@@ -2721,12 +2721,17 @@ def cmd_ticket_progress(api: Api, args: argparse.Namespace) -> int:
 
 def grill_lines(grill: dict[str, Any]) -> list[str]:
     """One line per question: `n. question -> answer`, or OPEN. A question with choices shows them and the recommended one; an answer given but
-    not yet told to the agent is marked (not sent yet); a ticket asked more than once shows the round of each question."""
+    not yet told to the agent is marked (not sent yet); a ticket asked more than once shows the round of each question. A question of a withdrawn
+    round (CL-813) says who withdrew it and when, and is never answered or sent."""
     lines = []
     rounds = {q.get("round", 1) for q in grill["questions"]}
     for q in grill["questions"]:
         answer = " / ".join(str(q["answer"]).splitlines()) if q.get("answer") else "OPEN"
         note = "" if q.get("sent") or not q.get("answer") else " (not sent yet)"
+        if q.get("withdrawnAt"):
+            answer = answer if q.get("answer") else "-"
+            who = q.get("withdrawnByName") or q.get("withdrawnBy") or "?"
+            note = f" (WITHDRAWN by {who} at {q['withdrawnAt']}; not sent)"
         several = ", several" if q.get("multiple") else ""
         choices = f" [choices{several}: {' | '.join(q['options'])}]" if q.get("options") else ""
         advice = f" [recommended: {q['recommended']}]" if q.get("recommended") else ""
@@ -2787,7 +2792,16 @@ def cmd_ticket_ask(api: Api, args: argparse.Namespace) -> int:
     data = api.request("GET", f"/api/tickets/{ref}/grill")
     grill = data["grill"]
     head = f"{args.ref}: {grill['answered']} of {grill['total']} answered"
-    emit(args, data, "\n".join([head, *grill_lines(grill)]) if grill["total"] else f"{args.ref} has no questions")
+    emit(args, data, "\n".join([head, *grill_lines(grill)]) if grill["questions"] else f"{args.ref} has no questions")
+    return EXIT_OK
+
+
+def cmd_ticket_grill_withdraw(api: Api, args: argparse.Namespace) -> int:
+    """`ticket grill-withdraw REF --round N` (CL-813): take ONE round of questions back (the parser's description says what stays open)."""
+    data = api.request("POST", f"/api/tickets/{quote_ref(args.ref)}/grill/rounds/{args.round}/withdraw", {})
+    grill = data["grill"]
+    left = grill["total"] - sum(1 for q in grill["questions"] if q.get("sent"))
+    emit(args, data, f"{args.ref}: round {args.round} withdrawn; {left} question(s) of other rounds still open or not sent")
     return EXIT_OK
 
 
@@ -14820,6 +14834,17 @@ def build_parser() -> argparse.ArgumentParser:
     withdraw = ticket.add_parser("withdraw", parents=[common], help="take a question back: the ticket waits on nobody")
     withdraw.add_argument("ref")
     withdraw.set_defaults(run=cmd_ticket_withdraw)
+    grill_withdraw_text = (
+        "Take ONE round of questions back (`crewhub ticket ask`): its questions not sent yet lose their buttons, an answer to them is refused and they are never sent. "
+        "What stays open: every other round, as it is. When only answered questions are left, their answers are sent to the asker at once (as the last answer would). "
+        "The ticket's wait stays, unless no open question is left: then a wait on a person that a round of this ticket put is cleared (the ticket waits on nobody); "
+        "a wait on an agent, or one somebody else put, always stays. One comment in the thread names the withdrawn questions and tells the asker. "
+        "Who may: the agent that asked (while still a member of the project or the ticket's assignee), the project lead, an operator or an admin."
+    )
+    grill_withdraw = ticket.add_parser("grill-withdraw", parents=[common], help="take ONE round of questions back; the other rounds stay open (see --help)", description=grill_withdraw_text)
+    grill_withdraw.add_argument("ref")
+    grill_withdraw.add_argument("--round", type=int, required=True, metavar="N", help="the round to withdraw (`crewhub ticket ask REF` shows the rounds)")
+    grill_withdraw.set_defaults(run=cmd_ticket_grill_withdraw)
     park = ticket.add_parser("park", parents=[common], help="stay quiet on purpose: the stalled check waits until a time (a lead other than the assignee, or a person)")
     park.add_argument("ref")
     park.add_argument("--until", required=True, metavar="WHEN", help="+90m, +3h, +2d, or an ISO time with a zone (5 minutes to 7 days ahead)")

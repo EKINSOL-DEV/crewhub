@@ -167,16 +167,17 @@ def card_extras(
                 tuple(ids),
             )
         }
-    # CL-272: the questions that WAIT on a person: unanswered, on an open ticket that waits on a
-    # user (a withdrawn wait, a partial send that handed the ball back, a Done or archived
-    # ticket: none)
+    # CL-272: the questions that WAIT on a person: unanswered, not withdrawn (CL-813), on an open
+    # ticket that waits on a user (a withdrawn wait, a partial send that handed the ball back, a
+    # Done or archived ticket: none)
     out.open_questions = {
         str(r["ticket_id"]): int(r["n"])
         for r in reader.query(
             "SELECT g.ticket_id, count(*) AS n FROM ticket_grill g"  # noqa: S608
             " JOIN tickets t ON t.id = g.ticket_id"
             " JOIN principals p ON p.id = t.waiting_on_id AND p.kind = 'user'"
-            " WHERE g.answer_comment_id IS NULL AND t.status != 'done' AND t.archived_at IS NULL"
+            " WHERE g.answer_comment_id IS NULL AND g.withdrawn_at IS NULL"
+            " AND t.status != 'done' AND t.archived_at IS NULL"
             f" AND g.ticket_id IN ({_marks(ids)}) GROUP BY g.ticket_id",
             tuple(ids),
         )

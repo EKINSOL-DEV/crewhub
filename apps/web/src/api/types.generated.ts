@@ -1622,14 +1622,21 @@ export interface GrillQuestionOut {
   chosen?: string[] | null
   /** the suggested answer (one of the options, or free text) */
   recommended: string | null
+  /** CL-813: the round was withdrawn before this question was sent: no buttons, no answer, never sent. Who withdrew it (id and name) and when; all null for a question that still counts. */
+  withdrawnAt: string | null
+  withdrawnBy: string | null
+  withdrawnByName: string | null
 }
 
 export interface GrillOut {
   questions: GrillQuestionOut[]
+  /** the questions that still count (a withdrawn one does not) */
   total: number
   answered: number
   /** answered, not yet sent to the agent */
   unsent: number
+  /** CL-813: the questions of withdrawn rounds (in `questions`, not in `total`) */
+  withdrawn: number
 }
 
 export interface GrillResponse {
