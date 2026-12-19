@@ -263,6 +263,42 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("not installed", output.getvalue())
         self.assertFalse(self.s.orphan.exists())
 
+    def test_smoke_claim_is_exclusive_and_shared_with_ordinary_commands(self):
+        mine = "4242:" + "a" * 32
+        other = "4243:" + "b" * 32
+        quiet = contextlib.redirect_stdout(io.StringIO())
+
+        def run(action, token=None):
+            env = {service.CLAIM_ENV: token} if token else {}
+            with patch.dict(os.environ, env), quiet:
+                if token is None:
+                    os.environ.pop(service.CLAIM_ENV, None)
+                return service.main(self.root, [action])
+
+        run("install", mine)
+        self.assertTrue(self.active)
+        # A running smoke check's service: no other caller may act on it.
+        with patch.object(service, "process_running", return_value=True):
+            with self.assertRaisesRegex(runtime.Refused, "smoke check owns"):
+                run("stop")
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            run("uninstall", other)
+        self.assertTrue(self.active)
+        # Its owner exited without clean-up: an ordinary command clears the claim.
+        run("uninstall")
+        self.assertFalse(self.active)
+        self.assertFalse(self.s.claim.exists())
+        # A claimed install never adopts or replaces a service that exists.
+        run("install")
+        before = self.s.plist.read_bytes()
+        with self.assertRaisesRegex(runtime.Refused, "only creates a new service"):
+            run("install", mine)
+        self.assertEqual(self.s.plist.read_bytes(), before)
+        self.assertFalse(self.s.claim.exists())
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            run("uninstall", mine)
+        self.assertTrue(self.active)
+
     def test_keyboard_interrupt_rolls_back_first_install(self):
         with (
             patch.object(self.s, "start", side_effect=KeyboardInterrupt),

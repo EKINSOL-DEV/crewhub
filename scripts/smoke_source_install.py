@@ -60,6 +60,11 @@ def require_fresh(root: Path) -> None:
     marker = root / ".crewhub-source-install"
     require(marker.is_file() and not marker.is_symlink(), "not a source installation")
     require(not (root / ".install-lock").exists(), "installation is still in progress")
+    claim = root / ".service-claim"
+    require(
+        not claim.exists() and not claim.is_symlink(),
+        "another smoke check claimed this installation's service; nothing changed",
+    )
     # Include setup tokens, WAL files, uploads, sockets and previous logs, not just
     # the main database. Even an unfinished first-account setup is real state.
     for name in ("data", "run", "logs"):
@@ -204,6 +209,9 @@ class ServiceServer:
         self.root = root
         self.install_attempted = False
         self.token = None
+        # Every service command carries this claim. The CLI creates the service
+        # exclusively for it and refuses it any service it did not create.
+        self.claim = f"{os.getpid()}:{secrets.token_hex(16)}"
 
     def start(self):
         if self.install_attempted:
@@ -223,10 +231,20 @@ class ServiceServer:
         self.token = match.group() if match else None
         return self
 
+    def owns_service(self):
+        claim = self.root / ".service-claim"
+        try:
+            fd = os.open(claim, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd) as source:
+            return source.read(64).strip() == self.claim
+
     def cleanup(self):
-        if self.install_attempted:
-            # Preflight refused an existing job/plist. The CLI independently
-            # validates ownership before removing this disposable install's job.
+        # Only a service this run's install created: an install refused because
+        # another command created one first leaves no claim with this token.
+        # The CLI checks the claim again before it removes anything.
+        if self.install_attempted and self.owns_service():
             self.command("uninstall")
 
     def command(self, action, *, check=True):
@@ -236,6 +254,7 @@ class ServiceServer:
             text=True,
             timeout=100,
             check=False,
+            env={**os.environ, "CREWHUB_SERVICE_CLAIM": self.claim},
         )
         if check:
             require(

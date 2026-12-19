@@ -20,6 +20,12 @@ from pathlib import Path
 from source_errors import Refused
 from source_runtime import read_config
 
+# The smoke check's "<its pid>:<random hex>" token, passed to every service
+# command it runs. Smoke checks and ordinary commands share one record.
+CLAIM_ENV = "CREWHUB_SERVICE_CLAIM"
+CLAIM_FORMAT = re.compile(r"([1-9][0-9]{0,9}):[0-9a-f]{32}")
+LIFECYCLE = ("install", "start", "stop", "restart", "uninstall")
+
 
 def checked(path: Path, *, directory: bool = False) -> None:
     """Never follow planted links or replace somebody else's files."""
@@ -108,6 +114,8 @@ class Service:
         # A copy of the plist kept when a failed start could not unload its job:
         # the autostart plist is removed, but the loaded job stays manageable.
         self.orphan = root / ".service-orphan.plist"
+        # Written only by a smoke check's exclusive create: who owns the service.
+        self.claim = root / ".service-claim"
         self.logs = root / "logs"
         self.log = self.logs / "service.log"
         self.python = root / "source/services/api/.venv/bin/python"
@@ -203,6 +211,58 @@ class Service:
                 "loaded agent belongs to another plist; nothing was started or stopped"
             )
         return result.stdout
+
+    def read_claim(self) -> str | None:
+        checked(self.claim)
+        if not self.claim.exists():
+            return None
+        fd = os.open(self.claim, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as source:
+            return source.read(64).strip()
+
+    def authorize(self, token: str | None, *, create: bool) -> None:
+        """Let a lifecycle command act only on a service its caller may own.
+
+        A smoke check (token) creates its own service exclusively and then
+        touches only that one; an ordinary command (no token) never touches a
+        service a running smoke check created. Called under .service-lock.
+        """
+        held = self.read_claim()
+        if token is None:
+            if held is None:
+                return
+            match = CLAIM_FORMAT.fullmatch(held)
+            if not match or process_running(int(match[1])):
+                raise Refused(
+                    "a smoke check owns this service; nothing changed. If no smoke "
+                    f"check is running, remove {self.claim} and retry"
+                )
+            # The smoke check that claimed it has exited without its clean-up:
+            # what it left is an ordinary service of this installation now.
+            self.claim.unlink()
+            return
+        if not CLAIM_FORMAT.fullmatch(token):
+            raise Refused(f"{CLAIM_ENV} is not a valid smoke check claim")
+        if not create:
+            if held != token:
+                raise Refused(
+                    "this service was not created by this smoke check; nothing changed"
+                )
+            return
+        if (
+            held is not None
+            or self.validate_plist(required=False)
+            or self.orphaned()
+            or self.loaded() is not None
+        ):
+            raise Refused(
+                "a smoke check only creates a new service; this installation already has one"
+            )
+        fd = os.open(
+            self.claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(fd, "w") as output:
+            output.write(token + "\n")
 
     def healthy(self) -> bool:
         opener = urllib.request.build_opener(
@@ -301,14 +361,20 @@ class Service:
             "StandardOutPath": str(self.log),
             "StandardErrorPath": str(self.log),
         }
+        created = False
         with installation_interrupts():
             try:
                 fd, tmp = tempfile.mkstemp(prefix=".crewhub-", dir=self.plist.parent)
                 try:
                     with os.fdopen(fd, "wb") as output:
                         plistlib.dump(data, output)
-                    self.validate_plist(required=False)
-                    os.replace(tmp, self.plist)
+                    if self.validate_plist(required=False):
+                        os.replace(tmp, self.plist)
+                    else:
+                        # A new plist is an exclusive create: link(2) fails with
+                        # EEXIST rather than replace one that appeared meanwhile.
+                        os.link(tmp, self.plist)
+                    created = True
                 finally:
                     Path(tmp).unlink(missing_ok=True)
                 self.start()
@@ -330,7 +396,7 @@ class Service:
                         file=sys.stderr,
                     )
                 finally:
-                    if not existed and self.validate_plist(required=False):
+                    if created and not existed and self.validate_plist(required=False):
                         if not unloaded:
                             self.keep_orphan_record_or_warn()
                         self.plist.unlink()
@@ -449,6 +515,7 @@ def main(root: Path, argv: list[str]) -> int:
         "--follow", "-f", action="store_true", help="follow service logs"
     )
     args = parser.parse_args(argv)
+    token = os.environ.get(CLAIM_ENV) or None
     service = Service(root, config_required=args.action != "check-stopped")
     if (
         args.action in ("install", "start", "restart")
@@ -488,6 +555,8 @@ def main(root: Path, argv: list[str]) -> int:
             raise Refused(
                 "installation is being rebuilt; wait for the installer to finish"
             )
+        if args.action in LIFECYCLE:
+            service.authorize(token, create=args.action == "install")
         if args.action == "install":
             service.install()
         elif args.action == "start":
@@ -504,6 +573,8 @@ def main(root: Path, argv: list[str]) -> int:
             service.stop()
             service.validate_plist(required=False)
             service.plist.unlink(missing_ok=True)
+            if token is not None:
+                service.claim.unlink(missing_ok=True)
             print(
                 "Service removed. Configuration, accounts, uploads and source are retained."
             )

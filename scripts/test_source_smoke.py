@@ -35,9 +35,18 @@ class SmokeSafetyTests(unittest.TestCase):
         self.popen = patch.object(smoke.subprocess, "Popen").start()
         self.browser = patch.object(smoke, "Browser").start()
 
+    def write_claim(self, kwargs):
+        # What the CLI does first under its lock for a claimed install.
+        claim = kwargs["env"]["CREWHUB_SERVICE_CLAIM"]
+        (self.root / ".service-claim").write_text(claim + "\n")
+
     def fake_run(self, args, **kwargs):
         if args[:2] == ["/bin/launchctl", "print"]:
             return subprocess.CompletedProcess(args, 113, "", "")
+        if args[-2:] == ["service", "install"]:
+            self.write_claim(kwargs)
+        if args[-2:] == ["service", "uninstall"]:
+            (self.root / ".service-claim").unlink()
         if args[-1] == "setup-code":
             return subprocess.CompletedProcess(args, 0, "chs_" + "a" * 43, "")
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -142,6 +151,7 @@ class SmokeSafetyTests(unittest.TestCase):
     def test_install_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
             if args[-2:] == ["service", "install"]:
+                self.write_claim(kwargs)
                 return subprocess.CompletedProcess(
                     args, 1, "", "startup failed after plist"
                 )
@@ -162,6 +172,29 @@ class SmokeSafetyTests(unittest.TestCase):
             ["install", "uninstall"],
         )
         self.assertFalse((self.root / ".smoke-lock").exists())
+
+    def test_install_refused_for_another_service_never_uninstalls_it(self):
+        # Another install created this folder's service after the preflight:
+        # the CLI refuses the claimed install, so the smoke must not clean up.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 1, "", "already has one")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install"],
+        )
 
     def test_setup_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
