@@ -258,24 +258,34 @@ def _is_door(x: ast.AST) -> bool:
 
 def _names_bound_from_it(fn: ast.AST) -> set[str]:
     """The names a method binds from a door, to a fixed point: `c = self._shared_conn`, `w = ReadTx(...)`,
-    `alias = c`, `cursor = c.cursor()`, `access = self.exclusive(...)` (stored first), and the `as` name
-    of a `with` whose manager is a door or such a name. A statement that uses one is as pinned as one
+    `alias = c`, `cursor = c.cursor()`, and the `as` name of a `with` whose manager IS a door call
+    (a door anywhere else is refused by `door_misuse`). A statement that uses one is as pinned as one
     that names the connection."""
     names: set[str] = set()
 
     def carries(v: ast.AST) -> bool:
-        return any(_is_door(x) or (isinstance(x, ast.Name) and x.id in names) for x in ast.walk(v))
+        return any(
+            (isinstance(x, ast.Attribute) and x.attr == NAME)
+            or (isinstance(x, ast.Name) and x.id in names)
+            for x in ast.walk(v)
+        )
+
+    for n in ast.walk(fn):
+        if isinstance(n, ast.With | ast.AsyncWith):
+            for item in n.items:
+                door = item.context_expr
+                if (
+                    isinstance(door, ast.Call)
+                    and isinstance(door.func, ast.Attribute)
+                    and door.func.attr in _DOORS
+                    and isinstance(item.optional_vars, ast.Name)
+                ):
+                    names.add(item.optional_vars.id)
 
     grown = True
     while grown:
         grown = False
         for n in ast.walk(fn):
-            if isinstance(n, ast.With | ast.AsyncWith):
-                for item in n.items:
-                    v = item.optional_vars
-                    if isinstance(v, ast.Name) and v.id not in names and carries(item.context_expr):
-                        names.add(v.id)
-                        grown = True
             if (
                 isinstance(n, ast.Assign | ast.AnnAssign)
                 and n.value is not None
@@ -286,6 +296,61 @@ def _names_bound_from_it(fn: ast.AST) -> set[str]:
                         names.add(t.id)
                         grown = True
     return names
+
+
+def door_misuse(text: str, rel: str) -> list[str]:
+    """STRUCTURAL: inside `db/` a door (`lock`, `exclusive`, `write`, `reading`, `authorizing`, any
+    receiver) may appear ONLY as the direct manager of a `with` (`with self.lock:`, `with
+    self.exclusive(..) as c:`). An argument, an assignment, a return, a lambda, a comprehension, a
+    module function, a bare name or a string naming one is refused, so a lock-holding handle cannot be
+    made anywhere but in a `with` that a reviewed method pins. Two uses of the real file are named:
+    the creation of the lock in `__init__` and the owner test of `lock_held`."""
+    tree = ast.parse(text)
+    allowed: set[int] = set()
+    parent: dict[int, ast.AST] = {}
+    for n in ast.walk(tree):
+        for c in ast.iter_child_nodes(n):
+            parent[id(c)] = n
+        if isinstance(n, ast.With | ast.AsyncWith):
+            for item in n.items:
+                e = item.context_expr
+                if isinstance(e, ast.Attribute):
+                    allowed.add(id(e))
+                elif isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute):
+                    allowed.add(id(e.func))
+
+    def method_of(n: ast.AST) -> tuple[str, str]:
+        cls = fn = ""
+        while id(n) in parent:
+            n = parent[id(n)]
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef):
+                fn = n.name
+            elif isinstance(n, ast.ClassDef):
+                cls = n.name
+                break
+        return cls, fn
+
+    def named_use(n: ast.AST) -> bool:  # the two uses of the real file
+        if not (isinstance(n, ast.Attribute) and n.attr == "lock"):
+            return False
+        up = parent.get(id(n))
+        where = method_of(n)
+        if rel == CONNECTION and where == ("Database", "__init__"):
+            return isinstance(n.ctx, ast.Store) and ast.unparse(n.value) == "self"
+        if rel == CONNECTION and where == ("Database", "lock_held"):
+            return isinstance(up, ast.Attribute) and up.attr == "_is_owned"
+        return False
+
+    found: list[str] = []
+    for n in ast.walk(tree):
+        door = (
+            (isinstance(n, ast.Attribute) and n.attr in _DOORS and n.attr != NAME)
+            or (isinstance(n, ast.Name) and n.id in _DOORS and n.id != NAME)
+            or (isinstance(n, ast.Constant) and n.value in _DOORS and n.value != NAME)
+        )
+        if door and id(n) not in allowed and not named_use(n):
+            found.append(f"{rel}:{n.lineno}: a lock door outside the manager of a `with`")
+    return found
 
 
 def touching(text: str, rel: str) -> set[tuple[str, str, str]]:
@@ -377,6 +442,7 @@ def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, 
                 go(child, c, m, bk, s, nm)
 
     go(ast.parse(text), "", "", 0, None, frozenset())
+    problems += door_misuse(text, rel)
     problems += [
         f"{k[0]}: {k[1] or '-'}.{k[2] or '-'} touches the connection or a lock door, not reviewed"
         for k in sorted(touching(text, rel))
@@ -457,6 +523,11 @@ def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_revie
         "a cursor made in exclusive() and read after it": "with self.exclusive('tuple query') as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
         "a cursor made in write() and read after it": "with self.write() as conn:\n    cursor = conn.execute(sql, params)\nreturn cursor.fetchall()",
         "a manager stored first": "access = self.exclusive('tuple query')\nwith access as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
+        "a door call passed as an argument": "return _query_tuples(self.exclusive('tuple query'), sql, params)",
+        "a door in a return": "return self.exclusive('tuple query')",
+        "a door in a lambda": "return lambda: self.write()",
+        "a door in a comprehension": "return [self.reading() for _ in range(2)]",
+        "a lock in an assignment": "held = self.lock\nwith held:\n    return self._shared_conn.execute(sql, params).fetchall()",
         "another lock": "with other.lock:\n    return self._shared_conn.execute(sql, params).fetchall()",
     }  # fmt: skip
     for what, body in inside.items():
@@ -531,6 +602,22 @@ def test_the_guard_of_the_lock_refuses_a_new_method_that_touches_a_door() -> Non
             + f"\n    def query_tuples(self, sql):\n        {door}\n        with access as conn:\n"
             "            cursor = conn.cursor()\n            cursor.execute(sql)\n        return cursor.fetchall()\n"
         ), door
+    helper = (  # Astra's: the door call is an ARGUMENT, the helper makes the cursor
+        "\n\ndef _query_tuples(access, sql, params):\n    with access as conn:\n"
+        "        cursor = conn.cursor()\n        cursor.execute(sql, params)\n    return cursor.fetchall()\n"
+    )
+    assert _refused(
+        real.replace(
+            "    def owns(self",
+            "    def query_tuples(self, sql, params=()):\n"
+            "        return _query_tuples(self.exclusive('x'), sql, params)\n\n    def owns(self",
+        )
+        + helper
+    )
+
+
+def test_the_guard_of_the_lock_refuses_a_door_outside_a_with_and_a_new_home() -> None:
+    real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
     assert _refused(real + "\n    def lockless(self):\n        return self.lock\n")
     assert _refused(real, "db/sub/x.py")
     assert _refused(real.replace("class Database:", "class Other:"))
