@@ -11,14 +11,17 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, PluginManifest
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
@@ -33,6 +36,7 @@ from crewhub_loops.plugins.loader import (
     _migrate,
     discover_plugins,
     read_manifest,
+    setup_plugins,
     unload_plugins,
 )
 from crewhub_loops.plugins.source_scan import internal_references
@@ -40,6 +44,7 @@ from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 from test_report_system import _world
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -141,32 +146,44 @@ def app_for(tmp_path: Path, plugins: Path) -> Any:
 UNLOAD_SINK: list[str] = []  # what the plugins below say at the stop (they import it by name)
 
 
-def _unloading(name: str, raises: bool = False) -> str:
+def _unloading(name: str, *raises: str) -> str:
+    """A plugin whose `on_unload` implementations say `name` (one per exception class in `raises`,
+    each raising that class after saying `name:Class`; none: one that does not raise)."""
+    classes = raises or ("",)
+    impls = "".join(
+        f"""
+    @hookimpl("on_unload")
+    def stopping_{n}():
+        UNLOAD_SINK.append({(f"{name}:{cls}" if cls else name)!r})
+        if {cls!r}:
+            raise {cls or "Exception"}("secret text of a person")
+
+    ctx.hooks.register(stopping_{n})
+"""
+        for n, cls in enumerate(classes)
+    )
     return f"""
 from crewhub_loops.hooks import hookimpl
 from test_hooks_loading import UNLOAD_SINK
 
-def register(ctx):
-    @hookimpl("on_unload")
-    def stopping():
-        UNLOAD_SINK.append({name!r})
-        if {raises!r}:
-            raise RuntimeError("secret text of a person")
-
-    ctx.hooks.register(stopping)
-"""
+def register(ctx):{impls}"""
 
 
-def test_on_unload_is_seen_in_observe_by_the_loader_and_executed_at_the_stop_after_the_sdk1_undos(
+# the dependent is named so that it sorts BEFORE what it needs: the order is the graph's, not the alphabet's
+DEPENDENT, BASE = "alpha", "zeta"
+
+
+def test_on_unload_is_executed_at_the_stop_after_the_sdk1_undos_and_a_standalone_load_only_observes(
     tmp_path: Path,
 ) -> None:
     """S8, through the real loader and lifespan: an SDK 1 undo, then every SDK 2 `on_unload`
-    dependents first. (The observe mode of a bare dispatcher is `test_hook_jobs`.)"""
+    dependents first. The lifecycle port is what switches it: `setup_plugins` alone leaves every
+    hook in observe. (The observe mode of a bare dispatcher is `test_hook_jobs`.)"""
     UNLOAD_SINK.clear()
     plugins = tmp_path / "plugins"
     plugins.mkdir()
-    plugin(plugins, "base", _unloading("base"))
-    plugin(plugins, "top", _unloading("top"), requires={"features": {"base": ">=0.1.0"}})
+    plugin(plugins, BASE, _unloading(BASE))
+    plugin(plugins, DEPENDENT, _unloading(DEPENDENT), requires={"features": {BASE: ">=0.1.0"}})
     plugin(
         plugins,
         "old",
@@ -174,31 +191,51 @@ def test_on_unload_is_seen_in_observe_by_the_loader_and_executed_at_the_stop_aft
         '    ctx.on_unload(lambda: UNLOAD_SINK.append("sdk1 undo"))\n',
         sdk=1,
     )
+    db = Database(":memory:")
+    migrated(db)
+    standalone = AppState(
+        settings=Settings(
+            state_dir=tmp_path, db_path=Path(":memory:"), plugins_dir=plugins, watchdog_mode="off"
+        ),
+        db=db,
+        bus=Bus(),
+    )
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), standalone)
+    bare = standalone.services["hooks"]
+    assert {s.name: bare.mode(s.name) for s in SPECS} == {s.name: Mode.OBSERVE for s in SPECS}
     app = app_for(tmp_path, plugins)
     with TestClient(app):
         dispatcher = app.state.chl.services["hooks"]
         assert dispatcher.mode("on_unload") is Mode.EXECUTE
         assert UNLOAD_SINK == []  # nothing runs until the stop
-    assert UNLOAD_SINK == ["sdk1 undo", "top", "base"]  # the SDK 1 undos first, dependents first
+    assert UNLOAD_SINK == ["sdk1 undo", DEPENDENT, BASE]  # SDK 1 undos first, then dependents first
 
 
-def test_an_on_unload_that_raises_is_counted_and_named_once_by_class_and_the_next_still_runs(
+def test_an_on_unload_that_raises_is_counted_and_named_once_per_feature_and_the_next_still_runs(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     UNLOAD_SINK.clear()
     plugins = tmp_path / "plugins"
     plugins.mkdir()
-    plugin(plugins, "base", _unloading("base"))
+    plugin(plugins, BASE, _unloading(BASE))
     plugin(
-        plugins, "top", _unloading("top", raises=True), requires={"features": {"base": ">=0.1.0"}}
+        plugins,
+        DEPENDENT,
+        _unloading(DEPENDENT, "RuntimeError", "ValueError"),  # two implementations, two classes
+        requires={"features": {BASE: ">=0.1.0"}},
     )
     app = app_for(tmp_path, plugins)
     with caplog.at_level("WARNING", logger="crewhub_loops.hooks.dispatch"), TestClient(app):
         pass
-    assert UNLOAD_SINK == ["top", "base"]  # the failing one ran first and stopped nobody
+    assert sorted(UNLOAD_SINK[:2]) == [f"{DEPENDENT}:RuntimeError", f"{DEPENDENT}:ValueError"]
+    assert UNLOAD_SINK[2:] == [BASE]  # the failing ones ran first and stopped nobody
     said = [r.getMessage() for r in caplog.records if "on_unload" in r.getMessage()]
-    assert said == ["hooks: on_unload: top raised (RuntimeError)"]  # once, the class only
-    assert app.state.chl.services["hooks"].report()["failures"] == 1
+    assert len(said) == 1  # one line for the feature, whatever the number of failures
+    assert said[0] in {
+        f"hooks: on_unload: {DEPENDENT} raised (RuntimeError)",
+        f"hooks: on_unload: {DEPENDENT} raised (ValueError)",
+    }  # the class of the first one only, never the message
+    assert app.state.chl.services["hooks"].report()["failures"] == 2  # every failure is counted
 
 
 def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api(
