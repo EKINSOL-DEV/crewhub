@@ -507,7 +507,9 @@ def test_a_child_that_cannot_be_killed_is_left_and_the_read_never_passes_the_roo
     ) == ("timeout", b"")
     assert stuck.events == ["terminate", "kill"] and stuck.stdout.closed
     reapers = [t for t in threading.enumerate() if t not in before]
-    assert len(reapers) == 1 and reapers[0].daemon and stuck.returncode is None  # left to a reaper, not waited for
+    assert (
+        len(reapers) == 1 and reapers[0].daemon and stuck.returncode is None
+    )  # left to a reaper, not waited for
     stuck.dies.set()  # the child dies at last: the reaper collects it and ends (no thread is left to the next test)
     reapers[0].join(timeout=5)
     assert not reapers[0].is_alive() and stuck.returncode == -9
