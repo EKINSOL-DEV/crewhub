@@ -9,13 +9,19 @@ the exact sets are a proposal. A role never widens a credential: what a role giv
 the caller kind's ceiling in the catalogue, so a human-only action stays human-only whatever role an
 agent holds, and a conditional right stays conditional. The report that compares these roles with
 today's rights comes later (step 5, CL-850, on the central check; shown to the owner at step 8).
+
+CL-853 S1: the presets are TODAY's sets with the deltas of the plan's §2.3, Planner is stored
+flattened (Contributor's actions plus its own), and four roles are EXPLICIT-ONLY (Intake, Triager,
+Sensitive reviewer, Lead triage): no mapping gives them, admins included. The owner's decision Q1
+(A): every ordinary person keeps today's work, Contributor, Planner and Reviewer in every project,
+Quick Ask with Contributor; people added later get the same.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from crewhub_loops.auth.permission_catalogue import action
+from crewhub_loops.auth.permission_catalogue import NO_ROLE_KINDS, ROLE_KINDS, action
 
 
 @dataclass(frozen=True)
@@ -59,14 +65,21 @@ CONTRIBUTOR = _role(
     "project.reports_change",
     "project.report_comment_edit",
     "milestone.members",
+    "ticket.quick_ask",  # CL-853 §2.3: from Triager, which becomes explicit-only
+    "ticket.progress",  # CL-853 §2.3: an assignee agent's progress, from Lead agent
 )
-PLANNER = _role(
-    "planner",
-    "Schedules, returns work to Backlog, reorders, organises milestones",
+_PLANNER_OWN = (
     "ticket.move_plan",
     "ticket.reorder",
     "ticket.release_held",
     "milestone.admin",
+)
+# CL-853 §2.3: stored FLATTENED (01 §3.2: "Contributor access"); the inclusion is checked below
+PLANNER = _role(
+    "planner",
+    "Contributor's work, and schedules, returns work to Backlog, reorders, organises milestones",
+    *sorted(CONTRIBUTOR.actions),
+    *_PLANNER_OWN,
 )
 REVIEWER = _role(
     "reviewer",
@@ -88,22 +101,41 @@ REVIEWER = _role(
     "release.app_note",
     "deploy.manage",
 )
+# -- the explicit-only roles (CL-853 §2.3): only an explicit grant gives them, never a mapping ----
+INTAKE = _role(
+    "intake",
+    "A restricted requester: submits Intake requests and follows their own",
+    "intake.submit",
+    "intake.read_own",
+    "intake.reply",
+    "intake.answer",
+)
 TRIAGER = _role(
     "triager",
-    "Quick Ask and the planned Intake decisions (ask, correct, admit, decline)",
-    "ticket.quick_ask",
+    "The Intake decisions: ask the requester, reclassify, admit, decline",
     "intake.ask",
-    "intake.correct",
+    "intake.reclassify",
     "intake.admit",
     "intake.decline",
-    "intake.submit",
+)
+SENSITIVE_REVIEWER = _role(
+    "sensitive_reviewer",
+    "Reviews a needs_human class, or confirms removing a sensitive class",
+    "intake.sensitive_review",
+)
+LEAD_TRIAGE = _role(
+    "lead_triage",
+    "The designated lead's triage: classify, ask, escalate, receive the request",
+    "intake.classify",
+    "intake.ask",
+    "intake.escalate",
+    "intake.lead_delivery",
 )
 LEAD_AGENT = _role(
     "lead_agent",
     "A designated lead agent: asks cards, proposes automations, keeps the lead-only actions",
     "card.ask",
     "card.withdraw",
-    "ticket.progress",
     "automation.propose",
     "ticket.unarchive",
     "ticket.mark_ready",
@@ -112,9 +144,6 @@ LEAD_AGENT = _role(
     "release.publish",
     "release.tag",
     "release.app_note",
-    "intake.classify",
-    "intake.escalate",
-    "intake.ask",
 )
 PROJECT_ADMIN = _role(
     "project_admin",
@@ -138,39 +167,74 @@ PROJECT_ADMIN = _role(
     "ticket.override_rules",
 )
 
-ROLES: tuple[Role, ...] = (
+ORDINARY_ROLES: tuple[Role, ...] = (
     VIEWER,
     CONTRIBUTOR,
     PLANNER,
     REVIEWER,
-    TRIAGER,
     LEAD_AGENT,
     PROJECT_ADMIN,
 )
+EXPLICIT_ONLY_ROLES: tuple[Role, ...] = (INTAKE, TRIAGER, SENSITIVE_REVIEWER, LEAD_TRIAGE)
+ROLES: tuple[Role, ...] = ORDINARY_ROLES + EXPLICIT_ONLY_ROLES
+# The actions only an explicit-only role holds: every kind, a human admin included, needs a role
+# for them (`permission_check.decide_by_roles`).
+EXPLICIT_ONLY_ACTIONS: frozenset[str] = frozenset().union(*(r.actions for r in EXPLICIT_ONLY_ROLES))
+
+
+def preset_problems() -> list[str]:
+    """What breaks the presets' own rules: Planner must include Contributor, no ordinary role may
+    hold an explicit-only action, Viewer writes nothing. Empty when they hold."""
+    problems = [
+        f"planner lacks contributor's {a}" for a in sorted(CONTRIBUTOR.actions - PLANNER.actions)
+    ]
+    problems += [
+        f"{r.id} holds the explicit-only {a}"
+        for r in ORDINARY_ROLES
+        for a in sorted(r.actions & EXPLICIT_ONLY_ACTIONS)
+    ]
+    if VIEWER.actions:
+        problems.append("viewer holds a write action")
+    return problems
+
+
+# The standard mapping per ROLE kind (CL-853 §2.3, the owner's Q1: A): `member` a person, the
+# agents by their standing. `intake_person` gets no role by mapping: Intake is given explicitly,
+# per project (CL-853 S3, S5). A no-role kind (`NO_ROLE_KINDS`, the human admin among them) holds
+# no project role: it keeps its ceiling, and needs an explicit grant only for the explicit-only
+# actions.
+_MAPPED: dict[str, tuple[Role, ...]] = {
+    "member": (CONTRIBUTOR, PLANNER, REVIEWER),
+    "designated_lead": (CONTRIBUTOR, PLANNER, LEAD_AGENT),
+    "operator": (CONTRIBUTOR, PLANNER, LEAD_AGENT),
+    "router": (CONTRIBUTOR,),
+    "agent": (CONTRIBUTOR,),  # a member agent; a non-member agent gets Viewer
+    "intake_person": (),
+}
+if set(_MAPPED) != ROLE_KINDS or preset_problems():
+    raise RuntimeError(
+        "the standard roles do not fit their rules: "
+        f"mapped kinds {sorted(set(_MAPPED) ^ ROLE_KINDS)}, presets {preset_problems()}"
+    )
 
 
 def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Role, ...]:
     """The proposed mapping from today's standing to the standard roles in ONE project.
 
-    A human admin gets every role. A person who is a member gets everything today's rules give a
-    person except the project administration. A designated lead agent or an operator agent gets
-    Contributor, Planner and the lead role. A member agent gets Contributor. A router (a delivery
-    agent, its own class) gets Contributor in every project, because delivery must not depend on a
-    membership. An agent that is not a member and not the lead gets Viewer. An agent that holds a
-    project_admin right for the project also gets Project admin: the right is kept."""
-    if kind == "admin":
-        return ROLES
-    if kind == "member":
-        return (CONTRIBUTOR, PLANNER, REVIEWER, TRIAGER)
-    if kind in ("designated_lead", "operator"):
-        base: tuple[Role, ...] = (CONTRIBUTOR, PLANNER, LEAD_AGENT)
-    elif kind == "router":
-        base = (CONTRIBUTOR,)
-    elif kind == "agent":
-        base = (CONTRIBUTOR,) if member else (VIEWER,)
-    else:
+    A person gets Contributor, Planner and Reviewer (the owner's Q1: A). A designated lead agent or
+    an operator agent gets Contributor, Planner and the lead role. A member agent gets Contributor;
+    an agent that is not a member and not the lead gets Viewer. A router (a delivery agent, its own
+    class) gets Contributor in every project, because delivery must not depend on a membership. An
+    agent that holds a project_admin right for the project also gets Project admin: the right is
+    kept. A no-role kind (a human admin, the keys and the services) and an `intake_person` get
+    nothing by mapping; an explicit-only role is never mapped."""
+    if kind in NO_ROLE_KINDS or kind not in _MAPPED:
         return ()
-    return base + (PROJECT_ADMIN,) if admin_right else base
+    base = _MAPPED[kind]
+    if kind == "agent" and not member:
+        base = (VIEWER,)
+    agent = kind in ("designated_lead", "operator", "router", "agent")
+    return base + (PROJECT_ADMIN,) if admin_right and agent else base
 
 
 def as_json() -> dict[str, object]:
@@ -178,8 +242,10 @@ def as_json() -> dict[str, object]:
         "proposed": True,
         "note": "Proposed roles. Nothing enforces them; change them in auth/permission_roles.py.",
         "roles": [{"id": r.id, "summary": r.summary, "actions": sorted(r.actions)} for r in ROLES],
+        "explicitOnly": [r.id for r in EXPLICIT_ONLY_ROLES],
         "mapping": {
-            "human admin": [r.id for r in roles_for("admin", member=True)],
+            "human admin": "keeps the ceiling (installation authority); an explicit-only role "
+            "only by an explicit grant",
             "person (member)": [r.id for r in roles_for("member", member=True)],
             "designated lead agent or operator agent": [
                 r.id for r in roles_for("designated_lead", member=True)
@@ -189,5 +255,6 @@ def as_json() -> dict[str, object]:
             "agent (not a member)": [r.id for r in roles_for("agent", member=False)],
             "holder of a project_admin right": "adds project_admin to the agent's roles there",
             "builder, reader, viewer, admin-scope key, service credentials": "keep their ceiling",
+            "Intake requester (restricted person)": "the Intake role only, by an explicit grant",
         },
     }
