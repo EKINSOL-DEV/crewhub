@@ -1,20 +1,20 @@
 """Make or check `plugins/bundled.json` (CL-859 W3d): the reviewed inventory of the built-ins.
 
-Each entry is `{id, version, sdk, package_sha256}`; the hash is `bundled.package_sha256` over the
-package's files as they are in git (a `__pycache__` on a developer's disk is left out: the hash is
-made from a clean copy, exactly what the image gets from a clean checkout).
+Each entry is `{id, version, sdk, package_sha256}`; the hash is `bundled.package_sha256` over the package folder as
+it is COMMITTED. The folder must be clean: the script refuses (exit 2) when `git status --porcelain --ignored` names
+anything under `plugins/<id>` (an edit, an untracked file, an ignored file such as a `.DS_Store` or a cache), so the
+digest it writes is the one a clean checkout, the image and the desktop bundle give. Commit the package first, then
+run `--write`, then commit `bundled.json`.
 
     cd services/api
-    uv run python ../../scripts/bundled_inventory.py          # check: exit 1 when stale
+    uv run python ../../scripts/bundled_inventory.py          # check: exit 1 when stale, 2 when a folder is not clean
     uv run python ../../scripts/bundled_inventory.py --write  # rewrite the file
 
-Only the ids in `bundled.SHIPPED_BUNDLED` are written; a built-in whose package is not shipped yet
-has no entry."""
+Only the ids in `bundled.SHIPPED_BUNDLED` are written; a built-in whose package is not shipped yet has no entry."""
 
 import json
-import shutil
+import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -25,17 +25,29 @@ sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 from crewhub_loops.plugins import bundled  # noqa: E402
 
 
+def dirty(plugin_id: str) -> str:
+    """What git says about the package folder besides "clean": empty when it is clean."""
+    done = subprocess.run(  # noqa: S603 - fixed argv, a literal git
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--ignored", "--", f"plugins/{plugin_id}"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        return f"git status failed: {done.stderr.strip()}"
+    return done.stdout.strip()
+
+
 def entries() -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for plugin_id in sorted(bundled.SHIPPED_BUNDLED):
         folder = ROOT / "plugins" / plugin_id
+        left = dirty(plugin_id)
+        if left:
+            print(f"{plugin_id}: the folder is not clean (commit or remove):\n{left}")
+            raise SystemExit(2)
         manifest = json.loads((folder / "plugin.json").read_text())
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = Path(tmp) / plugin_id
-            shutil.copytree(
-                folder, clean, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".*_cache")
-            )
-            digest = bundled.package_sha256(clean)
+        digest = bundled.package_sha256(folder)  # None for a symlink, too many files, too big
         if digest is None:
             raise SystemExit(f"{plugin_id}: the package cannot be hashed (a link, or too big)")
         out.append(

@@ -875,6 +875,10 @@
       "base": null,
       "built_by": "core",
       "fields": {
+        "project": {
+          "required": false,
+          "type": "str | None"
+        },
         "quiet_since": {
           "required": true,
           "type": "str | None"
@@ -902,7 +906,8 @@
         "reminder",
         "quiet_since",
         "subtasks",
-        "recipient"
+        "recipient",
+        "project"
       ]
     },
     "ObservationFacts": {
@@ -1035,6 +1040,10 @@
           "required": true,
           "type": "Literal['agent', 'coordinator']"
         },
+        "notice_waiting": {
+          "required": false,
+          "type": "bool"
+        },
         "recipient": {
           "required": true,
           "type": "str"
@@ -1064,7 +1073,8 @@
         "waiting_min",
         "threshold_min",
         "window_min",
-        "last_notice_at"
+        "last_notice_at",
+        "notice_waiting"
       ]
     },
     "SendGate": {

@@ -58,15 +58,45 @@ MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 4 * 1024 * 1024
 
 
+def plugins_dir_for(module_file: Path) -> Path:
+    """The program's `plugins/` folder, from where THIS module's file sits (a pure function of the
+    path; no folder is looked for). Four layouts, none chosen by what exists on the machine:
+    - the image and a source checkout run `<root>/services/api/src/crewhub_loops/...`:
+      `<root>/plugins` (`/app/plugins` in the image);
+    - a service release (`clients/service_release.py`) installs the wheel into `<release>/.venv`:
+      `<release>/plugins`;
+    - a source install (`scripts/install-source.sh`) installs it into `<source>/services/api/.venv`:
+      `<source>/plugins`.
+    A `.venv` ancestor counts only when the file sits under its `lib/*/site-packages`."""
+    parts = module_file.parts
+    if "site-packages" in parts:
+        for venv in module_file.parents:
+            if venv.name == ".venv" and parts[len(venv.parts) : len(venv.parts) + 1] == ("lib",):
+                base = venv.parent
+                if base.name == "api" and base.parent.name == "services":
+                    base = base.parent.parent  # <source>/services/api/.venv
+                return base / "plugins"
+    return module_file.parents[5] / "plugins"
+
+
 def program_plugins_dir() -> Path:
     """The program's own `plugins/` folder, from where the program itself runs: the desktop bundle's
-    `resources/plugins` when frozen, else the `plugins/` next to the source tree (that is
-    `/app/plugins` in the image, because the program runs from `/app` there). Never a folder chosen
-    by what else happens to exist on the machine."""
+    `resources/plugins` when frozen, else the folder `plugins_dir_for` derives from this file (that
+    is `/app/plugins` in the image). Never a folder chosen by what else happens to exist on the
+    machine."""
     frozen = getattr(sys, "_MEIPASS", None)
     if frozen:
         return Path(frozen) / "resources" / "plugins"
-    return Path(__file__).resolve().parents[5] / "plugins"
+    return plugins_dir_for(Path(__file__).resolve())
+
+
+def same_folder(a: Path, b: Path) -> bool:
+    """The two paths are one folder (symlinks, `..` and relative spellings resolved); an unreadable
+    path is not."""
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
 
 
 def trusted_root() -> Path | None:
@@ -352,7 +382,7 @@ def report_shipped(
     word only, no plugin text. Said only when the plugins folder IS the program's own: a test app or
     an operator's override folder is not the shipped release and stays quiet. (A package that is
     present but not genuine never gets here: it stopped the start with its own loader line.)"""
-    if directory != program_plugins_dir():
+    if not same_folder(directory, program_plugins_dir()):
         return
     for plugin_id in sorted(SHIPPED_BUNDLED):
         if plugin_id in removed:

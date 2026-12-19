@@ -5,6 +5,8 @@ Everything here is a function of its arguments: no clock, no database, no settin
 the slice that removes core's); this file only turns the contract's values (ISO text, plain
 fields) into what they take, and back into the contract's answers."""
 
+import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -30,6 +32,8 @@ from . import policy, text
 
 PLANNED_SHOWN = 5  # keys a Planned notice names; the others are counted ("+M more")
 MAX_NAMES = 3  # holders a coordinator's Planned notice names
+CLIP = 20  # characters of a name a line prints
+_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$", re.ASCII)
 
 
 def parse(value: str) -> datetime:
@@ -95,18 +99,29 @@ def observe(facts: ObservationFacts) -> Intervene | Decline:
 
 
 def planned(batch: PlannedBatch) -> Eligibility:
-    """A candidate is due when it has waited its threshold and its recipient has not had a Planned
-    notice of this kind within the window (a stamp from the future counts as old)."""
+    """The rule of the Planned pass, for the whole batch: a recipient gets at most ONE notice per
+    window, whatever its level (`last_notice_at` is its last of either level), and none while an
+    earlier one still waits to be said (`notice_waiting`). The agent notices are decided first;
+    a recipient that is given one is reserved, so its coordinator notice waits for the next window
+    (core's `planned_pass`). A candidate is due when it has waited its threshold. A stamp from the
+    future counts as old."""
     now = parse(batch.now)
+    reserved: set[str] = set()
     items: list[EligibleItem] = []
-    for c in batch.candidates:
-        if c.waiting_min < c.threshold_min:
-            continue
-        if c.last_notice_at is not None:
-            age = now - parse(c.last_notice_at)
-            if age.total_seconds() >= 0 and age.total_seconds() < c.window_min * 60:
+    for level in ("agent", "coordinator"):
+        given: set[str] = set()
+        for c in batch.candidates:
+            if c.level != level or c.recipient in reserved or c.notice_waiting:
                 continue
-        items.append(EligibleItem(ticket_key=c.ticket_key, level=c.level))
+            if c.waiting_min < c.threshold_min:
+                continue
+            if c.last_notice_at is not None:
+                age = (now - parse(c.last_notice_at)).total_seconds()
+                if 0 <= age < c.window_min * 60:
+                    continue
+            items.append(EligibleItem(ticket_key=c.ticket_key, level=c.level))
+            given.add(c.recipient)
+        reserved |= given
     return Eligibility(items=tuple(items))
 
 
@@ -132,6 +147,7 @@ def compress_keys(keys: Sequence[str]) -> str:
 
 
 def _pack(members: Sequence[NoticeMember], budget: int) -> list[list[NoticeMember]]:
+    """Split in order into groups whose ticket keys, comma-joined, fit `budget` characters."""
     out: list[list[NoticeMember]] = []
     used = 0
     for m in members:
@@ -144,44 +160,91 @@ def _pack(members: Sequence[NoticeMember], budget: int) -> list[list[NoticeMembe
     return out
 
 
-def _since(members: Sequence[NoticeMember], fallback: str) -> str:
-    stamps = [parse(m.quiet_since) for m in members if m.quiet_since]
-    return min(stamps).strftime("%H:%M") if stamps else fallback
+def one_line(value: str) -> str:
+    """Every line separator and control, format, surrogate, private-use or unassigned character
+    becomes one space (nothing is deleted)."""
+    return "".join(
+        " " if unicodedata.category(c) in ("Zl", "Zp") or unicodedata.category(c)[0] == "C" else c
+        for c in value
+    )
+
+
+def safe(value: object) -> str:
+    """A name or id a line prints: the strict pattern, else `?`."""
+    cleaned = one_line(str(value))
+    return cleaned if _SAFE.match(cleaned) else "?"
+
+
+def short(value: object) -> str:
+    """`safe`, clipped: a line the client takes is at most 400 characters."""
+    return safe(value)[:CLIP]
+
+
+def _stamps(members: Sequence[NoticeMember]) -> list[datetime]:
+    out: list[datetime] = []
+    for m in members:
+        if m.quiet_since:
+            try:
+                out.append(parse(m.quiet_since))
+            except ValueError:
+                continue
+    return out
+
+
+def _since(members: Sequence[NoticeMember]) -> str:
+    stamps = _stamps(members)
+    return min(stamps).strftime("%H:%M") if stamps else "?"
+
+
+def _minutes(now: str, since: datetime | None) -> int:
+    if since is None:
+        return 0
+    return max(0, int((parse(now) - since).total_seconds() // 60))
+
+
+def _count(members: Sequence[NoticeMember]) -> int:
+    n = max((m.reminder for m in members), default=0)
+    return n if 0 <= n < 100 else 0
 
 
 def _stall(i: ComposeInput) -> tuple[ComposedGroup, ...]:
-    by_recipient: dict[str, list[NoticeMember]] = {}
+    """The message of ONE delivery's tickets (core hands the members it still carries and has
+    already kept the message within the keys budget: the excess waited, `group_full`). One message
+    per lead and project. A message of exactly the delivery's own ticket keeps the event's numbers
+    and link; any other (another ticket survived, or several) is the group form: the link goes to
+    its first ticket and the quiet time is counted from its own tickets."""
+    own = i.link.rsplit("/", 1)[-1]
+    base = i.link.rsplit("/", 1)[0]
+    by_place: dict[tuple[str, str | None], list[NoticeMember]] = {}
     for m in i.members:
-        by_recipient.setdefault(m.recipient or i.recipient, []).append(m)
+        by_place.setdefault((m.recipient or i.recipient, m.project), []).append(m)
     groups: list[ComposedGroup] = []
-    for recipient, members in by_recipient.items():
-        for chunk in _pack(members, i.max_keys_chars):
-            keys = [m.ticket_key for m in chunk]
-            since = _since(chunk, "?")
-            reminder = max(m.reminder for m in chunk)
-            if len(chunk) == 1:
-                one = chunk[0]
-                body = text.single_line(
-                    prefix=i.prefix,
-                    key=one.ticket_key,
-                    minutes=i.minutes,
-                    since=since,
-                    subtasks=one.subtasks,
-                    reminder=one.reminder,
-                    link=i.link,
-                )
-            else:
-                body = text.group_line(
-                    prefix=i.prefix,
-                    shown=compress_keys(keys),
-                    many=True,
-                    minutes=i.minutes,
-                    since=since,
-                    subtasks=[(m.ticket_key, m.subtasks) for m in chunk if m.subtasks],
-                    reminder=reminder,
-                    link=f"{i.link.rsplit('/', 1)[0]}/{keys[0]}",
-                )
-            groups.append(ComposedGroup(recipient=recipient, ticket_keys=tuple(keys), text=body))
+    for (recipient, _project), chunk in by_place.items():
+        keys = [one_line(m.ticket_key) for m in chunk]
+        reminder = max(m.reminder for m in chunk)
+        if len(chunk) == 1 and keys[0] == own:
+            body = text.single_line(
+                prefix=i.prefix,
+                key=keys[0],
+                minutes=i.minutes,
+                since=_since(chunk),
+                subtasks=chunk[0].subtasks,
+                reminder=reminder,
+                link=i.link,
+            )
+        else:
+            stamps = _stamps(chunk)
+            body = text.group_line(
+                prefix=i.prefix,
+                shown=compress_keys(keys),
+                many=len(chunk) > 1,
+                minutes=_minutes(i.now, min(stamps) if stamps else None),
+                since=_since(chunk),
+                subtasks=[(k, m.subtasks) for k, m in zip(keys, chunk, strict=True) if m.subtasks],
+                reminder=reminder,
+                link=f"{base}/{keys[0]}",
+            )
+        groups.append(ComposedGroup(recipient=recipient, ticket_keys=tuple(keys), text=body))
     return tuple(groups)
 
 
@@ -191,53 +254,56 @@ def _one(i: ComposeInput, body: str) -> tuple[ComposedGroup, ...]:
 
 
 def _holders(names: Sequence[str]) -> str:
-    return ",".join(names[:MAX_NAMES]) + (
-        f",+{len(names) - MAX_NAMES}" if len(names) > MAX_NAMES else ""
-    )
+    who = sorted({short(h) for h in names})
+    return ",".join(who[:MAX_NAMES]) + (f",+{len(who) - MAX_NAMES}" if len(who) > MAX_NAMES else "")
 
 
 def compose(i: ComposeInput) -> Composition:
-    keys = [m.ticket_key for m in i.members]
-    since = _since(i.members, "?")
-    count = max((m.reminder for m in i.members), default=0)
+    """The words and the grouping; an empty `groups` says nothing (what core's lines call "no
+    notice": a Planned notice of no tickets, an unanswered or alert notice without a usable quiet
+    time, or one without a delivery)."""
     if i.kind == "stall":
         return Composition(groups=_stall(i))
     if i.kind == "attention":
-        return Composition(
-            groups=_one(
-                i, text.attention_line(tickets=compress_keys(keys), who=i.who, minutes=i.minutes)
-            )
-        )
-    if i.kind == "unanswered":
-        return Composition(
-            groups=_one(
-                i,
-                text.unanswered_line(
-                    tickets=compress_keys(keys),
-                    lead=i.who,
+        groups = tuple(
+            ComposedGroup(
+                recipient=i.recipient,
+                ticket_keys=tuple(m.ticket_key for m in chunk),
+                text=text.attention_line(
+                    tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
+                    who=i.who,
                     minutes=i.minutes,
-                    since=since,
-                    count=count,
-                    delivery=i.delivery_id or "",
                 ),
             )
+            for chunk in _pack(i.members, i.max_keys_chars)
         )
-    if i.kind == "alert":
+        return Composition(groups=groups)
+    keys = [safe(m.ticket_key) for m in i.members]
+    if i.kind in ("unanswered", "alert"):
+        stamps = _stamps(i.members)
+        if not stamps or not i.delivery_id or not keys:
+            return Composition(groups=())
+        since = min(stamps)
+        common: dict[str, Any] = {
+            "tickets": compress_keys(keys),
+            "lead": short(i.who or "lane"),
+            "minutes": _minutes(i.now, since),
+            "since": since.strftime("%H:%M"),
+            "count": _count(i.members),
+            "delivery": safe(i.delivery_id),
+        }
+        if i.kind == "unanswered":
+            return Composition(groups=_one(i, text.unanswered_line(**common)))
         return Composition(
             groups=_one(
                 i,
                 text.alert_line(
-                    tickets=compress_keys(keys),
-                    code=i.code or "",
-                    lead=i.who,
-                    minutes=i.minutes,
-                    since=since,
-                    count=count,
-                    delivery=i.delivery_id or "",
-                    detail=i.detail or "",
+                    **common, code=safe(i.code or ""), detail=short(i.detail) if i.detail else "?"
                 ),
             )
         )
+    if not keys:
+        return Composition(groups=())
     n = len(keys)
     shown = compress_keys(keys[:PLANNED_SHOWN])
     more = f" (+{n - PLANNED_SHOWN} more)" if n > PLANNED_SHOWN else ""
