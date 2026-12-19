@@ -146,15 +146,12 @@ class Meta:
     (`ADMIN2`, the owner-only rows). `standing`: per caller kind whose catalogue letter is `C` or `O`, the favourable
     states it is shown in (each must be allowed; the unfavourable one refused). Written only where it is not the
     probe's one state: with one state, every `C` or `O` cell is shown in it (`standing_of`). `roads`: the (method, route template)
-    the probe sends, needed when its action has more than one road in `ROADS`. `twice`: a one-state probe whose row
-    sends its one request twice, each built anew, instead of repeating the first outcome (the grant-backed `-` cells
-    of CL-850 S2: both requests hold a live right)."""
+    the probe sends, needed when its action has more than one road in `ROADS`."""
 
     cond: str = "state"
     states: tuple[str, ...] = ()
     standing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     roads: tuple[tuple[str, str], ...] = ()
-    twice: bool = False
 
 
 META: dict[str, Meta] = {}
@@ -167,13 +164,12 @@ def probe(
     states: tuple[str, ...] = (),
     standing: dict[str, str | tuple[str, ...]] | None = None,
     roads: tuple[tuple[str, str], ...] = (),
-    twice: bool = False,
 ) -> Any:
     named = {k: (v,) if isinstance(v, str) else tuple(v) for k, v in (standing or {}).items()}
 
     def register(fn: Probe) -> Probe:
         PROBES[action_id] = fn
-        META[action_id] = Meta(cond, states, tuple(sorted(named.items())), roads, twice)
+        META[action_id] = Meta(cond, states, tuple(sorted(named.items())), roads)
         return fn
 
     return register
@@ -494,16 +490,25 @@ def _report(w: World, who: Any, state: str | None) -> Any:
     )
 
 
-@probe("project.features")
+@probe("project.features", states=("delegation",))
 def _features(w: World, who: Any, state: str | None) -> Any:
-    got = w.admin("GET", f"/api/projects/{PROJECT}/features").json()["features"]
-    revision = next((f["revision"] for f in got if f["key"] == "deploy"), 0)
-    return w.send(
+    """Turning a feature on, on a new project (an allowed request changes it: off before)."""
+    slug = new_project(w)["slug"]
+    got = w.admin("GET", f"/api/projects/{slug}/features").json()["features"]
+    feature = next(f for f in got if f["key"] == "milestones")
+    assert feature["value"] is False, feature
+    sent = sent_by(
+        w,
         who,
+        state == "delegation",
         "PUT",
-        f"/api/projects/{PROJECT}/features",
-        json={"key": "deploy", "value": True, "revision": revision},
+        f"/api/projects/{slug}/features",
+        json={"key": "milestones", "value": True, "revision": feature.get("revision", 0)},
     )
+    wrote(
+        sent, lambda b: next(f for f in b["features"] if f["key"] == "milestones")["value"] is True
+    )
+    return sent
 
 
 @probe("settings.templates", roads=(("POST", "/api/ticket-templates/starters"),))
@@ -775,11 +780,11 @@ def _card_answer(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "Because"})
 
 
-def wrote(got: Any, shows: Callable[[dict[str, Any]], bool]) -> None:
-    """A positive row proves its write: an allowed request is a 200 whose answer shows the change (a 2xx that
-    changed nothing must not pass as allowed)."""
+def wrote(got: Any, shows: Callable[[dict[str, Any]], bool], status: int = 200) -> None:
+    """A positive row proves its write: an allowed request is a 200 (a 201 for a create) whose answer shows the change
+    (a 2xx that changed nothing must not pass as allowed)."""
     if got.status_code < 300:
-        assert got.status_code == 200, got.text
+        assert got.status_code == status, got.text
         assert shows(got.json()), got.text
 
 
@@ -885,9 +890,69 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
+# -- S3 (CL-850 follow-up): the admin key's delegation, all over HTTP. The crewhub lead's admin-scope key does an
+# owner-confirmed write the way a real lead does it (CL-240): the owner's chat line, the bound write naming it in the
+# `crewhub-request-message` header, the owner's click, the identical write again.
+def owner_message(w: World) -> str:
+    """A chat line from the owner to the crewhub lead, sent on the chat road: the message a delegated write names
+    (the server reads nothing out of its words). One message binds one write."""
+    made = w.admin(
+        "POST",
+        f"/api/dm/threads/{CREWHUB_LEAD.id}/messages",
+        json={"bodyMarkdown": "Please do this.", "clientId": f"parity{next(COUNTER)}"},
+    )
+    assert made.status_code == 200, made.text
+    return str(made.json()["message"]["id"])
+
+
+def error_code(response: Any) -> Any:
+    return response.json().get("error", {}).get("code") if response.content else None
+
+
+def delegated(w: World, method: str, url: str, **kw: Any) -> Any:
+    """The crewhub lead's key does one owner-confirmed write; the request (`url`, `kw`) is built once by the caller
+    and sent unchanged, since the bound payload's hash covers every argument:
+
+    1. an admin-scope key that is not the crewhub lead's, naming the same message, is refused by `require_lead`
+       (403 `owner_only`): the other clause of the standing;
+    2. the lead's write naming the message: 409 `confirmation_required`, whose `detail.delegationId` is read;
+    3. the owner's click: `POST /api/delegations/{id}/confirm`;
+    4. the identical write again: its answer is returned, for the row to judge;
+    5. when it was allowed, the same write once more: 409 `delegation_used` (a delegation is used once).
+    Any other answer at steps 1, 2, 3 or 5 fails the row."""
+    head = {"crewhub-request-message": owner_message(w)}
+    other = w.send(WHO["admin_key"], method, url, headers=head, **kw)
+    assert (other.status_code, error_code(other)) == (403, "owner_only"), other.text
+    first = w.send(CREWHUB_LEAD, method, url, headers=head, **kw)
+    assert (first.status_code, error_code(first)) == (409, "confirmation_required"), first.text
+    ident = first.json()["error"]["detail"]["delegationId"]
+    clicked = w.admin("POST", f"/api/delegations/{ident}/confirm")
+    assert clicked.status_code == 200, clicked.text
+    got = w.send(CREWHUB_LEAD, method, url, headers=head, **kw)
+    if got.status_code < 300:
+        again = w.send(CREWHUB_LEAD, method, url, headers=head, **kw)
+        assert (again.status_code, error_code(again)) == (409, "delegation_used"), again.text
+    return got
+
+
+def sent_by(w: World, who: Any, confirmed: bool, method: str, url: str, **kw: Any) -> Any:
+    """Send `who`'s request. An admin-scope key is sent as the crewhub lead's: `confirmed` (the probe's state
+    `delegation`) goes through `delegated`; otherwise the lead sends it naming no message (refused: 403
+    `delegation_invalid`, the cell's pin)."""
+    if who.kind != "agent" or who.key_scope != "admin":
+        return w.send(who, method, url, **kw)
+    if confirmed:
+        return delegated(w, method, url, **kw)
+    return w.send(CREWHUB_LEAD, method, url, **kw)
+
+
 # -- S1 and S2 (CL-850 follow-up): the six project-admin actions. A person is sent as is; an agent kind holds a
 # project_admin right, granted by the owner on its own road (`project_admin_right`). Their admin key waits for a
 # delegation (S3). Each request works on a target of its own.
+AGENT_KINDS = ("agent", "designated_lead", "operator", "router")
+RIGHT_OR_DELEGATION = {**dict.fromkeys(AGENT_KINDS, "project_admin"), "admin_key": "delegation"}
+
+
 def project_id(w: World, slug: str) -> str:
     """A project's ID (a right names the project by ID, never by slug)."""
     db = w.client.app.state.chl.db  # type: ignore[attr-defined]
@@ -949,14 +1014,17 @@ def revoke(w: World, right_id: str) -> str:
 
 @probe(
     "milestone.admin",
-    states=("project_admin",),
+    states=("project_admin", "delegation"),
+    standing=RIGHT_OR_DELEGATION,
     roads=(("PATCH", "/api/milestones/{ref}"),),
 )
 def _milestone_admin(w: World, who: Any, state: str | None) -> Any:
     ms = milestone(w)
     with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
-        got = w.send(
+        got = sent_by(
+            w,
             who,
+            state == "delegation",
             "PATCH",
             f"/api/milestones/{ms['key']}",
             json={"revision": ms["revision"], "title": "Renamed"},
@@ -965,15 +1033,17 @@ def _milestone_admin(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
-@probe("project.admin_fields", roads=(("PATCH", "/api/projects/{slug}"),), twice=True)
+@probe("project.admin_fields", states=("delegation",), roads=(("PATCH", "/api/projects/{slug}"),))
 def _admin_fields(w: World, who: Any, state: str | None) -> Any:
     """A field only a human admin changes (the release setting that stays on the project). An agent holds a live
     right on the project: it passes the right check and is refused by the human-admin line after it (a right that
     failed to apply would answer "right required", not the pinned refusal)."""
     p = new_project(w)
     with project_admin_right(w, who, p["slug"]):
-        got = w.send(
+        got = sent_by(
+            w,
             who,
+            state == "delegation",
             "PATCH",
             f"/api/projects/{p['slug']}",
             json={"revision": p["revision"], "appNote": "own"},
@@ -984,15 +1054,18 @@ def _admin_fields(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "project.configure",
-    states=("project_admin",),
+    states=("project_admin", "delegation"),
+    standing=RIGHT_OR_DELEGATION,
     roads=(("PATCH", "/api/projects/{slug}"),),
 )
 def _configure(w: World, who: Any, state: str | None) -> Any:
     """A field a project_admin right reaches (name, description, colour, icon)."""
     p = new_project(w)
     with project_admin_right(w, who, p["slug"] if state == "project_admin" else OTHER):
-        got = w.send(
+        got = sent_by(
+            w,
             who,
+            state == "delegation",
             "PATCH",
             f"/api/projects/{p['slug']}",
             json={"revision": p["revision"], "description": "Changed"},
@@ -1003,7 +1076,8 @@ def _configure(w: World, who: Any, state: str | None) -> Any:
 
 @probe(
     "project.labels",
-    states=("project_admin",),
+    states=("project_admin", "delegation"),
+    standing=RIGHT_OR_DELEGATION,
     roads=(("PATCH", "/api/projects/{slug}/labels/{label_id}"),),
 )
 def _labels(w: World, who: Any, state: str | None) -> Any:
@@ -1015,8 +1089,10 @@ def _labels(w: World, who: Any, state: str | None) -> Any:
     assert made.status_code == 201, made.text
     label = made.json()["label"]
     with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
-        got = w.send(
+        got = sent_by(
+            w,
             who,
+            state == "delegation",
             "PATCH",
             f"/api/projects/{PROJECT}/labels/{label['id']}",
             json={"revision": label["revision"], "name": f"pl{n}b"},
@@ -1035,9 +1111,13 @@ def new_repo(w: World, project: str = PROJECT) -> dict[str, Any]:
     return dict(made.json()["repo"])
 
 
-def change_repo(w: World, who: Any, slug: str, repo: dict[str, Any]) -> Any:
-    got = w.send(
+def change_repo(
+    w: World, who: Any, slug: str, repo: dict[str, Any], confirmed: bool = False
+) -> Any:
+    got = sent_by(
+        w,
         who,
+        confirmed,
         "PATCH",
         f"/api/projects/{slug}/repos/{repo['id']}",
         json={"revision": repo["revision"], "defaultBranch": "dev"},
@@ -1048,19 +1128,20 @@ def change_repo(w: World, who: Any, slug: str, repo: dict[str, Any]) -> Any:
 
 @probe(
     "project.repos",
-    states=("project_admin",),
+    states=("project_admin", "delegation"),
+    standing=RIGHT_OR_DELEGATION,
     roads=(("PATCH", "/api/projects/{slug}/repos/{repo_id}"),),
 )
 def _repos(w: World, who: Any, state: str | None) -> Any:
     repo = new_repo(w)
     with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
-        return change_repo(w, who, PROJECT, repo)
+        return change_repo(w, who, PROJECT, repo, state == "delegation")
 
 
 @probe(
     "project.repo_admin",
+    states=("delegation",),
     roads=(("POST", "/api/projects/{slug}/repos/{repo_id}/retire"),),
-    twice=True,
 )
 def _repo_admin(w: World, who: Any, state: str | None) -> Any:
     """Retiring a repo of its own, in a project of its own (never a release target); a retirement is undone, the
@@ -1077,7 +1158,14 @@ def _repo_admin(w: World, who: Any, state: str | None) -> Any:
         if who.kind == "agent" and who.key_scope != "admin":
             shown = change_repo(w, who, slug, new_repo(w, slug))
             assert shown.status_code == 200, shown.text  # the right is live on this project
-        got = w.send(who, "POST", f"{base}/retire", json={"revision": repo["revision"]})
+        got = sent_by(
+            w,
+            who,
+            state == "delegation",
+            "POST",
+            f"{base}/retire",
+            json={"revision": repo["revision"]},
+        )
     if got.status_code < 300:
         revision = got.json()["repo"]["revision"]
         back = w.admin("POST", f"{base}/unretire", json={"revision": revision})
@@ -1099,16 +1187,20 @@ def new_project(w: World) -> dict[str, Any]:
     return dict(made.json()["project"])
 
 
-@probe("project.create_archive", roads=(("POST", "/api/projects"),))
+@probe("project.create_archive", states=("delegation",), roads=(("POST", "/api/projects"),))
 def _project_create(w: World, who: Any, state: str | None) -> Any:
     n = next(COUNTER)
     key = "Z" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
-    return w.send(
+    got = sent_by(
+        w,
         who,
+        state == "delegation",
         "POST",
         "/api/projects",
         json={"slug": f"new{n}", "key": key, "name": f"new{n}", "leadId": PROJECT_LEAD},
     )
+    wrote(got, lambda b: b["project"]["slug"] == f"new{n}", status=201)
+    return got
 
 
 @probe(
@@ -1391,10 +1483,26 @@ def _create_setup(w: World, who: Any, state: str | None) -> Any:
     return made
 
 
-@probe("project.members_remove")
+def member_of(w: World, agent: str, slug: str) -> bool:
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    found = db.query_one(
+        "SELECT 1 FROM agent_projects WHERE agent_id = ? AND project_id = ?",
+        (agent, project_id(w, slug)),
+    )
+    return found is not None
+
+
+@probe("project.members_remove", states=("delegation",))
 def _members_remove(w: World, who: Any, state: str | None) -> Any:
-    # an agent that is no member: removing it changes nothing, so the world stays as it is
-    return w.send(who, "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{PROJECT}")
+    """An ordinary agent's membership of a new project (made by the admin) ends: an allowed request removes it."""
+    slug = new_project(w)["slug"]
+    added = w.admin("PUT", f"/api/agents/{OTHER_AGENT}/projects/{slug}")
+    assert added.status_code == 200 and member_of(w, OTHER_AGENT, slug), added.text
+    got = sent_by(
+        w, who, state == "delegation", "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{slug}"
+    )
+    wrote(got, lambda _: not member_of(w, OTHER_AGENT, slug))
+    return got
 
 
 @probe("project.feature_switch")
@@ -1420,10 +1528,14 @@ def _project_image(w: World, who: Any, state: str | None) -> Any:
     )  # no image yet: nothing to remove
 
 
-@probe("project.members_add", standing={"admin": "owner"})
+@probe("project.members_add", states=("delegation",), standing={"admin": "owner"})
 def _members_add(w: World, who: Any, state: str | None) -> Any:
     p = new_project(w)  # a project of its own, so the outsider stays a non-member of PROJECT
-    return w.send(who, "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}")
+    got = sent_by(
+        w, who, state == "delegation", "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}"
+    )
+    wrote(got, lambda _: member_of(w, OTHER_AGENT, p["slug"]))
+    return got
 
 
 def report_by(w: World, author: Any) -> int:
@@ -1568,11 +1680,18 @@ SKIPPED: dict[tuple[str, str], str] = {
     ("milestone.members", "designated_lead"): "disagrees",
     ("ticket.milestone", "designated_lead"): "disagrees",
 }
+# The admin-key rows: the crewhub lead's key in its favourable state, the key sent naming no message (or, for
+# project.lead, an ordinary admin key) in the unfavourable one.
+DELEGATED_ACTIONS = (
+    *PROJECT_ADMIN_ACTIONS,
+    "project.create_archive",
+    "project.features",
+    "project.members_add",
+    "project.members_remove",
+)
 ROW_CELLS = sorted(
     [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
-    + [
-        ("project.lead", "admin_key")
-    ]  # the crewhub lead's key and an ordinary admin key, both states
+    + [(a, "admin_key") for a in ("project.lead", *DELEGATED_ACTIONS)]
 )
 
 
@@ -1644,7 +1763,7 @@ def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     # the body makes someone else the author, so the two states differ in authorship alone
     bad = ADMIN2 if kind == "admin" and meta.cond != "author" else who
     if not meta.states:  # one state
-        return [(who, None)] + ([(bad, None)] if kind == "admin" or meta.twice else [])
+        return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
     favourable = [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]]
     if meta.cond == "author" and kind == "admin" and letter(action_id, kind) == "Y":
         # "the author or an admin": also the second admin, on what the owner authored, so an "author or owner"
@@ -1736,9 +1855,7 @@ def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind(
                 kind,
             )  # a standing on a cell no row sends shows nothing
             assert names and cat.ceiling(action_id, kind) in "CO", (action_id, kind)
-            own = (
-                not meta.states and kind == "admin" and names == ("owner",)
-            )  # the second admin, built by the row
+            own = kind == "admin" and names == ("owner",)  # the second admin, built by the row
             assert own or set(names) <= set(meta.states), (action_id, kind, names)
             assert not (len(meta.states) == 1 and names == meta.states), (
                 action_id,
@@ -1819,11 +1936,6 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
-    **{(a, "delegation"): "the admin key's delegation is not built" for a in PROJECT_ADMIN_ACTIONS},
-    ("project.create_archive", "delegation"): "the admin key's delegation is not built",
-    ("project.features", "delegation"): "the admin key's delegation is not built",
-    ("project.members_add", "delegation"): "the admin key's delegation is not built",
-    ("project.members_remove", "delegation"): "the admin key's delegation is not built",
     (
         "ticket.edit_text",
         "creator",
@@ -2168,8 +2280,6 @@ MUST_COVER_KINDS: dict[str, tuple[str, ...]] = {
 }
 KIND_LISTED: dict[tuple[str, str], str] = {
     ("project.links", "admin_key"): DELEGATION_WHY,
-    ("project.features", "admin_key"): DELEGATION_WHY,
-    ("project.create_archive", "admin_key"): DELEGATION_WHY,
 }
 
 
