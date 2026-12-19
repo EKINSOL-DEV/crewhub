@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import write_journal
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -75,6 +76,11 @@ class Tx:
         # write, not per event); dropped when a savepoint rolls back
         self.observer_state: Any = None
         self.observer_errors = 0  # observations that failed (and were swallowed)
+        # CL-853 S4: the write journal (`write_journal.py`): on for this transaction, and the
+        # footprint of
+        # each scope its body opened, by scope id
+        self.write_journal_on = False
+        self.write_scopes: dict[int, Any] = {}
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -408,6 +414,7 @@ def write_tx(
     with db.write(outcome) as conn:
         tx = Tx(conn)
         tx.observer = db.event_observer
+        write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:
             yield tx
             if (
@@ -418,6 +425,7 @@ def write_tx(
                 )
 
                 automation_run.run(tx)
+            write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
         finally:
             tx.ended = True  # whatever follows is the commit or the rollback of this block
     if outcome.get("dropped"):
