@@ -14,8 +14,10 @@ import time
 from datetime import datetime
 from typing import Any, Final
 
+from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
-from crewhub_loops.domain.watchdog import ShadowPlanned, ShadowRaw, WatchdogConfig
+from crewhub_loops.domain.shadow_tap import ShadowCompose
+from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.dispatch import Dispatcher, Session
@@ -60,6 +62,9 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
 
     shadow = Shadow(state.db, evaluate)
     shadow.start()
+    cfg = WatchdogConfig.from_settings(settings)
+    # the render sites (a stall's line, the notices) hand over what they rendered
+    shadow_tap.arm(lambda raw: shadow.submit([to_item(raw, cfg)]))  # type: ignore[arg-type]
     return shadow
 
 
@@ -68,6 +73,7 @@ def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
     raises."""
     if shadow is None:
         return None
+    shadow_tap.disarm()  # nothing more is handed over once the stop begins
     try:
         report = shadow.stop()
     except Exception:  # noqa: BLE001 - the shutdown goes on
@@ -114,6 +120,56 @@ def normalise(answer: object) -> object:
     return answer
 
 
+def compose_item(raw: ShadowCompose) -> Item:
+    """The question `compose_nudge` is asked for one rendered line, and core's own answer: the one
+    message it made (its text, recipient and the keys it carried), or nothing when the function
+    returned None. The built-in may group differently: its answer then differs by count."""
+    members = tuple(
+        v.NoticeMember(
+            ticket_key=key, reminder=reminder, quiet_since=quiet, subtasks=kids, recipient=None
+        )
+        for key, reminder, quiet, kids in raw.members
+    )
+    view = v.ComposeInput(
+        kind=raw.kind,  # type: ignore[arg-type]
+        now=to_iso(raw.now),
+        prefix=raw.prefix,
+        link=raw.link,
+        recipient=raw.recipient,
+        members=members,
+        who=raw.who,
+        delivery_id=raw.delivery_id,
+        code=raw.code,
+        detail=raw.detail,
+        minutes=raw.minutes,
+        threshold_min=raw.threshold_min,
+        holders=raw.holders,
+        max_keys_chars=KEYS_BUDGET,
+        created_at=raw.created_at,
+        blocked_names=raw.blocked_names,
+        episode_valid=raw.episode_valid,
+        stalled_delivery=raw.stalled_delivery,
+    )
+    groups = (
+        ()
+        if raw.core_text is None
+        else (
+            v.ComposedGroup(
+                recipient=raw.recipient,
+                ticket_keys=tuple(m.ticket_key for m in members),
+                text=raw.core_text,
+            ),
+        )
+    )
+    return Item(
+        hook="compose_nudge",
+        kind=raw.kind,
+        facts={"input": view},
+        core=v.Composition(groups=groups),
+        project_id=None,
+    )
+
+
 def planned_item(raw: ShadowPlanned) -> Item:
     """The question `on_planned_scan` is asked for one Planned pass, installation wide, and core's
     own answer: the (ticket, notice) pairs it made a notice for. The candidates are the tickets
@@ -151,7 +207,7 @@ def planned_item(raw: ShadowPlanned) -> Item:
     )
 
 
-def to_item(raw: ShadowRaw | ShadowPlanned, cfg: WatchdogConfig) -> Item:
+def to_item(raw: ShadowRaw | ShadowPlanned | ShadowCompose, cfg: WatchdogConfig) -> Item:
     """The question `on_observation` is asked for one ticket, and core's own answer.
 
     The built-in is asked what it would do given what core CLAIMED (`observed` = core's action),
@@ -161,6 +217,8 @@ def to_item(raw: ShadowRaw | ShadowPlanned, cfg: WatchdogConfig) -> Item:
     compare is a decline; the notice's words are `compose_nudge`'s case (W3e-2c)."""
     if isinstance(raw, ShadowPlanned):
         return planned_item(raw)
+    if isinstance(raw, ShadowCompose):
+        return compose_item(raw)
     f, g, action = raw.facts, raw.gate, raw.decision.action
     last = g["last_stall_nudge_at"]
     gate = v.SendGate(

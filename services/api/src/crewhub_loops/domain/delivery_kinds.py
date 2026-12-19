@@ -10,12 +10,12 @@ inside `_route_message`, so there is no import cycle).
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cache
-from typing import TYPE_CHECKING, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 from crewhub_loops.contracts.common import DeliveryReason
-from crewhub_loops.domain import nudge_text
+from crewhub_loops.domain import nudge_text, shadow_tap
 from crewhub_loops.domain.common import Reader, clip, has_subtasks
 from crewhub_loops.domain.deliveries import (
     RELEASE_WITHDRAWN,
@@ -34,6 +34,7 @@ from crewhub_loops.domain.deliveries import (
 from crewhub_loops.domain.delivery_kind_base import BaseKind, ClaimVerdict, StartChecks
 from crewhub_loops.domain.delivery_text import one_line, with_workflow
 from crewhub_loops.domain.relations import active_blocker_keys, unblocked_delivery_valid
+from crewhub_loops.domain.shadow_tap import ShadowCompose
 from crewhub_loops.domain.subtasks import compress_keys, open_children_text
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import parse_iso
@@ -208,7 +209,9 @@ def _stalled_message(
         reader, row, now, cfg
     )  # the clock and settings of the send-time check
     if len(members) > 1 or (members and str(members[0]["id"]) != str(row["ticket_id"])):
-        return _stalled_group_message(reader, row, members, prefix, base)
+        grouped = _stalled_group_message(reader, row, members, prefix, base)
+        shadow_tap.offer(lambda: _shadow_stall(reader, row, prefix, base, now, members, grouped))
+        return grouped
     event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
     payload = {} if event is None else json.loads(event["payload"])
     key = one_line(str(payload.get("ticket", "")))
@@ -219,7 +222,7 @@ def _stalled_message(
         else "?"
     )
     kids = open_children_text(reader, [str(row["ticket_id"])]).get(str(row["ticket_id"]))
-    return nudge_text.single_line(
+    single = nudge_text.single_line(
         prefix=prefix,
         key=key,
         minutes=minutes,
@@ -227,6 +230,56 @@ def _stalled_message(
         subtasks=kids,  # a parent: which of its subtasks are open (numbers only)
         reminder=int(payload.get("nudge", 1)),
         link=base,
+    )
+    shadow_tap.offer(
+        lambda: _shadow_stall(
+            reader, row, prefix, base, now, [], single, (key, payload, kids, minutes)
+        )
+    )
+    return single
+
+
+def _shadow_stall(
+    reader: Reader,
+    row: sqlite3.Row,
+    prefix: str,
+    base: str,
+    now: datetime | None,
+    members: list[sqlite3.Row],
+    out: str,
+    own: tuple[str, dict[str, Any], str | None, int] | None = None,
+) -> ShadowCompose:
+    """What the shadow is asked about a stall line (CL-859 W3e-2c): the delivery's own numbers for
+    the one-ticket form, the live members for the group form, and the line core made."""
+    created = str(row["created_at"])
+    if own is not None:
+        key, payload, kids, minutes = own
+        quiet = payload.get("quietSince")
+        listed: tuple[tuple[str, int, str | None, str | None], ...] = (
+            (key, int(payload.get("nudge", 1)), None if quiet is None else str(quiet), kids),
+        )
+    else:
+        open_kids = open_children_text(reader, [str(m["id"]) for m in members])
+        listed = tuple(
+            (
+                one_line(str(m["key"])),
+                int(m["nudges"]),
+                str(m["quiet_since"]),
+                open_kids.get(str(m["id"])),
+            )
+            for m in members
+        )
+        minutes = 0
+    return ShadowCompose(
+        kind="stall",
+        now=now or datetime.now(tz=UTC),
+        recipient=str(row["recipient_id"]),
+        members=listed,
+        core_text=out,
+        prefix=prefix,
+        link=base,
+        minutes=minutes,
+        created_at=created,
     )
 
 

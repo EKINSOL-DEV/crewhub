@@ -1663,3 +1663,68 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
 
 
 PLANNED_STAMP = "2026-12-19T08:00:00Z"
+
+
+# ---- W3e-2c: the lines core renders, handed to the shadow and asked of the built-in ------------------
+
+
+def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_the_same(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    from crewhub_loops.domain import shadow_tap
+
+    compose = pkg.hooks["compose_nudge"]
+    raws: list[Any] = []
+    shadow_tap.arm(raws.append)
+    try:
+        payload = {
+            "ticket": "CL-21",
+            "quietMinutes": 47,
+            "quietSince": "2026-12-19T10:29:00Z",
+            "nudge": 1,
+        }
+        lone = [w2.member("t1", "CL-21", "2026-12-19T10:29:00Z", 1)]
+        many = [
+            w2.member("t1", "CL-21", "2026-12-19T11:13:00Z", 1),
+            w2.member("t2", "CL-41", "2026-12-19T10:29:00Z", 3),
+        ]
+        other = [w2.member("t9", "CL-9", "2026-12-19T11:00:00Z", 1)]  # its own ticket resumed
+        to = {"recipient_id": "lead-1"}
+        w2._text(monkeypatch, lone, {}, payload, to)
+        w2._text(monkeypatch, [], {"t1": "2 of 5"}, {**payload, "nudge": 2}, to)
+        w2._text(monkeypatch, many, {"t2": "1 open"}, payload, to)
+        w2._text(monkeypatch, other, {}, payload, to)
+        keyed = nl._Keys("CL-1,CL-2")
+        keyed.keys = ("CL-1", "CL-2")
+        named = {
+            "members": [{"name": "lane-a", "status": "blocked"}, {"name": "b", "status": "idle"}]
+        }
+        row = w2n._row
+        for fake, kind in (
+            (dict(payload=named, tickets=keyed), "_attention"),
+            (dict(payload={"agent": "lead-z"}, tickets=keyed), "_attention"),
+            (dict(tickets=keyed), "_attention"),
+            (dict(tickets=keyed), "_unanswered"),
+            (dict(tickets=keyed, quiet=("2026-12-19T10:29:00Z", 250)), "_unanswered"),
+            (dict(tickets=keyed, quiet=(None, 1)), "_unanswered"),
+            (dict(tickets=keyed), "_nudge_alert"),
+        ):
+            w2n._fake(monkeypatch, **fake)
+            getattr(nl, kind)(None, row(last_error="no_pane"), w2n.NOW)
+        nl._attention(None, row(dedupe_key="x"), w2n.NOW)  # not an episode of a stall: no notice
+        nl._nudge_alert(None, row(delivery_reason="lane"), w2n.NOW)  # not a stall's delivery
+        for code, n in (("planned_stale", 1), ("planned_stale", 7), ("planned_stale_late", 4)):
+            planned_core(monkeypatch, code, [f"agent{i}" for i in range(n)])
+        planned_core(monkeypatch, "planned_stale", [])  # nothing qualifies: no notice
+    finally:
+        shadow_tap.disarm()
+    assert len(raws) == 17
+    differing = []
+    for raw in raws:
+        item = shadow_setup.compose_item(raw)
+        got = compose(item.facts["input"])
+        if got != item.core:
+            differing.append((raw.kind, raw.core_text, got))
+    assert differing == []
+    # nothing is handed over while no shadow is armed
+    shadow_tap.offer(lambda: pytest.fail("built with no shadow"))

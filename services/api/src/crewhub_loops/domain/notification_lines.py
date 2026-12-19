@@ -13,9 +13,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from crewhub_loops.domain import nudge_text
+from crewhub_loops.domain import nudge_text, shadow_tap
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deliveries import one_line
+from crewhub_loops.domain.shadow_tap import ShadowCompose
 from crewhub_loops.domain.subtasks import compress_keys
 from crewhub_loops.timeutil import parse_iso
 
@@ -80,6 +81,13 @@ def _names(members: object, status: str) -> str | None:
     return shown + (f",+{len(names) - MAX_NAMES}" if len(names) > MAX_NAMES else "")
 
 
+class _Keys(str):
+    """The compressed key list, as the plain string every line prints; `.keys` are the keys it was
+    made from (read only by the shadow's tap, CL-859 W3e-2c)."""
+
+    keys: tuple[str, ...] = ()
+
+
 def _tickets(
     reader: Reader, row: Mapping[str, Any], state: str, *, by_delivery: bool = False
 ) -> str:
@@ -103,7 +111,9 @@ def _tickets(
             (ident, state),
         )
     ] or [_safe(row["ticket_key"])]
-    return compress_keys(keys)  # all of them (a family names its parent once): KEYS_BUDGET at most
+    named = _Keys(compress_keys(keys))  # all of them (a family names its parent once)
+    named.keys = tuple(keys)
+    return named
 
 
 def _quiet(
@@ -123,10 +133,60 @@ def _quiet(
     return found["since"], found["nudges"]
 
 
+def _compose_of(
+    kind: str, row: Mapping[str, Any], now: datetime, out: str | None, seen: dict[str, Any]
+) -> ShadowCompose:
+    """What the shadow is asked about this line: the facts the function read, as plain values
+    (`seen` is filled by the function as it goes; whatever it did not reach stays empty)."""
+    tickets = seen.get("tickets")
+    keys: tuple[str, ...] = tuple(getattr(tickets, "keys", ()))
+    since, nudges = seen.get("since"), seen.get("nudges")
+    quiet = since if isinstance(since, str) else None
+    reminder = nudges if isinstance(nudges, int) else 0
+    members = tuple(
+        (k, reminder, quiet if n == 0 else None, None)
+        if kind in ("unanswered", "alert")
+        else (k, 0, None, None)
+        for n, k in enumerate(keys)
+    )
+    planned = seen.get("planned") or []
+    if kind.startswith("planned"):
+        members = tuple((k, 0, None, None) for k, _ in planned)
+    return ShadowCompose(
+        kind=kind,
+        now=now,
+        recipient=str(row["recipient_id"]),
+        members=members,
+        core_text=out,
+        who=str(seen.get("who") or ""),
+        delivery_id=None if seen.get("delivery") is None else str(seen["delivery"]),
+        code=None if row["code"] is None else str(row["code"]),
+        detail=seen.get("detail"),
+        minutes=int(seen.get("minutes") or 0),
+        threshold_min=int(
+            seen.get("agent_min" if kind == "planned_agent" else "coordinator_min") or 0
+        ),
+        holders=tuple(a for _, a in planned),
+        blocked_names=tuple(seen.get("blocked") or ()),
+        episode_valid=bool(seen.get("episode_valid", True)),
+        stalled_delivery=bool(seen.get("stalled_delivery", True)),
+    )
+
+
 def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
+    seen: dict[str, Any] = {}
+    out = _attention_text(reader, row, now, seen)
+    shadow_tap.offer(lambda: _compose_of("attention", row, now, out, seen))
+    return out
+
+
+def _attention_text(
+    reader: Reader, row: Mapping[str, Any], now: datetime, seen: dict[str, Any]
+) -> str | None:
     key = row["ticket_key"]
     parts = str(row["dedupe_key"] or "").split(":")  # t:<ticket>:<episode>:attention
     if not key or len(parts) != 4 or not parts[2].isdigit():
+        seen["episode_valid"] = False
         return None
     payload = _payload(
         reader,
@@ -136,12 +196,30 @@ def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | N
     )
     who = _names(payload.get("members"), "blocked") or _short(payload.get("agent") or "lane")
     tickets = _tickets(reader, row, "attention")
+    seen["tickets"] = tickets
+    seen["who"] = str(payload.get("agent") or "")
+    members = payload.get("members")
+    seen["blocked"] = tuple(
+        str(m.get("name"))
+        for m in (members if isinstance(members, list) else [])
+        if isinstance(m, dict) and m.get("status") == "blocked"
+    )
+    seen["minutes"] = _minutes(now, row["created_at"])
     return nudge_text.attention_line(
         tickets=tickets, who=who, minutes=_minutes(now, row["created_at"])
     )
 
 
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
+    seen: dict[str, Any] = {}
+    out = _unanswered_text(reader, row, now, seen)
+    shadow_tap.offer(lambda: _compose_of("unanswered", row, now, out, seen))
+    return out
+
+
+def _unanswered_text(
+    reader: Reader, row: Mapping[str, Any], now: datetime, seen: dict[str, Any]
+) -> str | None:
     key, delivery_id = row["ticket_key"], row["delivery_id"]
     if key and not delivery_id:
         # a notice of tickets that reached rule 9 after the first one (CL-76) has no delivery row of
@@ -162,6 +240,8 @@ def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | 
         (delivery_id,),
     )
     since, nudges = _quiet(reader, row, payload)
+    seen.update(delivery=delivery_id, since=since, nudges=nudges)
+    seen["who"] = str(row["delivery_recipient_id"] or payload.get("agent") or "")
     if not isinstance(since, str):
         return None
     try:
@@ -170,8 +250,9 @@ def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | 
         return None
     count = nudges if isinstance(nudges, int) and 0 <= nudges < 100 else 0
     lead = _short(row["delivery_recipient_id"] or payload.get("agent") or "lane")
+    seen["tickets"] = tickets = _tickets(reader, row, "stalled")
     return nudge_text.unanswered_line(
-        tickets=_tickets(reader, row, "stalled"),
+        tickets=tickets,
         lead=lead,
         minutes=_minutes(now, since),
         since=at,
@@ -184,7 +265,17 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     """`uncertain`/`unroutable` alert of a watchdog nudge's own delivery (the existing path told
     the coordinator already; the line now says lane, ticket and quiet time, amendment 3a). Same
     numbers as the escalation line, from the nudge event."""
+    seen: dict[str, Any] = {}
+    out = _nudge_alert_text(reader, row, now, seen)
+    shadow_tap.offer(lambda: _compose_of("alert", row, now, out, seen))
+    return out
+
+
+def _nudge_alert_text(
+    reader: Reader, row: Mapping[str, Any], now: datetime, seen: dict[str, Any]
+) -> str | None:
     key, delivery_id = row["ticket_key"], row["delivery_id"]
+    seen["stalled_delivery"] = row["delivery_reason"] == "stalled"
     if not key or not delivery_id or row["delivery_reason"] != "stalled":
         return None
     payload = _payload(
@@ -194,6 +285,8 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
         (delivery_id,),
     )
     since, nudges = _quiet(reader, row, payload, by_delivery=True)
+    seen.update(delivery=delivery_id, since=since, nudges=nudges)
+    seen["who"] = str(row["delivery_recipient_id"] or payload.get("agent") or "")
     if not isinstance(since, str):
         return None
     try:
@@ -203,8 +296,10 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     count = nudges if isinstance(nudges, int) and 0 <= nudges < 100 else 0
     lead = _short(row["delivery_recipient_id"] or payload.get("agent") or "lane")
     detail = _short(row["last_error"]) if row["last_error"] else "?"
+    seen["tickets"] = tickets = _tickets(reader, row, "stalled", by_delivery=True)
+    seen["detail"] = str(row["last_error"]) if row["last_error"] else None
     return nudge_text.alert_line(
-        tickets=_tickets(reader, row, "stalled", by_delivery=True),
+        tickets=tickets,
         code=_safe(row["code"]),
         lead=lead,
         minutes=_minutes(now, since),
@@ -216,6 +311,14 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
 
 
 def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
+    seen: dict[str, Any] = {}
+    out = _planned_text(reader, row, seen)
+    kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
+    shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen))
+    return out
+
+
+def _planned_text(reader: Reader, row: Mapping[str, Any], seen: dict[str, Any]) -> str | None:
     """CL-102: tickets that sit in Planned, one summary per recipient and window: `postman: planned:
     7 tickets in Planned > 30 min: CL-1,CL-2,CL-3,CL-4,CL-5 (+2 more) - start each or say why on the
     ticket` (an em dash in the real line); to the coordinator `... > 120 min: ..., held by a,b`.
@@ -229,6 +332,8 @@ def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | Non
     )
 
     members = planned_members(reader, str(row["id"]), str(row["recipient_id"]))
+    seen["planned"] = [(str(m["key"]), str(m["assignee_id"])) for m in members]
+    seen["agent_min"], seen["coordinator_min"] = PLANNED_AGENT_MIN, PLANNED_COORDINATOR_MIN
     if not members:
         return None
     n = len(members)
