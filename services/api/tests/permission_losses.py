@@ -18,7 +18,8 @@ from crewhub_loops.auth import permission_check, permission_roles
 
 RANK = {"deny": 0, "conditional": 1, "allow": 2}
 
-# (label, kind, member, project_admin right): every standing the seed mapping tells apart
+# (label, kind, member, project_admin right): every standing the seed mapping tells apart (the
+# right is granted without membership, `domain/rights.py`, so each agent kind appears with it)
 STANDINGS: tuple[tuple[str, str, bool, bool], ...] = (
     ("member", "member", True, False),
     ("admin", "admin", True, False),
@@ -28,6 +29,10 @@ STANDINGS: tuple[tuple[str, str, bool, bool], ...] = (
     ("agent (member)", "agent", True, False),
     ("agent (not a member)", "agent", False, False),
     ("agent (member, project_admin right)", "agent", True, True),
+    ("agent (not a member, project_admin right)", "agent", False, True),
+    ("router (project_admin right)", "router", False, True),
+    ("designated_lead (project_admin right)", "designated_lead", True, True),
+    ("operator (project_admin right)", "operator", True, True),
     ("admin_key", "admin_key", False, False),
     ("builder", "builder", False, False),
     ("reader", "reader", False, False),

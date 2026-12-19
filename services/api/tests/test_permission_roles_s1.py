@@ -19,9 +19,14 @@ def test_every_accepted_move_maps_to_an_action_and_removing_any_mapping_is_caugh
         fewer = {k: v for k, v in transitions.MOVES.items() if k != key}
         assert any("maps to no action" in p for p in transitions.generate(fewer)[1]), key
     # a NEW resolution value is never read as plain: it is named, and its moves map to nothing
-    planted = transitions.generate(requested=(*transitions.REQUESTED, "duplicate"))[1]
+    planted = transitions.generate(contract=("rejected", "duplicate"))[1]
     assert "the resolution value 'duplicate' is not supported: map it" in planted
     assert any("duplicate" in p and "maps to no action" in p for p in planted)
+    for synthetic in ("null", "omitted"):  # a real value named like a synthetic request is new too
+        named = transitions.generate(contract=("rejected", synthetic))[1]
+        assert f"the resolution value {synthetic!r} is not supported: map it" in named
+    gone = transitions.generate(contract=())[1]
+    assert "the supported resolution value 'rejected' is gone from the contract" in gone
     # an empty creation is no mapping
     empty = transitions.generate(creations={**transitions.CREATIONS, "done": ()})[1]
     assert empty == ["creating in done maps to no action"]

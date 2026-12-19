@@ -41,7 +41,8 @@ OMITTED = "omitted"  # the request leaves `resolution` out (`move_resolution.KEE
 NULL = "null"  # an explicit null: a plain Done
 # The resolution values this table maps, written out: the contract's values must be exactly these.
 SUPPORTED_RESOLUTIONS: tuple[str, ...] = ("rejected",)
-REQUESTED: tuple[str, ...] = (OMITTED, NULL, *typing.get_args(Resolution))
+CONTRACT_RESOLUTIONS: tuple[str, ...] = typing.get_args(Resolution)
+REQUESTED: tuple[str, ...] = (OMITTED, NULL, *CONTRACT_RESOLUTIONS)
 STORED_OPEN = ("none",)
 STORED_DONE: tuple[str, ...] = ("plain", *SUPPORTED_RESOLUTIONS)
 
@@ -188,19 +189,28 @@ def _accepted(
 def generate(
     moves: dict[tuple[str, str, str], str] | None = None,
     creations: dict[str, tuple[str, ...]] | None = None,
-    requested: Iterable[str] | None = None,
+    contract: Iterable[str] | None = None,
 ) -> tuple[tuple[Edge, ...], list[str]]:
     """Every accepted combination with its action, and the problems. The arguments replace the
-    module's tables (a test plants a gap or a new value; the start uses the real ones)."""
+    module's tables and the contract's resolution values (a test plants a gap or a new value; the
+    start uses the real ones)."""
     table = MOVES if moves is None else moves
     made = CREATIONS if creations is None else creations
-    asked = tuple(REQUESTED if requested is None else requested)
+    values = tuple(CONTRACT_RESOLUTIONS if contract is None else contract)
     edges: list[Edge] = []
+    # the contract's OWN values against the supported list, before the two synthetic requests
+    # (left out, explicit null) join them: a real value named "null" or "omitted" is new too
     problems = [
         f"the resolution value {v!r} is not supported: map it"
-        for v in asked
-        if v not in (OMITTED, NULL, *SUPPORTED_RESOLUTIONS)
+        for v in values
+        if v not in SUPPORTED_RESOLUTIONS
     ]
+    problems += [
+        f"the supported resolution value {v!r} is gone from the contract"
+        for v in SUPPORTED_RESOLUTIONS
+        if v not in values
+    ]
+    asked = (OMITTED, NULL, *(v for v in values if v not in (OMITTED, NULL)))
     used: set[tuple[str, str, str]] = set()
     for f in STATUSES:
         for stored in STORED_DONE if f == "done" else STORED_OPEN:
