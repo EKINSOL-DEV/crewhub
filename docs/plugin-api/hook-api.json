@@ -546,22 +546,22 @@
     },
     {
       "args": [
-        "facts"
+        "input"
       ],
-      "doc": "The words and the recipient of an intervention; core validates them.",
+      "doc": "The words, recipients and grouping of an intervention or notice; the server validates them. It will ask one named implementation, and a failure sends nothing.",
       "firstresult": false,
       "kind": "collect",
       "name": "compose_nudge",
       "result": "Composition",
       "reverse": false,
-      "scope": "project",
+      "scope": "installation",
       "status": "declared_only"
     },
     {
       "args": [
         "facts"
       ],
-      "doc": "A queued nudge or notice is about to be sent, settled or shown: allow or deny.",
+      "doc": "A queued nudge or notice is about to be sent, settled or shown: allow or deny. The server will ask one named implementation, and a failure is a denial.",
       "firstresult": false,
       "kind": "collect",
       "name": "delivery_check",
@@ -588,7 +588,7 @@
       "args": [
         "facts"
       ],
-      "doc": "An observed watchdog decision for one ticket: intervene (nudge, escalate) or not.",
+      "doc": "An observed watchdog decision for one ticket: intervene (nudge, escalate) or not. The server will ask one named implementation, and a failure is a refusal.",
       "firstresult": false,
       "kind": "collect",
       "name": "on_observation",
@@ -601,11 +601,11 @@
       "args": [
         "batch"
       ],
-      "doc": "The candidates of one Planned pass, installation wide: which of them are eligible.",
+      "doc": "The candidates of one Planned pass, installation wide: which notices are eligible. The server will ask one named implementation, and a failure is a refusal.",
       "firstresult": false,
       "kind": "collect",
       "name": "on_planned_scan",
-      "result": "Eligible",
+      "result": "Eligibility",
       "reverse": false,
       "scope": "installation",
       "status": "declared_only"

@@ -26,8 +26,9 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.registry import Registry
-from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.hooks.specs import DECISION_SPECS, SPECS
 from crewhub_loops.plugins import hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
@@ -1057,24 +1058,56 @@ def test_a_plugin_cannot_register_a_watchdog_decision_hook_however_it_marks_the_
     tmp_path: Path,
 ) -> None:
     """CL-859 W1: the four decision hooks are declared, not open: `collect` refuses a function marked
-    for one of them (the marker is importable by a plugin today, so it is the mark that counts),
-    while `on_state_changed`, declared only since 2.1, still takes a registration."""
+    for one of them (the marker is importable by a plugin today, so it is the mark that counts), and
+    reads the name as the registry does (a `str`-enum member counts too), while `on_state_changed`,
+    declared only since 2.1, still takes a registration."""
+    assert DECISION_HOOKS == {s.name for s in DECISION_SPECS}  # the refused names ARE the specs
     plugins = tmp_path / "plugins"
     code = (
+        "import enum\n"
         "from crewhub_loops.hooks import hookimpl\n\n"
+        "class Name(str, enum.Enum):\n"
+        "    HOOK = {hook!r}\n\n"
         "def register(ctx):\n"
-        "    @hookimpl({hook!r})\n"
+        "    @hookimpl({spelled})\n"
         "    def impl():\n"
         "        return None\n\n"
         "    ctx.hooks.register(impl)\n"
     )
-    for name in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge"):
-        folder = plugin(plugins, "hello", code.format(hook=name))
+
+    def load(spelled: str, hook: str) -> object:
+        folder = plugin(plugins, "hello", code.format(hook=hook, spelled=spelled))
         manifest = discover_plugins(plugins)[0][1]
-        with pytest.raises(PluginError, match="not open to plugins yet") as refused:
-            hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
-        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "hello")
-        shutil.rmtree(folder)
-    folder = plugin(plugins, "hello", code.format(hook="on_state_changed"))
+        try:
+            return hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
+        finally:
+            shutil.rmtree(folder)
+
+    for name in sorted(DECISION_HOOKS):
+        for spelled in (repr(name), "Name.HOOK"):  # plain text, and an enum member that equals it
+            with pytest.raises(PluginError, match="not open to plugins yet") as refused:
+                load(spelled, name)
+            assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "hello")
+            assert name in str(refused.value)
+    assert load("'on_state_changed'", "on_state_changed")
+    assert load("Name.HOOK", "on_state_changed")
+
+
+def test_a_mark_that_is_not_an_implementation_mark_gets_the_registrys_named_refusal(
+    tmp_path: Path,
+) -> None:
+    """The refusal never turns a hand-set mark into a bare AttributeError: `collect` passes it on and
+    the registry says the function is not marked with @hookimpl."""
+    plugins = tmp_path / "plugins"
+    code = (
+        "def register(ctx):\n"
+        "    def impl():\n"
+        "        return None\n\n"
+        "    impl.__chl_hookimpl__ = 'on_observation'\n"
+        "    ctx.hooks.register(impl)\n"
+    )
+    folder = plugin(plugins, "hello", code)
     manifest = discover_plugins(plugins)[0][1]
-    assert hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
+    registration = hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
+    with pytest.raises(HookRegistrationError, match="not marked with @hookimpl"):
+        Registry(SPECS).publish([registration])

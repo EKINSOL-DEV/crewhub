@@ -30,7 +30,7 @@ from crewhub_loops.hooks.jobs import (
     Job,
     check_job,
 )
-from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
+from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority, spec_key
 
 # What an SDK 1 plugin declares that is not a callable of a hook, named after the SDK 2 spec it
 # becomes: its `ctx.on_unload` undos. Timers are jobs (`Table.jobs`), routes are `Table.routes`.
@@ -235,7 +235,8 @@ class Registry:
         mark = getattr(fn, MARK, None)
         if not isinstance(mark, ImplMark):
             raise HookRegistrationError(f"{who}: {_name(fn)} is not marked with @hookimpl")
-        spec = self._specs.get(mark.spec) if isinstance(mark.spec, str) else None
+        key = spec_key(mark)
+        spec = None if key is None else self._specs.get(key)
         if spec is None:
             raise HookRegistrationError(f"{who}: there is no hook named {mark.spec!r}")
         where = f"{who}, hook {spec.name}"

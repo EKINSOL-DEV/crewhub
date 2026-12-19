@@ -31,16 +31,22 @@ ON_OBSERVATION = HookSpec(
     args=("facts",),
     result=views.ObservationAnswer,
     declared_only=True,
-    doc="An observed watchdog decision for one ticket: intervene (nudge, escalate) or not.",
+    doc=(
+        "An observed watchdog decision for one ticket: intervene (nudge, escalate) or not."
+        " The server will ask one named implementation, and a failure is a refusal."
+    ),
 )
 ON_PLANNED_SCAN = HookSpec(
     "on_planned_scan",
     Kind.COLLECT,
     args=("batch",),
-    result=views.Eligible,
+    result=views.Eligibility,
     scope=Scope.INSTALLATION,
     declared_only=True,
-    doc="The candidates of one Planned pass, installation wide: which of them are eligible.",
+    doc=(
+        "The candidates of one Planned pass, installation wide: which notices are eligible."
+        " The server will ask one named implementation, and a failure is a refusal."
+    ),
 )
 DELIVERY_CHECK = HookSpec(
     "delivery_check",
@@ -48,15 +54,22 @@ DELIVERY_CHECK = HookSpec(
     args=("facts",),
     result=views.DeliveryAnswer,
     declared_only=True,
-    doc="A queued nudge or notice is about to be sent, settled or shown: allow or deny.",
+    doc=(
+        "A queued nudge or notice is about to be sent, settled or shown: allow or deny."
+        " The server will ask one named implementation, and a failure is a denial."
+    ),
 )
 COMPOSE_NUDGE = HookSpec(
     "compose_nudge",
     Kind.COLLECT,
-    args=("facts",),
+    args=("input",),
     result=views.Composition,
+    scope=Scope.INSTALLATION,
     declared_only=True,
-    doc="The words and the recipient of an intervention; core validates them.",
+    doc=(
+        "The words, recipients and grouping of an intervention or notice; the server validates"
+        " them. It will ask one named implementation, and a failure sends nothing."
+    ),
 )
 DECISION_SPECS = (ON_OBSERVATION, ON_PLANNED_SCAN, DELIVERY_CHECK, COMPOSE_NUDGE)
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS, *DECISION_SPECS)
