@@ -214,6 +214,7 @@ PENDING: frozenset[str] = frozenset(
         "automation_settings",
         "automation_when_types",
         "automations",
+        "bundled_removals",
         "claude_account_checks",
         "claude_accounts",
         "cli_login_codes",
