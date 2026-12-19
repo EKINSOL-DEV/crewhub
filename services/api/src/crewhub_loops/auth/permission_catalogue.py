@@ -53,9 +53,9 @@ log = logging.getLogger(__name__)
 # other ordinary writing agent; `router` the delivery agents (their own class, with the ordinary
 # agent ceilings); `admin_key` the admin-scope agent key; `builder` the shared read-only builder
 # key; `reader` an external reader or viewer key; `service` host, probe and the other system
-# credentials; `intake_person` a restricted person who may only use Intake (CL-853 S1 adds the kind
-# DORMANT: `permission_check.caller_kinds` never returns it, and no principal of it exists before
-# CL-853 S3 gives restricted identities their principals and their boundary).
+# credentials; `intake_person` a restricted person who may only use Intake (CL-853 S1 added the
+# kind; S3 gives it its principals: a person whose newest restriction event is `set`, refused by
+# the request boundary everywhere but the restricted allowlist).
 KINDS: tuple[str, ...] = (
     "member",
     "admin",
@@ -968,6 +968,9 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/project-types/{type_id}/templates"): ("settings.templates",),
     ("POST", "/api/users"): ("settings.users", "settings.users_admin"),
     ("PATCH", "/api/users/{user_id}"): ("settings.users", "settings.users_admin"),
+    # CL-853 S3: marking a person restricted and converting them back change an ordinary person
+    ("POST", "/api/users/{user_id}/restriction"): ("settings.users",),
+    ("POST", "/api/users/{user_id}/conversion"): ("settings.users",),
     ("PUT", "/api/assistant"): ("settings.assistant",),
     ("PUT", "/api/projects/order"): ("settings.project_order",),
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),
@@ -982,6 +985,8 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_P}/automations/preview"): "read_only_validate",
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
+    ("POST", "/api/users/{user_id}/restriction/preview"): "read_only_preview",
+    ("POST", "/api/users/{user_id}/conversion/preview"): "read_only_preview",
 }
 
 # Core write routes that are no ticket, comment, project or settings action: one exact method and

@@ -63,6 +63,11 @@ class Principal:
     bound_user: str | None = None
     session_id: str | None = None
     login_expires_at: str | None = None
+    # CL-853 S3: a RESTRICTED person (an Intake requester, §2.4), read with the user row on every
+    # resolve (never cached across requests). The boundary in `api/security.py` refuses every
+    # route but `RESTRICTED_ROUTES`; `current_principal` is the second lock. A principal built by
+    # hand (a test) is not restricted unless it says so.
+    restricted: bool = False
 
     @property
     def is_human(self) -> bool:
@@ -256,6 +261,8 @@ def resolve_principal(request: Request) -> Principal:
     user = resolved.row
     if user.disabled:
         raise ApiError("user_disabled", "This account is disabled")
+    from crewhub_loops.domain.project_access import is_restricted  # the domain imports this module
+
     return Principal(
         id=user.id,
         kind="user",
@@ -263,6 +270,7 @@ def resolve_principal(request: Request) -> Principal:
         via="session",
         role=user.role,  # type: ignore[arg-type]
         theme=user.theme,  # type: ignore[arg-type]
+        restricted=is_restricted(service.store.db, user.id),  # CL-853 S3: read on every request
     )
 
 
@@ -276,6 +284,19 @@ def login_read_routes() -> frozenset[tuple[str, str]]:
     return frozenset((method, path) for method, path in access_tables()["login_read"])
 
 
+# CL-853 S3 (§2.5): the ONLY routes a restricted person reaches, by exact method and route template,
+# declared in `ACCESS["restricted"]` of the router that owns each route. `api/security.py` refuses
+# every other route before it runs; `current_principal` below is the second lock.
+@cache
+def restricted_routes() -> frozenset[tuple[str, str]]:
+    from crewhub_loops.api.declare import access_tables
+
+    return frozenset((method, path) for method, path in access_tables()["restricted"])
+
+
+RESTRICTED_REFUSAL = "A restricted account reaches its own requests only"
+
+
 def _login_reads_here(request: Request) -> bool:
     route = request.scope.get("route")
     return (request.method, getattr(route, "path", None)) in login_read_routes()
@@ -284,6 +305,12 @@ def _login_reads_here(request: Request) -> bool:
 def current_principal(request: Request) -> Principal:
     """Session (S) or agent key (K); 401 `unauthenticated` when there is neither."""
     principal = _resolved(request)
+    if principal.restricted:
+        # CL-853 S3: the boundary (`api/security.py`) refused every route but the restricted ones
+        # before any route ran; this is the second lock, by the route's own template
+        route = request.scope.get("route")
+        if (request.method, getattr(route, "path", None)) not in restricted_routes():
+            raise ApiError("forbidden", RESTRICTED_REFUSAL, status=403)
     if principal.kind == "pairing" and _login_reads_here(request):
         return principal  # `require_reader_or_login` decides what the owner's login is there
     if principal.kind == "pairing":

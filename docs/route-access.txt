@@ -1002,6 +1002,14 @@ POST	/api/users	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.
 POST	/api/users	write-boundary	person-only	all
 PATCH	/api/users/{user_id}	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 PATCH	/api/users/{user_id}	write-boundary	person-only	all
+POST	/api/users/{user_id}/conversion	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/users/{user_id}/conversion	write-boundary	person-only	all
+POST	/api/users/{user_id}/conversion/preview	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/users/{user_id}/conversion/preview	write-boundary	person-only	all
+POST	/api/users/{user_id}/restriction	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/users/{user_id}/restriction	write-boundary	person-only	all
+POST	/api/users/{user_id}/restriction/preview	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/users/{user_id}/restriction/preview	write-boundary	person-only	all
 GET	/api/watchdog	guard	api.routers.watchdog.require_admin_or_agent, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 GET	/api/watchdog	viewer-read	-	all
 GET	/api/whats-new	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all

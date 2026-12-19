@@ -37,6 +37,10 @@ ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py 
     "public": [
         ("GET", "/api/health"),
     ],
+    # CL-853 S3: the web reads the signed-in state here; a restricted person gets the cut body
+    "restricted": [
+        ("GET", "/api/health"),
+    ],
 }
 router = APIRouter(prefix="/api")
 
@@ -139,6 +143,18 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
         lane_watch=_lane_watch(state),
     )
     principal = getattr(request.state, "principal", None)
+    if principal is not None and principal.restricted:
+        # CL-853 S3 (§2.5): a restricted person reads the signed-in state here and nothing more:
+        # `ok`, `version`, `checks` and their own ref; no watchdog, no lane wakes, no brakes and
+        # no release or install identity
+        return {
+            "ok": checks.db,
+            "version": __version__,
+            "checks": checks.dump(),
+            "principal": PrincipalRef(
+                id=principal.id, kind=principal.kind, display_name=principal.display_name
+            ).dump(),
+        }
     wakes = _lane_wakes(state, principal)
     body = HealthResponse(
         watchdog=None if principal is None else _watchdog_health(state),
