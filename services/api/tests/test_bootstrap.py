@@ -17,7 +17,14 @@ import service_extract
 from public_copy import IS_PRIVATE_COPY
 
 ROOT = Path(__file__).resolve().parents[3]
-REAL_KEY = (ROOT / "signing" / "minisign.pub").read_text().strip()
+
+
+@cache
+def real_key() -> str:
+    """The repository's public key, read on first use (CL-836: collecting this module reads no file)."""
+    return (ROOT / "signing" / "minisign.pub").read_text().strip()
+
+
 TAG = "v2026.10.30"
 
 

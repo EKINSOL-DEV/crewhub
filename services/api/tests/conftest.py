@@ -901,7 +901,8 @@ _WRITE_EVENTS: dict[str, tuple[int, ...]] = {
 }
 _OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _stray_writes: list[str] = []
-_watch_stray: list[str] = []  # the never-made folder's parent while a test runs, else empty
+# the never-made folder's parent (`no-home`) while a test runs, else empty: that folder ITSELF and everything under it
+_watch_stray: list[str] = []
 
 
 def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
@@ -924,7 +925,8 @@ def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
         value = args[index] if index < len(args) else None
         if isinstance(value, (str, bytes, os.PathLike)):
             text = os.fsdecode(value)
-            if text.startswith(_watch_stray[0]):
+            # also no-home itself: a chmod, rmdir or rename of it would make the place writable for the next tests
+            if text == _watch_stray[0] or text.startswith(_watch_stray[0] + os.sep):
                 _stray_writes.append(f"{event} {text}")
 
 
@@ -948,7 +950,7 @@ def _no_caller_pane_environment(monkeypatch: pytest.MonkeyPatch) -> "Iterator[No
         )
     set_safe_defaults(monkeypatch, _never_made, make_home=False)
     _stray_writes.clear()
-    _watch_stray[:] = [str(_never_made.parent) + os.sep]
+    _watch_stray[:] = [str(_never_made.parent)]
     try:
         yield
     finally:
@@ -1296,7 +1298,12 @@ class _DoorWorld:
             pytest.MonkeyPatch.context() as mp
         ):  # what the autouse fixtures give every other test, for the building of this app
             mp.setenv("CHL_AGENT_HOME", str(self.tmp))
-            mp.setenv("CHL_HOST_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "no-host-config"))
+            assert _never_made is not None, (
+                "CL-836: pytest_sessionstart did not make the never-made folder"
+            )
+            mp.setenv(
+                "CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config")
+            )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only

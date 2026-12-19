@@ -58,9 +58,15 @@ def test_an_ordinary_test_and_its_child_get_paths_under_the_never_made_folder_an
         assert not value.exists(), name
     home = Path(os.environ["HOME"])
     assert Path.home() == home
-    with pytest.raises(PermissionError):
+    with pytest.raises(
+        OSError
+    ):  # EACCES or EPERM, or EROFS on a read-only disk (all three are what the probe accepts)
         home.mkdir()  # refused, and recorded although this test catches it
     assert conftest._stray_writes == [f"os.mkdir {home}"]
+    conftest._stray_writes.clear()
+    # the mode it has: a change of the folder ITSELF is recorded too (a chmod, rmdir or rename of it would open it)
+    no_home.chmod(0o555)
+    assert conftest._stray_writes == [f"os.chmod {no_home}"]
     conftest._stray_writes.clear()
     done = subprocess.run(  # noqa: S603 - the test's own interpreter, a fixed program
         [sys.executable, "-S", "-c", CHILD_WRITES, *names],
@@ -69,7 +75,7 @@ def test_an_ordinary_test_and_its_child_get_paths_under_the_never_made_folder_an
     assert done.returncode == 0, done.stderr[-300:]
     seen = json.loads(done.stdout)
     assert seen["env"] == {name: os.environ[name] for name in names}
-    assert seen["mkdir"] == "PermissionError" and not home.exists()
+    assert seen["mkdir"] in ("PermissionError", "OSError") and not home.exists()
 
 
 @pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
