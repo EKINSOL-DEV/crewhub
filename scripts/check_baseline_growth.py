@@ -3,8 +3,10 @@
 
 `scripts/write-uncovered-baseline.txt` (groups that still write a governed table outside an
 authorized scope), `scripts/write-pending-baseline.txt` (writers not yet inventoried) and
-`scripts/write-journal-off-tests.txt` (tests that switch the journal off on purpose) are safety nets
-a slice only ever removes lines from. A line ADDED against the merge base of origin/develop and
+`scripts/write-journal-off-tests.txt` (tests that switch the journal off on purpose),
+`scripts/write-not-exercised-baseline.txt` (governed write sites no test run reaches, CL-853 B2b) and
+`scripts/write-generic-executors.txt` (the pinned list of functions that run text that is data) are
+safety nets a slice only ever removes lines from. A line ADDED against the merge base of origin/develop and
 HEAD fails this check, whatever its reason says, and there is no trailer or marker a PR can add to
 get around it: the PR that adds a line is the PR that would write the exception.
 
@@ -35,6 +37,8 @@ FILES = (
     "scripts/write-uncovered-baseline.txt",
     "scripts/write-pending-baseline.txt",
     "scripts/write-journal-off-tests.txt",
+    "scripts/write-not-exercised-baseline.txt",
+    "scripts/write-generic-executors.txt",
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank

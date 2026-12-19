@@ -428,6 +428,8 @@ def test_the_baselines_are_read_from_their_fixed_paths_only(
         "scripts/write-uncovered-baseline.txt",
         "scripts/write-pending-baseline.txt",
         "scripts/write-journal-off-tests.txt",
+        "scripts/write-not-exercised-baseline.txt",
+        "scripts/write-generic-executors.txt",
     )
     assert conftest._WJ_BASELINE == root / "write-uncovered-baseline.txt"
     assert conftest._WJ_OFF_TESTS == root / "write-journal-off-tests.txt"
