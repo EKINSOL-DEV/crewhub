@@ -1569,9 +1569,9 @@ def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
 # -- W3e-2b: the Planned pass ---------------------------------------------------------------------
 
 
-def planned_world(db: Database, *tickets: tuple[str, str]) -> None:
+def planned_world(db: Database, *tickets: tuple[str, ...]) -> None:
     with write_tx(db, None) as tx:
-        for pid in ("lead", "coord"):
+        for pid in ("lead", "coord", "other"):
             tx.execute(
                 "INSERT OR IGNORE INTO principals (id, kind, display_name, created_at)"
                 " VALUES (?, 'agent', ?, ?)",
@@ -1587,12 +1587,20 @@ def planned_world(db: Database, *tickets: tuple[str, str]) -> None:
             " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
             (PLANNED_STAMP, PLANNED_STAMP),
         )
-        for n, (key, since) in enumerate(tickets, 1):
+        for n, (key, since, *who) in enumerate(tickets, 1):
             tx.execute(
                 "INSERT INTO tickets (id, key, project_id, number, title, kind, status,"
                 " assignee_id, created_by, created_at, updated_at, status_changed_at)"
-                " VALUES (?, ?, 'pr_1', ?, 'T', 'task', 'planned', 'lead', 'lead', ?, ?, ?)",
-                (f"t_{key}", key, n + int(key[-1]) * 10, since, since, since),
+                " VALUES (?, ?, 'pr_1', ?, 'T', 'task', 'planned', ?, 'lead', ?, ?, ?)",
+                (
+                    f"t_{key}",
+                    key,
+                    n + int(key[-1]) * 10,
+                    who[0] if who else "lead",
+                    since,
+                    since,
+                    since,
+                ),
             )
 
 
@@ -1640,6 +1648,18 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
     assert again == (0, 0)
     item = shadow_setup.planned_item(sink[0])
     assert item.core.items == () and planned(item.facts["batch"]) == item.core
+    # a third ticket, another agent's, falls due in the same window: core makes ITS notice only
+    # (the first agent is still inside its window), and the built-in agrees on that answer
+    planned_world(db, ("CL-3", "2026-12-19T11:00:00.000Z", "other"))
+    sink.clear()
+    with write_tx(db, None) as tx:
+        some = watchdog.planned_pass(
+            tx, now=NOW + timedelta(minutes=11), cfg=cfg, nudging={"pr_1"}, sink=sink
+        )
+    assert some == (1, 0)
+    item = shadow_setup.planned_item(sink[0])
+    assert [(i.ticket_key, i.level) for i in item.core.items] == [("CL-3", "agent")]
+    assert planned(item.facts["batch"]) == item.core
 
 
 PLANNED_STAMP = "2026-12-19T08:00:00Z"
