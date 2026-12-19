@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 
 from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
@@ -84,14 +86,53 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
     ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
-    # (the outer block's own commit then finds no transaction: SQLite ended it, and the inner one committed)
+    # ANOTHER plugin's block opened inside (the same plugin's is refused, CL-880): its commit ends the
+    # transaction of the first, whose own commit then finds none
+    db.conn.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    other_manifest = PluginManifest.model_validate(
+        {"id": "other", "version": "1.0.0", "title": "Other", "sdk": 1}
+    )
+    other = PluginContext(other_manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
     with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
         with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
             old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
-        with (
-            ctx.write() as newer
-        ):  # the plugin opens a second one: the connection is in a transaction again
-            newer.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'new')")
+        with other.write() as newer:  # the connection is in a transaction again
+            newer.execute("INSERT INTO p_other_notes (id, text) VALUES (2, 'new')")
             with pytest.raises(PluginError, match="ended by SQLite"):
                 old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 2]
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_other_notes")] == [2]
+
+
+def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes() -> None:
+    db = Database(":memory:")
+    migrate(db.conn)
+    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    with ctx.write() as outer:
+        outer.execute("INSERT INTO p_mine_notes (id, text) VALUES (1, 'outer')")
+        with pytest.raises(PluginError, match="inside another ctx.write") as refused:
+            with ctx.write() as inner:  # refused before it begins: nothing is written
+                inner.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'inner')")
+        assert isinstance(refused.value, ApiError) and refused.value.status == 409
+        app = FastAPI()
+        install_error_handlers(app)  # a route that lets it out answers 409 with the sentence
+
+        @app.get("/nested")
+        def nested() -> None:
+            raise refused.value
+
+        answer = TestClient(app, raise_server_exceptions=False).get("/nested")
+        assert answer.status_code == 409 and "inside another ctx.write" in answer.text
+        assert (
+            ctx.read.query_one("SELECT text FROM p_mine_notes WHERE id = 1") is not None
+        )  # a read inside
+        outer.execute(
+            "INSERT INTO p_mine_notes (id, text) VALUES (3, 'outer again')"
+        )  # still its own
+    with ctx.write() as later:  # a sequential block works
+        later.execute("INSERT INTO p_mine_notes (id, text) VALUES (4, 'later')")
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3, 4]
