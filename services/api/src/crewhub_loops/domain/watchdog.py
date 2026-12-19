@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import nudge_policy, nudge_switch
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
@@ -771,7 +772,6 @@ def restart_hold(reader: Reader, now: datetime) -> str | None:
 # -- send_blocked (§1.4) -------------------------------------------------------------------------
 
 OPEN_DELIVERY_STATES = ("pending", "claimed", "uncertain")
-TICKET_COOLDOWN = timedelta(minutes=30)
 
 
 def open_delivery_tickets(reader: Reader, ids: Iterable[str]) -> set[str]:
@@ -821,23 +821,19 @@ def send_block_reasons(
     joins_group: bool = False,
     group_full: bool = False,
 ) -> tuple[str, ...]:
-    """Why a nudge must wait; empty = free to send. Detection and the visible state never wait.
-
-    `joins_group`: the lead already has a nudge in this tick (CL-76), and this ticket rides in that
-    same message. The two caps count messages, so it adds none; the ticket's own rules still
-    hold."""
-    reasons: list[str] = []
-    if open_delivery:
-        reasons.append("open_delivery")
-    if group_full:
-        reasons.append("group_full")
-    if last_stall_nudge_at is not None and now - last_stall_nudge_at < TICKET_COOLDOWN:
-        reasons.append("ticket_cooldown")
-    if not joins_group and agent_nudges_last_hour >= cfg.agent_cap_per_hour:
-        reasons.append("agent_cap")
-    if not joins_group and tick_nudges >= cfg.tick_cap:
-        reasons.append("tick_cap")
-    return tuple(reasons)
+    """Why a nudge must wait; empty = free to send (the rules are `nudge_policy`'s, pure; this
+    only hands them the caps of the configuration)."""
+    return nudge_policy.send_block_reasons(
+        open_delivery=open_delivery,
+        last_stall_nudge_at=last_stall_nudge_at,
+        agent_nudges_last_hour=agent_nudges_last_hour,
+        tick_nudges=tick_nudges,
+        now=now,
+        agent_cap_per_hour=cfg.agent_cap_per_hour,
+        tick_cap=cfg.tick_cap,
+        joins_group=joins_group,
+        group_full=group_full,
+    )
 
 
 # -- the decision table (§2.3) -------------------------------------------------------------------
@@ -880,12 +876,14 @@ NONE = Decision()
 
 
 def _may_nudge(f: Facts) -> bool:
-    if f.cfg.mode != "nudge" or f.send_blocked or f.nudges >= f.cfg.max_nudges:
-        return False
-    if f.nudges == 0:
-        return True
-    return f.last_nudge_at is None or f.now - f.last_nudge_at >= timedelta(
-        minutes=f.cfg.renudge_min
+    return nudge_policy.may_nudge(
+        mode=f.cfg.mode,
+        send_blocked=f.send_blocked,
+        nudges=f.nudges,
+        max_nudges=f.cfg.max_nudges,
+        now=f.now,
+        last_nudge_at=f.last_nudge_at,
+        renudge_min=f.cfg.renudge_min,
     )
 
 
@@ -917,20 +915,20 @@ def decide(f: Facts) -> Decision:
             if unattended and quiet:
                 return Decision("onset_stalled", nudge=_may_nudge(f))
         return NONE
-    if f.state == "stalled" and f.cfg.mode == "nudge":
-        if (
-            f.nudges < f.cfg.max_nudges
-        ):  # 8; never into an approval dialog (Q3): blocked = attention
-            return Decision("nudge") if f.verdict.kind == "unattended" and _may_nudge(f) else NONE
-        if (  # 9
-            f.nudges >= f.cfg.max_nudges
-            and f.nudge_delivery_state == "forwarded"
-            and f.nudge_delivery_updated_at is not None
-            and f.now - f.nudge_delivery_updated_at
-            >= timedelta(minutes=f.cfg.escalate_after_nudge_min)
-            and not f.escalated
-        ):
-            return Decision("escalate")
+    if f.state == "stalled" and f.cfg.mode == "nudge":  # 8 and 9: `nudge_policy`'s (pure)
+        step = nudge_policy.stalled_step(
+            unattended=f.verdict.kind == "unattended",  # never into an approval dialog (Q3)
+            may=lambda: _may_nudge(f),  # asked only when rule 8 needs it (as it always was)
+            nudges=f.nudges,
+            max_nudges=f.cfg.max_nudges,
+            now=f.now,
+            delivery_state=f.nudge_delivery_state,
+            delivery_updated_at=f.nudge_delivery_updated_at,
+            escalate_after_min=f.cfg.escalate_after_nudge_min,
+            escalated=f.escalated,
+        )
+        if step != "none":
+            return Decision(step)
     return NONE  # 10
 
 
@@ -998,17 +996,6 @@ def _rows_by_id(reader: Reader, table: str, key: str, ids: Iterable[str]) -> dic
 
 def _opt(value: object) -> datetime | None:
     return None if value is None else parse_iso(str(value))
-
-
-def nudge_projects(reader: Reader) -> set[str]:
-    """Projects that switched the `watchdog_nudge` feature on (default off: no row = off)."""
-    return {
-        str(r["project_id"])
-        for r in reader.query(
-            "SELECT project_id, value FROM project_features WHERE key = ?", (WATCHDOG_NUDGE,)
-        )
-        if json.loads(str(r["value"])) is True
-    }
 
 
 def _child_attended(
@@ -1199,7 +1186,7 @@ def _tick(
         tx, "deliveries", "id", [str(w["delivery_id"]) for w in watch.values() if w["delivery_id"]]
     )
 
-    nudging = nudge_projects(tx)
+    nudging = nudge_switch.intervening_projects(tx)
     observe_only = replace(cfg, mode="observe")
     # CL-76: what one lead is told in this tick is one message, so the nudges and the attention
     # notices are collected per lead here and applied after the loop.
@@ -1595,7 +1582,8 @@ def _prune_planned_notices(tx: Tx) -> None:
     )
 
 
-_PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
+_PLANNED_MEMBERS = (
+    """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
     JOIN tickets t ON t.id = n.ticket_id JOIN projects p ON p.id = t.project_id
     WHERE n.notification_id = :notification AND t.status = 'planned'
       AND t.status_changed_at = n.since
@@ -1608,9 +1596,10 @@ _PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_no
         OR (n.level = 'coordinator' AND t.assignee_id != :recipient)
       )
       AND EXISTS (SELECT 1 FROM project_features f WHERE f.project_id = t.project_id
-                  AND f.key = :feature AND json_extract(f.value, '$') = 1)
-    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION).replace(
-    "{TELLABLE}", _TELLABLE
+                  AND f.key = :feature AND {NUDGE_ON})
+    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+    .replace("{TELLABLE}", _TELLABLE)
+    .replace("{NUDGE_ON}", nudge_switch.on_sql("f.value"))
 )
 
 

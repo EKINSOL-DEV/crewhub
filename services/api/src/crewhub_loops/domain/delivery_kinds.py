@@ -15,6 +15,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Literal, Protocol, get_args
 
 from crewhub_loops.contracts.common import DeliveryReason
+from crewhub_loops.domain import nudge_text
 from crewhub_loops.domain.common import Reader, clip, has_subtasks
 from crewhub_loops.domain.deliveries import (
     RELEASE_WITHDRAWN,
@@ -217,16 +218,16 @@ def _stalled_message(
         if payload.get("quietSince")
         else "?"
     )
-    line = (
-        f"{prefix} stalled {key}: quiet {minutes} min (since {since} UTC), no one on it"
-        f" \u2014 reply on the ticket or move it"
-    )
     kids = open_children_text(reader, [str(row["ticket_id"])]).get(str(row["ticket_id"]))
-    if kids:  # a parent: which of its subtasks are open (numbers only)
-        line += f" ({key}: open subtasks {kids})"
-    if int(payload.get("nudge", 1)) >= 2:
-        line += f" (reminder {int(payload['nudge'])})"
-    return f"{line}: {base}"
+    return nudge_text.single_line(
+        prefix=prefix,
+        key=key,
+        minutes=minutes,
+        since=since,
+        subtasks=kids,  # a parent: which of its subtasks are open (numbers only)
+        reminder=int(payload.get("nudge", 1)),
+        link=base,
+    )
 
 
 def _stalled_group_message(
@@ -243,24 +244,20 @@ def _stalled_group_message(
     open_kids = open_children_text(reader, [str(m["id"]) for m in members])
     since = min(parse_iso(str(m["quiet_since"])) for m in members)
     minutes = max(0, int((parse_iso(str(row["created_at"])) - since).total_seconds() // 60))
-    many = len(keys) > 1
-    line = (
-        f"{prefix} stalled {shown}: quiet {minutes} min (since {since.strftime('%H:%M')} UTC)"
-        + (" for the longest" if many else "")
-        + (", no one on them" if many else ", no one on it")
-        + (
-            " \u2014 reply on each ticket or move it"
-            if many
-            else " \u2014 reply on the ticket or move it"
-        )
+    return nudge_text.group_line(
+        prefix=prefix,
+        shown=shown,
+        many=len(keys) > 1,
+        minutes=minutes,
+        since=since.strftime("%H:%M"),
+        subtasks=[
+            (one_line(str(m["key"])), open_kids[str(m["id"])])
+            for m in members
+            if str(m["id"]) in open_kids
+        ],
+        reminder=max(int(m["nudges"]) for m in members),
+        link=f"{base.rsplit('/', 1)[0]}/{keys[0]}",
     )
-    for m in members:
-        if str(m["id"]) in open_kids:
-            line += f" ({one_line(str(m['key']))}: open subtasks {open_kids[str(m['id'])]})"
-    reminder = max(int(m["nudges"]) for m in members)
-    if reminder >= 2:
-        line += f" (reminder {reminder})"
-    return f"{line}: {base.rsplit('/', 1)[0]}/{keys[0]}"
 
 
 def _release_message(
