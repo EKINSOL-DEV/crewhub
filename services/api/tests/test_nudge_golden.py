@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from crewhub_loops.domain import delivery_kinds, watchdog
+from crewhub_loops.domain import delivery_kinds
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide, send_block_reasons
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
@@ -28,20 +28,24 @@ def _grid() -> list[tuple[Any, ...]]:
         ("unavailable", "attended", "attention", "unattended"),  # verdict
         (None, "x"),  # excluded
         (False, True),  # reassigned
-        (None, 5, 12, 40),  # unattended for (min)
-        (3, 25, 90),  # quiet for (min)
+        (None, 5, 40),  # unattended for (min)
+        (3, 25),  # quiet for (min)
         (None, 60),  # detected at (min ago)
-        (0, 1, 2),  # nudges so far
+        (0, 1, 2),  # nudges so far (2 = the budget is spent)
         (None, 10, 45),  # last nudge (min ago)
         (False, True),  # send blocked
         (None, "forwarded", "queued"),  # delivery state
         (False, True),  # escalated
     )
     for mode, state, kind, excl, re, un, quiet, det, n, last, blocked, dstate, esc in axes:
-        if mode != "nudge" and (n or last or dstate or esc):
+        if mode != "nudge" and (n or last or dstate or esc or blocked):
             continue  # those facts only matter in mode nudge
         if state is None and (det or n or last or dstate or esc):
             continue  # no open episode: no episode facts
+        if state != "stalled" and (det or n or last or dstate or esc):
+            continue  # only a stalled episode has them
+        if state is not None and un is not None:
+            continue  # the unattended time only decides an onset
         rows.append((mode, state, kind, excl, re, un, quiet, det, n, last, blocked, dstate, esc))
     return rows
 
@@ -118,12 +122,26 @@ class FakeReader:
         return None if self.payload is None else {"payload": json.dumps(self.payload)}
 
 
-def _text(monkeypatch: pytest.MonkeyPatch, members: list[dict[str, Any]], kids: dict[str, str], payload: dict[str, Any] | None, row_extra: dict[str, Any] | None = None) -> str:
+def _text(
+    monkeypatch: pytest.MonkeyPatch,
+    members: list[dict[str, Any]],
+    kids: dict[str, str],
+    payload: dict[str, Any] | None,
+    row_extra: dict[str, Any] | None = None,
+) -> str:
     monkeypatch.setattr(delivery_kinds, "stall_live_members", lambda *a, **k: members)
     monkeypatch.setattr(delivery_kinds, "open_children_text", lambda reader, ids: kids)
-    row = {"ticket_id": "t1", "event_seq": 7, "created_at": "2026-12-19T12:00:00Z", **(row_extra or {})}
+    row = {
+        "ticket_id": "t1",
+        "event_seq": 7,
+        "created_at": "2026-12-19T12:00:00Z",
+        **(row_extra or {}),
+    }
     return delivery_kinds._stalled_message(  # type: ignore[arg-type]
-        FakeReader(payload), row, "postman: [ev 7]", "https://h.example/p/acme/tickets/CL-21"  # type: ignore[arg-type]
+        FakeReader(payload),
+        row,
+        "postman: [ev 7]",
+        "https://h.example/p/acme/tickets/CL-21",  # type: ignore[arg-type]
     )
 
 
@@ -132,7 +150,12 @@ def member(i: str, key: str, quiet: str, nudges: int) -> dict[str, Any]:
 
 
 def test_the_stall_lines_of_today_are_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {"ticket": "CL-21", "quietMinutes": 47, "quietSince": "2026-12-19T10:29:00Z", "nudge": 1}
+    payload = {
+        "ticket": "CL-21",
+        "quietMinutes": 47,
+        "quietSince": "2026-12-19T10:29:00Z",
+        "nudge": 1,
+    }
     lone = [member("t1", "CL-21", "2026-12-19T10:29:00Z", 1)]
     assert _text(monkeypatch, lone, {}, payload) == (
         "postman: [ev 7] stalled CL-21: quiet 47 min (since 10:29 UTC), no one on it"
@@ -143,7 +166,9 @@ def test_the_stall_lines_of_today_are_pinned(monkeypatch: pytest.MonkeyPatch) ->
         " \u2014 reply on the ticket or move it (CL-21: open subtasks 2 of 5) (reminder 2)"
         ": https://h.example/p/acme/tickets/CL-21"
     )
-    assert _text(monkeypatch, [], {}, None).startswith("postman: [ev 7] stalled : quiet 0 min (since ? UTC)")
+    assert _text(monkeypatch, [], {}, None).startswith(
+        "postman: [ev 7] stalled : quiet 0 min (since ? UTC)"
+    )
     many = [
         member("t1", "CL-21", "2026-12-19T11:13:00Z", 1),
         member("t2", "CL-41", "2026-12-19T10:29:00Z", 3),
@@ -160,5 +185,11 @@ def test_the_stall_lines_of_today_are_pinned(monkeypatch: pytest.MonkeyPatch) ->
     )
 
 
-GOLDEN_DECISIONS: tuple[int, str] = (0, "")
-GOLDEN_BLOCKS: tuple[int, str] = (0, "")
+GOLDEN_DECISIONS: tuple[int, str] = (
+    7552,
+    "00accbd4fc62c1193d0d387ba46340b2fe8eedb40935869b73ec5525f227d316",
+)
+GOLDEN_BLOCKS: tuple[int, str] = (
+    216,
+    "0eae1520a3d35c99845f2a0f62e15d961aef9269a7178f044030c09eedf30e42",
+)

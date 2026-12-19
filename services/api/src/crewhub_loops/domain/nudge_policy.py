@@ -97,4 +97,3 @@ def stalled_step(
     ):
         return "escalate"
     return "none"
-

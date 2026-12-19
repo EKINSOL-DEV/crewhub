@@ -15,6 +15,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Literal, Protocol, get_args
 
 from crewhub_loops.contracts.common import DeliveryReason
+from crewhub_loops.domain import nudge_text
 from crewhub_loops.domain.common import Reader, clip, has_subtasks
 from crewhub_loops.domain.deliveries import (
     RELEASE_WITHDRAWN,
@@ -30,7 +31,6 @@ from crewhub_loops.domain.deliveries import (
     stall_live_members,
     stall_send_check,
 )
-from crewhub_loops.domain import nudge_text
 from crewhub_loops.domain.delivery_kind_base import BaseKind, ClaimVerdict, StartChecks
 from crewhub_loops.domain.delivery_text import one_line, with_workflow
 from crewhub_loops.domain.relations import active_blocker_keys, unblocked_delivery_valid

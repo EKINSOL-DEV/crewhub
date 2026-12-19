@@ -24,10 +24,10 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import nudge_policy
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
-from crewhub_loops.domain import nudge_policy
 from crewhub_loops.domain.features import WATCHDOG_NUDGE
 from crewhub_loops.domain.progress import (
     key_pattern,
