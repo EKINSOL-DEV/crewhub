@@ -307,7 +307,9 @@ def install(conn: sqlite3.Connection) -> bool:
         if _problems(conn, table, g):
             return False
     cid = id(conn)
-    _own[cid] = (0, conn.total_changes)  # a new connection never inherits a dead one's count
+    seen = _own.get(cid)
+    if seen is None or conn.total_changes < seen[1]:  # absent, or the id of a dead connection
+        _own[cid] = (0, conn.total_changes)  # a live connection keeps its count
     conn.create_function("wj_own", 0, lambda: _bump(cid))
     conn.create_function("wj_active", 0, lambda: 1 if cid in _active else 0)
     statements = [
