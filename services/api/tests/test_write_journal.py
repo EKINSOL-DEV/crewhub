@@ -283,9 +283,9 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     seen: list[str] = []
     real = wj._temp_only
 
-    def record(sql: str) -> None:
+    def record(sql: str, generated: frozenset[str] = frozenset()) -> None:
         seen.append(sql)
-        real(sql)
+        real(sql, generated)
 
     monkeypatch.setattr(wj, "_temp_only", record)
     db, _ = world()
@@ -302,7 +302,9 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     assert len(seen) > 20
     triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
     assert len(triggers) == 7  # the sequence trigger, three per governed table
-    assert all(wj._trigger_ok(q) for q in triggers)  # the bodies, not only the prefixes
+    with db.write() as conn:
+        generated = {q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)}
+    assert set(triggers) == generated | {wj._SEQ_TRIGGER}  # byte-equal to what the generator builds
     assert all(wj._TEMP_ONLY.match(q) for q in seen if q not in triggers)
     assert not any(" main." in sql.lower() for sql in seen if not sql.startswith("CREATE"))
     kinds = {sql.split("temp.")[0].split(" ")[0] for sql in seen}
@@ -409,25 +411,65 @@ def test_a_move_and_a_reorder_on_an_old_schema_pass_with_the_journal_off(
     assert reordered["status"] == "in_progress"
 
 
-def test_only_the_generated_trigger_forms_are_accepted() -> None:
+def test_only_the_generated_trigger_strings_are_accepted() -> None:
     db, _ = world()
     with db.write() as conn:
-        good = wj._trigger_sql(conn, "tickets", wj.GOVERNED["tickets"])
-    assert good and all(wj._trigger_ok(q) for q in good)
-    assert wj._trigger_ok(wj._SEQ_TRIGGER)
-    first = good[0]
+        good = frozenset(q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)) | {
+            wj._SEQ_TRIGGER
+        }
+    for q in good:
+        wj._temp_only(q, good)
+    first = next(q for q in good if "wj_tickets_i " in q)
     for bad in (
-        first.replace("main.tickets", "main.labels"),  # not a governed table
+        first.replace("main.tickets", "main.labels"),
         first.replace("SELECT wj_own();", "UPDATE tickets SET title = 'x'; SELECT wj_own();"),
-        first.replace("VALUES (", "VALUES ((SELECT 1 FROM tickets), "),  # reads a main table
-        first.replace("INSERT INTO write_journal", "INSERT INTO write_scope_open"),
-        first.replace("AFTER INSERT", "BEFORE INSERT"),
-        wj._SEQ_TRIGGER.replace("RAISE(ABORT", "RAISE(IGNORE") + "; DROP TABLE tickets",
+        first.replace("= 1 BEGIN", "= 1  BEGIN"),  # one space of a generated trigger
+        wj._SEQ_TRIGGER.replace("RAISE(ABORT", "RAISE(IGNORE"),
         "CREATE TEMP TRIGGER wj_x AFTER INSERT ON main.tickets BEGIN DELETE FROM tickets; END",
     ):
-        assert not wj._trigger_ok(bad), bad
+        assert bad not in good
         with pytest.raises(ValueError):
-            wj._temp_only(bad)
+            wj._temp_only(bad, good)
+    with pytest.raises(ValueError):
+        wj._temp_only(first)  # no generated set: no trigger at all
+
+
+def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None:
+    """A slip in the generator (a column a delete trigger cannot read) fails here, not in a user's
+    write: for each governed table the three operations succeed and each leaves its journal row."""
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")  # installs the journal
+    tid = str(t["id"])
+    with db.write() as conn:
+        names = [r[1] for r in conn.execute("PRAGMA table_info(tickets)")]
+        conn.execute(
+            "INSERT INTO labels (id, project_id, name, color, created_at)"
+            " VALUES ('lb_x', NULL, 'x', 'coral', '2026-01-01T00:00:00Z')"
+        )
+    swap = {"id": "'tk_zz'", "number": "9999", "key": "'DM-9999'"}
+    copy_sql = (  # a copy of the ticket under a new id, number and key
+        f"INSERT INTO tickets ({', '.join(names)}) SELECT "
+        f"{', '.join(swap.get(n, n) for n in names)} FROM tickets WHERE id = ?"
+    )
+    steps = {
+        "tickets": (
+            ("insert", copy_sql),
+            ("update", "UPDATE tickets SET title = 'zz' WHERE id = 'tk_zz'"),
+            ("delete", "DELETE FROM tickets WHERE id = 'tk_zz'"),
+        ),
+        "ticket_labels": (
+            ("insert", "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, 'lb_awaiting_deploy')"),
+            ("update", "UPDATE ticket_labels SET label_id = 'lb_x' WHERE ticket_id = ?"),
+            ("delete", "DELETE FROM ticket_labels WHERE ticket_id = ?"),
+        ),
+    }  # fmt: skip
+    assert set(steps) == set(wj.GOVERNED), "a governed table needs its three steps here"
+    for table, ops in steps.items():
+        for op, sql in ops:
+            with write_tx(db, None) as tx:
+                tx.execute(sql, (tid,) if "?" in sql else ())
+                rows = tx.query("SELECT tbl, op FROM temp.write_journal")
+                assert [(r["tbl"], r["op"]) for r in rows] == [(table, op)], (table, op)
 
 
 def test_a_reused_connection_id_never_inherits_the_old_count() -> None:
@@ -463,3 +505,39 @@ def test_a_failed_statement_after_a_journal_row_does_not_look_like_a_change() ->
                 )
     finally:
         delegated_in_flight.reset(token)  # no delegation_not_consumed: nothing changed
+
+
+def test_a_cancellation_raised_by_a_log_filter_never_reaches_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    class Broken(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            raise asyncio.CancelledError("a broken log filter")
+
+    db, _ = world()
+    broken = Broken()
+    wj.log.addFilter(broken)
+    try:
+        created = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    finally:
+        wj.log.removeFilter(broken)
+    assert (
+        created["title"] == "t"
+    )  # the write committed (an uncovered row was logged by the filter)
+    assert db.query_one("SELECT 1 FROM tickets WHERE id = ?", (created["id"],)) is not None
+    assert not wj.enabled()  # the journal switched itself off
+
+
+def test_an_interpreter_exit_raised_inside_the_journal_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+
+    def stop(*_a: object) -> bool:
+        raise SystemExit(3)
+
+    monkeypatch.setattr(wj, "_covered", stop)
+    with pytest.raises(SystemExit):
+        create_ticket(db, None, actor_id="nick", project="demo", title="t")

@@ -111,41 +111,19 @@ _SEQ_TRIGGER = (
     " WHEN NEW.seq IS NOT (SELECT COALESCE(MAX(seq), 0) + 1 FROM write_journal)"
     " BEGIN SELECT RAISE(ABORT, 'write journal: the next sequence number only'); END"
 )
-_ROW_COLUMNS = "(seq, tbl, op, object_id, row_key, cols, val, scope_id)"
-_ROW_TRIGGER = re.compile(  # noqa: S608 - a pattern, not a query
-    r"^CREATE TEMP TRIGGER wj_(\w+)_(?:i|u|d) AFTER (?:INSERT|UPDATE|DELETE) ON main\.(\w+)"  # noqa: S608
-    r" WHEN \(SELECT active FROM write_state\) = 1 BEGIN"
-    r" INSERT INTO write_journal " + re.escape(_ROW_COLUMNS) + r" VALUES \((?P<values>[^;]*)\);"
-    r" SELECT wj_own\(\); END$"
-)
-_ALLOWED_FROM = frozenset({"write_journal", "write_scope_open"})
 
 
-def _trigger_ok(sql: str) -> bool:
-    """A CREATE TEMP TRIGGER is one of the two generated forms: the sequence trigger, or a row
-    trigger ON a governed table of main whose body is exactly one INSERT INTO write_journal and the
-    counting call, its values reading only the journal's own tables."""
-    if sql == _SEQ_TRIGGER:
-        return True
-    m = _ROW_TRIGGER.match(sql)
-    if m is None or m.group(2) not in GOVERNED or m.group(1) != m.group(2):
-        return False
-    body = re.sub(r"'[^']*'", "''", m.group("values"))  # the op names are string literals
-    if re.search(r"\b(?:INSERT|UPDATE|DELETE|DROP|ATTACH|CREATE|REPLACE|PRAGMA)\b", body, re.I):
-        return False
-    return {f.lower() for f in re.findall(r"\bFROM\s+(\w+)", body, re.I)} <= _ALLOWED_FROM
-
-
-def _temp_only(sql: str) -> None:
+def _temp_only(sql: str, generated: frozenset[str] = frozenset()) -> None:
     """The journal's row changes are subtracted from `total_changes` (`net_changes`), so a statement
-    of `_run` must never reach a main table: it is one of a closed list of temp-only forms (the
-    TEMP tables of the journal, its own triggers' generated forms only), and a data statement names
-    no `main` and holds no second statement. Anything else raises, inside the journal's own guard
-    (the journal switches off; the user's write goes on)."""
+    of `_run` must never reach a main table: it is one of a closed list of temp-only forms, and a
+    data statement names no `main` and holds no second statement. A `CREATE TEMP TRIGGER` is
+    accepted only if it is byte-equal to one of the strings the generator built from the
+    declaration (`generated`, computed once by `install`). Anything else raises, inside the
+    journal's own guard (the journal switches off; the user's write goes on)."""
     head = sql.lstrip()
     if head.upper().startswith("CREATE TEMP TRIGGER"):
-        if not _trigger_ok(sql):
-            raise ValueError("write journal: a trigger that is not one of the generated forms")
+        if sql not in generated:
+            raise ValueError("write journal: a trigger that is not one the generator built")
         return
     if _TEMP_ONLY.match(sql) is None:
         raise ValueError("write journal: a statement outside the temp-only forms")
@@ -155,10 +133,15 @@ def _temp_only(sql: str) -> None:
         raise ValueError("write journal: a data statement that names main or holds two statements")
 
 
-def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) -> None:
+def _run(
+    conn: sqlite3.Connection,
+    sql: str,
+    params: tuple[object, ...] = (),
+    generated: frozenset[str] = frozenset(),
+) -> None:
     """One statement of the journal's own (temp-only, checked), its row changes counted as the
     journal's."""
-    _temp_only(sql)
+    _temp_only(sql, generated)
     own = own_changes(conn)
     before = conn.total_changes
     try:
@@ -179,11 +162,19 @@ def note_unsupported(kind: str) -> None:
         _say("write journal: a write the permission table has no row for (%s)", kind)
 
 
+def _let_through(exc: BaseException) -> None:
+    """The journal observes and never breaks a write: it swallows whatever its own steps raise
+    (a cancellation included, like the other observers), except an interpreter exit."""
+    if isinstance(exc, KeyboardInterrupt | SystemExit):
+        raise exc
+
+
 def _say(message: str, *args: object) -> None:
     """A log line that can never raise (a failing handler must not reach a user write)."""
     try:
         log.warning(message, *args)
-    except Exception:  # noqa: BLE001, S110 - a broken handler is not the write's problem
+    except BaseException as exc:  # noqa: BLE001, S110 - a broken handler is not the write's problem
+        _let_through(exc)
         pass
 
 
@@ -194,7 +185,8 @@ def _drop(conn: sqlite3.Connection) -> None:
             "SELECT name FROM temp.sqlite_master WHERE type = 'trigger' AND name LIKE 'wj_%'"
         ).fetchall():
             conn.execute(f"DROP TRIGGER IF EXISTS temp.{name}")
-    except Exception:  # noqa: BLE001, S110 - best effort; the state flag stays 0 either way
+    except BaseException as exc:  # noqa: BLE001, S110 - best effort; the state flag stays 0 either way
+        _let_through(exc)
         pass
 
 
@@ -308,9 +300,10 @@ def install(conn: sqlite3.Connection) -> bool:
     ]
     for table, g in GOVERNED.items():
         statements.extend(_trigger_sql(conn, table, g))
+    generated = frozenset(q for q in statements if q.startswith("CREATE TEMP TRIGGER"))
     try:
         for sql in statements:
-            _run(conn, sql)
+            _run(conn, sql, generated=generated)
     except (sqlite3.Error, ValueError):
         _drop(conn)
         for name in ("write_journal", "write_scope_open", "write_state"):
@@ -348,7 +341,8 @@ def begin(tx: Tx) -> None:
             _run(conn, "DELETE FROM temp.write_scope_open")
         _run(conn, "UPDATE temp.write_state SET active = 1")
         tx.write_journal_on = True
-    except Exception:  # noqa: BLE001 - observing never breaks the write it watches
+    except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
+        _let_through(exc)
         tx.write_journal_on = False
         _fail(tx.conn, "start")
 
@@ -374,7 +368,8 @@ def authorize(
         scopes[scope_id] = Scope(actions, footprint, own_state)
         # ids rise with nesting, so the innermost open scope is the highest id
         _run(tx.conn, "INSERT INTO temp.write_scope_open VALUES (?)", (scope_id,))
-    except Exception:  # noqa: BLE001
+    except BaseException as exc:  # noqa: BLE001
+        _let_through(exc)
         tx.write_journal_on = False
         _fail(tx.conn, "scope")
         scope_id = 0
@@ -387,7 +382,8 @@ def authorize(
                     _run(
                         tx.conn, "DELETE FROM temp.write_scope_open WHERE scope_id = ?", (scope_id,)
                     )
-            except Exception:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001
+                _let_through(exc)
                 tx.write_journal_on = False
                 _fail(tx.conn, "scope")
 
@@ -446,14 +442,15 @@ def observe(tx: Tx) -> None:
             with _lock:
                 first = table not in _logged
                 _logged.add(table)
-            if first:
-                _say(
+            if first:  # not `_say`: a log that raises switches the journal off (the guard below)
+                log.warning(
                     "write journal: table %s, %s: %d row(s) outside an authorized scope",
                     table,
                     op,
                     n,
                 )
-    except Exception:  # noqa: BLE001 - observing never breaks the write it watches
+    except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
+        _let_through(exc)
         _fail(tx.conn, "observation")
 
 
