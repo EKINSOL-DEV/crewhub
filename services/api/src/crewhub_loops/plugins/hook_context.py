@@ -18,7 +18,8 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_states import FeatureStateStore
-from crewhub_loops.plugins.context import ContextBase
+from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins.context import ContextBase, core_refusal
 from crewhub_loops.plugins.errors import PluginError
 
 
@@ -26,17 +27,18 @@ class HookCollector:
     """`ctx.hooks`: collects the marked functions (`@hookimpl`) of one plugin. Closed when
     `register(ctx)` returns; a later call (from a request or a timer) is refused."""
 
-    def __init__(self, plugin_id: str) -> None:
+    def __init__(
+        self, plugin_id: str, refuse: Callable[[str], PluginError] = lambda m: PluginError(m)
+    ) -> None:
         self._plugin_id = plugin_id
+        self._refuse = refuse  # core's refusal, noted on the context's window (CL-859 R1a)
         self._impls: list[Callable[..., object]] = []
         self._open = True
 
     def register(self, *impls: Callable[..., object]) -> None:
         if not self._open:
-            raise PluginError(
-                f"plugin {self._plugin_id}: hooks are registered inside register(ctx), not later",
-                reason="hooks_invalid",
-                plugin=self._plugin_id,
+            raise self._refuse(
+                f"plugin {self._plugin_id}: hooks are registered inside register(ctx), not later"
             )
         self._impls.extend(impls)
 
@@ -95,4 +97,7 @@ class Sdk2Context(ContextBase):
         super().__init__(
             manifest.model_copy(deep=True), db, bus, router, secret, transport, feature_states
         )
-        self.hooks = HookCollector(manifest.id)
+        self.hooks = HookCollector(
+            manifest.id,
+            lambda message: core_refusal(loader_state.of(self), message, "hooks_invalid"),
+        )

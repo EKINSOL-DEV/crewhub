@@ -42,5 +42,22 @@ def register(ctx: object, state: State) -> None:
     _TABLE[ctx] = state
 
 
+def forget(ctx: object) -> None:
+    """Release a context the loader discarded: its entry (the router and the secret reader it holds
+    would keep the whole context alive through a route handler that closes over it)."""
+    _TABLE.pop(ctx, None)
+
+
+def module_name(plugin_id: str) -> str:
+    """The name a plugin's module is imported under (and removed from `sys.modules` by)."""
+    return f"crewhub_plugin_{plugin_id.replace('-', '_')}"
+
+
+def builtin_package(plugin_id: str) -> str:
+    """The unique package name a genuine bundled built-in is imported as (CL-859 R1a): its folder is
+    never on `sys.path`, so its siblings are reachable only as relative imports inside it."""
+    return f"crewhub_builtin_{plugin_id.replace('-', '_')}"
+
+
 def of(ctx: object) -> State:
     return _TABLE[ctx]

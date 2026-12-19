@@ -100,7 +100,7 @@ def test_a_removed_call_in_register_stops_the_start_with_sdk_removed_naming_the_
             with TestClient(app_for(tmp_path, plugins)):
                 pass
     assert (stopped.value.reason, stopped.value.plugin) == ("sdk_removed", "old")
-    assert "plugin old: sdk_removed (PluginError)" in [r.getMessage() for r in caplog.records]
+    assert "plugin old: sdk_removed (CoreRefusal)" in [r.getMessage() for r in caplog.records]
 
 
 def test_this_machine_is_never_the_folders_only_key_and_none_without_a_local_host() -> None:

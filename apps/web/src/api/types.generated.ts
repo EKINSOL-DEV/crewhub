@@ -2399,8 +2399,19 @@ export interface PluginOut {
   secrets: SecretOut[]
 }
 
+/** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`; `reason` is the loader's fixed word for the step). */
+interface BuiltinOut {
+  id: string
+  state: 'ok' | 'removed' | 'unavailable'
+  reason: string
+  removedBy: string
+  removedAt: string
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
+  /** only the bundled built-ins */
+  builtins: BuiltinOut[]
   /** whether the operator's key file for the plugin secrets is usable here (`missing`: not placed) */
   secretsKey: SecretsKeyState
 }

@@ -177,4 +177,10 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
     # CL-536 slice 1: which release and install answer. ADDED only when the service profile sets
     # them; every field above is unchanged and the container road's body gets no new key.
     body.update(identity_body(settings))
+    # CL-859 R1a: the state of the bundled built-ins (ok, removed with who and when, unavailable
+    # with the loader's reason word). Additive, for a signed-in caller only, and only when the
+    # program carries or an admin removed one: the body of every other start has no new key.
+    builtins = getattr(state.services.get("plugins"), "builtins", None)
+    if principal is not None and builtins:
+        body["builtins"] = [b.as_body() for b in builtins]
     return body

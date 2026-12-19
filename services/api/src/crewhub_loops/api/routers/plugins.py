@@ -19,6 +19,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import (
+    BuiltinOut,
     PluginOut,
     PluginSecretRequest,
     PluginsResponse,
@@ -27,6 +28,7 @@ from crewhub_loops.contracts.plugins import (
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.projects import get_project
+from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from crewhub_loops.plugins.secrets import SecretStore
 
@@ -56,6 +58,11 @@ def _store(state: StateDep) -> SecretStore:
     return store
 
 
+def _plugins(registry: PluginRegistry) -> list[Installed]:
+    """The installed PLUGINS: the two bundled built-ins are built-in features (CL-859 R1a)."""
+    return [i for i in registry.list() if i.manifest.id not in BUNDLED_BUILT_INS]
+
+
 def _out(
     state: StateDep, item: Installed, enabled: bool | None = None, revision: int | None = None
 ) -> PluginOut:
@@ -70,6 +77,19 @@ def _out(
     )
 
 
+def _builtins(registry: PluginRegistry) -> list[BuiltinOut]:
+    return [
+        BuiltinOut(
+            id=b.id,
+            state=b.state,  # type: ignore[arg-type]
+            reason=b.reason,
+            removed_by=b.removed_by,
+            removed_at=b.removed_at,
+        )
+        for b in registry.builtins
+    ]
+
+
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
@@ -79,15 +99,18 @@ def list_plugins(
     registry = _registry(state)
     if project is None:
         return PluginsResponse(
-            plugins=[_out(state, i) for i in registry.list()],
+            plugins=[_out(state, i) for i in _plugins(registry)],
+            builtins=_builtins(registry),
             secrets_key=_store(state).key_state(),
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []
-    for item in registry.list():
+    for item in _plugins(registry):
         enabled, revision = plugin_service.state_of(state.db, project_id, item.manifest.id)
         out.append(_out(state, item, enabled, revision))
-    return PluginsResponse(plugins=out, secrets_key=_store(state).key_state())
+    return PluginsResponse(
+        plugins=out, builtins=_builtins(registry), secrets_key=_store(state).key_state()
+    )
 
 
 @router.put("/projects/{slug}/plugins/{plugin_id}")
@@ -101,6 +124,8 @@ def switch_plugin(
     item = _registry(state).get(plugin_id)
     if item is None:
         raise ApiError("not_found", "No such plugin is installed")
+    if plugin_id in BUNDLED_BUILT_INS:  # CL-859 R1a: switched on the Features page
+        raise ApiError("not_found", "This is a built-in feature: switch it on the Features page")
     enabled, revision = plugin_service.set_enabled(
         state.db,
         state.bus,

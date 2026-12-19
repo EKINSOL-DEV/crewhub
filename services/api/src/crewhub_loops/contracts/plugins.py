@@ -117,8 +117,20 @@ class PluginOut(Response):
     secrets: list[SecretOut] = Field(default_factory=list)  # the names it declares, with state
 
 
+class BuiltinOut(Response):
+    """CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed
+    in its own import or `register(ctx)`; `reason` is the loader's fixed word for the step)."""
+
+    id: str
+    state: Literal["ok", "removed", "unavailable"]
+    reason: str = ""
+    removed_by: str = ""
+    removed_at: str = ""
+
+
 class PluginsResponse(Response):
     plugins: list[PluginOut]
+    builtins: list[BuiltinOut] = Field(default_factory=list)  # only the bundled built-ins
     # whether the operator's key file for the plugin secrets is usable here (`missing`: not placed)
     secrets_key: SecretsKeyState = "missing"
 

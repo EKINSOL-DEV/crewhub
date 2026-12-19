@@ -63,7 +63,7 @@ from crewhub_loops.domain.projects import get_project, get_project_by_id, requir
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins import loader_state
-from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.errors import CoreRefusal, PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
@@ -305,12 +305,21 @@ def _gate(ctx: "ContextBase") -> None:
     loader's table, never an attribute of the context."""
     state = loader_state.of(ctx)
     if state.shut_until_opened and state.control.state is not Window.OPEN:
-        raise PluginError(
+        raise core_refusal(
+            state,
             f"plugin {state.plugin_id}: the database is not open yet: use it in a route or"
             " a timer, not while register(ctx) runs",
-            reason="hooks_invalid",
-            plugin=state.plugin_id,
+            "hooks_invalid",
         )
+
+
+def core_refusal(state: "loader_state.State", message: str, reason: str = "refused") -> CoreRefusal:
+    """A refusal made by core's own code of `ctx`: a `CoreRefusal`, noted on the context's window at
+    the moment it is made (CL-859 R1a). The loader never isolates one, whatever the plugin's code
+    does with it afterwards, and from whatever thread it was made."""
+    refusal = CoreRefusal(message, reason=reason, plugin=state.plugin_id)
+    state.control.record(refusal)
+    return refusal
 
 
 def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
@@ -443,11 +452,11 @@ class ContextBase:
                 name,
             )
         if self._in_register:
-            raise PluginError(
+            raise core_refusal(
+                self._st,
                 f"plugin {self._st.plugin_id}: {REMOVED_SENTENCE}"
                 f" (it uses {name}, removed in CL-768)",
-                reason="sdk_removed",
-                plugin=self._st.plugin_id,
+                "sdk_removed",
             )
         raise ApiError(
             "conflict", REMOVED_SENTENCE, {"plugin": self._st.plugin_id, "removed": name}
@@ -527,10 +536,10 @@ class ContextBase:
         greeting into it): redacted first (`agent_validation.redact_copied`)."""
         reviewed = self._st.reviewed
         if reviewed.sdk != 1 and "comment.create" not in reviewed.commands:
-            raise PluginError(
+            raise core_refusal(
+                self._st,
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
                 " in plugin.json",
-                plugin=reviewed.id,
             )
         body, body_text = comments.plugin_text_envelope(text)
         with self._core_write("comment"):
@@ -641,26 +650,36 @@ class ContextBase:
 
     def http(self) -> httpx.Client:
         """An HTTP client that reaches only the hosts declared in plugin.json."""
-        return plugin_client(self._st.plugin_id, list(self._st.reviewed.hosts), self._transport)
+        return plugin_client(
+            self._st.plugin_id,
+            list(self._st.reviewed.hosts),
+            self._transport,
+            lambda message: core_refusal(self._st, message),
+        )
 
     def every(self, seconds: int, fn: Callable[[], None]) -> None:
         """Run `fn()` every `seconds` (60 to 86400), called from `register(ctx)`. The timer is
         started by the loader after every plugin loaded, and stops with the app. `fn` is plain
         sync code (the database is synchronous): it runs in a worker thread, one run at a time."""
         if isinstance(seconds, bool) or not isinstance(seconds, int):
-            raise PluginError(
-                f"plugin {self._st.plugin_id}: ctx.every takes a whole number of seconds"
+            raise core_refusal(
+                self._st, f"plugin {self._st.plugin_id}: ctx.every takes a whole number of seconds"
             )
         if not EVERY_MIN_SECONDS <= seconds <= EVERY_MAX_SECONDS:
-            raise PluginError(
+            raise core_refusal(
+                self._st,
                 f"plugin {self._st.plugin_id}: ctx.every runs at most once a minute and at least"
                 " once a day"
-                f" ({EVERY_MIN_SECONDS} to {EVERY_MAX_SECONDS} seconds), not {seconds}"
+                f" ({EVERY_MIN_SECONDS} to {EVERY_MAX_SECONDS} seconds), not {seconds}",
             )
         if not callable(fn):
-            raise PluginError(f"plugin {self._st.plugin_id}: ctx.every takes a function to call")
+            raise core_refusal(
+                self._st, f"plugin {self._st.plugin_id}: ctx.every takes a function to call"
+            )
         if len(self.timers) >= EVERY_MAX_PER_PLUGIN:
-            raise PluginError(f"plugin {self._st.plugin_id}: at most {EVERY_MAX_PER_PLUGIN} timers")
+            raise core_refusal(
+                self._st, f"plugin {self._st.plugin_id}: at most {EVERY_MAX_PER_PLUGIN} timers"
+            )
         self.timers.append((seconds, fn))
 
 

@@ -14,7 +14,7 @@ Two checks, both a refusal at start (a plain error naming the ID):
   already uses, because two entries of one scope would share it and a dependency on it would be
   ambiguous."""
 
-from collections.abc import Container, Mapping
+from collections.abc import Collection, Container, Mapping
 from dataclasses import dataclass, field
 
 from crewhub_loops.contracts.feature_catalogue import (
@@ -24,6 +24,7 @@ from crewhub_loops.contracts.feature_catalogue import (
 )
 from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.domain import features
+from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
 from crewhub_loops.semver import satisfies, validate_range
 
 # the feature IDs of the plan (CL-844 analysis 4.4), written once here. A project feature that is
@@ -164,23 +165,31 @@ def evaluate(requires: Mapping[str, str], available: Mapping[str, str]) -> list[
     ]
 
 
-def available_versions(plugin_versions: Mapping[str, str]) -> dict[str, str]:
+def available_versions(
+    plugin_versions: Mapping[str, str], absent: Collection[str] = ()
+) -> dict[str, str]:
     """Every feature ID this installation has, with its version: the built-ins, then the plugins
     (`plugin_versions`: ID -> normalised version). An ID that a plugin shares with a built-in is
     ambiguous (the loader refuses it at start): it counts as available for nobody, so no
-    dependency on it is reported as met."""
+    dependency on it is reported as met. CL-859 R1a: the two BUNDLED built-ins are the one
+    exception, they ARE the built-in (one entry, the built-in's version), never a clash."""
+    plugin_versions = {i: v for i, v in plugin_versions.items() if i not in BUNDLED_BUILT_INS}
     out = {entry_id: row.version for entry_id, row in BUILT_IN.items()}
     clash = out.keys() & plugin_versions.keys()
     out = {i: v for i, v in out.items() if i not in clash}
     out.update({i: v for i, v in plugin_versions.items() if i not in clash})
-    return out
+    # CL-859 R1a: a bundled built-in that is unavailable or was removed has no implementation to
+    # satisfy a requirement, though its catalogue entry and saved switch stay
+    return {i: v for i, v in out.items() if i not in absent}
 
 
-def built_in_meta(entry_id: str, available: Mapping[str, str]) -> FeatureMeta:
+def built_in_meta(
+    entry_id: str, available: Mapping[str, str], sdk: int | None = None
+) -> FeatureMeta:
     row = BUILT_IN[entry_id]
     return FeatureMeta(
         version=row.version,
         channel=row.channel,
-        compatibility=FeatureCompatibility(sdk=None, hooks=None, compatible=True),
+        compatibility=FeatureCompatibility(sdk=sdk, hooks=None, compatible=True),
         dependencies=evaluate(row.requires, available),
     )
