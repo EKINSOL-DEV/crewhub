@@ -325,35 +325,54 @@ def send(db: Database, bus: Bus | None, ref: str, *, actor_id: str) -> dict[str,
         return read(tx, ref)
 
 
+def _positions(numbers: list[int]) -> str:
+    """`question 2`, `questions 1 and 3`, `questions 1, 3 and 4`: exactly these, never a range."""
+    words = [str(n) for n in numbers]
+    if len(words) == 1:
+        return f"question {words[0]}"
+    return f"questions {', '.join(words[:-1])} and {words[-1]}"
+
+
 def withdraw_round(
     db: Database, bus: Bus | None, ref: str, round_no: int, *, actor_id: str
 ) -> dict[str, Any]:
     """CL-813: take ONE round back. Its questions that were not sent yet are marked withdrawn (who,
     when): they lose their buttons, an answer to them is refused and they are never sent. A saved
-    answer that was not sent stays a comment of the thread, never sent. The other rounds stay as
-    they are, and so does the ticket's wait, unless no open question is left on the ticket while
-    it waits on a person: then it waits on nobody, as `ticket withdraw` does.
+    answer of the round that was not sent stays a comment of the thread, never sent.
 
-    One comment of the one who withdrew says which round, so the asker and the person asked see it
-    in the thread (`crewhub ticket comments`, the board, the phone). 404 for a round the ticket
-    does not have, 403 for anyone `waits.may_withdraw_round` refuses, 409 when nothing of the
-    round is open any more (all sent, or withdrawn already)."""
+    The other rounds stay as they are. When the withdraw leaves no unanswered question while
+    answers of other rounds wait to be sent, they are SENT now, exactly as the last answer would
+    send them (`_send`, as the person who gave them): nothing is stranded. When it leaves no open
+    question at all, the ticket's wait on a person is cleared only when it is the rounds' own wait
+    (its recorded asker asked a round of this ticket); a wait somebody else put stays.
+
+    One comment of the one who withdrew names the withdrawn questions and @mentions the round's
+    asker when someone else withdrew it, so the asker is always told; the thread shows it to
+    everyone (`crewhub ticket comments`, the board, the phone). The comment is no reply (`held`):
+    a person who withdraws keeps any other wait on them.
+
+    Refusals, in order: 404 for a round the ticket does not have, 403 for anyone
+    `waits.may_withdraw_round` refuses, 409 for a Done, archived or held ticket, 409 when nothing
+    of the round is open any more (all sent, or withdrawn already)."""
     with write_tx(db, bus) as tx:
         ticket = get_ticket(tx, ref)
         require_active_project(tx, str(ticket["project_id"]))
-        _require_open(ticket)
         rows = tx.query(
-            "SELECT * FROM ticket_grill WHERE ticket_id = ? AND round = ? ORDER BY position",
+            "SELECT g.*, (a.id IS NOT NULL) AS kept FROM ticket_grill g"
+            " LEFT JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
+            " WHERE g.ticket_id = ? AND g.round = ? ORDER BY g.position",
             (ticket["id"], round_no),
         )
         if not rows:
             raise ApiError("not_found", "No such round of questions")
-        if not waits.may_withdraw_round(tx, actor_id, ticket, str(rows[0]["asker_id"])):
+        asker_id = str(rows[0]["asker_id"])
+        if not waits.may_withdraw_round(tx, actor_id, ticket, asker_id):
             raise ApiError(
                 "forbidden",
                 "Only the one who asked, the project lead, an operator or an admin may withdraw"
                 " a round",
             )
+        _require_open(ticket)
         open_rows = [r for r in rows if r["sent_at"] is None and r["withdrawn_at"] is None]
         if not open_rows:
             raise ApiError("conflict", f"Nothing of round {round_no} is open any more", status=409)
@@ -364,10 +383,12 @@ def withdraw_round(
                 " WHERE question_comment_id = ?",
                 (now, actor_id, r["question_comment_id"]),
             )
-        first, last = open_rows[0]["position"], open_rows[-1]["position"]
-        which = f"question {first}" if first == last else f"questions {first} to {last}"
-        lines = [f"{which} will not be answered or sent; the other rounds stay as they are."]
-        kept = sum(1 for r in open_rows if r["answer_comment_id"] is not None)
+        which = _positions([int(r["position"]) for r in open_rows])
+        asked_by = "" if asker_id == actor_id else f" (asked by @{asker_id})"
+        lines = [
+            f"{which}{asked_by} will not be answered or sent; the other rounds stay as they are."
+        ]
+        kept = sum(1 for r in open_rows if r["kept"])
         if kept:
             was = (
                 "saved answer of this round was"
@@ -376,20 +397,50 @@ def withdraw_round(
             )
             lines.append(f"{kept} {was} not sent.")
         body, text = _envelope(_text("\n".join(lines), bold=f"Round {round_no} withdrawn: "))
-        # routed as usual (the asker is told), but it is no reply: a person who withdraws a round
-        # while another one waits on them keeps that wait (`held`)
+        # routed as usual plus the @mentioned asker (one delivery each), but it is no reply: a
+        # person who withdraws a round while another one waits on them keeps that wait (`held`)
         comments.create_comment_in_tx(
             tx, ref, actor_id=actor_id, body=body, body_text=text, held=True
         )
-        fresh = get_ticket(tx, str(ticket["id"]))
-        still_open = tx.query_one(
-            "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
-            " AND withdrawn_at IS NULL LIMIT 1",
-            (ticket["id"],),
-        )
-        if still_open is None and waits.is_person(tx, fresh["waiting_on_id"]):
-            waits.clear_withdrawn(tx, fresh, actor_id)
+        state = read(tx, ref)
+        if state["total"] == state["answered"] and state["unsent"]:
+            # every question left is answered: send them now, as the last answer would have
+            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket))
+        else:
+            _clear_own_wait(tx, ticket, actor_id)
         return read(tx, ref)
+
+
+def _answerer(tx: Tx, ticket: sqlite3.Row) -> str:
+    """The person who gave the answers waiting to be sent (the author of the first of them)."""
+    row = tx.query_one(
+        "SELECT a.author_id FROM ticket_grill g JOIN comments a ON a.id = g.answer_comment_id"
+        " WHERE g.ticket_id = ? AND g.sent_at IS NULL AND g.withdrawn_at IS NULL"
+        " ORDER BY g.position LIMIT 1",
+        (ticket["id"],),
+    )
+    assert row is not None  # the caller saw an unsent answer in the same transaction
+    return str(row["author_id"])
+
+
+def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+    """No open question is left: the wait on a person goes, but only the rounds' own wait (its
+    recorded asker asked a round of this ticket). A wait another asker put, or one with no asker
+    on record, is somebody else's and stays."""
+    still_open = tx.query_one(
+        "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
+        " AND withdrawn_at IS NULL LIMIT 1",
+        (ticket["id"],),
+    )
+    fresh = get_ticket(tx, str(ticket["id"]))
+    if still_open is not None or not waits.is_person(tx, fresh["waiting_on_id"]):
+        return
+    own = tx.query_one(
+        "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND asker_id = ? LIMIT 1",
+        (ticket["id"], fresh["waiting_asker_id"]),
+    )
+    if own is not None:
+        waits.clear_withdrawn(tx, fresh, actor_id)
 
 
 def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
