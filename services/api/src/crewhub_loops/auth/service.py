@@ -624,10 +624,15 @@ class AuthService:
         password: str | None = None,
         *,
         acting: "Acting | Host",
+        restricted: bool = False,
     ) -> UserRow:
         """`acting` is required: the API's caller (`Acting`: the rules of `domain/user_access` run
         inside the write transaction) or `HOST`, the trusted host path (`crewhub-users`): no check,
-        and the audit row names `system` with `via: host` (CL-91). Nobody can forget it."""
+        and the audit row names `system` with `via: host` (CL-91). Nobody can forget it.
+
+        CL-853 S3: `restricted` creates the person restricted in the account's own transaction
+        (the `set` event after the account's rows; the database refuses it for anyone but a
+        member, migration 117)."""
         if not PRINCIPAL_ID_RE.match(user_id):
             raise ApiError("validation_error", "id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
@@ -646,13 +651,20 @@ class AuthService:
             from crewhub_loops.ids import OWNER_UNSET
 
             validate_new_name(created.id, field="id")  # CL-681: where the audit refuses it today
+            evidence: dict[str, object] = {"role": created.role, "via": _via(acting)}
+            if restricted:
+                from crewhub_loops.domain.restriction import write_event
+                from crewhub_loops.ids import new_id
+
+                write_event(Tx(conn), created.id, "set", new_id("op_"), actor)
+                evidence["restricted"] = True
             record(
                 Tx(conn),
                 actor_id=actor,
                 action="users.create",
                 target_id=created.id,
                 outcome="created",
-                evidence={"role": created.role, "via": _via(acting)},
+                evidence=evidence,
             )
             if (
                 created.id == OWNER_UNSET

@@ -106,6 +106,7 @@ STATUS_BY_CODE: dict[str, int] = {
     # Agents Management (CL-41, PLAN-crewhub-loops-agents §5.4)
     "owner_only": 403,
     "owner_protected": 409,
+    "convert_first": 409,  # CL-853 S3: a restricted person is converted before any promotion
     "authority_files": 409,
     "export_mismatch": 409,
     "skill_version_mismatch": 409,
