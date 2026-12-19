@@ -23,6 +23,14 @@ _OWN = {"self", "tx", "_tx"}  # a class's own handle and a write transaction's (
 _ALLOWED = {"tests/raw_conn.py", "tests/test_database_door.py"}
 
 
+def _receiver(text: str, at: int) -> str:
+    """The whole identifier just before `at` (a name that merely ENDS in `tx` is not `tx`)."""
+    start = at
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    return text[start:at]
+
+
 def _may_name(text: str, alias: bool) -> bool:
     if NAME in text:
         return True
@@ -36,7 +44,7 @@ def _may_name(text: str, alias: bool) -> bool:
     at = text.find(".conn")
     while at != -1:
         after = text[at + 5 : at + 6]
-        if not (after.isalnum() or after == "_") and not text.endswith(("self", "tx"), 0, at):
+        if not (after.isalnum() or after == "_") and _receiver(text, at) not in _OWN:
             return True
         at = text.find(".conn", at + 5)
     return False
@@ -83,6 +91,8 @@ def test_the_guard_sees_every_spelling_and_leaves_the_own_handles_alone() -> Non
         "db.conn.execute('x')",
         "getattr(db, 'conn')",
         "state.db.conn",
+        "def f(ctx):\n    with ctx.lock:\n        return ctx.conn",
+        "return ctx.conn",
     ):
         assert violations(bad, alias=True), bad
     assert not violations("db.conn", alias=False)  # (the tests keep the alias until the last slice)
