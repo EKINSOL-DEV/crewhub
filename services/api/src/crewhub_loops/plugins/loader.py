@@ -135,7 +135,7 @@ def read_manifest(folder: Path) -> PluginManifest:
             plugin=name,
         )
     if manifest.sdk != SDK_VERSION:
-        _refuse_sdk2_manifest(manifest)
+        _check_sdk2_manifest(manifest)
     elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
         raise PluginError(
             f"plugin {name}: commands are for an sdk 2 plugin; an sdk 1 plugin has none",
@@ -167,14 +167,13 @@ def read_manifest(folder: Path) -> PluginManifest:
     return manifest
 
 
-def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
+def _check_sdk2_manifest(manifest: PluginManifest) -> None:
     """CL-852: an SDK 2 plugin declares no secrets, hosts or installation-wide routes yet, so a
     manifest that declares them is refused (it could never use them), and the hook API it asks for
-    must be the one this server has. CL-858: it MAY declare host tasks and commands. Each is a
-    list of unique names, and the two go together (a host task needs the command `host_task.ask`
-    and that command needs host tasks), the same rule the hook registry holds at publication, said
-    here in the manifest's own words. A name's own check (the core's closed list of host tasks, the
-    closed table of commands) is made where that list is: `read_manifest` and the registry."""
+    must be the one this server has. CL-858: it MAY declare host tasks and commands; the rule for
+    them (unique names, the closed table of commands, host tasks and `host_task.ask` together) is
+    the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's name is
+    checked against the core's closed list in `read_manifest`."""
     name = manifest.id
     if manifest.secrets or manifest.hosts or manifest.installation_wide:
         raise PluginError(
@@ -183,26 +182,7 @@ def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
             reason="invalid_manifest",
             plugin=name,
         )
-    for label, names in (("commands", manifest.commands), ("hostTasks", manifest.host_tasks)):
-        if len(set(names)) != len(names):
-            raise PluginError(
-                f"plugin {name}: {label} names one twice",
-                reason="invalid_manifest",
-                plugin=name,
-            )
-    asks = "host_task.ask" in manifest.commands
-    if manifest.host_tasks and not asks:
-        raise PluginError(
-            f"plugin {name}: hostTasks need the command host_task.ask in commands",
-            reason="invalid_manifest",
-            plugin=name,
-        )
-    if asks and not manifest.host_tasks:
-        raise PluginError(
-            f"plugin {name}: the command host_task.ask needs the hostTasks it may ask for",
-            reason="invalid_manifest",
-            plugin=name,
-        )
+    hook_load.refuse_bad_capabilities(manifest)  # the registry's ONE rule, at the manifest
     wanted = manifest.requires.hooks
     if wanted is None:
         raise PluginError(

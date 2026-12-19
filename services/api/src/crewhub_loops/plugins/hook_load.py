@@ -29,7 +29,12 @@ from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
-from crewhub_loops.hooks.registry import Registration, Registry, check_pending
+from crewhub_loops.hooks.registry import (
+    Registration,
+    Registry,
+    check_capabilities,
+    check_pending,
+)
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
@@ -72,6 +77,21 @@ def _graph(manifests: Sequence[PluginManifest], sdk2_ids: Collection[str]) -> Gr
     except feature_graph.FeatureCycleError as exc:
         cycle = exc
     raise _cycle_refused(cycle)
+
+
+def refuse_bad_capabilities(manifest: PluginManifest) -> None:
+    """CL-858: an SDK 2 manifest's commands and host tasks held to the registry's own rule
+    (`check_capabilities`: the one place it is written, which step 9 will change), at the moment the
+    manifest is read: a refusal is `invalid_manifest`, naming the plugin."""
+    refused: HookRegistrationError | None = None
+    try:
+        check_capabilities(manifest.id, tuple(manifest.commands), tuple(manifest.host_tasks))
+    except HookRegistrationError as exc:
+        refused = exc  # the sentence is ours; built outside the handler
+    if refused is not None:
+        raise PluginError(
+            f"plugin {manifest.id}: {refused}", reason="invalid_manifest", plugin=manifest.id
+        )
 
 
 def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registration:

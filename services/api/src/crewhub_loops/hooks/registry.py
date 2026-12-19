@@ -148,7 +148,7 @@ class Registry:
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
                 declared.extend((reg.feature_id, d) for d in _declarations(reg))
-                caps = _capabilities(reg)
+                caps = check_capabilities(reg.feature_id, reg.commands, reg.host_tasks)
                 if caps.commands:
                     capabilities[reg.feature_id] = caps
                 job_ids: set[str] = set()
@@ -346,23 +346,28 @@ def _params(where: str, fn: Callable[..., object], spec: HookSpec) -> frozenset[
     return frozenset(names)
 
 
-def _capabilities(reg: Registration) -> Capabilities:
-    """The declared commands, checked against the closed table; host tasks only with
-    `host_task.ask`. A task's name is checked when the command runs, against the core's own list."""
-    where = f"feature {reg.feature_id}"
-    for label, names in (("commands", reg.commands), ("host_tasks", reg.host_tasks)):
+def check_capabilities(
+    feature_id: str, commands: tuple[str, ...], host_tasks: tuple[str, ...]
+) -> Capabilities:
+    """THE rule for what a feature declares it may ask the core for, in ONE place (the registry
+    applies it at publication, and the plugin loader applies it to a manifest, so the two never
+    drift): tuples of unique names, the commands from the closed table, host tasks only with
+    `host_task.ask` and that command only with host tasks. A task's own name is checked against
+    the core's list by the plugin loader, and again when the command runs."""
+    where = f"feature {feature_id}"
+    for label, names in (("commands", commands), ("host_tasks", host_tasks)):
         if not isinstance(names, tuple) or not all(isinstance(n, str) and n for n in names):
             raise HookRegistrationError(f"{where}: {label} is a tuple of names")
         if len(set(names)) != len(names):
             raise HookRegistrationError(f"{where}: {label} names one twice")
-    unknown = sorted(set(reg.commands) - COMMAND_NAMES)
+    unknown = sorted(set(commands) - COMMAND_NAMES)
     if unknown:
         raise HookRegistrationError(f"{where}: no such command {unknown[0]!r}")
-    if reg.host_tasks and "host_task.ask" not in reg.commands:
+    if host_tasks and "host_task.ask" not in commands:
         raise HookRegistrationError(f"{where}: host_tasks need the command host_task.ask")
-    if "host_task.ask" in reg.commands and not reg.host_tasks:
+    if "host_task.ask" in commands and not host_tasks:
         raise HookRegistrationError(f"{where}: host_task.ask needs the host tasks it may ask")
-    return Capabilities(frozenset(reg.commands), frozenset(reg.host_tasks))
+    return Capabilities(frozenset(commands), frozenset(host_tasks))
 
 
 def _declarations(reg: Registration) -> tuple[Declaration, ...]:
@@ -376,4 +381,13 @@ def _declarations(reg: Registration) -> tuple[Declaration, ...]:
     return reg.declared
 
 
-__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table", "check_pending"]
+__all__ = [
+    "Declaration",
+    "Impl",
+    "JobEntry",
+    "Registration",
+    "Registry",
+    "Table",
+    "check_capabilities",
+    "check_pending",
+]
