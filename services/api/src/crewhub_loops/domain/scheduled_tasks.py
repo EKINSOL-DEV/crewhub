@@ -1358,7 +1358,7 @@ def _write_slot(
         if problem is not None:
             reason = "lane_gone"
     run_id = new_id(PREFIXES["scheduled_run"])
-    inserted = tx.conn.execute(
+    inserted = tx.execute(
         "INSERT INTO scheduled_task_runs (id, task_id, project_id, due_at, state, reason, note,"
         " lane, lane_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (task_id, due_at) DO NOTHING",
@@ -1498,7 +1498,7 @@ def prune(db: Database, now: datetime) -> int:
             return 0
         marks = ", ".join("?" for _ in ids)
         tx.execute(f"DELETE FROM scheduled_run_outputs WHERE run_id IN ({marks})", tuple(ids))  # noqa: S608
-        cur = tx.conn.execute(f"DELETE FROM scheduled_task_runs WHERE id IN ({marks})", tuple(ids))  # noqa: S608
+        cur = tx.execute(f"DELETE FROM scheduled_task_runs WHERE id IN ({marks})", tuple(ids))  # noqa: S608
         return cur.rowcount
 
 
