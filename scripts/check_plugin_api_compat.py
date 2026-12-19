@@ -58,7 +58,7 @@ BOOTSTRAP = "bootstrap.json"
 BOOTSTRAP_DATA = {"bootstrap": True, "format": 1}
 SPEC_FIXED = ("kind", "scope", "result", "firstresult", "reverse")
 EVENT_FIXED = ("in_admin_list", "in_feed", "payload")
-WHAT = ("hook", "event", "command", "ctx", "manifest_field")
+WHAT = ("hook", "event", "command", "ctx", "manifest_field", "view", "view_field")
 ANNOTATIONS = frozenset({"description", "title"})  # schema KEYWORDS that are prose
 NAME_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})  # their keys are names, not keywords
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -79,6 +79,35 @@ def version(text: Any, label: str) -> tuple[int, int, int]:
 
 def _v(v: tuple[int, int, int]) -> str:
     return ".".join(map(str, v))  # a validated version: digits and dots only
+
+
+def _split(text: str, sep: str) -> list[str]:
+    """`text` split at the top-level `sep` only (not inside brackets)."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += ch == "["
+        depth -= ch == "]"
+        if depth == 0 and text.startswith(sep, i):
+            parts.append(text[start:i])
+            start = i + len(sep)
+    return parts + [text[start:]]
+
+
+def _ntype(text: Any) -> str:
+    """A published type text in ONE spelling, so a rewritten annotation is no change: spaces dropped,
+    `Optional[X]` and `Union[A, B]` as `A|B`, the members of a union and of a `Literal` sorted, `None` last."""
+    t = re.sub(r"\s+", "", str(text))
+    if t.startswith("Optional[") and t.endswith("]"):
+        t = t[len("Optional[") : -1] + "|None"
+    if t.startswith("Union[") and t.endswith("]"):
+        t = "|".join(_split(t[len("Union[") : -1], ","))
+    members = _split(t, "|")
+    if len(members) > 1:
+        parts = [_ntype(p) for p in members]
+        return "|".join(sorted(p for p in parts if p != "None") + (["None"] if "None" in parts else []))
+    if t.startswith("Literal[") and t.endswith("]"):
+        return "Literal[" + ",".join(sorted(_split(t[len("Literal[") : -1], ","))) + "]"
+    return t
 
 
 def _strip(node: Any, *, names: bool = False) -> Any:
@@ -111,6 +140,34 @@ def deprecation_issues(entries: Any, own: tuple[int, int, int], label: str) -> l
         except Refused:
             issues.append(f"{label} entry {i}: its since is not MAJOR.MINOR.PATCH")
     return issues
+
+
+def _view_breaks(old_api: dict[str, Any], new_api: dict[str, Any], removed: Callable[[str, set[str]], None]) -> list[str]:
+    """The field shapes of the decision hooks' views (`views` of hook-api.json): additions only. A baseline without `views` holds
+    none; once it has them, a render without them is a refusal (fail closed). Types are compared normalised."""
+    old_views = old_api.get("views")
+    if old_views is None:
+        return []
+    new_views = new_api.get("views")
+    if not isinstance(old_views, dict) or not isinstance(new_views, dict):
+        return ["the view shapes are no longer published (`views` is missing or not a map)"]
+    out: list[str] = []
+    removed("view", set(old_views) - set(new_views))
+    for cls in sorted(set(old_views) & set(new_views)):
+        o, n = old_views[cls], new_views[cls]
+        if o["built_by"] != n["built_by"]:
+            out.append(f"view {_n(cls)}: who builds it changed")
+        removed("view_field", {f"{cls}.{f}" for f in set(o["fields"]) - set(n["fields"])})
+        for name in sorted(set(o["fields"]) & set(n["fields"])):
+            of, nf = o["fields"][name], n["fields"][name]
+            if _ntype(of["type"]) != _ntype(nf["type"]):
+                out.append(f"view {_n(cls)}: the type of a field changed")
+            if not of["required"] and nf["required"]:
+                out.append(f"view {_n(cls)}: a field became required")
+        if n["built_by"] == "plugin":
+            new_required = [f for f, spec in n["fields"].items() if f not in o["fields"] and spec["required"]]
+            out.extend(f"view {_n(cls)}: a new required field on a view a plugin builds" for _ in new_required)
+    return out
 
 
 def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
@@ -146,6 +203,7 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     for name in sorted(set(old_events) & set(new_events)):
         o, n = old_events[name], new_events[name]
         breaks.extend(f"event {_n(name)}: its {field} changed" for field in EVENT_FIXED if o[field] != n[field])
+    breaks.extend(_view_breaks(old_api, new_api, removed))
     removed("command", set(old_api["commands"]) - set(new_api["commands"]))
     removed("ctx", set(old_api["ctx"]) - set(new_api["ctx"]))
     old_jobs, new_jobs = old_api["job_limits"], new_api["job_limits"]
@@ -304,7 +362,11 @@ def fixture() -> dict[str, Any]:
             "ctx": ["zzctx1", "zzctx2"],
             "job_limits": {"min": 60, "core_min": 20, "max": 86400},
             "not_hooks": [],
-        },
+            "views": {
+                "ZzFact": {"built_by": "core", "fields": {"zza": {"type": "str | None", "required": True}, "zzb": {"type": "int", "required": False}}},
+                "ZzAnswer": {"built_by": "plugin", "fields": {"zzc": {"type": "Literal['x', 'y']", "required": True}}},
+            },
+        },  # fmt: skip
         "plugin-manifest.schema.json": {
             "type": "object", "additionalProperties": False, "required": ["zzid"], "title": "zz", "description": "zz",
             "properties": {
@@ -376,6 +438,27 @@ def _cases() -> list[tuple[str, Change, str | None]]:
         ("an addition without a new version",
          lambda o, n: (api(n).update(version="2.1.0"), api(n)["specs"].append(dict(api(n)["specs"][0], name="zznew"))),
          "its version did not"),
+        ("a view removed", lambda o, n: api(n)["views"].pop("ZzFact"), "view <sha256:"),
+        ("a deprecated view removed", lambda o, n: (deps(o, "view", "ZzFact"), api(n)["views"].pop("ZzFact")), None),
+        ("a view field removed", lambda o, n: api(n)["views"]["ZzFact"]["fields"].pop("zzb"), "view_field <sha256:"),
+        ("a deprecated view field removed",
+         lambda o, n: (deps(o, "view_field", "ZzFact.zzb"), api(n)["views"]["ZzFact"]["fields"].pop("zzb")), None),
+        ("a view field retyped", lambda o, n: api(n)["views"]["ZzFact"]["fields"]["zzb"].update(type="str"), "the type of a field changed"),
+        ("an optional view field became required", lambda o, n: api(n)["views"]["ZzFact"]["fields"]["zzb"].update(required=True),
+         "a field became required"),
+        ("a new required field on a view a plugin builds",
+         lambda o, n: api(n)["views"]["ZzAnswer"]["fields"].update(zzd={"type": "str", "required": True}),
+         "a new required field on a view a plugin builds"),
+        ("who builds a view changed", lambda o, n: api(n)["views"]["ZzFact"].update(built_by="plugin"), "who builds it changed"),
+        ("views dropped after a baseline had them", lambda o, n: api(n).pop("views"), "no longer published"),
+        ("a baseline without views, a render with them", lambda o, n: api(o).pop("views"), None),
+        ("a type rewritten, the same type",
+         lambda o, n: (api(n)["views"]["ZzFact"]["fields"]["zza"].update(type="Optional[str]"),
+                       api(n)["views"]["ZzAnswer"]["fields"]["zzc"].update(type="Literal['y','x']")), None),
+        ("a new optional field on a fact, a new view, a new optional answer field",
+         lambda o, n: (api(n)["views"]["ZzFact"]["fields"].update(zzn={"type": "str", "required": True}),
+                       api(n)["views"]["ZzAnswer"]["fields"].update(zzo={"type": "str", "required": False}),
+                       api(n)["views"].update(ZzNew={"built_by": "core", "fields": {}})), None),
         ("a new hook (an addition)", lambda o, n: api(n)["specs"].append(dict(api(n)["specs"][0], name="zznew")), None),
         ("a new optional manifest field", lambda o, n: man(n)["properties"].update(zzNew={"type": "string"}), None),
         ("a field's description changed", lambda o, n: man(n)["properties"]["zzid"].update(description="zz other"), None),

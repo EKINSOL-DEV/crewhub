@@ -18,8 +18,11 @@ itself, and the shadow can compare its answer with core's. The plugin owns the p
 Nothing here reads the server. The views are what `watchdog.Facts`, `nudge_policy` and
 `nudge_text` are made of today."""
 
+import dataclasses
+import types
+import typing
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 # The decision hooks, by name: no plugin registers one until the slice that calls them (W3), and
 # then only the built-in `watchdog-nudge` (`plugins.hook_load.collect` refuses the rest). A test
@@ -96,6 +99,7 @@ class PlannedCandidate:
     waiting_min: int
     threshold_min: int  # how long in Planned before this notice is due
     window_min: int  # at most one such notice per recipient in this many minutes
+    last_notice_at: str | None = None  # the recipient's LAST Planned notice (this level), if any
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,9 @@ class NoticeMember:
     reminder: int  # nudges of this ticket so far (a line says "reminder N" from the second)
     quiet_since: str | None
     subtasks: str | None  # the open-subtask text of a parent, or None
+    recipient: str = (
+        ""  # who THIS ticket's line goes to by default (the explicit mapping a grouping is held to)
+    )
 
 
 @dataclass(frozen=True)
@@ -197,3 +204,78 @@ class Composition:
     the recipients and sends nothing from a group that fails."""
 
     groups: tuple[ComposedGroup, ...]
+
+
+# ---- the published shape of the views (CL-859 W3a) ----------------------------------------------
+
+# Every class of this module that a plugin reads or builds, in the order they are published.
+VIEW_CLASSES: tuple[type, ...] = (
+    SendGate,
+    ObservationFacts,
+    Intervene,
+    Decline,
+    PlannedCandidate,
+    PlannedBatch,
+    EligibleItem,
+    Eligibility,
+    DeliveryFacts,
+    Allow,
+    Deny,
+    NoticeMember,
+    ComposeInput,
+    ComposedGroup,
+    Composition,
+)
+# The classes a PLUGIN builds (its answers): a new REQUIRED field there would break a plugin that
+# builds one; a new field of a class core builds (a fact the plugin only reads) is an addition.
+PLUGIN_BUILT: frozenset[str] = frozenset(
+    {
+        "Intervene",
+        "Decline",
+        "EligibleItem",
+        "Eligibility",
+        "Allow",
+        "Deny",
+        "ComposedGroup",
+        "Composition",
+    }
+)
+
+
+def type_text(tp: Any) -> str:
+    """ONE text for a type, however it is spelled: `Optional[X]`, `X | None` and `Union[X, None]`
+    are the same text; the members of a union and of a `Literal` are sorted (`None` last)."""
+    origin = typing.get_origin(tp)
+    args = typing.get_args(tp)
+    if origin is Literal:
+        return "Literal[" + ", ".join(sorted(repr(a) for a in args)) + "]"
+    if origin is typing.Union or origin is types.UnionType:
+        parts = sorted({type_text(a) for a in args if a is not type(None)})
+        return " | ".join(parts + (["None"] if type(None) in args else []))
+    if origin is tuple:
+        return "tuple[" + ", ".join("..." if a is Ellipsis else type_text(a) for a in args) + "]"
+    if tp is type(None):
+        return "None"
+    return getattr(tp, "__name__", str(tp))
+
+
+def describe_views() -> dict[str, Any]:
+    """`{Class: {"built_by": "core"|"plugin", "fields": {name: {"type": text, "required": bool}}}}`
+    for every view class: what `hook-api.json` publishes under `views`, so the compatibility check
+    can hold the shapes to additions only. A base class with no fields is published with none."""
+    out: dict[str, Any] = {}
+    for cls in VIEW_CLASSES:
+        hints = typing.get_type_hints(cls)
+        fields = {
+            f.name: {
+                "type": type_text(hints[f.name]),
+                "required": f.default is dataclasses.MISSING
+                and f.default_factory is dataclasses.MISSING,
+            }
+            for f in dataclasses.fields(cls)
+        }
+        out[cls.__name__] = {
+            "built_by": "plugin" if cls.__name__ in PLUGIN_BUILT else "core",
+            "fields": fields,
+        }
+    return out
