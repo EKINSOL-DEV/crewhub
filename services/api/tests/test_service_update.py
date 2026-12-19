@@ -594,6 +594,13 @@ def cut_the_update(world: World, mode: str, update_cut: str) -> None:
         world.cut = None
 
 
+# The power-cut matrix runs `service update` about 2000 times (and its case list is built in the collection of every worker). There it
+# shares ONE parser object instead of building it per call (2000 builds of 15 subcommands were most of its parse cost): `parse_args` keeps
+# no state in the parser (no append or count action, no mutable default, no custom Action; a fresh Namespace each call). Every other test
+# here, and `test_the_happy_path_calls_exactly_the_update_steps_in_order` in particular, runs the real per-call `build_parser()` path.
+_SHARED_PARSER = service_cmd.build_parser()
+
+
 def power_cut_cases() -> list:
     """Every update step x every recovery step x both kinds of cut, generated from the code's own step lists. A recovery cut is only a case when the recovery that follows that update cut
     TAKES that step: on any other step the cut never fires and the case is the case without a recovery cut (CL-635: 392 of 714 were; probed once per update cut, so a new step is still covered)."""
@@ -602,6 +609,7 @@ def power_cut_cases() -> list:
         pytest.MonkeyPatch.context() as patch
     ):  # the autouse fixture of the tests is not running yet
         patch.setattr(service_cmd, "_tool", lambda candidates, _what: candidates[0])
+        patch.setattr(service_cmd, "build_parser", lambda: _SHARED_PARSER)
         for mode in ("power", "kill"):
             for update_cut in UPDATE_CUTS:
                 world = World(key=STEP_PROBE_KEY)
@@ -621,10 +629,11 @@ def power_cut_cases() -> list:
 
 @pytest.mark.parametrize(("mode", "update_cut", "recovery_cut"), power_cut_cases())
 def test_power_cut_at_every_step_of_the_update_and_of_its_recovery(
-    mode: str, update_cut: str, recovery_cut: str | None
+    mode: str, update_cut: str, recovery_cut: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`power`: the machine loses power (everything not fsynced is lost). `kill`: only the updater dies (the page cache survives, so a pointer that was renamed but never fsynced is
     LIVE but not durable); the recovery that follows must make it durable before it starts anything, and a power cut after that must not lose it."""
+    monkeypatch.setattr(service_cmd, "build_parser", lambda: _SHARED_PARSER)  # see `_SHARED_PARSER`
     world = World()
     cut_the_update(world, mode, update_cut)
     check_survival(world)
