@@ -9,15 +9,21 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 
 from __future__ import annotations
 
+import builtins
 import contextlib
+import io
 import os
+import sqlite3
+import sys
+import sysconfig
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
@@ -83,83 +89,194 @@ CREWHUB_LEAD = Principal(
 ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", role="admin")
 
 
-# The app's own workers and files that building the world would start or write (test rule 2): the
-# permission observer's database and thread, the write-boundary record's thread (its database is
-# already in memory, `conftest.record_in_memory_for_module_app`), the uploads janitor's thread, the
-# device-cookie key file and the plugin-secrets key file. Each key is generated here, in memory, once
-# per world (never a real key). Left: the uploads folder and its `.tmp` (two empty folders the
-# upload store makes at start; a probe that uploads writes there).
+# Test rule 2 for the world's whole life (the lead's line for CL-850 S0): nothing lands on disk and no
+# thread starts, from the world's start through every row to its teardown. `Watch` records each try
+# when it happens (also one the app then catches), with the first frame of the code that made it:
+# - on disk: an `open` in a writing mode, an `os.open` with a writing or creating flag (tempfile goes
+#   through it), `os.mkdir` (`os.makedirs` and `Path.mkdir` go through it), and a sqlite3 connection to
+#   anything but an in-memory database. A read-only open is allowed (the seed config, the plugin
+#   manifests).
+# - a thread: every `threading.Thread.start`, except one started by anyio: the test client's portal and
+#   the event loop's worker pool, which runs every sync route (the client's own machinery).
+# Not counted: what pytest and the repo-wide conftest make for every test (`tmp_path`, the private
+# home); the first frame outside the standard library then lies in pytest or in conftest's helpers.
+# Not watched: sockets, child processes (conftest guards those per module) and an anonymous memory file.
+_HARNESS = ("/_pytest/", "/pluggy/", "/tests/conftest.py", "/tests/child_env.py")
+_STDLIB = sysconfig.get_paths()["stdlib"]
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _stdlib(filename: str) -> bool:
+    return filename.startswith(_STDLIB) and "site-packages" not in filename
+
+
+@dataclass
+class Watch:
+    found: list[str] = field(default_factory=list)
+    wrappers: set[Any] = field(default_factory=set)
+
+    def origin(self) -> str:
+        frame = sys._getframe(2)
+        while frame is not None and (
+            frame.f_code in self.wrappers or _stdlib(frame.f_code.co_filename)
+        ):
+            frame = frame.f_back
+        return "?" if frame is None else f"{frame.f_code.co_filename}:{frame.f_lineno}"
+
+    def note(self, what: str) -> None:
+        where = self.origin()
+        if not any(part in where for part in _HARNESS):
+            self.found.append(f"{what} (from {where.rsplit('/src/', 1)[-1]})")
+
+
+def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
+    real_open, real_os_open, real_mkdir = builtins.open, os.open, os.mkdir
+    real_connect, real_start = sqlite3.connect, threading.Thread.start
+
+    def w_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
+        if not isinstance(file, int) and any(c in mode for c in "wax+"):
+            watch.note(f"open({file}, {mode!r})")
+        return real_open(file, mode, *a, **k)
+
+    def w_os_open(path: Any, flags: int, *a: Any, **k: Any) -> Any:
+        if flags & _WRITE_FLAGS:
+            watch.note(f"os.open({path}) for writing")
+        return real_os_open(path, flags, *a, **k)
+
+    def w_mkdir(path: Any, *a: Any, **k: Any) -> Any:
+        watch.note(f"mkdir({path})")
+        return real_mkdir(path, *a, **k)
+
+    def w_connect(database: Any, *a: Any, **k: Any) -> Any:
+        name = str(database)
+        if name != ":memory:" and "mode=memory" not in name:
+            watch.note(f"sqlite3.connect({name!r})")
+        return real_connect(database, *a, **k)
+
+    def w_start(thread: threading.Thread) -> None:
+        if "/anyio/" not in watch.origin():
+            watch.note(f"thread {thread.name!r} started")
+        real_start(thread)
+
+    watch.wrappers.update(
+        f.__code__ for f in (w_open, w_os_open, w_mkdir, w_connect, w_start, watch.note)
+    )
+    mp.setattr(builtins, "open", w_open)
+    mp.setattr(io, "open", w_open)
+    mp.setattr(os, "open", w_os_open)
+    mp.setattr(os, "mkdir", w_mkdir)
+    mp.setattr(sqlite3, "connect", w_connect)
+    mp.setattr(threading.Thread, "start", w_start)
+
+
+class MemoryExports:
+    """The reports export's folder in memory: each zip is an anonymous memory file (Linux `memfd`), the
+    response is made from its bytes and its removal closes it. Only the file, its response and its
+    clean-up are replaced: the route's membership check and the second one in `build_to_file` run."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / ".tmp" / "exports"  # a name only: nothing is made there
+        self.fd: int | None = None
+        self.files: dict[str, int] = {}
+
+    def names(self) -> list[str]:
+        return list(self.files)
+
+    def lstat(self, name: str) -> os.stat_result:
+        return os.fstat(self.files[name])
+
+    def unlink(self, name: str) -> None:
+        os.close(self.files.pop(name))
+
+    def create(self, name: str) -> int:
+        self.files[name] = os.memfd_create(name)
+        return os.dup(self.files[name])  # the builder closes its copy; the file stays until removed
+
+    def close(self) -> None:
+        return None
+
+    def discard(self, path: Path) -> None:
+        if path.name in self.files:
+            self.unlink(path.name)
+
+    def response(self, path: Path, **kw: Any) -> Response:
+        fd = self.files[path.name]
+        os.lseek(fd, 0, os.SEEK_SET)
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return Response(b"".join(chunks), **kw)
+
+
+# The app's own workers, timers and files (test rule 2), each replaced for the world's life:
+# - not started: the permission observer (its database and thread; it also takes no events), the
+#   write-boundary record's thread, the uploads janitor's thread, the pane sweeper, and every plugin
+#   timer (registered, never scheduled: conftest's `_register_plugin_timers_only`, as the door world);
+# - in memory: the device-cookie key and the plugin-secrets key (generated here once per world, never
+#   a real key), the reports export (`MemoryExports`);
+# - not made: the upload store's folders, and a stored file's removal (a probe seeds its attachment row).
 @contextlib.contextmanager
-def in_memory() -> Iterator[None]:
-    from crewhub_loops.api.routers import events
+def in_memory(watch: Watch) -> Iterator[None]:
+    from conftest import _register_plugin_timers_only
+    from crewhub_loops.api import main
+    from crewhub_loops.api.routers import events, reports
     from crewhub_loops.auth import setup as auth_setup
     from crewhub_loops.auth.permission_observer import Observer
     from crewhub_loops.auth.write_boundary_record import Recorder
+    from crewhub_loops.domain import report_export
     from crewhub_loops.plugins import secrets as plugin_secrets
+    from crewhub_loops.uploads import store
     from crewhub_loops.uploads.janitor import Janitor
+
+    async def no_sweep(state: Any) -> None:
+        return None
 
     device_key = os.urandom(32)
     secrets_key = plugin_secrets.Key(os.urandom(32))
-    with contextlib.ExitStack() as stack:
-        mp = stack.enter_context(pytest.MonkeyPatch.context())
+    exports: dict[str, MemoryExports] = {}
+
+    def exports_dir(root: Path, *, create: bool) -> MemoryExports:
+        return exports.setdefault(str(root), MemoryExports(root))
+
+    def discard(path: Path) -> None:
+        for folder in exports.values():
+            folder.discard(path)
+
+    real_stat = os.stat
+
+    def stat(path: Any, *a: Any, **k: Any) -> os.stat_result:
+        """`build_to_file` reads the size of its export by its path: an in-memory one answers."""
+        for folder in exports.values():
+            if folder.files and str(path).startswith(str(folder.path)):
+                name = os.path.basename(str(path))
+                if name in folder.files:
+                    return os.fstat(folder.files[name])
+        return real_stat(path, *a, **k)
+
+    def file_response(path: Path, **kw: Any) -> Response:
+        background = kw.pop("background", None)
+        for folder in exports.values():
+            if path.name in folder.files:
+                return folder.response(path, background=background, **kw)
+        raise AssertionError(f"no export {path.name} in memory")
+
+    with pytest.MonkeyPatch.context() as mp:
+        _watched(watch, mp)
         for worker in (Observer, Recorder, Janitor):
             mp.setattr(worker, "start", lambda self: None)
+        mp.setattr(Observer, "submit", lambda self, event: None)
+        mp.setattr(main, "start_plugin_timers", _register_plugin_timers_only)
+        mp.setattr(main, "_pane_sweeper", no_sweep)
         for module in (auth_setup, events):
             mp.setattr(module, "load_or_create_key", lambda state_dir: device_key)
         mp.setattr(plugin_secrets, "read_key_file", lambda path: ("ready", secrets_key))
+        mp.setattr(store, "ensure_root", lambda root: None)
+        mp.setattr(store, "remove", lambda root, key: None)
+        mp.setattr(report_export, "_open_exports_dir", exports_dir)
+        mp.setattr(report_export, "discard", discard)
+        mp.setattr(reports, "FileResponse", file_response)
+        mp.setattr(os, "stat", stat)
         yield
-
-
-# The test client's own threads (its event loop's portal and that loop's worker pool): not the app's.
-CLIENT_THREADS = ("asyncio-portal-", "AnyIO worker thread")
-
-
-@dataclass(frozen=True)
-class Process:
-    """What the test process holds at one moment: its threads and its open regular files."""
-
-    threads: frozenset[int]
-    files: frozenset[tuple[int, int]]
-
-
-def process_now() -> Process:
-    import stat
-    import threading
-
-    fd_dir = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"
-    files = set()
-    for name in os.listdir(fd_dir):
-        try:
-            info = os.fstat(int(name))
-        except OSError:  # the listing's own descriptor, closed by now
-            continue
-        if stat.S_ISREG(info.st_mode):
-            files.add((info.st_dev, info.st_ino))
-    return Process(frozenset(t.ident or 0 for t in threading.enumerate()), frozenset(files))
-
-
-@dataclass(frozen=True)
-class Built:
-    """What building the world left: new threads (by name), new open files, the folder's entries."""
-
-    threads: tuple[str, ...]
-    open_files: int
-    folder: tuple[str, ...]
-
-
-def built_since(before: Process, folder: Path) -> Built:
-    import threading
-
-    after = process_now()
-    names = sorted(
-        t.name
-        for t in threading.enumerate()
-        if (t.ident or 0) not in before.threads and not t.name.startswith(CLIENT_THREADS)
-    )
-    entries = sorted(
-        str(p.relative_to(folder)) + ("/" if p.is_dir() else "") for p in folder.rglob("*")
-    )
-    return Built(tuple(names), len(after.files - before.files), tuple(entries))
 
 
 def make_client(tmp: Path) -> Iterator[TestClient]:
@@ -216,7 +333,7 @@ class World:
     features_on: set[tuple[str, str]] = field(
         default_factory=set
     )  # (project, feature) switched on by a probe's setup, so it is switched once
-    built: Built | None = None  # what building this world left behind (`built_since`)
+    watch: Watch = field(default_factory=Watch)  # what the world tried on disk or as a thread
     seeded: set[str] = field(
         default_factory=set
     )  # the world's seeds made so far, each by the first request that needs it (not at the start)
