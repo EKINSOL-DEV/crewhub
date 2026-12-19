@@ -33,8 +33,7 @@ def make(root: Path, plugin_id: str) -> str:
 
 def inventory(root: Path, entries: dict[str, str]) -> None:
     plugins = [
-        {"id": i, "version": "0.1.0", "sdk": 2, "package_sha256": sha}
-        for i, sha in entries.items()
+        {"id": i, "version": "0.1.0", "sdk": 2, "package_sha256": sha} for i, sha in entries.items()
     ]
     (root / "bundled.json").write_text(json.dumps({"format": 1, "plugins": plugins}))
 

@@ -157,9 +157,7 @@ def _sdks(registry: PluginRegistry) -> dict[str, int]:
     """CL-859 R1a: the SDK of each bundled built-in that is loaded: its built-in entry says `sdk: 2`
     and nothing else about it changes."""
     return {
-        i.manifest.id: i.manifest.sdk
-        for i in registry.list()
-        if i.manifest.id in BUNDLED_BUILT_INS
+        i.manifest.id: i.manifest.sdk for i in registry.list() if i.manifest.id in BUNDLED_BUILT_INS
     }
 
 
