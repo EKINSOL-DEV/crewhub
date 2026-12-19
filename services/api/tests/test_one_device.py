@@ -116,7 +116,7 @@ def test_after_the_flip_row_b_works_deploy_folders_still_checks_and_every_projec
     assert _states(project_db) == {"alpha": "ok", "optout": "ok", "onb": "ok"}, (
         "the opt-out project and the project bound to row B are checked after the flip"
     )
-    bound = dict(project_db.conn.execute("SELECT slug, folders_host_id FROM projects").fetchall())
+    bound = dict(project_db.query("SELECT slug, folders_host_id FROM projects"))
     assert bound == {"alpha": None, "optout": None, "onb": "hs_B", "arch": "hs_A"}, (
         "CL-768 slice 4: the plugin bridge is gone, nothing writes the column (an empty one stays empty)"
     )

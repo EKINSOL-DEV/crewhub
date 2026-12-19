@@ -194,13 +194,16 @@ def readonly(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     with record_in_memory_for_module_app():
         for c in _app_client(tmp):
             assert not list(tmp.rglob("write-boundary.db*"))
-            c.app.state.seeded_changes = c.app.state.chl.db.conn.total_changes  # type: ignore[attr-defined]
+            with c.app.state.chl.db.exclusive("test: count the rows changed by the seed") as raw:
+                c.app.state.seeded_changes = raw.total_changes  # type: ignore[attr-defined]
             yield c
 
 
 def still_untouched(c: TestClient) -> None:
     """The one assertion that fails if a write slipped into the shared app: nothing changed a row since the seed."""
-    assert c.app.state.chl.db.conn.total_changes == c.app.state.seeded_changes, (
+    with c.app.state.chl.db.exclusive("test: count the rows changed since the seed") as raw:
+        changed = raw.total_changes
+    assert changed == c.app.state.seeded_changes, (
         "a test or a GET route WROTE through the shared read-only app"
     )  # type: ignore[attr-defined]
 

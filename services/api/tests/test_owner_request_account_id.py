@@ -20,9 +20,10 @@ LANE = dict(session="s", kind="claude", model="opus", cwd=f"{HOME}/proj")
 def test_an_owner_request_can_name_the_standard_account_and_never_shows_the_string_none() -> None:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute(  # migration 024 seeds account 2 under one machine's home; this test judges folders against its own
-        "UPDATE claude_accounts SET config_dir = ? WHERE id = 2", (f"{HOME}/.claude-acme",)
-    )
+    with db.write() as w:
+        w.execute(  # migration 024 seeds account 2 under one machine's home; this test judges folders against its own
+            "UPDATE claude_accounts SET config_dir = ? WHERE id = 2", (f"{HOME}/.claude-acme",)
+        )
     now = now_iso()
     with db.write() as conn:
         conn.execute(

@@ -23,8 +23,8 @@ from raw_conn import unlocked
 
 def _world() -> Database:
     db = Database(":memory:")
-    with db.lock:
-        db.conn.executescript(
+    with db.exclusive("test: build the tables of this world") as raw:
+        raw.executescript(
             "CREATE TABLE tickets (id INTEGER, title TEXT);"
             "CREATE TABLE p_other_notes (id INTEGER, text TEXT, updated_at TEXT);"
             "CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT, updated_at TEXT);"
@@ -38,7 +38,7 @@ def _world() -> Database:
 
 
 def _rows(db: Database, table: str) -> list[tuple[Any, ...]]:
-    return [tuple(r) for r in db.conn.execute(f"SELECT * FROM {table}")]  # noqa: S608
+    return [tuple(r) for r in db.query(f"SELECT * FROM {table}")]  # noqa: S608
 
 
 def _own(db: Database) -> Any:
@@ -101,10 +101,12 @@ def test_a_plugin_statement_writes_its_own_tables_only_whatever_it_looks_like() 
     upsert = "INSERT INTO p_mine_notes (id, text) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET text = 'b' RETURNING text"
     assert tx.query_one(upsert)["text"] == "b"
     # the connection is put back: a core statement runs at once
-    db.conn.execute("UPDATE tickets SET title = 'core again'")
+    with db.write() as w:
+        w.execute("UPDATE tickets SET title = 'core again'")
     assert _rows(db, "tickets") == [(1, "core again")]
     # a statement the core prepared first is judged afresh when the plugin runs the SAME text (Python's statement cache)
-    db.conn.execute("UPDATE tickets SET title = 'x' WHERE 0")
+    with db.write() as w:
+        w.execute("UPDATE tickets SET title = 'x' WHERE 0")
     with pytest.raises(PluginError):
         tx.query("UPDATE tickets SET title = 'x' WHERE 0")
     read: Any = PluginReader(db, "mine")
@@ -249,7 +251,7 @@ def test_a_transaction_sqlite_rolled_back_itself_takes_no_more_writes() -> None:
 
 def test_a_failed_window_leaves_no_nesting_mark_behind() -> None:
     db = Database(":memory:")
-    db.conn.close()
+    db.close()
     with pytest.raises(sqlite3.ProgrammingError):
         with authorized(db, "mine", "p_mine_", may_write=True):
             pass

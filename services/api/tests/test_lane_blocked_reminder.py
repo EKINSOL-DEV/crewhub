@@ -24,7 +24,8 @@ LANES = (("studio-1", "w1:p1"), ("solo-lead", "w1:p2"), ("chief", "w1:p3"))
 def world(mode: str = "nudge") -> Database:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     with db.write() as conn:
         for pid, kind in (
             (OWNER_ID, "user"),

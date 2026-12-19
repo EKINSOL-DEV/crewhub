@@ -155,7 +155,8 @@ def test_the_repair_ignores_an_old_open_action_and_a_missing_account_row_is_refu
         ["boing"],
         0,
     )  # an old unfinished row of the frozen table no longer holds the lane: repaired, none skipped
-    db.conn.execute("PRAGMA foreign_keys = OFF")  # the account row is deleted with the keys off
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")  # the account row is deleted with the keys off
     with db.write() as conn:
         conn.execute("UPDATE agent_lanes SET desired_account = 99 WHERE agent_id = 'boing'")
     assert row(db)[1] == "REFUSED account:no_such_account"

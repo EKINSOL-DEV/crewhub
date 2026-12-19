@@ -268,12 +268,8 @@ def test_the_right_name_opens_the_port_and_off_closes_it_in_the_same_request(
         "listening": False,
     }
     assert fake.calls == [True, False]
-    rows = (
-        _db(desktop)
-        .conn.execute(
-            "SELECT outcome FROM audit_entries WHERE action = 'desktop.sharing' ORDER BY id"
-        )
-        .fetchall()
+    rows = _db(desktop).query(
+        "SELECT outcome FROM audit_entries WHERE action = 'desktop.sharing' ORDER BY id"
     )
     assert [r["outcome"] for r in rows] == ["shared", "stopped"]
 

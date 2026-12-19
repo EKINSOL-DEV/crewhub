@@ -480,7 +480,8 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     @hookimpl("note")
     def broken(log: list[str]) -> None:
-        unit.conn.execute("INSERT INTO t VALUES ('broken')")
+        with unit.write() as w:
+            w.execute("INSERT INTO t VALUES ('broken')")
         unit.counter += 10
         raise RuntimeError("secret text of a person")
 
@@ -491,7 +492,8 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     @hookimpl("note")
     def fine(log: list[str]) -> None:
-        unit.conn.execute("INSERT INTO t VALUES ('fine')")
+        with unit.write() as w:
+            w.execute("INSERT INTO t VALUES ('fine')")
         unit.counter += 1
         log.append("fine")
 

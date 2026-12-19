@@ -498,18 +498,18 @@ def test_a_member_sees_no_computer_on_a_session_or_an_agent(
         id="member-c", kind="user", display_name="Member C", via="session", role="member"
     )
     agent = world.db.query_one("SELECT principal_id FROM agents LIMIT 1")["principal_id"]
-    world.db.conn.execute(
-        "UPDATE agents SET herdr_session = 'acme' WHERE principal_id = ?", (agent,)
-    )
+    with world.db.write() as w:
+        w.execute("UPDATE agents SET herdr_session = 'acme' WHERE principal_id = ?", (agent,))
     snap = {
         "v": 1,
         "ts": now_iso(),
         "sessions": [{"name": "windows", "agents": []}, {"name": "acme", "agents": []}],
     }
-    world.db.conn.execute(
-        "INSERT OR REPLACE INTO team_snapshot (id, ts, received_at, payload) VALUES (1, ?, ?, ?)",
-        (snap["ts"], now_iso(), json.dumps(snap)),
-    )
+    with world.db.write() as w:
+        w.execute(
+            "INSERT OR REPLACE INTO team_snapshot (id, ts, received_at, payload) VALUES (1, ?, ?, ?)",
+            (snap["ts"], now_iso(), json.dumps(snap)),
+        )
     app.dependency_overrides[current_principal] = lambda: member
     try:
         team = world.client.get("/api/team")

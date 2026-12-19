@@ -63,10 +63,10 @@ def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates
         _load(tmp_path, db, "second")
     assert refused.value.reason == "prefix_overlap" and refused.value.plugin == new
     assert not ran.exists()  # the earlier plugin was not registered either
-    names = {r[0] for r in db.conn.execute("SELECT name FROM sqlite_master")}
+    names = {r[0] for r in db.query("SELECT name FROM sqlite_master")}
     kept_table, new_table = (f"p_{n.replace('-', '_')}_notes" for n in (kept, new))
     assert kept_table in names and new_table not in names  # nothing of the new plugin migrated
-    assert [r[0] for r in db.conn.execute("SELECT plugin_id FROM plugin_schema")] == [kept]
+    assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == [kept]
     assert "p_aaa_notes" not in names  # nor the earlier plugin
     _load(tmp_path, db, "first")  # added back under its own id: its kept tables are its own
     _plugin(
@@ -80,8 +80,10 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
 ) -> None:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
-    db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
@@ -89,7 +91,8 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     # SQLite ends the first transaction itself (the `INSERT OR ROLLBACK` below). ANOTHER plugin's block opened
     # inside is refused before BEGIN (CL-885: one write block per Database on a thread, whatever SQLite's state;
     # it used to commit on its own), so nothing of it is written; the first block's own commit finds no transaction
-    db.conn.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
     other_manifest = PluginManifest.model_validate(
         {"id": "other", "version": "1.0.0", "title": "Other", "sdk": 1}
     )
@@ -102,8 +105,8 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
         assert refused.value.status == 409
         with pytest.raises(PluginError, match="ended by SQLite"):
             old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_other_notes")] == []
+    assert [r[0] for r in db.query("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+    assert [r[0] for r in db.query("SELECT id FROM p_other_notes")] == []
 
 
 def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() -> None:
@@ -112,8 +115,10 @@ def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() 
     # the old handle usable again, although `in_transaction` is true.
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
-    db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
@@ -121,18 +126,20 @@ def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() 
     with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
         with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
             old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
-        db.conn.execute("BEGIN")  # a fresh transaction on the same connection
-        assert db.conn.in_transaction
-        with pytest.raises(PluginError, match="ended by SQLite"):
-            old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
-        db.conn.execute("ROLLBACK")
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+        with db.exclusive("test: a raw transaction of its own, as the case needs") as raw:
+            raw.execute("BEGIN")  # a fresh transaction on the same connection
+            assert raw.in_transaction
+            with pytest.raises(PluginError, match="ended by SQLite"):
+                old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
+            raw.execute("ROLLBACK")
+    assert [r[0] for r in db.query("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
 
 
 def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes() -> None:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
@@ -160,7 +167,7 @@ def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes(
         )  # still its own
     with ctx.write() as later:  # a sequential block works
         later.execute("INSERT INTO p_mine_notes (id, text) VALUES (4, 'later')")
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3, 4]
+    assert [r[0] for r in db.query("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3, 4]
 
 
 def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_nothing() -> None:
@@ -168,8 +175,10 @@ def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_
     # connection is NOT in one), then opens another block of the SAME plugin and lets the refusal out of the outer block
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
-    db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
@@ -178,16 +187,18 @@ def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_
         with ctx.write() as outer:
             with pytest.raises(sqlite3.IntegrityError):
                 outer.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
-            assert (
-                not db.conn.in_transaction
-            )  # SQLite ended it: a check on in_transaction alone would let the next in
+            with db.exclusive("test: is a transaction still open") as raw:
+                assert (
+                    not raw.in_transaction
+                )  # SQLite ended it: a check on in_transaction alone would let the next in
             with ctx.write() as inner:
                 inner.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'inner')")
     assert (
         isinstance(refused.value, ApiError) and refused.value.status == 409
     )  # what escaped is the 409
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
-    assert not db.conn.in_transaction
+    assert [r[0] for r in db.query("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+    with db.exclusive("test: is a transaction left open") as raw:
+        assert not raw.in_transaction
     with ctx.write() as later:  # the plugin's next block works
         later.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'later')")
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3]
+    assert [r[0] for r in db.query("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3]

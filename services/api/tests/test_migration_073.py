@@ -290,9 +290,7 @@ def test_a_fresh_database_through_the_servers_own_start_keeps_no_path_of_the_mac
 
     fresh = build_state(_settings(tmp_path, tmp_path / "fresh.db"))
     assert on_conn(fresh.db, _seeded_rows) == 0
-    assert (
-        fresh.db.conn.execute("SELECT id FROM claude_accounts").fetchall()[0][0] == 1
-    )  # the standard account stays
+    assert fresh.db.query("SELECT id FROM claude_accounts")[0][0] == 1  # the standard account stays
     fresh.db.close()
 
 
@@ -306,7 +304,7 @@ def test_a_database_made_by_an_admin_tool_first_keeps_no_path_and_the_server_lat
     by_cli = open_db(_settings(tmp_path, tmp_path / "by_cli.db"))
     assert (
         on_conn(by_cli, _seeded_rows) == 0
-        and by_cli.conn.execute("SELECT COUNT(*) FROM claude_accounts").fetchone()[0] == 1
+        and by_cli.query_one("SELECT COUNT(*) FROM claude_accounts")[0] == 1
     )
     by_cli.close()
     started = build_state(
@@ -339,11 +337,9 @@ def test_an_existing_database_keeps_the_seeded_row_unchanged(
     source.backup(target)
     target.close()
     kept = build_state(_settings(tmp_path, path))
-    row = kept.db.conn.execute(
-        "SELECT id, label, config_dir FROM claude_accounts WHERE id = 2"
-    ).fetchone()
+    row = kept.db.query_one("SELECT id, label, config_dir FROM claude_accounts WHERE id = 2")
     assert tuple(row) == SEEDED_ACCOUNT, name  # id, label and folder, unchanged
-    assert kept.db.conn.execute("SELECT COUNT(*) FROM claude_accounts").fetchone()[0] == 2
+    assert kept.db.query_one("SELECT COUNT(*) FROM claude_accounts")[0] == 2
     kept.db.close()
 
 

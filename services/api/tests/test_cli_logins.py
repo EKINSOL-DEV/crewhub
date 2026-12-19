@@ -330,7 +330,7 @@ def test_a_request_is_approved_by_the_owner_and_executed_once_by_its_own_login(
         again = http.post(f"/api/owner-requests/{rid}/execute", headers=mine)
         assert again.status_code == 409 and again.json()["error"]["code"] == "request_used"
         # every audit row of the change names the approval it rests on
-        rows = db.conn.execute("SELECT action, evidence FROM audit_entries").fetchall()
+        rows = db.query("SELECT action, evidence FROM audit_entries")
         mine_rows = [r for r in rows if rid in r["evidence"]]
         assert {"owner_request.submitted", "owner_request.approved", "owner_request.executed"} <= {
             r["action"] for r in mine_rows
@@ -827,9 +827,7 @@ def test_the_request_rows_only_move_forward_and_a_demotion_voids_what_waits(app:
         with db.write() as conn:
             conn.execute("UPDATE users SET role = 'member' WHERE principal_id = ?", (OWNER,))
             conn.execute("UPDATE users SET role = 'admin' WHERE principal_id = ?", (OWNER,))
-        states = {
-            r["id"]: r["state"] for r in db.conn.execute("SELECT id, state FROM owner_requests")
-        }
+        states = {r["id"]: r["state"] for r in db.query("SELECT id, state FROM owner_requests")}
         assert states == {waiting: "expired", approved: "expired"}
         # a flag set after the approval takes a lane.set out of the login's reach
         _, _, again = make_login(db)
@@ -1170,9 +1168,9 @@ def test_the_lifecycle_leaves_its_evidence_and_a_browser_revoke_ends_what_waits(
         for _ in range(5):
             with pytest.raises(cl.ApiError):
                 service.redeem(code[:4] + "-AAAA-AAAA", "laptop", OWNER)
-        burnt = db.conn.execute(
+        burnt = db.query_one(
             "SELECT count(*) AS n FROM audit_entries WHERE action = 'cli_login.code_failed'"
-        ).fetchone()
+        )
         assert burnt["n"] == 1
         # the owner revokes the login in the browser: its open request ends with it
         assert service.revoke(OWNER, login_id) is True
@@ -1367,10 +1365,11 @@ def test_the_global_cap_on_open_requests_holds_across_owners(
             engine.submit(db, None, second, "project.lead", payload, other)
         assert full.value.code == "too_many_requests"  # only the cap over ALL requests can say this
         # an ended request frees a place
-        db.conn.execute(
-            "UPDATE owner_requests SET state = 'declined', declined_at = ? WHERE login_id = ?",
-            (now_iso(), second.id),
-        )
+        with db.write() as w:
+            w.execute(
+                "UPDATE owner_requests SET state = 'declined', declined_at = ? WHERE login_id = ?",
+                (now_iso(), second.id),
+            )
         engine.submit(db, None, second, "project.lead", payload, other)
 
 

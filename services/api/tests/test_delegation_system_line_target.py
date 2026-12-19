@@ -49,9 +49,9 @@ def line_for(db: Database, target: str) -> tuple[str, str]:
     grant = delegations.VerifiedDelegation("dg_1", "lead-a", "ada", "dm_1", "0" * 64, None)
     with db.write() as conn:
         delegations.system_line(Tx(conn), grant, "projects.archive", target)
-    row = db.conn.execute(
+    row = db.query_one(
         "SELECT body, body_text FROM dm_messages WHERE author_id = 'system' ORDER BY rowid DESC LIMIT 1"
-    ).fetchone()
+    )
     return row["body"], row["body_text"]
 
 

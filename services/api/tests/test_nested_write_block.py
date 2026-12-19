@@ -212,7 +212,8 @@ def test_a_failed_begin_and_a_closed_block_leave_the_next_block_free(
 def plugin_world() -> tuple[Database, PluginContext]:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1, "hostTasks": [TASK]}
     )
