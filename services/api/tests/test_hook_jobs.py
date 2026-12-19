@@ -17,6 +17,7 @@ from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.jobs import CORE_JOB_MIN_SECONDS, JOB_MAX_SECONDS, Job
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, loader
+from crewhub_loops.plugins.context import PluginContext
 
 
 def noop() -> None: ...
@@ -212,11 +213,13 @@ def test_every_undo_of_the_registry_runs_dependents_first_even_after_one_raises_
         steps.append("registry")
         return 0
 
+    context = object.__new__(PluginContext)  # an SDK 1 context, with only the undo list set
+    context.undo = [bad]
     installed: Any = loader.Installed(
         SimpleNamespace(id="p"),  # type: ignore[arg-type]
         Path("."),
         1,
-        SimpleNamespace(undo=[bad]),  # type: ignore[arg-type]
+        context,
     )
     plugins = loader.PluginRegistry(installed={"p": installed}, unload_registered=registry_step)
     with pytest.raises(RuntimeError, match="an SDK 1 undo"):
