@@ -67,6 +67,11 @@ class HookSpec:
     # shutdown wants. A reverse hook takes no phase and no wrapper (the registry refuses both), so
     # the order is exactly the feature rank, highest first.
     reverse: bool = False
+    # S7, the boot check: WHERE the server calls this hook (a dotted path to the function, below
+    # `crewhub_loops`), or `declared_only=True` when no call site exists yet. A spec with neither,
+    # or with both, stops the start (`registry.check_pending`): no hook is declared and forgotten.
+    caller: str = ""
+    declared_only: bool = False
 
     def __post_init__(self) -> None:
         # a string where an enum belongs is read through the enum (an unknown word is an error),

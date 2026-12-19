@@ -233,9 +233,11 @@ def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> Non
     with pytest.raises(HookRegistrationError, match="not declarable"):
         registry.publish([feature("a", declared=(Declaration("web", "x"),))])
     with pytest.raises(HookRegistrationError, match="twice"):
-        registry.publish([feature("a", declared=(Declaration("job", "x"),) * 2)])
+        registry.publish([feature("a", declared=(Declaration("route", "x"),) * 2)])
     registry.publish([feature("b", rank=2, declared=(Declaration("route", "GET /x"),))])
-    assert registry.describe()["declared"] == [{"feature": "b", "kind": "route", "name": "GET /x"}]
+    assert registry.describe()["declared"] == [
+        {"feature": "b", "kind": "route", "name": "GET /x", "spec": None}
+    ]
 
 
 # ---- order, wrappers, filter ------------------------------------------------------------------

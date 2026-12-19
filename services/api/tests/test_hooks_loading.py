@@ -11,13 +11,13 @@ from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
 from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
 from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
-from crewhub_loops.plugins.sdk1_adapter import adapt
 from crewhub_loops.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -91,7 +91,7 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
     ok = plugin(tmp_path, "newer", SDK2_PLUGIN, requires={"hooks": ">=2.0.0 <3.0.0"})
     manifest = read_manifest(ok)
     assert (manifest.sdk, manifest.requires.hooks) == (2, ">=2.0.0 <3.0.0")
-    assert adapt(manifest, {}).compatibility.compatible  # the range holds for 2.0.0
+    assert manifest_meta(manifest, {}).compatibility.compatible  # the range holds for 2.0.0
     cases = [
         (
             plugin(tmp_path, "future", SDK2_PLUGIN, requires={"hooks": ">=3.0.0"}),
@@ -129,7 +129,7 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
             "requires": {"hooks": ">=2.0.0"},
         }
     )
-    assert not adapt(old, {}).compatibility.compatible
+    assert not manifest_meta(old, {}).compatibility.compatible
 
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
@@ -140,13 +140,14 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
         seen = [(d["feature"], d["kind"], d["name"]) for d in registry.describe()["declared"]]
+        jobs = [(j["feature"], j["id"], j["cadence"]) for j in registry.describe()["jobs"]]
+        assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
     assert seen == [
         ("bitbucket", "route", "GET /projects/{slug}/machine"),
         ("bitbucket", "route", "GET /projects/{slug}/pull-requests"),
         ("bitbucket", "route", "GET /projects/{slug}/repo"),
         ("bitbucket", "route", "POST /projects/{slug}/refresh"),
         ("bitbucket", "route", "PUT /projects/{slug}/repo"),
-        ("git", "job", "every 60s"),
         ("git", "route", "GET /projects/{slug}/commits"),
         ("git", "route", "GET /projects/{slug}/issues"),
         ("git", "route", "GET /projects/{slug}/overview"),
@@ -215,9 +216,8 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
             ("new", "on_state_changed", 1),
         ]
         assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
-            ("old", "job", "every 120s"),
+            ("old", "on_unload", "undo 1"),
             ("old", "route", "GET /projects/{slug}/notes"),
-            ("old", "shutdown", "undo 1"),
         ]
         assert services["plugins"].timers  # the SDK 1 timer started as always
 

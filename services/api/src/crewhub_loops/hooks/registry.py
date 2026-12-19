@@ -26,7 +26,10 @@ from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.jobs import Job, check_job
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
-DECLARATION_KINDS = frozenset({"route", "job", "shutdown"})
+# What an SDK 1 plugin declares, named after the SDK 2 spec each becomes. `route` has no SDK 2 spec
+# yet: the gap shows in `describe()` as `spec: None`. Timers are jobs (`Table.jobs`), not here.
+DECLARATION_SPEC: dict[str, str | None] = {"route": None, "on_unload": "on_unload"}
+DECLARATION_KINDS = frozenset(DECLARATION_SPEC)
 
 
 @dataclass(frozen=True)
@@ -231,6 +234,9 @@ class Registry:
                     "firstresult": s.firstresult,
                     "scope": s.scope.value,
                     "doc": s.doc,
+                    "reverse": s.reverse,
+                    "caller": s.caller,
+                    "declared_only": s.declared_only,
                 }
                 for s in sorted(self._specs.values(), key=lambda s: s.name)
             ],
@@ -249,7 +255,17 @@ class Registry:
                 for i in impls
             ],
             "declared": [
-                {"feature": fid, "kind": d.kind, "name": d.name} for fid, d in self._table.declared
+                {
+                    "feature": fid,
+                    "kind": d.kind,
+                    "name": d.name,
+                    "spec": DECLARATION_SPEC.get(d.kind),
+                }
+                for fid, d in self._table.declared
+            ],
+            "jobs": [
+                {"feature": e.feature_id, "id": e.id, "cadence": e.cadence, "budget": e.budget}
+                for e in self._table.jobs
             ],
             "capabilities": [
                 {
@@ -260,6 +276,13 @@ class Registry:
                 for fid, c in self._table.capabilities.items()
             ],
         }
+
+
+def check_pending(specs: Iterable[HookSpec]) -> list[str]:
+    """The boot check: the names of the specs that have neither a known call site (`caller`) nor
+    `declared_only`, or both. Empty is a healthy registry. A hook nobody calls and nobody marked as
+    waiting is a mistake a builder would really make."""
+    return sorted(s.name for s in specs if bool(s.caller) == s.declared_only)
 
 
 def _name(fn: Callable[..., object]) -> str:
@@ -327,4 +350,4 @@ def _declarations(reg: Registration) -> tuple[Declaration, ...]:
     return reg.declared
 
 
-__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table"]
+__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table", "check_pending"]

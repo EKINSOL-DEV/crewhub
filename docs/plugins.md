@@ -198,3 +198,39 @@ Make a new plugin by copying this shape, not by editing hello.
 ## 11. Not in sdk 1
 
 A plugin panel on Settings > Plugins (a plugin's settings live in its own tab for now); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
+
+## 12. SDK 2: the hook API (step 7 of CL-852: declared and observed, nothing executes)
+
+This section describes what exists in the code today. It is not yet in the skill (`skills/crewhub-plugin/SKILL.md`): a skill text change needs its own reviewed record. If this page and the code differ, the code wins. No plugin uses SDK 2 yet: git, bitbucket and hello are SDK 1 and load exactly as before.
+
+**What step 7 does and does not do.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did, and calls nobody. No hook executes in step 7 (the mode switch and its `execute` path are built and tested, and a later step turns on one hook at a time). What was recorded is in memory and is written as one INFO log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors). There is no table and no route for it.
+
+**An SDK 2 plugin** says `"sdk": 2` and `"requires": {"hooks": ">=2.0.0 <3.0.0"}` in `plugin.json` (the server's hook API is `2.0.0`; a manifest whose range does not hold stops the start with `hooks_invalid`). Its `register(ctx)` returns the functions marked with `@hookimpl("<hook name>")`. Registration is checked as a whole before the start goes on: an unknown hook, an argument the hook does not pass, a coroutine, a generator, a duplicate, a phase or a wrapper (core only) stops the start with one sentence naming the feature.
+
+**The hooks that exist:**
+
+| Hook | Kind | When | Called by the server today |
+| --- | --- | --- | --- |
+| `on_state_changed` | isolate | a feature was switched on or off for a project | not yet: declared only |
+| `on_unload` | collect | the server is stopping | observed at shutdown (dependents before what they need) |
+| `on_event` | isolate | an event was emitted, in its transaction, before the commit | observed on every event |
+| `after_event` | deferred | the same event, after the commit | observed; the durable worker comes in a later step |
+
+A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
+
+**Events** are declared once, from the server's closed event lists (type, whether it is on the admin list, whether it is an activity-feed row, and the name of its payload schema where `contracts/events.py` has one). Who may SEE an event stays decided by the visibility rule, not by the declaration.
+
+**Jobs** (`Job(id, cadence, handler, budget)`): a cadence from 60 to 86400 seconds, as `ctx.every`; only the core's own registrations may go down to 20 seconds. The timers of an SDK 1 plugin are listed as jobs, and the loader's start list is compared with the registry's job list (a difference is counted and logged once). The loader still starts its own timers.
+
+**Commands** a feature may ask the server for are a closed list (`comment.create`, `host_task.ask`, `audit.record`), each only if the feature declared it, and each as the caller's own principal through the write functions the routes use.
+
+**The boot check.** Every hook has either a known call site or is marked `declared_only`; a hook with neither stops the start.
+
+**`describe()`** of the registry (specs, implementations, declarations, jobs, capabilities) is plain, sorted data and the input of the generated docs of a later step.
+
+### Policy: pending the owner's decision
+
+Two questions are STILL OPEN on CL-852 and are not decided. Do not read either as a promise.
+
+1. **Compatibility of the hook API.** The server's hook API version is `2.0.0` and a manifest's range is checked against it. How long an old hook keeps working after a newer one replaces it is the owner's decision. PROPOSAL (not decided): within 2.x only additive changes (an optional argument, a new hook); a removal or a changed meaning is a new major version, and the old one is kept for at least one full release.
+2. **A feature's own crash while it is switched off.** What happens when a hook of a feature raises (not a deliberate refusal) while an admin switches that feature off is the owner's decision. PROPOSAL (not decided): a crash in the feature's OWN disable-time hook is logged and does not stop the switch-off; a deliberate refusal still does. Nothing calls such a hook yet.

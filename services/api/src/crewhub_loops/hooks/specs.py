@@ -9,6 +9,7 @@ ON_STATE_CHANGED = HookSpec(
     "on_state_changed",
     Kind.ISOLATE,
     args=("feature_id", "enabled"),
+    declared_only=True,
     doc="A feature was switched on or off for the project of the call.",
 )
 ON_UNLOAD = HookSpec(
@@ -16,6 +17,7 @@ ON_UNLOAD = HookSpec(
     Kind.COLLECT,
     scope=Scope.INSTALLATION,
     reverse=True,
+    caller="hooks.dispatch.Dispatcher.unload",
     doc="The server is stopping: release what the feature holds.",
 )
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS)

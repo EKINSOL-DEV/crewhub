@@ -70,6 +70,7 @@ class PluginRegistry:
     # list with the timers started; the second runs the registry's `on_unload` undos.
     observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
     unload_registered: Callable[[], int] | None = None
+    report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -436,6 +437,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     state.services["plugins"] = registry
     registry.observe_start = hook_load.start_observer(state.services)
     registry.unload_registered = hook_load.unloader(state.services)
+    registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
     assert_routes_guarded(app)  # the boot check holds for what a plugin added too
     assert_route_kinds_known(app)  # CL-615: and only route kinds the checks judge
@@ -548,6 +550,11 @@ def unload_plugins(registry: PluginRegistry) -> None:
                 registry.unload_registered()
             except (Exception, asyncio.CancelledError):  # noqa: BLE001
                 hook_load.observation_lost("the registry's undos could not run")
+        if registry.report_observation is not None:
+            try:  # in memory, one line; the observation of the whole run
+                registry.report_observation()
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                hook_load.observation_lost("the observation report could not run")
 
 
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle

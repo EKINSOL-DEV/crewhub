@@ -28,7 +28,10 @@ from crewhub_loops.contracts.feature_catalogue import (
     CatalogueReason,
     CatalogueScope,
     CatalogueSystem,
+    FeatureCompatibility,
+    FeatureMeta,
 )
+from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SDK_VERSION, PluginManifest
 from crewhub_loops.domain import features
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
@@ -40,14 +43,14 @@ from crewhub_loops.domain.feature_inventory import (
     available_versions,
     built_in_meta,
     default_of,
+    evaluate,
     feature_id,
 )
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
-from crewhub_loops.plugins import sdk1_adapter
 from crewhub_loops.plugins.loader import PluginRegistry
-from crewhub_loops.semver import normalise
+from crewhub_loops.semver import normalise, satisfies
 
 # the templates as the routers mount them: where each system's own write lives (information). The
 # Features screen now writes through the one route, `PUT /api/projects/{slug}/features/{feature_id}`
@@ -78,6 +81,26 @@ class ProjectView:
 # route still decides; these only let the screen say it first. A change to a write's rule is made
 # in the write AND in its predicate here (the one write of 6d calls the same services, so it does
 # not change this: a later step moves the rule to data).
+
+
+def manifest_meta(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
+    """The catalogue metadata of a plugin manifest, for both SDKs (it was `sdk1_adapter.adapt`:
+    it lives on after step 13, so it sits beside the catalogue, not in the file step 13 deletes).
+    A plugin whose manifest names no channel is `stable`, and one that requires nothing has no
+    dependencies. `available` maps each feature ID this installation has to its normalised
+    version."""
+    hooks = manifest.requires.hooks
+    if manifest.sdk == SDK_VERSION:
+        # an SDK 1 plugin does not use hooks: one that asks for a range of them cannot be met
+        compatible = hooks is None
+    else:  # SDK 2 names the range (the loader refuses one that does not); it must hold here
+        compatible = hooks is not None and satisfies(HOOK_API_VERSION, hooks)
+    return FeatureMeta(
+        version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
+        channel=manifest.channel,
+        compatibility=FeatureCompatibility(sdk=manifest.sdk, hooks=hooks, compatible=compatible),
+        dependencies=evaluate(manifest.requires.features, available),
+    )
 
 
 def _archived(reader: Reader, project_id: str) -> bool:
@@ -230,7 +253,7 @@ def _project_switches(
                 value=False if s is None else s.enabled,
                 default=False,
                 revision=0 if s is None else s.revision,
-                meta=sdk1_adapter.adapt(item.manifest, available),
+                meta=manifest_meta(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
                 can_change=may_plugin,
             )
@@ -328,7 +351,7 @@ def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[Cata
             value=True,  # installed: the folder is in the release
             default=None,
             revision=None,
-            meta=sdk1_adapter.adapt(item.manifest, available),
+            meta=manifest_meta(item.manifest, available),
         )
         for item in registry.list()
     ]

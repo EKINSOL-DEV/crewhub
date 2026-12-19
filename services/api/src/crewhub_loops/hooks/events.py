@@ -23,12 +23,14 @@ ON_EVENT = HookSpec(
     "on_event",
     Kind.ISOLATE,
     args=("event_type", "ticket_id"),
+    caller="hooks.dispatch.Dispatcher.observe_event",
     doc="An event was emitted in the project of the call (before the commit, in its transaction).",
 )
 AFTER_EVENT = HookSpec(
     "after_event",
     Kind.DEFERRED,
     args=("event_type", "ticket_id"),
+    caller="hooks.dispatch.Dispatcher.observe_event",
     doc="An event of the project of the call was committed (a durable worker, step 14).",
 )
 EVENT_HOOKS = (ON_EVENT, AFTER_EVENT)
