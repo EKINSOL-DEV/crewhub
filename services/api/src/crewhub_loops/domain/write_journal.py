@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.auth.write_catalogue import GOVERNED, Governed
 
@@ -52,12 +52,13 @@ INSERT, UPDATE, DELETE = "insert", "update", "delete"
 
 _lock = threading.Lock()
 _logged: set[str] = set()  # tables already named in the log, this process (tests clear it)
-STRICT_ENV = (
-    "CHL_WRITE_JOURNAL_STRICT"  # tests only: an uncovered row is also kept for the test to judge
-)
-_strict_rows: list[
-    tuple[str, str, str | None, str]
-] = []  # (table, operation, object, "opener > issuer")
+# Strict test mode (CL-853 B1), switched on ONLY by the test session (`force_strict`, from pytest's
+# own configuration): the product reads no environment variable for it. Three append-only logs the
+# judge reads through its own cursors, so a test that inspects them or an observation reset can
+# never drain what the judge still has to see.
+_strict_log: list[tuple[str, str, str | None, str]] = []  # (table, op, object, "opener > issuer")
+_strict_off: list[str] = []  # a write transaction ran while the journal was off or failed
+_cursors = {"judge": 0, "off": 0, "inspect": 0}
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
 _dead: list[bool] = []  # a failure switched the journal off for this process
 _off_logged: list[bool] = []  # the off line is said once per process
@@ -223,6 +224,8 @@ def _fail(conn: sqlite3.Connection, what: str) -> None:
         _dead.append(True)
     _drop(conn)
     _active.discard(id(conn))
+    if strict_on():
+        _strict_off.append(f"failed ({what})")
     if first:
         _say("write journal: switched off for this process (%s)", what)
 
@@ -346,6 +349,8 @@ def begin(tx: Tx) -> None:
     tx.write_journal_on = False
     try:
         if not enabled():
+            if strict_on():
+                _strict_off.append("dead" if _dead else f"{ENV}=off")
             if not _dead and not _off_logged:  # how an operator sees it is off: one line
                 _off_logged.append(True)
                 _say("write journal: switched off by %s=off", ENV)
@@ -464,7 +469,7 @@ def observe(tx: Tx) -> None:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
                     if strict_on():
-                        _strict_rows.append((table, op, obj, _issuer_of(tx, seq)))
+                        _strict_log.append((table, op, obj, _issuer_of(tx, seq)))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
@@ -483,19 +488,17 @@ def observe(tx: Tx) -> None:
         _fail(tx.conn, "observation")
 
 
-_strict_forced: list[
-    bool
-] = []  # set by the test session (an ini option), never inherited by a child process
+_strict_forced: list[bool] = []  # set by the test session for this process only
 
 
 def force_strict(on: bool) -> None:
-    """Tests: the session turns strict mode on for this process only (never the environment)."""
+    """Tests: the session turns strict mode on for this process (nothing else can)."""
     _strict_forced[:] = [True] if on else []
 
 
 def strict_on() -> bool:
-    """Tests: strict mode (the session's option, or `1`/`full` in the environment)."""
-    return bool(_strict_forced) or os.environ.get(STRICT_ENV) in ("1", "full")
+    """Tests: strict mode, as the test session set it."""
+    return bool(_strict_forced)
 
 
 def revive() -> None:
@@ -518,20 +521,36 @@ def last_seq(conn: sqlite3.Connection) -> int:
 
 
 def _issuer_of(tx: Tx, seq: int) -> str:
-    """The product function that issued the statement that made journal row `seq` (`""`: none on
-    the stack, a test's own raw SQL)."""
-    for first, last, issuer in tx.attrib:
+    """The group key of journal row `seq`: that of the LATEST statement whose range holds it (a
+    savepoint rollback reuses sequence numbers). `""` is a test's own raw SQL: a range exists, and
+    it has no product frame. A row NO range covers (a helper writing through `tx.conn`, a reused
+    cursor) is never raw: it is its own group, `opener > (unattributed)`, judged like any."""
+    for first, last, key in reversed(tx.attrib):
         if first < seq <= last:
-            return issuer
-    return ""
+            return key
+    return f"{tx.opener or 'test-entry:(unknown)'} > (unattributed)"
+
+
+def _take(cursor: str, log: list[Any]) -> list[Any]:
+    with _lock:
+        taken = log[_cursors[cursor] :]
+        _cursors[cursor] = len(log)
+    return taken
+
+
+def strict_judge_take() -> list[tuple[str, str, str | None, str]]:
+    """The judge's: the uncovered rows it has not read yet (a test's own look never moves it)."""
+    return _take("judge", _strict_log)
+
+
+def strict_off_take() -> list[str]:
+    """The judge's: the write transactions that ran while the journal was off or failed."""
+    return _take("off", _strict_off)
 
 
 def strict_take() -> list[tuple[str, str, str | None, str]]:
-    """Tests: the uncovered rows kept in strict mode since the last call (and forget them)."""
-    with _lock:
-        taken = list(_strict_rows)
-        _strict_rows.clear()
-    return taken
+    """A test's own look: the uncovered rows since its last look (the judge is not affected)."""
+    return _take("inspect", _strict_log)
 
 
 def counts() -> dict[tuple[str, str, str], int]:
@@ -545,7 +564,7 @@ def reset_process_state() -> None:
     with _lock:
         _logged.clear()
         _counts.clear()
-        _strict_rows.clear()
+        _cursors["inspect"] = len(_strict_log)  # a test's look starts here; the judge's does not
         _dead.clear()
         _off_logged.clear()
         _unsupported.clear()

@@ -184,7 +184,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: Any) -> None:
     """xdist's controller: a worker that touched a live path after its last test says so in its `workeroutput` (see `pytest_sessionfinish`)."""
-    _wj_nodedown(node)
+    _wj_nodedown(node, error)
     _live_paths_from_workers.extend(getattr(node, "workeroutput", {}).get("live_paths_held", []))
     _release_reads_from_workers.extend(
         getattr(node, "workeroutput", {}).get("release_reads_held", [])
@@ -1752,15 +1752,20 @@ def project_db() -> Any:
 
 
 _WJ_BASELINE = Path(__file__).resolve().parents[3] / "scripts" / "write-uncovered-baseline.txt"
-_wj_seen: set[str] = set()  # the baseline lines ("site table op") this process saw uncovered
+_wj_seen: set[str] = set()  # the groups (`opener > issuer table op`) this process saw uncovered
 _wj_seen_by_workers: set[str] = set()
 _wj_raw: collections.Counter[str] = collections.Counter()  # test file -> rows with no product frame
 _wj_raw_by_workers: collections.Counter[str] = collections.Counter()
+_wj_late: list[str] = []  # judged at the end of the session (outside every test's own window)
+_wj_late_by_workers: list[str] = []
+_wj_workers = {"started": 0, "reported": 0}  # the controller: workers configured / that reported
+_wj_worker_errors: list[str] = []
+_wj_deselected = [0]
 
 
 def wj_baseline() -> dict[str, str]:
-    """CL-853 B1: `scripts/write-uncovered-baseline.txt`: one line `module::qualname table op | reason` per product group
-    that still writes a governed table outside an authorized scope. It can only shrink."""
+    """CL-853 B1: `scripts/write-uncovered-baseline.txt`: one line `opener > issuer table op | reason`
+    per group that still writes a governed table outside an authorized scope. It can only shrink."""
     lines: dict[str, str] = {}
     for raw in _WJ_BASELINE.read_text(encoding="utf-8").splitlines():
         if raw.strip() and not raw.startswith("#"):
@@ -1770,21 +1775,35 @@ def wj_baseline() -> dict[str, str]:
 
 
 def _wj_mode(config: Any) -> str:
-    """The strict mode of THIS session: the ini option (`-o write_journal_strict=full`, check.sh), else the environment (a person's own run). A child
-    pytest a test starts inherits neither the option nor, through child_env, the judging."""
+    """The strict mode of THIS session, from pytest's own configuration only: `-o
+    write_journal_strict=full` (check.sh: judge per group, fail a stale line, a partial run, a
+    missing worker report), `=1` (judge only: a targeted run), `=report` (a survey: rows go to the
+    file named by CHL_WRITE_JOURNAL_STRICT_REPORT, nothing fails). No environment variable turns
+    it on, and a child pytest a test starts inherits nothing."""
     getini = getattr(config, "getini", None)  # a test's stand-in config has none
-    named = getini("write_journal_strict") if getini else ""
-    return str(named or os.environ.get("CHL_WRITE_JOURNAL_STRICT") or "")
+    named = str(getini("write_journal_strict")) if getini else ""
+    return named if named in ("1", "full", "report") else ""
 
 
 def pytest_configure(config: Any) -> None:
     from crewhub_loops.domain import write_journal as _wj
 
-    _wj.force_strict(_wj_mode(config) in ("1", "full"))
+    _wj.force_strict(_wj_mode(config) != "")
+
+
+def pytest_deselected(items: Any) -> None:
+    _wj_deselected[0] += len(items)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    _wj_workers["started"] += 1
 
 
 def wj_groups(rows: list[tuple[str, str, str | None, str]]) -> set[str]:
-    """The groups (`issuer table operation`) of the uncovered rows; a row with no product frame has none."""
+    """The groups (`opener > issuer table operation`) of the uncovered rows. A row whose key is
+    empty is raw SQL a test ran itself (a statement through `Tx` with no product frame on its
+    stack, in a transaction a test opened): it is no group and is only counted."""
     return {f"{site} {table} {op}" for table, op, _obj, site in rows if site}
 
 
@@ -1793,87 +1812,161 @@ def wj_unknown(rows: list[tuple[str, str, str | None, str]], baseline: dict[str,
     return sorted(wj_groups(rows) - baseline.keys())
 
 
+_WJ_OFF_TESTS = Path(__file__).resolve().parents[3] / "scripts" / "write-journal-off-tests.txt"
+
+
+def wj_off_tests() -> dict[str, str]:
+    """`scripts/write-journal-off-tests.txt`: the tests that switch the journal off or fail it ON
+    PURPOSE (the journal's own tests), one `test id | reason` per line. It can only shrink."""
+    lines: dict[str, str] = {}
+    for raw in _WJ_OFF_TESTS.read_text(encoding="utf-8").splitlines():
+        if raw.strip() and not raw.startswith("#"):
+            key, _, reason = raw.partition(" | ")
+            lines[key.strip()] = reason.strip()
+    return lines
+
+
+def wj_problems(
+    nodeid: str,
+    rows: list[tuple[str, str, str | None, str]],
+    off: list[str],
+    baseline: dict[str, str],
+) -> list[str]:
+    """What fails the test whose window held these rows: a group the baseline does not list, and
+    a write transaction that ran while the journal was off or failed (its writes were not
+    watched). Counts the raw rows and the groups seen."""
+    raw = sum(1 for _t, _o, _b, site in rows if not site)
+    if raw:
+        _wj_raw[nodeid.split("::")[0]] += raw
+    _wj_seen.update(wj_groups(rows))
+    problems = []
+    unknown = wj_unknown(rows, baseline)
+    if unknown:
+        problems.append(
+            "governed write(s) outside an authorized scope from a group the baseline does not "
+            "list: " + "; ".join(unknown[:5]) + " (give it an authorize scope, or it is a new gap)"
+        )
+    if off and nodeid not in wj_off_tests():
+        problems.append(
+            f"a write transaction ran while the write journal was not watching ({off[0]}): its "
+            "writes were not judged"
+        )
+    return problems
+
+
+@pytest.fixture
+def strict_isolated() -> "_Iterator[None]":
+    """Strict mode on, with logs of its own: what the test does here is neither judged by the
+    session's fixture nor drained from it. Undone here, before the session's fixture judges."""
+    from crewhub_loops.domain import write_journal as wj
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wj, "_strict_forced", [True])
+        mp.setattr(wj, "_strict_log", [])
+        mp.setattr(wj, "_strict_off", [])
+        mp.setattr(wj, "_cursors", {"judge": 0, "off": 0, "inspect": 0})
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
-    """CL-853 B1: with CHL_WRITE_JOURNAL_STRICT=1 (or `full`) an uncovered governed write inside a `write_tx` of the PRODUCT fails
-    the test that made it unless its GROUP (opener module::function, table, operation) is a line of the baseline. A `write_tx` a
-    test opens itself is a fixture, never judged. `full` (check.sh) also fails the run for a baseline line no test reached.
-    With CHL_WRITE_JOURNAL_STRICT_REPORT=<file> the rows are appended there as JSON lines and nothing fails: a survey, never
-    for check.sh (it writes a file). Off (the default): nothing is recorded and this costs one environment read."""
+    """CL-853 B1 (strict test mode, see `_wj_mode`). An uncovered governed write fails the test
+    whose window holds it unless its GROUP, `opener > issuer table operation`, is a line of the
+    baseline. The issuer is the product function that ran the statement; the opener is the
+    product function that opened the transaction, or `test-entry:` and the outermost product
+    function a test called when the test opened it (a transaction a test opens is NOT exempt:
+    the product writes made inside it are judged). A row with no product frame on its stack is a
+    test's own raw SQL: counted in the run's summary, no group. No setup drain: rows made outside
+    a test's window (a module or session fixture, the app's start and stop, a thread between
+    tests) are judged with the next test, or at the end of the session. A write transaction run
+    while the journal was off or failed fails the test unless it is on the pinned off-tests
+    list. Off (no option): nothing is recorded."""
     from crewhub_loops.domain import write_journal as _wj
 
     mode = _wj_mode(request.config)
-    if mode not in ("1", "full"):
+    if not mode:
         yield
         return
-    _wj.revive()  # a test that switched the journal off must not hide the next test's writes (the worker's order)
-    _wj.strict_take()
+    _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     yield
-    rows = _wj.strict_take()
-    report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
-    if rows and report:
-        import json as _json
+    rows = _wj.strict_judge_take()
+    off = _wj.strict_off_take()
+    if mode == "report":
+        report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
+        if rows and report:
+            import json as _json
 
-        with open(report, "a", encoding="utf-8") as out:
-            for table, op, obj, site in rows:
-                out.write(
-                    _json.dumps(
-                        {
-                            "test": request.node.nodeid,
-                            "table": table,
-                            "op": op,
-                            "object": obj,
-                            "site": site,
-                        }
-                    )
-                    + "\n"
-                )
+            with open(report, "a", encoding="utf-8") as out:
+                for table, op, obj, site in rows:
+                    row = {"table": table, "op": op, "object": obj, "site": site}
+                    out.write(_json.dumps({"test": request.node.nodeid, **row}) + "\n")
         return
-    groups = wj_groups(rows)
-    raw = sum(1 for _t, _o, _b, site in rows if not site)  # no product frame: a test's own raw SQL
-    if raw:
-        _wj_raw[request.node.nodeid.split("::")[0]] += raw
-    _wj_seen.update(groups)
-    unknown = wj_unknown(rows, wj_baseline())
-    if unknown:
-        pytest.fail(
-            "governed write(s) outside an authorized scope from a group the baseline does not list: "
-            + "; ".join(unknown[:5])
-            + " (give it an authorize scope, or it is a new gap)"
-        )
+    problems = wj_problems(request.node.nodeid, rows, off, wj_baseline())
+    if problems:
+        pytest.fail("; ".join(problems))
 
 
 def _wj_finish(session: Any) -> None:
-    """CL-853 B1: a worker hands what it saw to the controller (no file); the controller fails a `full` run for a baseline
-    line nobody reached (stale: the group was scoped, so its line must go)."""
+    """CL-853 B1, the end of the session. What no test's window held is judged here (a worker
+    hands its findings to the controller through `workeroutput`, no file). The controller owns
+    the exit status: a group seen and not in the baseline fails the run whatever a test's own
+    report said (an `xfail` swallows a teardown failure); in `full` it also fails for a stale
+    line (the group was scoped), a worker that errored or sent no report, and a narrowed
+    collection (`-k`, `-m`, a deselected test): a partial run proves nothing."""
     config = session.config
-    if _wj_mode(config) not in ("1", "full"):
+    from crewhub_loops.domain import write_journal as _wj
+
+    mode = _wj_mode(config)
+    if not mode or mode == "report":
         return
+    leftover = _wj.strict_judge_take()
+    off = _wj.strict_off_take()
+    if leftover or off:
+        _wj_late.extend(wj_problems("(outside any test)", leftover, off, wj_baseline()))
     if hasattr(config, "workeroutput"):
         config.workeroutput["wj_seen"] = sorted(_wj_seen)
         config.workeroutput["wj_raw"] = dict(_wj_raw)
+        config.workeroutput["wj_late"] = list(_wj_late)
         return
+    out = sys.stderr
+    failures: list[str] = []
     if _wj_raw or _wj_raw_by_workers:
         total = collections.Counter(_wj_raw) + collections.Counter(_wj_raw_by_workers)
-        sys.stderr.write(
+        out.write(
             f"\nwrite journal strict: {sum(total.values())} uncovered row(s) with no product frame "
             f"(a test's own raw SQL, not judged) in {len(total)} test file(s): "
             + ", ".join(f"{name} ({n})" for name, n in total.most_common())
             + "\n"
         )
-    if _wj_mode(config) != "full":
-        return
-    stale = sorted(wj_baseline().keys() - _wj_seen - _wj_seen_by_workers)
-    if stale:
-        sys.stderr.write(
-            "\nwrite-uncovered baseline: line(s) no test reached (remove them, the group is scoped now): "
-            + "; ".join(stale)
-            + "\n"
-        )
+    seen = _wj_seen | _wj_seen_by_workers
+    baseline = wj_baseline()
+    failures += [f"group not in the baseline: {g}" for g in sorted(seen - baseline.keys())]
+    failures += list(_wj_late) + list(_wj_late_by_workers)
+    if mode == "full":
+        failures += [
+            f"line no test reached (remove it, the group is scoped now): {g}"
+            for g in sorted(baseline.keys() - seen)
+        ]
+        failures += list(_wj_worker_errors)
+        if _wj_workers["reported"] != _wj_workers["started"]:
+            failures.append(
+                f"{_wj_workers['started']} worker(s) started, {_wj_workers['reported']} handed "
+                "the journal report: a partial run"
+            )
+        option = config.option
+        if getattr(option, "keyword", "") or getattr(option, "markexpr", "") or _wj_deselected[0]:
+            failures.append("the collection was narrowed (-k, -m, a deselected test): partial run")
+    if failures:
+        out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
         session.exitstatus = 1
 
 
-def _wj_nodedown(node: Any) -> None:
+def _wj_nodedown(node: Any, error: Any = None) -> None:
     out = getattr(node, "workeroutput", {})
+    if error:
+        _wj_worker_errors.append(f"a worker went down with an error: {str(error)[:120]}")
+    if "wj_seen" in out:
+        _wj_workers["reported"] += 1
     _wj_seen_by_workers.update(out.get("wj_seen", []))
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
+    _wj_late_by_workers.extend(out.get("wj_late", []))

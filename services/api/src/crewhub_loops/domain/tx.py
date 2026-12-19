@@ -12,6 +12,7 @@ After commit the bus is notified with the highest seq written.
         tx.add_delivery(seq, recipient_id, ticket_id, "assigned")
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import crewhub_loops
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
@@ -99,12 +101,14 @@ class Tx:
         name = f"tx_sp_{self._savepoints}"
         max_seq = self.max_seq
         candidates = list(self.automation_candidates)
+        attributed = len(self.attrib)
         self._sql(f"SAVEPOINT {name}")
         try:
             yield
         except BaseException:
             self._sql(f"ROLLBACK TO {name}")
             self._sql(f"RELEASE {name}")
+            del self.attrib[attributed:]  # its journal rows are gone and their numbers are reused
             self.max_seq = max_seq
             self.automation_candidates[:] = candidates
             self.observer_state = None  # a switch it read may have been rolled back
@@ -436,51 +440,59 @@ def _attribution_of(payload: str | None) -> dict[str, Any]:
     }
 
 
-_ISSUER_SKIP = (
-    os.path.join("domain", "tx.py"),
-    os.path.join("domain", "write_journal.py"),
-    os.path.join("db", "connection.py"),
+_PACKAGE = os.path.dirname(crewhub_loops.__file__) + os.sep  # the product's own directory
+_NOT_THE_ISSUER = tuple(  # this file, the journal and the database module, package-relative
+    os.path.join(_PACKAGE, *parts)
+    for parts in (("domain", "tx.py"), ("domain", "write_journal.py"), ("db", "connection.py"))
 )
 
 
-def _product_frames(skip_contextlib: bool = False) -> list[str]:
-    """Strict test mode only: the frames of the PRODUCT (`crewhub_loops/`) on the stack, innermost
-    first, each as `path::qualified function name` (never a line; the path starts at the package,
-    never a home folder). This file, the journal and the database module are not counted."""
+def _product_id(frame: Any) -> str | None:
+    """`path::qualified function name` of a frame of the PRODUCT (a file inside the package
+    directory, package-relative with `/`, never a line, never a home folder), else None."""
+    name = frame.f_code.co_filename
+    if not name.startswith(_PACKAGE) or name in _NOT_THE_ISSUER:
+        return None
+    return f"{name[len(_PACKAGE) :].replace(os.sep, '/')}::{frame.f_code.co_qualname}"
+
+
+def _product_frames() -> list[str]:
+    """Strict test mode only: the product frames on the stack, innermost first."""
     frames: list[str] = []
     frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
     while frame is not None:
-        name = frame.f_code.co_filename.replace(os.sep, "/")
-        if "/crewhub_loops/" in name and not name.endswith(_ISSUER_SKIP):
-            frames.append(f"{name.rsplit('/crewhub_loops/', 1)[1]}::{frame.f_code.co_qualname}")
+        found = _product_id(frame)
+        if found is not None:
+            frames.append(found)
         frame = frame.f_back
     return frames
 
 
 def _opener() -> str:
-    """Strict test mode only: who opened this write transaction when that is a product frame (the
-    first frame outside this file, the journal, the database module and `contextlib`), else `""`
+    """Strict test mode only: the product function that opened this write transaction (the first
+    frame that is not this file, the journal, the database module or `contextlib`), else `""`
     (a test opened it)."""
     frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
     while frame is not None:
-        name = frame.f_code.co_filename.replace(os.sep, "/")
-        if not (name.endswith(_ISSUER_SKIP) or name.endswith("contextlib.py")):
-            if "/crewhub_loops/" in name:
-                return f"{name.rsplit('/crewhub_loops/', 1)[1]}::{frame.f_code.co_qualname}"
-            return ""
-        frame = frame.f_back
+        name = frame.f_code.co_filename
+        if name in _NOT_THE_ISSUER or name == contextlib.__file__:
+            frame = frame.f_back
+            continue
+        return _product_id(frame) or ""
     return ""
 
 
 def _group_site(opener: str) -> str:
     """Strict test mode only: the group key of the statement being run: `opener > issuer`. The
-    issuer is the innermost product frame (the function that ran the statement); the opener is the
+    issuer is the innermost product frame (the function that ran the statement). The opener is the
     transaction's own opener when that is a product frame, else `test-entry:` and the OUTERMOST
-    product frame (the entry a test called). `""` when no product frame is on the stack (a test's
-    own raw SQL: counted, never a group)."""
+    product frame (the entry a test called). `""` is a test's own raw SQL: the statement went
+    through this class and no product frame is on its stack, in a transaction a test opened. A
+    product opener with no product frame on the statement's stack (a thread, an executor) is
+    `opener > (no product frame)`: judged, never raw."""
     frames = _product_frames()
     if not frames:
-        return ""
+        return f"{opener} > (no product frame)" if opener else ""
     return f"{opener or 'test-entry:' + frames[-1]} > {frames[0]}"
 
 

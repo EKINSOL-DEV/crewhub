@@ -695,44 +695,94 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
     assert found == []
 
 
-def test_strict_mode_names_the_product_function_that_issued_an_uncovered_write_inside_a_test_tx(
-    monkeypatch: pytest.MonkeyPatch,
+def test_strict_mode_names_the_opener_and_the_issuer_of_an_uncovered_write(
+    strict_isolated: None,
 ) -> None:
-    """THE RULE: the group key is the product frame that issued the statement, whoever opened the
-    transaction. A product write inside a transaction a TEST opened is judged by its own function;
-    only a row with no product frame (the test's own raw SQL) is anonymous."""
-    monkeypatch.setenv(wj.STRICT_ENV, "1")
+    """THE RULE: the key is `opener > issuer`. The issuer is the product function that ran the
+    statement; the opener is the product function that opened the transaction, or `test-entry:`
+    and the outermost product function a test called. A transaction a TEST opens is judged by its
+    product writes; only a row with no product frame (the test's own raw SQL) is anonymous."""
     from crewhub_loops.domain.tickets import create_ticket_in_tx
 
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
     tid = str(t["id"])
-    wj.strict_take()
-    with write_tx(db, None) as tx:  # opened by this TEST
-        create_ticket_in_tx(tx, actor_id="nick", project="demo", title="product write")
-    rows = wj.strict_take()
-    assert rows, "a product write inside a test-opened tx must be kept"
-    entry = "test-entry:domain/tickets.py::create_ticket_in_tx"
-    assert {r[3] for r in rows} == {f"{entry} > domain/tickets.py::create_ticket_in_tx"}
-    wj.strict_take()
-    create_ticket(db, None, actor_id="nick", project="demo", title="product opens the tx")
     assert {r[3] for r in wj.strict_take()} == {
         "domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx"
-    }  # a product opener names itself; a new opener of the same issuer is a new group
-    assert {(r[0], r[1]) for r in rows} >= {("tickets", "insert")}
+    }  # a product opener names itself
+    with write_tx(db, None) as tx:  # opened by this TEST
+        create_ticket_in_tx(tx, actor_id="nick", project="demo", title="product write")
+    entry = "test-entry:domain/tickets.py::create_ticket_in_tx"
+    assert {r[3] for r in wj.strict_take()} == {f"{entry} > domain/tickets.py::create_ticket_in_tx"}
     with write_tx(db, None) as tx:  # the test's own raw SQL: no product frame
         tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
-    rows = wj.strict_take()
-    assert [(r[0], r[1], r[2], r[3]) for r in rows] == [("tickets", "update", tid, "")]
+    assert [(r[0], r[1], r[2], r[3]) for r in wj.strict_take()] == [("tickets", "update", tid, "")]
     with write_tx(db, None) as tx:  # the same raw write inside its scope
         with wj.authorize(tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", tid),)):
             tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (tid,))
     assert wj.strict_take() == []
 
 
+def test_a_rolled_back_savepoint_does_not_lend_its_group_to_the_next_statement(
+    strict_isolated: None,
+) -> None:
+    """SQLite reuses the numbers of the journal rows a savepoint rollback removed: the next
+    statement must not be filed under the rolled-back statement's group."""
+    from crewhub_loops.domain.tickets import create_ticket_in_tx
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.strict_take()
+    with write_tx(db, None) as tx:
+        try:
+            with tx.savepoint():
+                create_ticket_in_tx(tx, actor_id="nick", project="demo", title="rolled back")
+                raise ValueError("refused")
+        except ValueError:
+            pass
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert [(r[0], r[1], r[3]) for r in wj.strict_take()] == [("tickets", "update", "")]
+
+
+def test_a_write_no_statement_range_covers_is_its_own_group_never_raw_sql(
+    strict_isolated: None,
+) -> None:
+    """A helper writing through `tx.conn` (or a reused cursor) is attributed to nothing: it is
+    judged as `opener > (unattributed)`, so it fails unless baselined."""
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.strict_take()
+    with write_tx(db, None) as tx:
+        tx.conn.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert [r[3] for r in wj.strict_take()] == ["test-entry:(unknown) > (unattributed)"]
+
+
+def test_a_statement_with_no_product_frame_under_a_product_opener_is_judged_not_raw() -> None:
+    """A thread or executor drops the product frames: with a product opener the key says so."""
+    import threading
+
+    from crewhub_loops.domain import tx as tx_mod
+
+    seen: list[str] = []
+    thread = threading.Thread(target=lambda: seen.append(tx_mod._group_site("domain/x.py::open")))
+    thread.start()
+    thread.join()
+    assert seen == ["domain/x.py::open > (no product frame)"]
+    assert tx_mod._group_site("") == ""  # a test-opened transaction: a test's own raw SQL
+
+
+def test_a_write_transaction_run_while_the_journal_is_off_is_recorded(
+    strict_isolated: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, _ = world()
+    monkeypatch.setenv(wj.ENV, "off")
+    create_ticket(db, None, actor_id="nick", project="demo", title="unwatched")
+    assert wj.strict_off_take() == [f"{wj.ENV}=off"]
+
+
 def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(wj.STRICT_ENV, raising=False)
     monkeypatch.setattr(wj, "_strict_forced", [])  # the session may have it on (check.sh)
+    monkeypatch.setattr(wj, "_strict_log", [])
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
     with write_tx(db, None) as tx:

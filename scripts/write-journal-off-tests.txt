@@ -1,0 +1,13 @@
+# CL-853 B1: the tests that switch the write journal off, or make it fail, ON PURPOSE (the journal's own tests).
+# In strict mode a write transaction run while the journal is off or failed fails its test (those writes were not watched);
+# these tests are the only exemption. One `test id | reason` per line, sorted. It can only SHRINK; a new line is a new back door
+# and needs the coordinator's word (check.sh refuses an added line, see the baseline-growth check).
+tests/test_write_journal.py::test_a_cancellation_raised_by_a_log_filter_never_reaches_the_write | makes the journal's log filter raise on purpose
+tests/test_write_journal.py::test_a_declaration_that_does_not_fit_the_schema_installs_nothing_and_fails_closed | installs a wrong declaration on purpose
+tests/test_write_journal.py::test_a_failing_journal_never_fails_the_write_and_switches_itself_off_once | makes the journal fail on purpose
+tests/test_write_journal.py::test_a_log_handler_that_raises_does_not_reach_the_write | makes the journal's log line fail on purpose
+tests/test_write_journal.py::test_a_move_and_a_reorder_on_an_old_schema_pass_with_the_journal_off | an old schema switches the journal off on purpose
+tests/test_write_journal.py::test_a_move_with_the_journal_off_reads_nothing_journal_only | moves a ticket with the journal off on purpose
+tests/test_write_journal.py::test_every_statement_the_journal_runs_is_temp_only | runs the journal off and failed to list its statements
+tests/test_write_journal.py::test_off_installs_nothing_and_the_write_is_as_before | switches the journal off on purpose (CHL_WRITE_JOURNAL=off)
+tests/test_write_journal.py::test_off_says_so_once_in_the_log | switches the journal off on purpose, checks its one log line
