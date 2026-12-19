@@ -117,6 +117,9 @@ gen_design_mirror|design: design/{tokens,kit}.css are byte-identical to apps/web
 gen_schemas|schemas: docs/host-report.schema.json, docs/team.schema.json and docs/team-inputs.schema.json are what the models give
 gen_plugin_docs|plugin docs: docs/plugin-api/ is what the hook API and the manifest model give, and holds only public text
 GENERATORS
+# CL-864 G3: the plugin API keeps the owner's promise (CL-852 Q1): additions only within one major version, a removal only after a
+# deprecation that shipped in a full release; compared with the committed baseline of the last release (docs/plugin-api/released/).
+run "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
 # Every compose file is read as YAML (7/10: an unquoted value with ": " in compose.mac.yaml stopped every Mac install, and nothing here
 # parsed it; docker is not needed for this, only the YAML reader the API already has).
 report_public_skip compose.omarchy.yaml "overlay YAML validation"
