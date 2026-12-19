@@ -1,4 +1,4 @@
-"""CL-840. Fake descriptors and a clock exercise the real spool opening and macOS startup paths."""
+"""CL-840, CL-843. Fake descriptors and a clock exercise the real spool opening and macOS startup paths."""
 
 import errno
 import fcntl
@@ -22,7 +22,12 @@ class Rig:
         self.attempts: list[float] = []
         self.closed: list[int] = []
         self.locked = False
+        self.dir_held_until = 0.0  # another writer holds the spool folder until then
+        self.dir_locked = False
         self.named_inode = LOCK
+        self.lock_error: OSError | None = (
+            None  # what flock on the lock file raises (the folder's is unaffected)
+        )
 
     def monotonic(self):
         return self.now
@@ -32,8 +37,17 @@ class Rig:
         self.now += seconds
 
     def flock(self, fd, mode):
-        assert fd == LOCK and mode == (fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert not self.locked and not self.closed
+        assert fd in (DIR, LOCK) and mode == (fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not self.closed
+        if fd == DIR:  # the folder first, always
+            assert not self.dir_locked and not self.locked
+            if self.now < self.dir_held_until:
+                raise BlockingIOError(errno.EWOULDBLOCK, "occupied", str(SPOOL.parent))
+            self.dir_locked = True
+            return
+        assert self.dir_locked and not self.locked
+        if self.lock_error is not None:
+            raise self.lock_error
         self.attempts.append(self.now)
         if self.now < self.busy_until:
             raise BlockingIOError(errno.EWOULDBLOCK, "occupied", str(SPOOL))
@@ -43,7 +57,7 @@ class Rig:
         assert dir_fd == DIR and mode == 0o600
         assert flags == (os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC)
         if name == SPOOL.name + ".lock":
-            assert not self.attempts
+            assert not self.attempts and self.dir_locked
             return LOCK
         assert name == SPOOL.name and self.locked and self.named_inode == LOCK
         return DATA
@@ -53,7 +67,7 @@ class Rig:
         return self.fstat(self.named_inode)
 
     def fstat(self, fd):
-        return SimpleNamespace(st_mode=0o100600, st_uid=42, st_dev=1, st_ino=fd)
+        return SimpleNamespace(st_mode=0o100600, st_uid=42, st_dev=1, st_ino=fd, st_nlink=1)
 
 
 @pytest.fixture
@@ -106,7 +120,8 @@ def test_delayed_syscall_success_after_deadline_is_not_accepted(rig):
 
     def delayed(fd, mode):
         acquire(fd, mode)
-        rig.now += 6
+        if fd == LOCK:
+            rig.now += 6
 
     rig.flock = delayed
     with pytest.raises(lane_spool.SpoolLocked):
@@ -114,20 +129,37 @@ def test_delayed_syscall_success_after_deadline_is_not_accepted(rig):
     assert rig.closed == [LOCK, DIR]
 
 
-def test_replaced_lock_does_not_grant_access_to_the_data(rig):
-    rig.busy_until = 0.1
-    rig.named_inode += 1
+@pytest.mark.parametrize("wait", [False, True])
+def test_replaced_lock_does_not_grant_access_to_the_data(rig, wait):
+    rig.named_inode += 1  # the lock file's name now points at another file than the one locked
     with pytest.raises(lane_spool.SpoolDirError, match="lock changed"):
-        lane_spool.Spool(SPOOL, wait_for_lock=True)
+        lane_spool.Spool(SPOOL, wait_for_lock=wait)
     assert rig.closed == [LOCK, DIR]
+
+
+def test_a_writer_holding_the_folder_keeps_a_second_out_even_after_its_lock_file_was_replaced(rig):
+    rig.dir_held_until = 60  # writer A runs on; its lock file was deleted and made again
+    rig.named_inode += 1
+    with pytest.raises(lane_spool.SpoolLocked):
+        lane_spool.Spool(SPOOL, wait_for_lock=True)
+    assert rig.now == 5 and not rig.attempts  # never reached the lock file, nor the data
+    assert rig.closed == [DIR]
+
+
+def test_a_folder_without_flock_is_refused_and_never_used_unlocked(rig):
+    def unsupported(fd, _mode):
+        raise OSError(errno.EOPNOTSUPP, "not supported", str(SPOOL.parent))
+
+    rig.flock = unsupported
+    with pytest.raises(lane_spool.SpoolLockUnsupported) as error:
+        lane_spool.Spool(SPOOL, wait_for_lock=True)
+    assert "lab-marker" not in str(error.value)
+    assert rig.now == 0 and rig.closed == [DIR]
 
 
 @pytest.mark.parametrize("wait", [False, True])
 def test_unrelated_flock_errors_keep_their_errno_and_never_sleep(rig, wait):
-    def fail(*_):
-        raise OSError(errno.EIO, "failed", str(SPOOL))
-
-    rig.flock = fail
+    rig.lock_error = OSError(errno.EIO, "failed", str(SPOOL))
     with pytest.raises(OSError) as caught:
         lane_spool.Spool(SPOOL, wait_for_lock=wait)
     assert caught.value.errno == errno.EIO
@@ -212,11 +244,7 @@ def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, c
     if cause == "busy":
         rig.busy_until = 30
     elif cause == "io error":
-
-        def io_error(*_):
-            raise OSError(errno.EIO, "failed", str(SPOOL))
-
-        rig.flock = io_error
+        rig.lock_error = OSError(errno.EIO, "failed", str(SPOOL))
     else:
 
         def unsafe(_):

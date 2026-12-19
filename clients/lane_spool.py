@@ -3,7 +3,9 @@
 
 Every batch is appended to this file and fsynced BEFORE the watcher advances its in-memory state, and is removed
 only after the server answered 2xx. A crash between the two, or a lost response, re-posts the batch on restart; the
-server's ordering check (`stale`) makes that harmless. JSON lines, mode 0600, one writer (an exclusive `flock`):
+server's ordering check (`stale`) makes that harmless. JSON lines, mode 0600, one writer (an exclusive `flock` on the
+spool's own folder, and on `<spool>.lock` as before; CL-843: the folder is the object every writer shares, so a lock
+file that is replaced under a running writer never lets a second one in. One spool per folder):
 
     {"id": 7, "batch": {...the PUT body...}}
     {"ack": 7}
@@ -53,6 +55,13 @@ class SpoolDirError(OSError):
 
 class SpoolLocked(Exception):
     """Another watcher holds the spool."""
+
+
+class SpoolLockUnsupported(SpoolDirError):
+    """The spool folder's filesystem has no `flock` (a network filesystem?): refused, the spool is never used unlocked."""
+
+
+_UNSUPPORTED = (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP)
 
 
 def _rows(batch: dict[str, Any]) -> int:
@@ -169,13 +178,15 @@ class Spool:
             raise
         return fd
 
-    def _claim(self, wait_for_lock: bool) -> None:
-        """A retiring macOS watcher can hold the lock briefly after launchd unloads its job."""
-        deadline = time.monotonic() + LOCK_WAIT_S if wait_for_lock else None
+    def _claim(self, fd: int, deadline: float | None) -> None:
+        """One exclusive flock on `fd`. Without a deadline exactly one attempt; with one (a macOS service start: a retiring
+        watcher can hold the lock briefly after launchd unloads its job) retried on contention only, until the deadline."""
         while deadline is None or time.monotonic() < deadline:
             try:
-                fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
+                if exc.errno in _UNSUPPORTED:
+                    raise SpoolLockUnsupported("exclusive locking is unavailable for the lane spool folder: refused") from None
                 if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
                     raise
                 if deadline is None:  # standalone watches still make exactly one attempt
@@ -194,20 +205,29 @@ class Spool:
         raise SpoolLocked(f"could not acquire the lane spool lock within {LOCK_WAIT_S:g} seconds")
 
     def _open(self, wait_for_lock: bool) -> None:
-        # A rewrite replaces the data inode. Hold a separate lock throughout, including recovery.
+        # A rewrite replaces the data inode, so the data file is never the lock. CL-843: the stable lock is the spool's
+        # folder (the descriptor `_secure_dir` walked to); `<spool>.lock` is still taken too, so a writer of an older
+        # release that knows only that file is kept out as well. Both are held throughout, including recovery, and
+        # share one deadline.
         with ExitStack() as opened:
             self._dir = self._secure_dir()
             opened.callback(os.close, self._dir)
+            deadline = time.monotonic() + LOCK_WAIT_S if wait_for_lock else None
+            self._claim(self._dir, deadline)
             flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
             name = self.path.name + ".lock"
             self._lock = os.open(name, flags, 0o600, dir_fd=self._dir)
             opened.callback(os.close, self._lock)
             info = os.fstat(self._lock)
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-                raise SpoolDirError(f"the spool lock {name} is not ours or is readable by others: refused")
-            self._claim(wait_for_lock)
-            if wait_for_lock and not os.path.samestat(info, os.stat(name, dir_fd=self._dir, follow_symlinks=False)):
-                raise SpoolDirError("the spool lock changed during startup")
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                raise SpoolDirError(f"the spool lock {name} is not a private, single-linked file of ours: refused")
+            self._claim(self._lock, deadline)
+            try:  # on every path: the name must still be the file that was locked
+                named = os.stat(name, dir_fd=self._dir, follow_symlinks=False)
+            except FileNotFoundError:
+                named = None
+            if named is None or not os.path.samestat(info, named):
+                raise SpoolDirError("the spool lock changed while it was taken: refused")
             self._fd = os.open(self.path.name, flags, 0o600, dir_fd=self._dir)
             opened.callback(os.close, self._fd)
             info = os.fstat(self._fd)

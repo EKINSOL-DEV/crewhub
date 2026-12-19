@@ -753,6 +753,8 @@ def open_spool(path: Path, *, once: bool) -> lane_spool.Spool:
         return lane_spool.Spool(path)
     try:
         return lane_spool.Spool(path, wait_for_lock=True, on_wait=lambda: log("waiting for the previous spool writer to finish"))
+    except lane_spool.SpoolLockUnsupported:
+        raise ConfigProblem("exclusive locking is unavailable for the lane spool folder (a network filesystem?): refused") from None
     except lane_spool.SpoolDirError:
         # Its own message names the spool folder: the service log gets a fixed sentence instead.
         raise ConfigProblem("the lane spool folder or its files are unsafe or changed (not private to this user): refused") from None
