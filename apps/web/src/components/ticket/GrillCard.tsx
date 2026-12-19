@@ -2,7 +2,8 @@
    Buttons and Chips (no new primitive). A question may offer choices (Buttons, the recommended one marked): a click saves THAT answer at once; a question is also answered
    through its own box ("write your own") with its own Save. An answer is a comment held back, saved as it is given and changeable until the agent is told: ONCE, when the last
    question of the round is answered, or when the person sends what they have. On an ordinary ticket the card is called "Questions" and shows only when there are questions;
-   on a grill ticket it is "Grill" and always there. */
+   on a grill ticket it is "Grill" and always there. CL-813: a question of a WITHDRAWN round has no buttons and no box: it is marked, with who withdrew it and when
+   (a saved answer that was never sent stays readable). */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { GrillQuestionOut, RichBody } from "../../api/types";
 import { useT } from "../../i18n";
@@ -12,9 +13,11 @@ import { Button, Card, Chip } from "../primitives";
 import { useGrill, useGrillWrites } from "../../api/tickets";
 import { typedTextRefusal } from "../../api/client";
 import { isEmptyDoc, RichView } from "./Rich";
+import { formatMomentSentence } from "../../lib/time";
 
 function StateChip({ q }: { q: GrillQuestionOut }) {
   const { t } = useT();
+  if (q.withdrawnAt) return <Chip data-testid={`grill-withdrawn-${q.position}`}>{t("grill.state.withdrawn")}</Chip>;
   if (q.sent) return <Chip.Check state="ok">{t("grill.state.sent")}</Chip.Check>;
   if (q.answer !== null) return <Chip.Check state="ok">{t("grill.state.answered")}</Chip.Check>;
   return <Chip.Check state="unknown">{t("grill.state.open")}</Chip.Check>;
@@ -50,6 +53,22 @@ function useFocusBoxWhen(open: boolean, editor: RefObject<RichTextEditorHandle |
     frame = requestAnimationFrame(focus);
     return () => cancelAnimationFrame(frame);
   }, [open, editor]);
+}
+
+/** CL-813: a question of a withdrawn round: the head, the question, who withdrew it and when, and a saved answer that was never sent. No Button, no box. */
+function WithdrawnQuestion({ q }: { q: GrillQuestionOut }) {
+  const { t, lang } = useT();
+  return (
+    <li className="grill-q" data-state="withdrawn" data-testid={`grill-q-${q.position}`}>
+      <div className="cluster grill-q-head">
+        <span className="grill-q-n">{t("grill.question", { n: q.position })}</span>
+        <StateChip q={q} />
+      </div>
+      <p className="grill-q-text">{q.question}</p>
+      <p className="hint">{t("grill.withdrawnBy", { name: q.withdrawnByName ?? q.withdrawnBy ?? "", when: formatMomentSentence(t, q.withdrawnAt ?? "", { lang }) })}</p>
+      {q.answer !== null ? (q.answerBody ? <RichView body={q.answerBody} className="grill-q-answer prose" /> : <p className="grill-q-answer">{q.answer}</p>) : null}
+    </li>
+  );
 }
 
 /** `failed`: the save of THIS answer failed: `null` for the card's own sentence, or the server's sentence of a refused typed text (CL-624: the draft stays). */
@@ -162,9 +181,9 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
   const [failedAt, setFailedAt] = useState<{ position: number; sentence: string | null } | null>(null);
   const [showEarlier, setShowEarlier] = useState(false);
   const grill = q.data?.grill;
-  if (!isGrill && (!grill || grill.total === 0)) return null; // an ordinary ticket shows the card only when it has questions
+  if (!isGrill && (!grill || grill.questions.length === 0)) return null; // an ordinary ticket shows the card only when it has questions (a withdrawn round counts: it stays visible, marked)
   const rounds = grill ? roundsOf(grill.questions) : [];
-  const openRounds = rounds.filter(([, list]) => list.some((item) => !item.sent));
+  const openRounds = rounds.filter(([, list]) => list.some((item) => !item.sent && !item.withdrawnAt)); // a withdrawn question is never open
   const current = openRounds.length > 0 ? openRounds : rounds.slice(-1);
   const earlier = rounds.filter((r) => !current.includes(r));
   const many = rounds.length > 1;
@@ -173,7 +192,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
     <section key={round} className="grill-round" aria-label={many ? t("grill.round", { n: round }) : undefined}>
       {many ? <h3 className="grill-round-title">{t("grill.round", { n: round })}</h3> : null}
       <ol className="grill-list">
-        {list.map((item) => (
+        {list.map((item) => item.withdrawnAt ? <WithdrawnQuestion key={item.questionCommentId} q={item} /> : (
           <Question key={item.questionCommentId} q={item} canAnswer={canAnswer} saving={answer.isPending} failed={failedAt?.position === item.position ? failedAt.sentence : false} onSave={onSave(item.position)} />
         ))}
       </ol>
@@ -183,7 +202,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
     <Card as="section" aria-labelledby="grill-title" data-testid="grill-card">
       <Card.Header title={isGrill ? t("grill.title") : t("grill.titleQuestions")} titleId="grill-title" action={grill && grill.total > 0 ? <Chip>{t("grill.progress", { answered: grill.answered, total: grill.total })}</Chip> : undefined} />
       <Card.Body>
-        {q.isError ? <p role="alert">{t("grill.loadError")}</p> : !grill ? <p className="hint" role="status">{t("common.loading")}</p> : grill.total === 0 ? <p className="hint">{t("grill.empty")}</p> : (
+        {q.isError ? <p role="alert">{t("grill.loadError")}</p> : !grill ? <p className="hint" role="status">{t("common.loading")}</p> : grill.questions.length === 0 ? <p className="hint">{t("grill.empty")}</p> : (
           <>
             {current.map(renderRound)}
             {earlier.length > 0 ? (
