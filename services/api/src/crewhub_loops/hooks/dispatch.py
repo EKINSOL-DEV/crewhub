@@ -20,6 +20,7 @@ counted call (`observe`), never "everyone is enabled". Implementations are synch
 dispatcher is called inside the thread that owns the transaction.
 """
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
@@ -128,8 +129,11 @@ class Dispatcher:
             for key in sorted(want.keys() | got.keys()):
                 if want.get(key, 0) != got.get(key, 0):
                     feature_id, cadence = key
-                    if self.observation.mismatch("job_start", feature_id, f"{cadence}s"):
-                        self.warn_once("job_start", f"start list differs for {feature_id}")
+                    # the cadence is in the hook word, the project slot stays a project (none)
+                    if self.observation.mismatch(f"job_start {cadence}s", feature_id, None):
+                        self.warn_once(
+                            "job_start", f"start list differs for {feature_id} at {cadence}s"
+                        )
         except Exception:  # noqa: BLE001 - observing never reaches the start
             try:
                 self.observation.error()
@@ -137,26 +141,21 @@ class Dispatcher:
                 self.record_lost()
 
     def unload(self) -> int:
-        """The server is stopping: run EVERY `on_unload` implementation of the registry, the
-        dependents of a feature before the feature (the reverse of the dispatch order), and go on
-        after one raises: its failure is recorded and counted, never stops the rest. Returns how
-        many failed. Only what was registered through the registry runs here; an SDK 1 plugin's
-        `ctx.on_unload` undos are the loader's own, unchanged."""
-        failed = 0
-        for impl in reversed(self.registry.table.impls.get(ON_UNLOAD.name, ())):
+        """The server is stopping: the `on_unload` hook, through the one dispatch path like every
+        other hook. In `observe` mode (the default, all of step 7) it records what WOULD be called,
+        dependents before what they need, and calls nothing; in `execute` mode every
+        implementation runs in that order and one failing never stops the others (a collect
+        hook). Returns how many failed. An SDK 1 plugin's `ctx.on_unload` undos are the loader's
+        own and unchanged. Never raises into a shutdown."""
+        try:
+            outcome = Session(self, _InstallationUnit()).call(ON_UNLOAD.name)
+            return len(outcome.failures)
+        except Exception:  # noqa: BLE001 - observation-grade: nothing here stops a shutdown
             try:
-                impl.fn()
-            except Exception as exc:  # noqa: BLE001 - one undo failing never stops the others
-                failed += 1
-                record = Failure(
-                    ON_UNLOAD.name, impl.feature_id, None, classify(exc), type(exc).__name__
-                )
-                try:
-                    self.observation.failure(record)
-                    self.warn_once(ON_UNLOAD.name, f"an undo of {impl.feature_id} failed", exc)
-                except Exception:  # noqa: BLE001
-                    self.record_lost()
-        return failed
+                self.observation.error()
+            except Exception:  # noqa: BLE001
+                self.record_lost()
+            return 0
 
     def observing(self, ctx: Context) -> "Session":
         """The session an observer keeps for one unit of work (its events share one enablement)."""
@@ -201,12 +200,14 @@ class Dispatcher:
                 self.record_lost()
 
     def record_lost(self) -> None:
-        """The observation record itself failed: ONE log line per process, whatever the log call
-        does (a failing log never leaves the observer path)."""
-        try:
-            self.warn_once("observation", "the record failed")
-        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
-            pass
+        """The observation record itself failed: ONE log line per PROCESS (not per dispatcher),
+        whatever the log call does (a failing log never leaves the observer path)."""
+        if not _lost_logged:
+            _lost_logged.append(True)
+            try:
+                log.warning("hooks: the observation record failed")
+            except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+                pass
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)
@@ -217,6 +218,19 @@ class Dispatcher:
         if key not in self._warned:
             self._warned.add(key)
             log.warning("hooks: %s: %s%s", spec, what, f" ({type(exc).__name__})" if exc else "")
+
+
+_lost_logged: list[bool] = []  # a lost observation record is logged once per process
+
+
+class _InstallationUnit:
+    """The unit of work of an installation-scope hook: it has no project, so it is never asked."""
+
+    def enabled(self, project_id: str) -> frozenset[str]:
+        raise HookError("an installation hook has no project")
+
+    def isolated(self) -> AbstractContextManager[None]:
+        raise HookError("an installation hook has no transaction")
 
 
 class Session:
@@ -311,6 +325,8 @@ class Session:
             chosen = self._filter(spec, impls, project_id)
         except Exception as exc:
             raise HookError(f"hook {spec.name}: the project's features could not be read") from exc
+        if spec.reverse:
+            chosen = chosen[::-1]
         if mode is Mode.OBSERVE:
             self._observe(spec, chosen, project_id)
             return Outcome(observed=True)
@@ -405,7 +421,7 @@ class Session:
         """One implementation of an `isolate` or `collect` hook. Only the implementation's OWN
         exception is caught; a failure of the context (start, rollback, restore) is a `HookError`
         that reaches the caller, and no further implementation runs."""
-        own: Exception | None = None
+        own: BaseException | None = None
         result: object = None
         if spec.kind is Kind.ISOLATE:
             try:
@@ -426,7 +442,9 @@ class Session:
         else:
             try:
                 result = self._run(spec, impl, kwargs)
-            except Exception as exc:  # noqa: BLE001 - isolated by the hook's kind
+            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+                # isolated by the hook's kind; a cancelled task an undo looked at (`task.result()`)
+                # raises CancelledError, which must not skip the other implementations
                 own = exc
         if own is None:
             return result, None

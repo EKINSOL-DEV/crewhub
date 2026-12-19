@@ -28,6 +28,8 @@ class Job:
 
 def check_job(feature_id: str, job: Job, *, core: bool) -> None:
     """Refuse a job a builder wrote wrongly, naming the feature and the job."""
+    if not isinstance(job, Job):
+        raise HookRegistrationError(f"feature {feature_id}: a job is a Job")
     where = f"feature {feature_id}, job {job.id!r}"
     if not isinstance(job.id, str) or not job.id:
         raise HookRegistrationError(f"feature {feature_id}: a job has an id")

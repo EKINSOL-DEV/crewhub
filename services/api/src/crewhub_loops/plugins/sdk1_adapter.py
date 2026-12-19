@@ -45,7 +45,8 @@ def timer_jobs(ctx: "PluginContext") -> tuple[Job, ...]:
     names them: `every 60s`, then `every 60s #2`."""
     seen: dict[int, int] = {}
     out: list[Job] = []
-    for seconds, fn in ctx.timers:
+    for raw, fn in ctx.timers:
+        seconds = int(raw)  # SDK 1 accepted an int subclass (an IntEnum): a plain int here
         seen[seconds] = seen.get(seconds, 0) + 1
         name = f"every {seconds}s" if seen[seconds] == 1 else f"every {seconds}s #{seen[seconds]}"
         out.append(Job(name, seconds, fn))

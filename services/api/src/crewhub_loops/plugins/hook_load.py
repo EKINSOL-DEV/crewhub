@@ -27,6 +27,7 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
+from crewhub_loops.hooks.jobs import check_job
 from crewhub_loops.hooks.registry import Registration, Registry
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
@@ -107,7 +108,10 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
     start that worked before (the plugin is then registered with no declarations)."""
     try:
-        return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=timer_jobs(ctx))
+        jobs = timer_jobs(ctx)
+        for job in jobs:  # the registry's own check, here, where a refusal cannot stop a start
+            check_job(plugin_id, job, core=False)
+        return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=jobs)
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "plugin %s: its contributions were not recorded (%s)", plugin_id, type(exc).__name__

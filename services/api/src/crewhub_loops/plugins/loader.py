@@ -277,6 +277,20 @@ def _warn_once(plugin_id: str, kind: str) -> None:
         log.warning("plugin %s: its project switch could not be read (%s)", plugin_id, kind)
 
 
+_LOST: set[str] = set()  # the observation lines already logged in this process
+
+
+def _observation_lost(what: str) -> None:
+    """A step of observation failed in the loader: ONE log line per process for each kind, and the
+    log call itself can never leave (a faulty handler never stops a start or a shutdown)."""
+    if what not in _LOST:
+        _LOST.add(what)
+        try:
+            log.warning("plugins: %s", what)
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
+
+
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
@@ -536,16 +550,18 @@ def _load_one(  # type: ignore[no-untyped-def]
 def unload_plugins(registry: PluginRegistry) -> None:
     """Every registration's undo, in reverse. Run when the app stops (the lifespan, CL-273); the
     routes stay mounted until then: a switch-off is the project's, not the process's."""
-    for installed in registry.list():
-        if installed.context is not None:
-            for undo in reversed(installed.context.undo):
-                undo()
-            installed.context.undo.clear()
-    if registry.unload_registered is not None:
-        try:  # observation-grade: it runs the registry's own undos and never stops the shutdown
-            registry.unload_registered()
-        except Exception:  # noqa: BLE001
-            log.warning("plugins: the registry's undos could not run")
+    try:
+        for installed in registry.list():
+            if installed.context is not None:
+                for undo in reversed(installed.context.undo):
+                    undo()
+                installed.context.undo.clear()
+    finally:  # an SDK 1 undo that raises still propagates as ever, and the registry's step runs
+        if registry.unload_registered is not None:
+            try:  # observation-grade: never stops a shutdown, a cancellation included
+                registry.unload_registered()
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                _observation_lost("the registry's undos could not run")
 
 
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
@@ -610,8 +626,8 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
     if registry.observe_start is not None:
         try:  # observation only: the start list of the registry against what was just started
             registry.observe_start([(t.plugin_id, t.seconds) for t in registry.timers])
-        except Exception:  # noqa: BLE001 - never stops a start
-            log.warning("plugins: the start list could not be compared")
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001 - never stops a start
+            _observation_lost("the start list could not be compared")
 
 
 async def stop_plugin_timers(registry: PluginRegistry) -> None:

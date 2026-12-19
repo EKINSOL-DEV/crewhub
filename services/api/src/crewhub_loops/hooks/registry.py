@@ -91,7 +91,10 @@ class Table:
     capabilities: Mapping[str, Capabilities] = field(
         default_factory=lambda: MappingProxyType({})
     )  # only the features that declared a command
-    jobs: tuple[JobEntry, ...] = ()  # S6: by (rank, feature ID, job ID): the start list
+    # S6: by (rank, feature ID, job ID): the start list. The loader starts SDK 1 timers by plugin
+    # and registration order; this order is deliberately not that one (the comparison is of the
+    # set), and the scheduler of step 16 decides its own.
+    jobs: tuple[JobEntry, ...] = ()
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -130,6 +133,8 @@ class Registry:
                 if reg.feature_id in features:
                     raise HookRegistrationError(f"feature {reg.feature_id}: registered twice")
                 features.add(reg.feature_id)
+                if type(reg.core) is not bool:  # "false" is truthy: only a real bool counts
+                    raise HookRegistrationError(f"feature {reg.feature_id}: core is True or False")
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
                 declared.extend((reg.feature_id, d) for d in _declarations(reg))
@@ -138,7 +143,7 @@ class Registry:
                     capabilities[reg.feature_id] = caps
                 job_ids: set[str] = set()
                 for job in reg.jobs:
-                    check_job(reg.feature_id, job, core=reg.core)
+                    check_job(reg.feature_id, job, core=reg.core is True)
                     if job.id in job_ids:
                         raise HookRegistrationError(
                             f"feature {reg.feature_id}: job {job.id!r} twice"
@@ -196,6 +201,8 @@ class Registry:
             raise HookRegistrationError(f"{where}: the priority is tryfirst, normal or trylast")
         if type(mark.phase) is not int:
             raise HookRegistrationError(f"{where}: the phase is a whole number")
+        if spec.reverse and (mark.wrapper or mark.phase != 0):
+            raise HookRegistrationError(f"{where}: this hook has no phase and no wrapper")
         if mark.phase != 0 and not reg.core:
             raise HookRegistrationError(f"{where}: only the core's own registration sets a phase")
         return Impl(

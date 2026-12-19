@@ -63,6 +63,10 @@ class HookSpec:
     firstresult: bool = False
     scope: Scope = Scope.PROJECT
     doc: str = ""
+    # S6: called in the REVERSE of the dispatch order (dependents before what they need), as
+    # shutdown wants. A reverse hook takes no phase and no wrapper (the registry refuses both), so
+    # the order is exactly the feature rank, highest first.
+    reverse: bool = False
 
     def __post_init__(self) -> None:
         # a string where an enum belongs is read through the enum (an unknown word is an error),
