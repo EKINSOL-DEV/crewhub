@@ -12,7 +12,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
-from crewhub_loops.contracts.common import RESOLUTION_REASON_MAX, STATUSES
+from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import waits
 from crewhub_loops.domain.common import (
@@ -27,6 +27,11 @@ from crewhub_loops.domain.common import (
 )
 from crewhub_loops.domain.features import DEPLOY, feature_enabled
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.move_resolution import (  # the move's resolution rule (a leaf)
+    KEEP_RESOLUTION,
+    resolution_after_move,
+)
+from crewhub_loops.domain.move_resolution import check_resolution as _check_resolution
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.ready_for_deploy import COLUMN as READY_COLUMN
 from crewhub_loops.domain.ready_for_deploy import ready_ids
@@ -50,7 +55,6 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.textsafe import clean_text, has_key
 from crewhub_loops.timeutil import now_iso, utcnow
 
 MIN_GAP = 1e-6
@@ -96,9 +100,6 @@ def _renumber(
     return len(ids) and (ids.index(ticket_id) + 1) * POSITION_GAP
 
 
-# `resolution` of a move that does not say: a reorder inside Done keeps how the ticket closed, any
-# other move sets it to none. `None` says "plain Done" out loud.
-KEEP_RESOLUTION = "__keep__"
 KEEP_WAIT = "__keep__"  # a move that says nothing about the wait leaves it (CL-139)
 
 
@@ -160,44 +161,6 @@ def move_ticket(
         if waiting_on_id != KEEP_WAIT:
             ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record)
         return ticket
-
-
-def _check_resolution(status: str, resolution: str | None, reason: str | None) -> str | None:
-    """The cleaned reason. A resolution needs Done and a 1-280 character reason; a reason alone
-    is refused."""
-    if resolution is None or resolution == KEEP_RESOLUTION:
-        if reason is not None:
-            raise ApiError("validation_error", "A reason needs a resolution", {"field": "reason"})
-        return None
-    if status != "done":
-        raise ApiError(
-            "validation_error", "A resolution goes with the Done status", {"field": "resolution"}
-        )
-    cleaned = clean_text(reason or "")
-    if not 1 <= len(cleaned) <= RESOLUTION_REASON_MAX:
-        raise ApiError(
-            "validation_error",
-            f"A rejected ticket needs a reason of 1-{RESOLUTION_REASON_MAX} characters",
-            {"field": "reason"},
-        )
-    if has_key(cleaned):
-        raise ApiError("validation_error", "The reason looks like a key", {"field": "reason"})
-    return cleaned
-
-
-def resolution_after_move(
-    from_status: str,
-    stored: tuple[str | None, str | None],
-    status: str,
-    requested: tuple[str | None, str | None],
-) -> tuple[str | None, str | None]:
-    """The (resolution, reason) a move leaves, from the stored one and the requested one (already
-    passed through `_check_resolution`). CL-89: a reorder inside Done keeps how the ticket closed
-    when the request leaves the resolution out; any other move sets or clears it. Pure: the move
-    and the generated transition table (`auth/permission_transitions.py`) both use it."""
-    if requested[0] == KEEP_RESOLUTION:
-        return stored if status == "done" and from_status == "done" else (None, None)
-    return requested
 
 
 def move_ticket_in_tx(

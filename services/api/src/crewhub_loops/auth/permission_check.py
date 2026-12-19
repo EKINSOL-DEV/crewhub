@@ -106,11 +106,8 @@ def kind_partition_problems(kinds: tuple[str, ...]) -> list[str]:
 
 # At import, so a kind added to the catalogue without a place here stops the API from starting.
 # A raise, not an `assert`: `python -O` would drop an assert.
-if kind_partition_problems(catalogue.KINDS):
-    raise RuntimeError(
-        "the caller kinds are not split into role and no-role kinds: "
-        f"{kind_partition_problems(catalogue.KINDS)}"
-    )
+if _problems := kind_partition_problems(catalogue.KINDS):
+    raise RuntimeError(f"the caller kinds are not split into role and no-role kinds: {_problems}")
 
 
 def decide_by_roles(
@@ -178,5 +175,5 @@ def boot_contract_problems() -> list[str]:
     return problems
 
 
-if boot_contract_problems():
-    raise RuntimeError(f"the boot contract does not hold: {boot_contract_problems()}")
+if _problems := boot_contract_problems():
+    raise RuntimeError(f"the boot contract does not hold: {_problems}")

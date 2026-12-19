@@ -46,6 +46,7 @@ from crewhub_loops.auth import setup_token
 from crewhub_loops.auth.permission_catalogue import assert_permission_catalogue
 from crewhub_loops.auth.permission_observer import FILE_NAME as OBSERVER_FILE
 from crewhub_loops.auth.permission_observer import Observer
+from crewhub_loops.auth.permission_transitions import assert_transition_table
 from crewhub_loops.auth.setup import setup as setup_auth
 from crewhub_loops.auth.write_boundary import assert_write_boundary_routes
 from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY_FILE
@@ -361,6 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(service_setup_router.router)
     audit.EVIDENCE_KEYS.load()  # CL-592.1: the router files' audit declarations, checked at boot
     delivery_kinds.assert_every_reason_has_a_kind()  # CL-592.4: a reason without a kind: no boot
+    assert_transition_table()  # CL-853 S1: an accepted move or creation without an action: no boot
     assert_route_checks(app)  # CL-615: the start's whole sequence of route checks, in its order
     # CL-192: outermost, so it sees the guards' refusals too. A refusal before routing logs only a
     # route family of this app (the 2nd segment of an /api route), never a segment the caller chose.

@@ -1,10 +1,14 @@
-"""CL-853 S1: the generated transition table and the role evaluator of §2.1. In memory, no app."""
+"""CL-853 S1: the generated transition table and the role evaluator of §2.1. In memory."""
+
+from pathlib import Path
 
 import pytest
 
+from crewhub_loops.api.main import create_app
 from crewhub_loops.auth import permission_check, permission_roles
 from crewhub_loops.auth import permission_transitions as transitions
 from crewhub_loops.auth.permission_roles import CONTRIBUTOR, TRIAGER
+from crewhub_loops.settings import Settings
 
 
 def test_every_accepted_move_maps_to_an_action_and_removing_any_mapping_is_caught() -> None:
@@ -14,6 +18,25 @@ def test_every_accepted_move_maps_to_an_action_and_removing_any_mapping_is_caugh
     for key in transitions.MOVES:  # the bite, for every mapping
         fewer = {k: v for k, v in transitions.MOVES.items() if k != key}
         assert any("maps to no action" in p for p in transitions.generate(fewer)[1]), key
+    # a NEW resolution value is never read as plain: it is named, and its moves map to nothing
+    planted = transitions.generate(requested=(*transitions.REQUESTED, "duplicate"))[1]
+    assert "the resolution value 'duplicate' is not supported: map it" in planted
+    assert any("duplicate" in p and "maps to no action" in p for p in planted)
+    # an empty creation is no mapping
+    empty = transitions.generate(creations={**transitions.CREATIONS, "done": ()})[1]
+    assert empty == ["creating in done maps to no action"]
+
+
+def test_the_app_does_not_start_with_an_unmapped_move(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delitem(transitions.MOVES, ("done", "done", transitions.NEW_REASON))
+    settings = Settings(
+        state_dir=tmp_path, db_path=Path(":memory:"), uploads_dir=tmp_path / "uploads",
+        config_dir=Path(__file__).resolve().parents[3] / "config", watchdog_mode="off",
+    )  # fmt: skip
+    with pytest.raises(RuntimeError, match="the transition table is incomplete"):
+        create_app(settings)
 
 
 def test_the_evaluator_needs_a_role_for_c_and_for_explicit_only_actions() -> None:
@@ -26,6 +49,9 @@ def test_the_evaluator_needs_a_role_for_c_and_for_explicit_only_actions() -> Non
     # a `C` of a role kind: a deny without a role holding it, conditional with one
     assert decide("ticket.progress", ("agent",), lambda k: none).outcome == "deny"
     assert decide("ticket.progress", ("agent",), lambda k: (CONTRIBUTOR,)).outcome == "conditional"
+    # an `O` of a role kind: the same (the author condition decides only with a role holding it)
+    assert decide("comment.edit_own", ("agent",), lambda k: none).outcome == "deny"
+    assert decide("comment.edit_own", ("agent",), lambda k: (CONTRIBUTOR,)).outcome == "conditional"
     # a `-` stays a deny whatever the roles
     assert decide("intake.admit", ("agent",), lambda k: permission_roles.ROLES).outcome == "deny"
 

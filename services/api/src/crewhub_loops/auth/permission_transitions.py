@@ -3,33 +3,47 @@
 DORMANT: nothing calls `actions_for_move` or `actions_for_create` from a request. They are the
 table step 8 enforces (§2.7) and the per-transition preview reads (§2.10).
 
-`EDGE_TABLE` is GENERATED at import: every status pair (`STATUSES` x `STATUSES`) x the STORED
-resolution (none, plain, rejected) x the REQUESTED resolution (left out, explicit null, rejected)
-x whether the reason changes, run through the move's OWN checks (`board._check_resolution` and
-`board.resolution_after_move`). A combination the move accepts must map to an action through
-`MOVES`, the one hand-written table; an unmapped one stops the start (fail closed, never a skip).
-The creations are enumerated apart (`CREATIONS`, every status). The requested resolutions are
-read from the contract, so a new resolution value stops the start until it is mapped.
+`EDGE_TABLE` is GENERATED: every status pair (`STATUSES` x `STATUSES`) x the STORED resolution x
+the REQUESTED resolution (left out, explicit null, or a contract value) x whether the reason
+changes, run through the move's OWN checks (`domain/move_resolution.py`, the leaf module the move
+itself calls). The stored resolution is what the data can hold: `none` for an open ticket (a move
+out of Done clears it), `plain` or a supported value for a Done one. A combination the move
+accepts must map to an action through `MOVES`, the one hand-written table. Creations are listed
+apart (`CREATIONS`, every status, never empty).
+
+FAIL CLOSED, AT THE START: `assert_transition_table` (called by `create_app` with the other boot
+checks) refuses to start on any problem `generate` finds: an accepted combination with no mapping,
+a mapping no combination uses, a creation with no action, an action the catalogue lacks, or a
+resolution value outside `SUPPORTED_RESOLUTIONS`. The supported vocabulary is explicit: a NEW
+contract value is never read as "not rejected, so plain"; it stops the start until it is mapped.
 
 The plan's "requested plain" is the explicit null: the contract's only resolution value is
 `rejected`, and an explicit null asks for a plain Done (`api/routers/tickets.py` move route).
+
+Each edge has two ids. `id` names the exact request combination. `rule_key` is the row a status
+rule names (S8): (from, to, what the move does), which is the `MOVES` key; several requests that
+make the same change share it, so a rule on one cannot be passed by sending its twin.
 """
 
 from __future__ import annotations
 
 import typing
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.contracts.common import STATUSES, Resolution
 from crewhub_loops.contracts.tickets import CreateTicketRequest, MoveTicketRequest
-from crewhub_loops.domain import board
+from crewhub_loops.domain import move_resolution
 
-OMITTED = "omitted"  # the request leaves `resolution` out (`board.KEEP_RESOLUTION`)
+OMITTED = "omitted"  # the request leaves `resolution` out (`move_resolution.KEEP_RESOLUTION`)
 NULL = "null"  # an explicit null: a plain Done
-STORED = ("none", "plain", "rejected")  # none: an open ticket; plain or rejected: a Done one
-REQUESTED = (OMITTED, NULL, *typing.get_args(Resolution))
+# The resolution values this table maps, written out: the contract's values must be exactly these.
+SUPPORTED_RESOLUTIONS: tuple[str, ...] = ("rejected",)
+REQUESTED: tuple[str, ...] = (OMITTED, NULL, *typing.get_args(Resolution))
+STORED_OPEN = ("none",)
+STORED_DONE: tuple[str, ...] = ("plain", *SUPPORTED_RESOLUTIONS)
 
 # What a move does to the ticket, from the move's own result. A Done -> Done move is a reorder
 # when the resolution and its reason stay, else the change it makes to them.
@@ -63,8 +77,8 @@ MOVES: dict[tuple[str, str, str], str] = {
     ("done", "done", NEW_REASON): "ticket.reject",
 }
 
-# A creation, per status: the create route has no resolution field (asserted at import), so every
-# creation is plain.
+# A creation, per status: the create route has no resolution field (checked), so every creation
+# is plain.
 CREATIONS: dict[str, tuple[str, ...]] = {
     "backlog": ("ticket.create",),
     "planned": ("ticket.create", _PLAN),
@@ -73,9 +87,10 @@ CREATIONS: dict[str, tuple[str, ...]] = {
     "done": ("ticket.create_done",),
 }
 
-# Locked: the explicit Ready for Deploy change, through either road, needs this action alone (§2.7).
+# Locked rows outside the status edges: the explicit Ready for Deploy change, through either road,
+# needs this action alone (§2.7); the planned Intake edges (no road before the Intake steps). S8
+# gives them row ids when status rules can name rows.
 READY: tuple[str, ...] = ("ticket.mark_ready",)
-# Planned Intake edges (§2.3; no road before the Intake steps).
 INTAKE: dict[str, tuple[str, ...]] = {
     "submit": ("intake.submit",),
     "admit_backlog": ("intake.admit",),
@@ -86,7 +101,8 @@ INTAKE: dict[str, tuple[str, ...]] = {
 
 @dataclass(frozen=True)
 class Edge:
-    id: str  # stable: a status rule (S8) names this id
+    id: str  # the exact request combination
+    rule_key: str  # the row a status rule names (S8): from>to:what the move does
     from_status: str  # "" for a creation
     to_status: str
     stored: str
@@ -95,110 +111,125 @@ class Edge:
     actions: tuple[str, ...]
 
 
-def _stored_value(stored: str) -> tuple[str | None, str | None]:
-    return {"none": (None, None), "plain": (None, None), "rejected": ("rejected", "old")}[stored]
+Pair = tuple[str | None, str | None]
 
 
-def _requested_value(
-    requested: str, stored: str, reason_changed: bool
-) -> tuple[str | None, str | None]:
+def _stored_value(stored: str) -> Pair:
+    return (None, None) if stored in ("none", "plain") else (stored, "old")
+
+
+def _requested_value(requested: str, stored: str, reason_changed: bool) -> Pair:
     """The request as the route passes it. Without a resolution, a changed reason means a reason
-    is sent (the move refuses it); with `rejected`, an unchanged reason is the stored one (only a
-    stored rejection has one, so elsewhere no reason is sent and the move refuses it)."""
+    is sent (the move refuses it); with a resolution, an unchanged reason is the stored one (only a
+    stored resolution has one, so elsewhere no reason is sent and the move refuses it)."""
     if requested in (OMITTED, NULL):
         reason = "new" if reason_changed else None
     else:
         reason = "new" if reason_changed else _stored_value(stored)[1]
     if requested == OMITTED:
-        return board.KEEP_RESOLUTION, reason
+        return move_resolution.KEEP_RESOLUTION, reason
     if requested == NULL:
         return None, reason
     return requested, reason
 
 
-def what_it_does(
-    from_status: str,
-    stored: tuple[str | None, str | None],
-    to: str,
-    result: tuple[str | None, str | None],
-) -> str:
-    """What a move does, from its own result (`board.resolution_after_move`)."""
+def _resolution_kind(value: str | None) -> str:
+    """PLAIN or REJECTED; any other value names itself, so no `MOVES` key can hold it."""
+    if value is None:
+        return PLAIN
+    if value == "rejected":
+        return REJECTED
+    return f"unsupported:{value}"
+
+
+def what_it_does(from_status: str, stored: Pair, to: str, result: Pair) -> str:
+    """What a move does, from its own result (`move_resolution.resolution_after_move`)."""
     if to != "done":
         return OPEN
+    kind = _resolution_kind(result[0])
     if from_status != "done":
-        return REJECTED if result[0] == "rejected" else PLAIN
+        return kind
     if result == stored:
         return POSITION
-    if result[0] != "rejected":
+    if kind == PLAIN:
         return TO_PLAIN
+    if kind != REJECTED:
+        return kind
     return TO_REJECTED if stored[0] != "rejected" else NEW_REASON
 
 
-def actions_for_move(
-    from_status: str,
-    to: str,
-    stored: tuple[str | None, str | None],
-    result: tuple[str | None, str | None],
-) -> tuple[str, ...]:
+def actions_for_move(from_status: str, to: str, stored: Pair, result: Pair) -> tuple[str, ...]:
     """The action a move needs. A move with no mapping raises KeyError: the caller refuses it."""
     return (MOVES[(from_status, to, what_it_does(from_status, stored, to, result))],)
 
 
 def actions_for_create(status: str) -> tuple[str, ...]:
-    return CREATIONS[status]
+    """The actions a creation needs. A status with no (or an empty) mapping raises KeyError."""
+    actions = CREATIONS[status]
+    if not actions:
+        raise KeyError(status)
+    return actions
 
 
 def _accepted(
     from_status: str, stored: str, to: str, requested: str, reason_changed: bool
-) -> tuple[str | None, str | None] | None:
-    """The move's own checks: the resolution's result, or None when the move refuses the request."""
+) -> Pair | None:
+    """The move's own checks: the resolution's result, or None when the move refuses it."""
     resolution, reason = _requested_value(requested, stored, reason_changed)
     try:
-        cleaned = board._check_resolution(to, resolution, reason)  # noqa: SLF001 (the move's own check)
+        cleaned = move_resolution.check_resolution(to, resolution, reason)
     except ApiError:
         return None
-    return board.resolution_after_move(
+    return move_resolution.resolution_after_move(
         from_status, _stored_value(stored), to, (resolution, cleaned)
     )
 
 
 def generate(
     moves: dict[tuple[str, str, str], str] | None = None,
+    creations: dict[str, tuple[str, ...]] | None = None,
+    requested: Iterable[str] | None = None,
 ) -> tuple[tuple[Edge, ...], list[str]]:
-    """Every accepted combination with its action, and the problems: an accepted one with no
-    mapping, a mapping no combination uses, an action the catalogue lacks."""
+    """Every accepted combination with its action, and the problems. The arguments replace the
+    module's tables (a test plants a gap or a new value; the start uses the real ones)."""
     table = MOVES if moves is None else moves
+    made = CREATIONS if creations is None else creations
+    asked = tuple(REQUESTED if requested is None else requested)
     edges: list[Edge] = []
-    problems: list[str] = []
+    problems = [
+        f"the resolution value {v!r} is not supported: map it"
+        for v in asked
+        if v not in (OMITTED, NULL, *SUPPORTED_RESOLUTIONS)
+    ]
     used: set[tuple[str, str, str]] = set()
     for f in STATUSES:
-        for stored in ("plain", "rejected") if f == "done" else ("none",):
+        for stored in STORED_DONE if f == "done" else STORED_OPEN:
             for to in STATUSES:
-                for requested in REQUESTED:
+                for req in asked:
                     for changed in (False, True):
-                        result = _accepted(f, stored, to, requested, changed)
+                        result = _accepted(f, stored, to, req, changed)
                         if result is None:
                             continue
                         key = (f, to, what_it_does(f, _stored_value(stored), to, result))
-                        eid = f"move:{f}>{to}:{stored}:{requested}:{'new' if changed else 'same'}"
+                        eid = f"move:{f}>{to}:{stored}:{req}:{'new' if changed else 'same'}"
                         if key not in table:
                             problems.append(f"{eid} is accepted and maps to no action")
                             continue
                         used.add(key)
-                        edges.append(Edge(eid, f, to, stored, requested, changed, (table[key],)))
+                        rule = f"move:{key[0]}>{key[1]}:{key[2]}"
+                        edges.append(Edge(eid, rule, f, to, stored, req, changed, (table[key],)))
     problems += [f"the mapping {k} matches no accepted move" for k in sorted(set(table) - used)]
     for s in STATUSES:
-        if s not in CREATIONS:
+        if not made.get(s):
             problems.append(f"creating in {s} maps to no action")
         else:
-            edges.append(Edge(f"create:{s}", "", s, "none", OMITTED, False, CREATIONS[s]))
+            edges.append(Edge(f"create:{s}", f"create:{s}", "", s, "none", OMITTED, False, made[s]))
     if "resolution" in CreateTicketRequest.model_fields:
         problems.append("the create route takes a resolution: map its creations")
     if "resolution" not in MoveTicketRequest.model_fields:
         problems.append("the move route lost its resolution: regenerate the table")
-    named = (
-        {a for e in edges for a in e.actions} | set(READY) | {a for v in INTAKE.values() for a in v}
-    )
+    named = {a for e in edges for a in e.actions} | set(READY)
+    named |= {a for acts in INTAKE.values() for a in acts}
     for a in sorted(named):
         try:
             catalogue.action(a)
@@ -207,6 +238,10 @@ def generate(
     return tuple(edges), problems
 
 
+def assert_transition_table() -> None:
+    """The start check (`create_app`): refuse to start on any problem of the generated table."""
+    if problems := generate()[1]:
+        raise RuntimeError(f"the transition table is incomplete: {problems}")
+
+
 EDGE_TABLE: tuple[Edge, ...] = generate()[0]
-if generate()[1]:
-    raise RuntimeError(f"the transition table is incomplete: {generate()[1]}")

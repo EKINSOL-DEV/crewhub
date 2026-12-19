@@ -211,10 +211,10 @@ _MAPPED: dict[str, tuple[Role, ...]] = {
     "agent": (CONTRIBUTOR,),  # a member agent; a non-member agent gets Viewer
     "intake_person": (),
 }
-if set(_MAPPED) != ROLE_KINDS or preset_problems():
+if (_problems := preset_problems()) or set(_MAPPED) != ROLE_KINDS:
     raise RuntimeError(
         "the standard roles do not fit their rules: "
-        f"mapped kinds {sorted(set(_MAPPED) ^ ROLE_KINDS)}, presets {preset_problems()}"
+        f"mapped kinds {sorted(set(_MAPPED) ^ ROLE_KINDS)}, presets {_problems}"
     )
 
 
