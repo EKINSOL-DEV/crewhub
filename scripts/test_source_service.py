@@ -413,6 +413,45 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.active)
         self.assertFalse(any(c[0] == "bootout" for c in self.calls))
 
+    def test_claimed_install_keeps_its_claim_when_launchd_loaded_its_job_but_bootstrap_timed_out(
+        self,
+    ):
+        mine = "e" * 32
+        fake = self.call
+        loaded_env = {}
+
+        def bootstrap_times_out(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                # launchd loads the plist this install published, then the call times out.
+                loaded_env.update(
+                    plistlib.loads(self.s.plist.read_bytes())["EnvironmentVariables"]
+                )
+                self.active = True
+                raise subprocess.TimeoutExpired(args, 30)
+            result = fake(*args)
+            if args[0] == "print" and self.active:
+                shown = "".join(f"\t\t{k} => {v}\n" for k, v in loaded_env.items())
+                result.stdout += "\tenvironment = {\n" + shown + "\t}\n"
+            return result
+
+        holder = self.hold_claim_lock()
+        try:
+            with (
+                patch.object(service.Service, "call", side_effect=bootstrap_times_out),
+                self.assertRaises(subprocess.TimeoutExpired),
+            ):
+                self.run_cli("install", mine)
+            # Ours: the rollback stopped it, and the claim stays for the smoke's cleanup.
+            self.assertTrue(self.s.claim.exists())
+            self.assertIn(service.INSTANCE_ENV, loaded_env)
+            self.assertTrue(any(c[0] == "bootout" for c in self.calls))
+            self.assertFalse(self.active)
+            self.assertEqual(self.run_cli("uninstall", mine), 0)
+        finally:
+            os.close(holder)
+        self.assertFalse(self.s.claim.exists())
+
     def test_job_stays_manageable_when_its_orphan_record_cannot_be_written(self):
         fake = self.call
 

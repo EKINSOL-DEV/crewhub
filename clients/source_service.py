@@ -8,6 +8,7 @@ import json
 import os
 import plistlib
 import re
+import secrets
 import signal
 import socket
 import stat
@@ -26,6 +27,7 @@ from source_runtime import read_config
 # against honest races between commands, not against hostile code.
 CLAIM_ENV = "CREWHUB_SERVICE_CLAIM"
 CLAIM_FORMAT = re.compile(r"[0-9a-f]{32}")
+INSTANCE_ENV = "CREWHUB_SERVICE_INSTANCE"
 LIFECYCLE = ("install", "start", "stop", "restart", "uninstall")
 
 
@@ -144,6 +146,10 @@ class Service:
         # claim is live exactly while that lock is held, whatever the claim holds.
         self.claim_lock = root / ".service-claim.lock"
         self.created = False  # this run published the plist
+        # An exclusive install marks the plist it publishes with this value
+        # (an environment variable launchctl print reports), so a job loaded
+        # from exactly that plist is recognised after a failed bootstrap.
+        self.instance = secrets.token_hex(16)
         self.bootstrapped = False  # this run asked launchd to load the job
         self.logs = root / "logs"
         self.log = self.logs / "service.log"
@@ -444,6 +450,7 @@ class Service:
                 "HOME": str(self.home),
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                 "PYTHONUNBUFFERED": "1",
+                **({INSTANCE_ENV: self.instance} if exclusive else {}),
             },
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -510,6 +517,15 @@ class Service:
                             )
                 raise
 
+    def loaded_from_this_run(self) -> bool:
+        """True when the loaded job came from the plist this install published."""
+        try:
+            shown = self.loaded()
+        except (Refused, OSError, subprocess.SubprocessError):
+            return False
+        marker = rf"^\s*{INSTANCE_ENV} => {self.instance}\s*$"
+        return shown is not None and re.search(marker, shown, re.MULTILINE) is not None
+
     def remove_plist_unless_loaded(self) -> None:
         """Remove our own new plist, but never under a job left running."""
         try:
@@ -540,8 +556,13 @@ class Service:
                     ) from exc
             self.prepare_logs()
             self.require_success("enable", self.target)
-            self.require_success("bootstrap", self.domain, str(self.plist))
-            # Only a successful bootstrap proves the loaded job is this run's.
+            try:
+                self.require_success("bootstrap", self.domain, str(self.plist))
+            except BaseException:
+                # Failed, timed out or interrupted: launchd may still have
+                # loaded our job. Ask once; only our own marker makes it ours.
+                self.bootstrapped = exclusive and self.loaded_from_this_run()
+                raise
             self.bootstrapped = True
         elif exclusive:
             raise Refused("a smoke check only creates a new service; a job appeared")
