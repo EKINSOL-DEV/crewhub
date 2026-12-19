@@ -202,11 +202,11 @@ Make a new plugin by copying this shape, not by editing hello.
 
 A plugin panel on Settings > Plugins (a plugin's settings live in its own tab for now); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
 
-## 12. SDK 2: the hook API (step 7 of CL-852: declared and observed, nothing executes)
+## 12. SDK 2: the hook API (step 7 of CL-852: declared and observed; only `on_unload` executes)
 
 This section describes what exists in the code today. It is not yet in the skill (`skills/crewhub-plugin/SKILL.md`): a skill text change needs its own reviewed record. If this page and the code differ, the code wins. hello, bitbucket and git use SDK 2; a plugin of SDK 1 still loads exactly as before.
 
-**What step 7 does and does not do.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did, and calls nobody. No hook executes in step 7 (the mode switch and its `execute` path are built and tested, and a later step turns on one hook at a time). What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed.
+**What step 7 does and does not do.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook but one runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did, and calls nobody. The one exception is `on_unload` (CL-858 S8): the lifecycle port switches it to `execute` when the app starts, so at the stop each registered implementation runs after the SDK 1 undos, dependents first, and one that raises is counted and logged once by its class while the next still runs. No bundled plugin registers one today. An implementation that never returns would hold the shutdown (there is no time limit yet; the first plugin that registers one needs it). The other hooks stay in observe, and a later step turns on one at a time. What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed.
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
@@ -217,7 +217,7 @@ This section describes what exists in the code today. It is not yet in the skill
 | Hook | Kind | When | Called by the server today |
 | --- | --- | --- | --- |
 | `on_state_changed` | isolate | a feature was switched on or off for a project | not yet: declared only |
-| `on_unload` | collect | the server is stopping | observed at shutdown (dependents before what they need) |
+| `on_unload` | collect | the server is stopping | executed at shutdown, after the SDK 1 undos (dependents before what they need; one that raises is counted and logged by its class, and the next still runs) |
 | `on_event` | isolate | an event was emitted, in its transaction, before the commit | observed on every event of a project |
 | `after_event` | deferred | the same event, after the commit | observed; the durable worker comes in a later step |
 

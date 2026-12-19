@@ -4,6 +4,7 @@ it do not run), that `close` runs once and that it does nothing after a start th
 memory, with fakes for the four steps."""
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,7 +42,7 @@ class _World:
         self.life = PluginLifecycle(lambda reg: step("start timers"))
 
     def open(self) -> Any:
-        return self.life.open(object(), object())  # type: ignore[arg-type]
+        return self.life.open(object(), SimpleNamespace(services={}))  # type: ignore[arg-type]
 
     def close(self) -> None:
         asyncio.run(self.life.close())

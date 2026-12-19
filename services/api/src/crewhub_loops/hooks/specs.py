@@ -1,7 +1,7 @@
 """CL-852: the hooks an SDK 2 plugin can register today. `on_state_changed` is declared only (no
-call site yet); `on_unload` is observed at shutdown (`Dispatcher.unload`) and the two event hooks
-of `hooks/events.py` on every emitted event of a project. Every hook starts in observe mode:
-nothing registered is called."""
+call site yet); `on_unload` runs at shutdown (`Dispatcher.unload`; the lifecycle port switches it
+to execute) and the two event hooks of `hooks/events.py` are observed on every emitted event of a
+project. Every hook starts in observe mode: nothing registered is called until it is switched."""
 
 from crewhub_loops.hooks.events import EVENT_HOOKS
 from crewhub_loops.hooks.spec import HookSpec, Kind, Scope

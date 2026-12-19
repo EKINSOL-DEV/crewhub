@@ -37,8 +37,8 @@ from crewhub_loops.hooks.registry import (
     check_pending,
     check_routes,
 )
-from crewhub_loops.hooks.spec import hookimpl
-from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.hooks.spec import Mode, hookimpl
+from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import PluginError
@@ -210,6 +210,15 @@ def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[s
     if isinstance(dispatcher, Dispatcher):
         return dispatcher.observe_start_list
     return lambda started: None
+
+
+def execute_unloads(services: Mapping[str, object]) -> None:
+    """CL-858 S8, called by the lifecycle port when the app starts: `on_unload` is the one hook
+    switched from observe to execute. Every other hook stays in observe. Nothing when the
+    dispatcher is not there."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        dispatcher.set_mode(ON_UNLOAD.name, Mode.EXECUTE)
 
 
 def unloader(services: Mapping[str, object]) -> Callable[[], int]:
