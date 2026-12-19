@@ -1,0 +1,152 @@
+"""CL-813: one round of questions can be withdrawn. The card's questions of that round are marked with who withdrew them and
+when, an answer to them is refused and they are never sent; the other rounds and the ticket's wait stay, unless no open round is
+left. Only the agent that asked (still a member of the project), the project lead, an operator or an admin may do it. In memory,
+the real app, one app for the module (each test makes its own tickets)."""
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from conftest import record_in_memory_for_module_app
+from crewhub_loops.api.main import create_app
+from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.settings import Settings
+from owner_id import OWNER_ID
+
+CONFIG = Path(__file__).resolve().parents[3] / "config"
+PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
+
+
+@pytest.fixture(scope="module")
+def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    tmp = tmp_path_factory.mktemp("grill-withdraw")
+    settings = Settings(
+        state_dir=tmp,
+        db_path=Path(":memory:"),
+        uploads_dir=tmp / "u",
+        config_dir=CONFIG,
+        watchdog_mode="off",
+    )
+    app = create_app(settings)
+    with (
+        record_in_memory_for_module_app(),
+        TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c,
+    ):
+        yield c
+
+
+def as_(client: TestClient, who: Principal) -> None:
+    assert isinstance(client.app, FastAPI)
+    client.app.dependency_overrides[current_principal] = lambda: who
+
+
+PRESS_LEAD = Principal(
+    id="press-lead", kind="agent", display_name="press-lead", via="key", agent_role="lead"
+)
+CATALOG = Principal(
+    id="catalog-lead", kind="agent", display_name="catalog-lead", via="key", agent_role="lead"
+)
+MEMBER = Principal(id="member-a", kind="user", display_name="A", via="session", role="member")
+
+
+def _press_ticket(client: TestClient, assignee: str | None = None) -> str:
+    """A ticket of acme-press made by the owner (so a round asks the owner by default)."""
+    as_(client, PERSON)
+    extra = {} if assignee is None else {"assigneeId": assignee}
+    made = client.post("/api/tickets", json={"project": "acme-press", "title": "Ask", **extra})
+    assert made.status_code == 201, made.text
+    return str(made.json()["ticket"]["key"])
+
+
+def _ask(client: TestClient, key: str, who: Principal, questions: list[object]) -> int:
+    as_(client, who)
+    posted = client.post(f"/api/tickets/{key}/grill", json={"questions": questions})
+    assert posted.status_code == 201, posted.text
+    return max(q["round"] for q in posted.json()["grill"]["questions"])
+
+
+def _waiting_on(client: TestClient, key: str) -> str | None:
+    as_(client, PERSON)
+    waiting = client.get(f"/api/tickets/{key}").json()["ticket"]["waitingOn"]
+    return None if waiting is None else str(waiting["id"])
+
+
+def test_a_withdrawn_round_loses_its_buttons_refuses_an_answer_and_is_never_sent(
+    client: TestClient,
+) -> None:
+    """The card after a withdraw: marked with who and when, an answer refused, a saved answer never sent; the thread says so."""
+    key = _press_ticket(client)
+    one = _ask(
+        client, key, PRESS_LEAD, [{"question": "Bleed?", "options": ["3 mm", "5 mm"]}, "Paper?"]
+    )
+    as_(client, PERSON)
+    assert (
+        client.post(f"/api/tickets/{key}/grill/1/answer", json={"text": "3 mm"}).status_code == 200
+    )
+    two = _ask(client, key, PRESS_LEAD, ["Which run?"])
+
+    as_(client, PRESS_LEAD)
+    gone = client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw")
+    assert gone.status_code == 200, gone.text
+    grill = gone.json()["grill"]
+    marked = [q for q in grill["questions"] if q["round"] == one]
+    assert all(q["withdrawnBy"] == "press-lead" and q["withdrawnAt"] for q in marked)
+    assert all(q["withdrawnAt"] is None for q in grill["questions"] if q["round"] == two)
+    assert (grill["total"], grill["answered"], grill["unsent"], grill["withdrawn"]) == (1, 0, 0, 2)
+    again = client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw")
+    assert again.status_code == 409, again.text  # nothing of it is open any more
+
+    as_(client, PERSON)
+    refused = client.post(f"/api/tickets/{key}/grill/2/answer", json={"text": "Matte."})
+    assert refused.status_code == 409 and "withdrawn" in refused.text
+    done = client.post(f"/api/tickets/{key}/grill/3/answer", json={"text": "The second."})
+    assert done.status_code == 200, (
+        done.text
+    )  # the last live question sends the round: without the withdrawn one
+    thread = [str(c["body"]) for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]]
+    pairs = [t for t in thread if "Answers to the questions" in t]
+    assert len(pairs) == 1 and "The second." in pairs[0] and "3 mm" not in pairs[0]
+    assert "1 of 1 questions answered" in pairs[0]
+    web = [
+        str(c["body"])
+        for c in client.get(f"/api/tickets/{key}/comments?hideGrill=true").json()["comments"]
+    ]
+    for seen in (thread, web):  # the CLI's thread and the board's
+        assert sum(f"Round {one} withdrawn" in t and "1 saved answer" in t for t in seen) == 1
+
+
+def test_another_round_and_the_wait_stay_until_no_open_round_is_left(client: TestClient) -> None:
+    key = _press_ticket(client)
+    one = _ask(client, key, PRESS_LEAD, ["First?"])
+    two = _ask(client, key, PRESS_LEAD, ["Second?"])
+    as_(client, PERSON)  # the person asked, an admin: withdrawing round 1 is no reply to round 2
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw").status_code == 200
+    assert _waiting_on(client, key) == OWNER_ID  # round 2 is still open
+    as_(client, PERSON)
+    still = client.get(f"/api/tickets/{key}/grill").json()["grill"]["questions"]
+    assert [q["withdrawnAt"] is None for q in still] == [False, True]
+    as_(client, PRESS_LEAD)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{two}/withdraw").status_code == 200
+    assert _waiting_on(client, key) is None  # no open round left: the ticket waits on nobody
+    as_(client, PRESS_LEAD)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/9/withdraw").status_code == 404
+
+
+def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestClient) -> None:
+    """The assignee did not ask this round and the member person was not asked to decide: both refused."""
+    key = _press_ticket(client, assignee="catalog-lead")
+    one = _ask(client, key, PRESS_LEAD, ["Lead's?"])
+    for who in (CATALOG, MEMBER):
+        as_(client, who)
+        refused = client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw")
+        assert refused.status_code == 403, (who.id, refused.text)
+    two = _ask(
+        client, key, CATALOG, ["Assignee's own?"]
+    )  # the assignee asks: it may take ITS round back
+    as_(client, CATALOG)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{two}/withdraw").status_code == 200
+    as_(client, PERSON)  # an admin person
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw").status_code == 200
