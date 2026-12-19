@@ -11,9 +11,9 @@ the start before any SDK 2 migration, with one sentence naming the plugin."""
 import asyncio
 import inspect
 import logging
+import os
 import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
@@ -313,9 +313,6 @@ def prepare(
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
     absent: Collection[str] = (),
-    import_scope: Callable[[PluginManifest, Path], AbstractContextManager[None]] = (
-        lambda manifest, folder: nullcontext()
-    ),
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -350,17 +347,16 @@ def prepare(
     for folder, manifest in ordered:
         phase = "import_failed"  # the loader's word for the running step, never the plugin's
         try:
-            with import_scope(manifest, folder):  # both the import and register(ctx) (R1a)
-                module = load_module(manifest, folder)
-                phase = "register_failed"
-                regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+            module = load_module(manifest, folder)
+            phase = "register_failed"
+            regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
         except PluginOwnFailure:
             if manifest.id not in isolated:
                 raise
             unavailable[manifest.id] = phase
             # never silent: the id and the loader's fixed word, nothing the plugin wrote
             log.error("plugins: bundled built-in %s discarded: %s", manifest.id, phase)
-            _discard(manifest, contexts.pop(manifest.id), ranks[manifest.id], refuse_routes)
+            _discard(manifest, folder, contexts.pop(manifest.id), ranks[manifest.id], refuse_routes)
     if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
         graph = _graph(
             [m for m in manifests if m.id not in unavailable],
@@ -395,8 +391,22 @@ def prepare(
     return Prepared(registry, graph, ordered, contexts, unavailable)
 
 
+def release_modules(folder: Path) -> None:
+    """Remove EVERY module whose file lies inside this package folder from `sys.modules` (the entry,
+    its helpers, its sub-packages), so nothing of a discarded built-in stays in the process and a
+    helper of the same name in another package is imported on its own."""
+    prefix = (
+        str(folder.resolve()) + os.sep
+    )  # a package holds no symlink, so a plain prefix is exact
+    for name, module in list(sys.modules.items()):
+        origin = getattr(module, "__file__", None)
+        if isinstance(origin, str) and origin.startswith(prefix):
+            sys.modules.pop(name, None)
+
+
 def _discard(
     manifest: PluginManifest,
+    folder: Path,
     ctx: Sdk2Context,
     rank: int,
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None],
@@ -427,7 +437,7 @@ def _discard(
             plugin=manifest.id,
         )
     loader_state.forget(ctx)
-    sys.modules.pop(loader_state.module_name(manifest.id), None)
+    release_modules(folder)
 
 
 def _no_sdk2() -> Sdk2Context:

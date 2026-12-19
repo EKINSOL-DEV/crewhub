@@ -16,8 +16,7 @@ import importlib.util
 import json
 import logging
 import sys
-from collections.abc import Callable, Collection, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -378,23 +377,31 @@ def _refuse_routes_without_a_project(
 
 
 class _PackageSourceOnly(importlib.abc.MetaPathFinder):
-    """Active only while a bundled built-in is imported: any module whose file lies inside that
-    package's folder (the entry, a sibling helper, a sub-package) is served by a source-only
-    loader, so no cached bytecode of reviewed code is run; a module there that is not plain source
-    (a bare `.pyc`, an extension) is refused. Everything outside the folder imports as ever."""
+    """ONE finder for the life of the process (CL-859 R1a), installed at the loader's start, before
+    any plugin is imported: a module whose file lies inside a GENUINE bundled built-in's package
+    folder (the entry, a sibling helper, a sub-package; at start, in `register(ctx)`, or imported
+    lazily later from a route or a timer) is served by a source-only loader, so no cached bytecode
+    of reviewed code is run. A module there that is not plain source (a bare `.pyc`, an extension)
+    is refused. Everything outside those folders imports as ever."""
 
-    def __init__(self, folder: Path) -> None:
-        self._folder = folder.resolve()
+    def __init__(self) -> None:
+        self._folders: tuple[Path, ...] = ()
+
+    def set_folders(self, folders: Iterable[Path]) -> None:
+        """The validated set of the current start, replacing the last one."""
+        self._folders = tuple(f.resolve() for f in folders)
 
     def find_spec(self, fullname, path=None, target=None):  # type: ignore[no-untyped-def]
+        if not self._folders:
+            return None
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is None or not spec.origin or spec.origin in ("built-in", "frozen"):
             return None
         try:
-            inside = Path(spec.origin).resolve().is_relative_to(self._folder)
+            origin = Path(spec.origin).resolve()
         except OSError:
             return None
-        if not inside:
+        if not any(origin.is_relative_to(folder) for folder in self._folders):
             return None
         if not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
             raise ImportError(f"{fullname}: only plain source may run in a bundled built-in")
@@ -402,21 +409,14 @@ class _PackageSourceOnly(importlib.abc.MetaPathFinder):
         return spec
 
 
-@contextmanager
-def _import_scope(manifest: PluginManifest, folder: Path) -> Iterator[None]:
-    """For a bundled built-in, the source-only finder is installed for BOTH the import of its module
-    and its `register(ctx)` (a helper imported inside `register` is held to the same rule), and
-    removed in a `finally`. Any other plugin: nothing."""
-    if manifest.id not in bundled.BUNDLED_BUILT_INS:
-        yield
-        return
-    finder = _PackageSourceOnly(folder)
-    sys.meta_path.insert(0, finder)
-    try:
-        yield
-    finally:
-        if finder in sys.meta_path:
-            sys.meta_path.remove(finder)
+_FINDER = _PackageSourceOnly()
+
+
+def _serve_bundled_from_source(found: "Found") -> None:
+    """Install the one finder (once per process) and tell it which package folders are genuine."""
+    if _FINDER not in sys.meta_path:
+        sys.meta_path.insert(0, _FINDER)
+    _FINDER.set_folders(f for f, m in found if m.id in found.genuine)
 
 
 class _SourceOnly(importlib.machinery.SourceFileLoader):
@@ -541,6 +541,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     try:
         removed = bundled.live_removals(state.db)  # BEFORE the package checks (§1.5)
         found = discover_plugins(directory, removed.keys())
+        _serve_bundled_from_source(found)  # before any plugin is imported
         bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
         refuse_recorded_overlap(
             [m.id for _, m in found],
@@ -562,7 +563,6 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             },
             sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
             load_module=_load_module,
-            import_scope=_import_scope,
             make_context=lambda manifest: _sdk2_context(
                 state, secrets, transport, manifest, guards
             ),

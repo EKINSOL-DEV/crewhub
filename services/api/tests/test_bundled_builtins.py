@@ -337,3 +337,57 @@ def test_a_window_notes_refusals_only_while_register_runs():
         control.record(RuntimeError("during"))
     control.record(RuntimeError("after"))  # a runtime refusal (a route, a timer) after the start
     assert [str(r) for r in control.refusals] == ["during"]
+
+
+def test_a_helper_imported_lazily_after_the_start_runs_from_source(tmp_path, monkeypatch):
+    import os
+    import py_compile
+
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    lazy = folder / "lazyhelp.py"
+    lazy.write_text("VALUE = 'old'\n")
+    py_compile.compile(str(lazy), doraise=True)
+    stamp = lazy.stat().st_mtime_ns
+    lazy.write_text("VALUE = 'new'\n")
+    os.utime(lazy, ns=(stamp, stamp))
+    (folder / "plugin.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
+        "def register(ctx):\n"
+        "    @ctx.router.get('/projects/{slug}/lazy')\n"
+        "    def lazy(slug: str) -> dict:\n"
+        "        import lazyhelp\n        return {'v': lazyhelp.VALUE}\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    monkeypatch.syspath_prepend(str(folder))
+    app = app_for(tmp_path, program)
+    try:
+        with TestClient(app, base_url="http://localhost"):
+            assert "lazyhelp" not in sys.modules  # not imported at the start
+            import importlib
+
+            assert importlib.import_module("lazyhelp").VALUE == "new"  # after the start: source
+    finally:
+        sys.modules.pop("lazyhelp", None)
+
+
+def test_a_discarded_builtin_releases_every_module_of_its_package(tmp_path, monkeypatch):
+    from crewhub_loops.plugins.hook_load import release_modules
+
+    one, two = tmp_path / "one", tmp_path / "two"
+    for folder in (one, two):
+        folder.mkdir()
+        (folder / "helper.py").write_text(f"WHO = {folder.name!r}\n")
+    monkeypatch.syspath_prepend(str(one))
+    import helper
+
+    assert helper.WHO == "one" and "helper" in sys.modules
+    release_modules(one)
+    assert "helper" not in sys.modules  # the discarded package's helper is gone
+    monkeypatch.syspath_prepend(str(two))
+    import helper as second
+
+    assert second.WHO == "two"  # the next package gets its own
+    release_modules(two)
