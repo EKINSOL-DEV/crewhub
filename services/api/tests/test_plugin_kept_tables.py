@@ -16,7 +16,7 @@ from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.context import NestedWriteError, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import setup_plugins
 from crewhub_loops.settings import Settings
@@ -87,8 +87,8 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     )
     ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
     # SQLite ends the first transaction itself (the `INSERT OR ROLLBACK` below). ANOTHER plugin's block opened
-    # inside then commits on its own (the same plugin's is refused, CL-880), and the first block's own commit
-    # finds no transaction
+    # inside is refused before BEGIN (CL-885: one write block per Database on a thread, whatever SQLite's state;
+    # it used to commit on its own), so nothing of it is written; the first block's own commit finds no transaction
     db.conn.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
     other_manifest = PluginManifest.model_validate(
         {"id": "other", "version": "1.0.0", "title": "Other", "sdk": 1}
@@ -97,12 +97,13 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
         with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
             old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
-        with other.write() as newer:  # the connection is in a transaction again
+        with pytest.raises(NestedWriteError) as refused, other.write() as newer:
             newer.execute("INSERT INTO p_other_notes (id, text) VALUES (2, 'new')")
-            with pytest.raises(PluginError, match="ended by SQLite"):
-                old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
+        assert refused.value.status == 409
+        with pytest.raises(PluginError, match="ended by SQLite"):
+            old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
     assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
-    assert [r[0] for r in db.conn.execute("SELECT id FROM p_other_notes")] == [2]
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_other_notes")] == []
 
 
 def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes() -> None:

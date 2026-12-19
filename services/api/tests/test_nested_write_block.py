@@ -4,17 +4,24 @@ await is told apart. A second Database, a savepoint and the next block after a r
 
 import asyncio
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 
+from crewhub_loops.api.errors import install_error_handlers
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import (
     AWAIT_SENTENCE,
     NESTED_SENTENCE,
     Database,
     NestedWriteBlockError,
 )
+from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.plugins.context import NestedWriteError, PluginContext
 
 
 @pytest.fixture
@@ -123,3 +130,79 @@ def test_a_block_held_across_an_await_refuses_the_other_task_not_the_owner(db: D
 
     assert asyncio.run(main()) == AWAIT_SENTENCE
     assert rows(db) == [(1, "owner")]
+
+
+# --- The plugin SDK (CL-885): the three methods that open a core write of their own, inside a plugin's write block.
+
+
+def plugin_world() -> tuple[Database, PluginContext]:
+    db = Database(":memory:")
+    migrate(db.conn)
+    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1, "hostTasks": [TASK]}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    return db, ctx
+
+
+TASK = "twg.bitbucket.prs"
+PERSON = Principal(id="u_owner", kind="user", display_name="Owner", via="session", role="admin")
+CALLS: dict[str, Callable[[PluginContext], object]] = {
+    "comment": lambda ctx: ctx.comment("T-1", actor_id="u_owner", text="hello"),
+    "host_task": lambda ctx: ctx.host_task(
+        TASK, {"workspace": "ws", "repo": "r"}, "h1", asked_by=PERSON
+    ),
+    "host_task_result": lambda ctx: ctx.host_task_result("ht_1"),
+}
+
+
+def count(db: Database, table: str) -> int:
+    return int(db.query_one(f"SELECT count(*) FROM {table}")[0])  # type: ignore[index]  # noqa: S608 - fixed names
+
+
+@pytest.mark.parametrize("state", ["healthy", "after a caught rollback"])
+@pytest.mark.parametrize("method", list(CALLS))
+def test_an_sdk_method_with_a_core_write_inside_a_block_is_the_409(method: str, state: str) -> None:
+    """CL-885: ctx.comment, ctx.host_task and ctx.host_task_result open a core write of their own. Inside a plugin's
+    `ctx.write()` they get the plugin-facing 409 naming the method, never SQLite's error or a 500; after SQLite rolled
+    the block back, nothing of theirs is committed on its own either."""
+    db, ctx = plugin_world()
+    expected = (
+        f"plugin mine: ctx.{method}() is called inside a ctx.write() block: it opens a write of its own, so finish the"
+        " block first (or call it after the block)"
+    )
+    if state == "healthy":
+        with ctx.write() as own:
+            own.execute("INSERT INTO p_mine_notes (id, text) VALUES (1, 'outer')")
+            with pytest.raises(NestedWriteError) as refused:
+                CALLS[method](ctx)
+        assert [r[0] for r in db.query("SELECT id FROM p_mine_notes")] == [1]  # the block committed
+    else:
+        with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as own:
+            own.execute("INSERT INTO p_mine_notes (id, text) VALUES (1, 'first')")
+            with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
+                own.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+            with pytest.raises(NestedWriteError) as refused:
+                CALLS[method](ctx)
+        assert count(db, "p_mine_notes") == 0
+    assert str(refused.value) == expected
+    assert refused.value.status == 409 and refused.value.reason == "nested_write"
+    assert count(db, "comments") == 0 and count(db, "host_tasks") == 0
+
+
+def test_a_route_that_lets_the_refusal_out_answers_409() -> None:
+    _, ctx = plugin_world()
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.post("/nested")
+    def nested() -> None:
+        with ctx.write():
+            ctx.comment("T-1", actor_id="u_owner", text="hello")
+
+    answer = TestClient(app, raise_server_exceptions=False).post("/nested")
+    assert (
+        answer.status_code == 409
+        and "ctx.comment() is called inside a ctx.write() block" in answer.text
+    )

@@ -49,7 +49,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, NestedWriteBlockError
 from crewhub_loops.domain import comments, feature_enablement, host_tasks
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -319,13 +319,29 @@ def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
 class NestedWriteError(PluginError, ApiError):
     """CL-880: `ctx.write()` opened inside another `ctx.write()` of the same plugin on the same
     thread. A `PluginError` (the plugin's own mistake) that a route also answers as a 409 with
-    this sentence, never a 500."""
+    this sentence, never a 500. CL-885: also an SDK method that opens a core write of its own
+    (`method`: comment, host_task, host_task_result) inside a write block, and a write block of
+    another task on this thread held across an await (`other_task`), each with its sentence."""
 
-    def __init__(self, plugin_id: str) -> None:
-        message = (
-            f"plugin {plugin_id}: ctx.write() is opened inside another ctx.write():"
-            " finish the first block before the second begins (or use ctx.read inside a block)"
-        )
+    def __init__(
+        self, plugin_id: str, method: str | None = None, *, other_task: bool = False
+    ) -> None:
+        if other_task:
+            message = (
+                f"plugin {plugin_id}: ctx.{method or 'write'}() is called while a write block of"
+                " another task on this thread is still open (held across an await): no write may"
+                " wait inside a write block"
+            )
+        elif method is not None:
+            message = (
+                f"plugin {plugin_id}: ctx.{method}() is called inside a ctx.write() block: it"
+                " opens a write of its own, so finish the block first (or call it after the block)"
+            )
+        else:
+            message = (
+                f"plugin {plugin_id}: ctx.write() is opened inside another ctx.write():"
+                " finish the first block before the second begins (or use ctx.read inside a block)"
+            )
         Exception.__init__(self, message)  # not the two parents' own: their signatures differ
         self.reason, self.plugin = "nested_write", plugin_id
         self.status, self.code, self.message = 409, "conflict", message
@@ -443,8 +459,21 @@ class ContextBase:
         try:
             with write_tx(self._db, self._bus) as tx:
                 yield OwnTables(tx, self._st.plugin_id, self._db)
+        except NestedWriteBlockError as error:  # CL-885: another write block (another plugin's)
+            raise NestedWriteError(self._st.plugin_id, other_task=error.other_task) from None
         finally:
             self._writing.discard(me)
+
+    @contextmanager
+    def _core_write(self, method: str) -> Iterator[None]:
+        """CL-885: an SDK method that opens a core write of its own, called inside a write block
+        on this thread, is the plugin's mistake: the 409 naming the method, never a 500."""
+        try:
+            yield
+        except NestedWriteBlockError as error:
+            raise NestedWriteError(
+                self._st.plugin_id, method, other_task=error.other_task
+            ) from None
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""
@@ -481,9 +510,10 @@ class ContextBase:
                 plugin=reviewed.id,
             )
         body, body_text = comments.plugin_text_envelope(text)
-        return comments.create_comment(
-            self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text
-        )
+        with self._core_write("comment"):
+            return comments.create_comment(
+                self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text
+            )
 
     def twg_installed(self, host_id: str) -> bool | None:
         """Whether the computer's latest report says `twg` is installed: None when it has no report
@@ -561,28 +591,30 @@ class ContextBase:
         returns the open one, with ITS values. `asked_by` is the person whose request this is (the
         route's own principal): a person, else refused. `asked_by` is not proof against a hostile
         plugin: plugins are trusted code."""
-        host = host_tasks.plugin_ask_host(
-            self._db,
-            plugin=self._st.plugin_id,
-            declared=_declared_host_tasks(self._st.reviewed),
-            task=name,
-            is_human=asked_by.is_human,
-            host=host,
-        )
-        return host_tasks.ask(
-            self._db,
-            self._bus,
-            plugin=self._st.plugin_id,
-            task=name,
-            values=values,
-            host_id=host,
-            asked_by=asked_by.id,
-        )
+        with self._core_write("host_task"):
+            host = host_tasks.plugin_ask_host(
+                self._db,
+                plugin=self._st.plugin_id,
+                declared=_declared_host_tasks(self._st.reviewed),
+                task=name,
+                is_human=asked_by.is_human,
+                host=host,
+            )
+            return host_tasks.ask(
+                self._db,
+                self._bus,
+                plugin=self._st.plugin_id,
+                task=name,
+                values=values,
+                host_id=host,
+                asked_by=asked_by.id,
+            )
 
     def host_task_result(self, task_id: str) -> dict[str, Any] | None:
         """One of THIS plugin's tasks as it stands now (`state`, `answer`, and with `ok` its
         `version` and `result`), or None (an unknown id, or another plugin's)."""
-        return host_tasks.result_of(self._db, self._st.plugin_id, task_id)
+        with self._core_write("host_task_result"):  # it expires old tasks first: a write
+            return host_tasks.result_of(self._db, self._st.plugin_id, task_id)
 
     def http(self) -> httpx.Client:
         """An HTTP client that reaches only the hosts declared in plugin.json."""
