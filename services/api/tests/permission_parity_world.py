@@ -92,17 +92,24 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 
 # Test rule 2 for the world's whole life (the lead's line for CL-850 S0): nothing lands on disk and no
 # thread starts, from the world's start through every row to its teardown. `Watch` records each try
-# when it happens (also one the app then catches), with the first frame of the code that made it:
+# when it happens (also one the app then catches), with the code that made it:
 # - on disk: an `open` in a writing mode, an `os.open` with a writing or creating flag (tempfile goes
 #   through it), `os.mkdir` (`os.makedirs` and `Path.mkdir` go through it), and a sqlite3 connection to
-#   anything but an in-memory database. A read-only open is allowed (the seed config, the plugin
-#   manifests).
-# - a thread: every `threading.Thread.start`, except one started by anyio: the test client's portal and
-#   the event loop's worker pool, which runs every sync route (the client's own machinery).
-# Not counted: what pytest and the repo-wide conftest make for every test (`tmp_path`, the private
-# home); the first frame outside the standard library then lies in pytest or in conftest's helpers.
+#   anything but an in-memory database (`:memory:`, or a `file:` URI with `mode=memory` opened with
+#   `uri=True`). A read-only open is allowed (the seed config, the plugin manifests).
+# - a thread: every `threading.Thread.start`. Allowed, by the exact chain that starts it: ONE, the test
+#   client's own portal (`starlette.testclient` through `anyio.from_thread.start_blocking_portal`), and
+#   the event loop's worker pool when the FRAMEWORK runs a sync route or dependency in it
+#   (`starlette.concurrency.run_in_threadpool` through `anyio.to_thread.run_sync`; a server does the
+#   same). A thread the app's own code asks anyio (or anything else) for is recorded.
+# Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), each made for every test of the
+# repo, not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder)
+# and conftest's private home of a test (`child_env.set_safe_defaults`, an empty folder).
 # Not watched: sockets, child processes (conftest guards those per module) and an anonymous memory file.
-_HARNESS = ("/_pytest/", "/pluggy/", "/tests/conftest.py", "/tests/child_env.py")
+ALLOWED_DISK = (
+    ("/_pytest/pathlib.py", "make_numbered_dir"),
+    ("/tests/child_env.py", "set_safe_defaults"),
+)
 _STDLIB = sysconfig.get_paths()["stdlib"]
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
@@ -115,19 +122,59 @@ def _stdlib(filename: str) -> bool:
 class Watch:
     found: list[str] = field(default_factory=list)
     wrappers: set[Any] = field(default_factory=set)
+    portals: int = 0  # the test client's portal threads started (one is allowed)
 
-    def origin(self) -> str:
-        frame = sys._getframe(2)
-        while frame is not None and (
-            frame.f_code in self.wrappers or _stdlib(frame.f_code.co_filename)
-        ):
+    def chain(self) -> list[tuple[str, str, int]]:
+        """(file, function, line) of the frames outside the standard library, innermost first."""
+        out = []
+        frame = sys._getframe(1)
+        while frame is not None:
+            code = frame.f_code
+            if code not in self.wrappers and not _stdlib(code.co_filename):
+                out.append((code.co_filename, code.co_name, frame.f_lineno))
             frame = frame.f_back
-        return "?" if frame is None else f"{frame.f_code.co_filename}:{frame.f_lineno}"
+        return out
 
-    def note(self, what: str) -> None:
-        where = self.origin()
-        if not any(part in where for part in _HARNESS):
-            self.found.append(f"{what} (from {where.rsplit('/src/', 1)[-1]})")
+    def note(self, what: str, chain: list[tuple[str, str, int]]) -> None:
+        where = chain[0] if chain else ("?", "?", 0)
+        if not any(where[0].endswith(f) and where[1] == fn for f, fn in ALLOWED_DISK):
+            self.found.append(f"{what} (from {where[0].rsplit('/src/', 1)[-1]}:{where[2]})")
+
+    def disk(self, what: str) -> None:
+        self.note(what, self.chain())
+
+    def thread(self, thread: threading.Thread) -> None:
+        chain = self.chain()
+        portal = (
+            len(chain) >= 2
+            and chain[0][0].endswith("/anyio/from_thread.py")
+            and chain[0][1] == "start_blocking_portal"
+            and chain[1][0].endswith("/starlette/testclient.py")
+        )
+        if portal and self.portals == 0:
+            self.portals += 1
+            return
+        pool = (
+            len(chain) >= 3
+            and chain[0][0].endswith("/anyio/_backends/_asyncio.py")
+            and chain[0][1] == "run_sync_in_worker_thread"
+            and chain[1][0].endswith("/anyio/to_thread.py")
+            and chain[2][0].endswith("/starlette/concurrency.py")
+            and chain[2][1] == "run_in_threadpool"
+        )
+        if pool:
+            return
+        where = chain[0] if chain else ("?", "?", 0)
+        self.found.append(
+            f"thread {thread.name!r} started (from {where[0].rsplit('/site-packages/', 1)[-1].rsplit('/src/', 1)[-1]}:{where[2]})"
+        )
+
+
+def in_memory_sqlite(database: Any, uri: bool) -> bool:
+    name = str(database)
+    if name == ":memory:":
+        return True
+    return uri and name.startswith("file:") and "mode=memory" in name.partition("?")[2]
 
 
 def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
@@ -136,31 +183,31 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
 
     def w_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
         if not isinstance(file, int) and any(c in mode for c in "wax+"):
-            watch.note(f"open({file}, {mode!r})")
+            watch.disk(f"open({file}, {mode!r})")
         return real_open(file, mode, *a, **k)
 
     def w_os_open(path: Any, flags: int, *a: Any, **k: Any) -> Any:
         if flags & _WRITE_FLAGS:
-            watch.note(f"os.open({path}) for writing")
+            watch.disk(f"os.open({path}) for writing")
         return real_os_open(path, flags, *a, **k)
 
     def w_mkdir(path: Any, *a: Any, **k: Any) -> Any:
-        watch.note(f"mkdir({path})")
+        watch.disk(f"mkdir({path})")
         return real_mkdir(path, *a, **k)
 
     def w_connect(database: Any, *a: Any, **k: Any) -> Any:
-        name = str(database)
-        if name != ":memory:" and "mode=memory" not in name:
-            watch.note(f"sqlite3.connect({name!r})")
+        if not in_memory_sqlite(database, bool(k.get("uri", False))):
+            watch.disk(f"sqlite3.connect({str(database)!r})")
         return real_connect(database, *a, **k)
 
     def w_start(thread: threading.Thread) -> None:
-        if "/anyio/" not in watch.origin():
-            watch.note(f"thread {thread.name!r} started")
+        watch.thread(thread)
         real_start(thread)
 
     watch.wrappers.update(
-        f.__code__ for f in (w_open, w_os_open, w_mkdir, w_connect, w_start, watch.note)
+        f.__code__
+        for f in (w_open, w_os_open, w_mkdir, w_connect, w_start)
+        + (Watch.chain, Watch.note, Watch.disk, Watch.thread)
     )
     mp.setattr(builtins, "open", w_open)
     mp.setattr(io, "open", w_open)
