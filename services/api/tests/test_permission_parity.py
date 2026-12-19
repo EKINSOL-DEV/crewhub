@@ -111,7 +111,10 @@ STANDINGS: dict[str, str] = {
     "owner": "the instance owner (the unfavourable admin is the second admin, ADMIN2)",
     "parent_assignee": "the assignee of the parent ticket",
     "project_lead": "the project's own lead agent",
-    "project_admin": "an agent with a live project_admin right on the target's project",
+    "project_admin": (
+        "an agent with a live project_admin right scoped to the target's project (a right for every "
+        "project, project NULL, is a second way to hold it and is not shown)"
+    ),
     "project_member": "a member of the project",
     "requested_lead": "the release's requested lead",
     "uploader": "the uploader of the attachment",
@@ -143,12 +146,15 @@ class Meta:
     (`ADMIN2`, the owner-only rows). `standing`: per caller kind whose catalogue letter is `C` or `O`, the favourable
     states it is shown in (each must be allowed; the unfavourable one refused). Written only where it is not the
     probe's one state: with one state, every `C` or `O` cell is shown in it (`standing_of`). `roads`: the (method, route template)
-    the probe sends, needed when its action has more than one road in `ROADS`."""
+    the probe sends, needed when its action has more than one road in `ROADS`. `twice`: a one-state probe whose row
+    sends its one request twice, each built anew, instead of repeating the first outcome (the grant-backed `-` cells
+    of CL-850 S2: both requests hold a live right)."""
 
     cond: str = "state"
     states: tuple[str, ...] = ()
     standing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     roads: tuple[tuple[str, str], ...] = ()
+    twice: bool = False
 
 
 META: dict[str, Meta] = {}
@@ -161,12 +167,13 @@ def probe(
     states: tuple[str, ...] = (),
     standing: dict[str, str | tuple[str, ...]] | None = None,
     roads: tuple[tuple[str, str], ...] = (),
+    twice: bool = False,
 ) -> Any:
     named = {k: (v,) if isinstance(v, str) else tuple(v) for k, v in (standing or {}).items()}
 
     def register(fn: Probe) -> Probe:
         PROBES[action_id] = fn
-        META[action_id] = Meta(cond, states, tuple(sorted(named.items())), roads)
+        META[action_id] = Meta(cond, states, tuple(sorted(named.items())), roads, twice)
         return fn
 
     return register
@@ -892,8 +899,9 @@ def project_admin_right(w: World, who: Any, slug: str) -> Iterator[None]:
     """While open, an agent caller holds a LIVE project_admin right on the project `slug`: granted by the owner
     through `POST /api/agent-rights` with the project's ID, the answer checked to be that right on that project with
     `revokedAt` null, and revoked after. A person, or an admin-scope key (its standing is a delegation, S3), is
-    sent as is: a grant to a person is refused. The revoke is sent whatever happened; it is checked only when
-    nothing failed before it, so it cannot hide the first failure.
+    sent as is: a grant to a person is refused. Once the right exists, its revoke is sent whatever happens next
+    (the live check included) and is checked; when something failed before it, that first failure is raised and
+    a failed revoke is only added to it as a note.
 
     A `C` probe opens it on the target's project in the favourable state and on OTHER in the unfavourable one: a
     live right on another project, not no right, so the row shows the right's scope."""
@@ -908,18 +916,35 @@ def project_admin_right(w: World, who: Any, slug: str) -> Iterator[None]:
     )
     assert made.status_code == 201, made.text
     right = made.json()["right"]
-    assert (right["agentId"], right["projectId"], right["right"], right["revokedAt"]) == (
-        who.id,
-        target,
-        "project_admin",
-        None,
-    ), right
+    first: BaseException | None = None
     try:
+        assert (right["agentId"], right["projectId"], right["right"], right["revokedAt"]) == (
+            who.id,
+            target,
+            "project_admin",
+            None,
+        ), right
         yield
+    except BaseException as failed:
+        first = failed
+        raise
     finally:
-        gone = w.admin("POST", f"/api/agent-rights/{right['id']}/revoke")
-    assert gone.status_code == 200, gone.text
-    assert gone.json()["right"]["revokedAt"] is not None, gone.text
+        undone = revoke(w, right["id"])
+        if undone and first is not None:
+            first.add_note(f"and the right's revoke failed too: {undone}")
+        elif undone:
+            raise AssertionError(f"the right's revoke failed: {undone}")
+
+
+def revoke(w: World, right_id: str) -> str:
+    """Revoke a right; what went wrong, or "" when the answer shows it revoked."""
+    try:
+        gone = w.admin("POST", f"/api/agent-rights/{right_id}/revoke")
+    except Exception as failed:  # the request itself raised
+        return repr(failed)
+    if gone.status_code != 200 or gone.json()["right"]["revokedAt"] is None:
+        return f"{gone.status_code} {gone.text[:200]}"
+    return ""
 
 
 @probe(
@@ -940,7 +965,7 @@ def _milestone_admin(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
-@probe("project.admin_fields", roads=(("PATCH", "/api/projects/{slug}"),))
+@probe("project.admin_fields", roads=(("PATCH", "/api/projects/{slug}"),), twice=True)
 def _admin_fields(w: World, who: Any, state: str | None) -> Any:
     """A field only a human admin changes (the release setting that stays on the project). An agent holds a live
     right on the project: it passes the right check and is refused by the human-admin line after it (a right that
@@ -1032,7 +1057,11 @@ def _repos(w: World, who: Any, state: str | None) -> Any:
         return change_repo(w, who, PROJECT, repo)
 
 
-@probe("project.repo_admin", roads=(("POST", "/api/projects/{slug}/repos/{repo_id}/retire"),))
+@probe(
+    "project.repo_admin",
+    roads=(("POST", "/api/projects/{slug}/repos/{repo_id}/retire"),),
+    twice=True,
+)
 def _repo_admin(w: World, who: Any, state: str | None) -> Any:
     """Retiring a repo of its own, in a project of its own (never a release target); a retirement is undone, the
     unretire sent before any assertion so it cannot hide the first failure.
@@ -1094,15 +1123,20 @@ def _project_lead(w: World, who: Any, state: str | None) -> Any:
     good = state == "crewhub_lead"
     if who.key_scope == "admin" and good:
         who = CREWHUB_LEAD  # the lead-only PATCH is the crewhub lead's own door (no delegation)
-    assert who.key_scope == "admin" or who.id != CREWHUB_LEAD.id
+    if who.kind == "agent" and who.key_scope != "admin":
+        db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+        flag = db.query_one("SELECT is_crewhub_lead FROM agents WHERE principal_id = ?", (who.id,))
+        assert flag is not None and not flag["is_crewhub_lead"], who.id
     p = new_project(w)
     with project_admin_right(w, who, p["slug"]):
-        return w.send(
+        got = w.send(
             who,
             "PATCH",
             f"/api/projects/{p['slug']}",
             json={"revision": p["revision"], "leadId": "loop-lead"},
         )
+    wrote(got, lambda b: b["project"]["lead"]["id"] == "loop-lead")
+    return got
 
 
 # -- batch 1 (CL-850 part B): milestones, held tickets, grill cards, releases -----------------------
@@ -1517,7 +1551,7 @@ def observed_letter(favourable: list[str], unfavourable: str, meta: Meta) -> str
     return "?"
 
 
-# Cells moved to the unprobed list, each with its reason (a success the world cannot build yet).
+# The six project-admin actions (their admin-key cells wait for a delegation, S3).
 PROJECT_ADMIN_ACTIONS = (
     "milestone.admin",
     "project.admin_fields",
@@ -1526,6 +1560,7 @@ PROJECT_ADMIN_ACTIONS = (
     "project.repos",
     "project.repo_admin",
 )
+# Cells moved to the unprobed list, each with its reason.
 SKIPPED: dict[tuple[str, str], str] = {
     # the catalogue letter C against the guard's Y: the project's own lead always passes (may_organise, may_ask);
     # with the lead kept and the state isolated the guard gives Y (an owner question on CL-850)
@@ -1609,7 +1644,7 @@ def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     # the body makes someone else the author, so the two states differ in authorship alone
     bad = ADMIN2 if kind == "admin" and meta.cond != "author" else who
     if not meta.states:  # one state
-        return [(who, None)] + ([(bad, None)] if kind == "admin" else [])
+        return [(who, None)] + ([(bad, None)] if kind == "admin" or meta.twice else [])
     favourable = [(who, state) for state in standing_of(action_id, kind) or meta.states[:1]]
     if meta.cond == "author" and kind == "admin" and letter(action_id, kind) == "Y":
         # "the author or an admin": also the second admin, on what the owner authored, so an "author or owner"
