@@ -27,6 +27,12 @@ comment.edit_own designated_lead | 403 forbidden | Only the author can edit a co
 comment.edit_own member | 403 forbidden | Only the author can edit a comment
 comment.edit_own operator | 403 forbidden | Only the author can edit a comment
 comment.edit_own router | 403 forbidden | Only the author can edit a comment
+deploy.manage admin | 403 owner_only | Only the owner does this
+deploy.manage agent | 403 forbidden | Humans only
+deploy.manage designated_lead | 403 forbidden | Humans only
+deploy.manage member | 403 owner_only | Only the owner does this
+deploy.manage operator | 403 forbidden | Humans only
+deploy.manage router | 403 forbidden | Humans only
 milestone.admin admin_key | 403 delegation_invalid | A request message is required
 milestone.admin agent | 403 forbidden | Project administration right required
 milestone.admin designated_lead | 403 forbidden | Project administration right required
