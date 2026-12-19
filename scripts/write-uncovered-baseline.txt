@@ -1,0 +1,38 @@
+# CL-853 B1: the product groups that still write a governed table (tickets, ticket_labels) outside an authorized scope.
+# One line per group: `module::qualname table operation | reason`. The strict run of check.sh (CHL_WRITE_JOURNAL_STRICT=full)
+# fails a test whose uncovered write comes from a group NOT listed, a line no test reached (stale), a line without a reason.
+# This list can only SHRINK: a slice that scopes a writer deletes its lines in the same PR. A write_tx a test opens itself
+# is a fixture and is not judged (no marker exists, so there is no back door).
+crewhub_loops/api/routers/tickets.py::add_ticket_progress tickets update | S4b: not scoped yet
+crewhub_loops/api/routers/tickets.py::withdraw_wait tickets update | S4b: not scoped yet
+crewhub_loops/domain/archive.py::archive_done tickets update | S4b: not scoped yet
+crewhub_loops/domain/archive.py::archive_one tickets update | S4b: not scoped yet
+crewhub_loops/domain/archive.py::unarchive tickets update | S4b: not scoped yet
+crewhub_loops/domain/automation_quiet.py::tick ticket_labels insert | S4b: not scoped yet
+crewhub_loops/domain/automation_quiet.py::tick tickets update | S4b: not scoped yet
+crewhub_loops/domain/board.py::move_ticket tickets update | S4b: not scoped yet
+crewhub_loops/domain/comments.py::create_comment tickets update | S4b: not scoped yet
+crewhub_loops/domain/grill.py::answer tickets update | S4b: not scoped yet
+crewhub_loops/domain/grill.py::post_questions tickets update | S4b: not scoped yet
+crewhub_loops/domain/grill.py::send tickets update | S4b: not scoped yet
+crewhub_loops/domain/grill.py::withdraw_round tickets update | S4b: not scoped yet
+crewhub_loops/domain/milestone_handoff.py::hand_off tickets update | S4b: not scoped yet
+crewhub_loops/domain/milestone_handoff.py::withdraw tickets update | S4b: not scoped yet
+crewhub_loops/domain/milestone_members.py::attach_tickets tickets update | S4b: not scoped yet
+crewhub_loops/domain/milestone_members.py::create_held_ticket tickets insert | S4b: not scoped yet
+crewhub_loops/domain/milestone_members.py::detach_tickets tickets update | S4b: not scoped yet
+crewhub_loops/domain/park.py::park tickets update | S4b: not scoped yet
+crewhub_loops/domain/park.py::unpark tickets update | S4b: not scoped yet
+crewhub_loops/domain/ready_for_deploy.py::set_ready tickets update | S4b: not scoped yet
+crewhub_loops/domain/relations.py::add_block tickets update | S4b: not scoped yet
+crewhub_loops/domain/relations.py::remove_block tickets update | S4b: not scoped yet
+crewhub_loops/domain/release_actions.py::patch_release tickets update | S4b: not scoped yet
+crewhub_loops/domain/release_actions.py::publish_release tickets update | S4b: not scoped yet
+crewhub_loops/domain/releases.py::create_release ticket_labels insert | S4b: not scoped yet
+crewhub_loops/domain/releases.py::create_release tickets insert | S4b: not scoped yet
+crewhub_loops/domain/releases.py::create_release tickets update | S4b: not scoped yet
+crewhub_loops/domain/releases.py::delete_release tickets update | S4b: not scoped yet
+crewhub_loops/domain/tickets.py::create_ticket ticket_labels insert | S4b: not scoped yet
+crewhub_loops/domain/tickets.py::create_ticket tickets insert | S4b: not scoped yet
+crewhub_loops/domain/tickets.py::create_ticket tickets update | S4b: not scoped yet
+crewhub_loops/domain/tickets.py::update_ticket tickets update | S4b: not scoped yet

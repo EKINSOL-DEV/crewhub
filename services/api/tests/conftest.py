@@ -183,6 +183,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: Any) -> None:
     """xdist's controller: a worker that touched a live path after its last test says so in its `workeroutput` (see `pytest_sessionfinish`)."""
+    _wj_nodedown(node)
     _live_paths_from_workers.extend(getattr(node, "workeroutput", {}).get("live_paths_held", []))
     _release_reads_from_workers.extend(
         getattr(node, "workeroutput", {}).get("release_reads_held", [])
@@ -194,6 +195,7 @@ def pytest_testnodedown(node: Any, error: Any) -> None:
 def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
     """Touches nobody judged (made after the last test: a session fixture's end, the app's shutdown) fail the run and are named. A worker of an `-n 2` run hands its
     own to the controller, which owns the exit status. CL-638: the process starts that were made after the last test's teardown are held the same way."""
+    _wj_finish(session)
     caller_env.sweep_sentinels()  # CL-633: after an interrupt the fixtures' undo (run just before this, trylast) put the planted sentinels back
     held = live_paths_guard.drain()
     reads = release_env.drain()
@@ -1748,15 +1750,33 @@ def project_db() -> Any:
     return database
 
 
+_WJ_BASELINE = Path(__file__).resolve().parents[3] / "scripts" / "write-uncovered-baseline.txt"
+_wj_seen: set[str] = set()  # the baseline lines ("site table op") this process saw uncovered
+_wj_seen_by_workers: set[str] = set()
+
+
+def wj_baseline() -> dict[str, str]:
+    """CL-853 B1: `scripts/write-uncovered-baseline.txt`: one line `module::qualname table op | reason` per product group
+    that still writes a governed table outside an authorized scope. It can only shrink."""
+    lines: dict[str, str] = {}
+    for raw in _WJ_BASELINE.read_text(encoding="utf-8").splitlines():
+        if raw.strip() and not raw.startswith("#"):
+            key, _, reason = raw.partition(" | ")
+            lines[key.strip()] = reason.strip()
+    return lines
+
+
 @pytest.fixture(autouse=True)
 def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
-    """CL-853 B1: with CHL_WRITE_JOURNAL_STRICT=1 an uncovered governed write inside a `write_tx` fails the test that made it
-    (named: table, operation, object, call site). A test that plants one on purpose carries `@pytest.mark.uncovered_ok`.
-    With CHL_WRITE_JOURNAL_STRICT_REPORT=<file> the rows are appended there (one JSON line each) and nothing fails: the first
-    survey of the unscoped writes. Off (the default): nothing is recorded and this costs one environment read."""
+    """CL-853 B1: with CHL_WRITE_JOURNAL_STRICT=1 (or `full`) an uncovered governed write inside a `write_tx` of the PRODUCT fails
+    the test that made it unless its GROUP (opener module::function, table, operation) is a line of the baseline. A `write_tx` a
+    test opens itself is a fixture, never judged. `full` (check.sh) also fails the run for a baseline line no test reached.
+    With CHL_WRITE_JOURNAL_STRICT_REPORT=<file> the rows are appended there as JSON lines and nothing fails: a survey, never
+    for check.sh (it writes a file). Off (the default): nothing is recorded and this costs one environment read."""
     from crewhub_loops.domain import write_journal as _wj
 
-    if os.environ.get(_wj.STRICT_ENV) != "1":
+    mode = os.environ.get(_wj.STRICT_ENV)
+    if mode not in ("1", "full"):
         yield
         return
     _wj.strict_take()
@@ -1781,6 +1801,39 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
                     + "\n"
                 )
         return
-    if rows and request.node.get_closest_marker("uncovered_ok") is None:
-        shown = "; ".join(f"{t} {o} {obj} at {s}" for t, o, obj, s in rows[:5])
-        pytest.fail(f"{len(rows)} governed write(s) outside an authorized scope: {shown}")
+    groups = {
+        f"{site} {table} {op}" for table, op, _obj, site in rows if not site.startswith("tests/")
+    }
+    _wj_seen.update(groups)
+    unknown = sorted(groups - wj_baseline().keys())
+    if unknown:
+        pytest.fail(
+            "governed write(s) outside an authorized scope from a group the baseline does not list: "
+            + "; ".join(unknown[:5])
+            + " (give it an authorize scope, or it is a new gap)"
+        )
+
+
+def _wj_finish(session: Any) -> None:
+    """CL-853 B1: a worker hands what it saw to the controller (no file); the controller fails a `full` run for a baseline
+    line nobody reached (stale: the group was scoped, so its line must go)."""
+    config = session.config
+    if os.environ.get("CHL_WRITE_JOURNAL_STRICT") not in ("1", "full"):
+        return
+    if hasattr(config, "workeroutput"):
+        config.workeroutput["wj_seen"] = sorted(_wj_seen)
+        return
+    if os.environ.get("CHL_WRITE_JOURNAL_STRICT") != "full":
+        return
+    stale = sorted(wj_baseline().keys() - _wj_seen - _wj_seen_by_workers)
+    if stale:
+        sys.stderr.write(
+            "\nwrite-uncovered baseline: line(s) no test reached (remove them, the group is scoped now): "
+            + "; ".join(stale)
+            + "\n"
+        )
+        session.exitstatus = 1
+
+
+def _wj_nodedown(node: Any) -> None:
+    _wj_seen_by_workers.update(getattr(node, "workeroutput", {}).get("wj_seen", []))

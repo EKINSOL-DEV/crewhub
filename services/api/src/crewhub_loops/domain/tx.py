@@ -16,13 +16,14 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
-from crewhub_loops.db.connection import Database, _call_site
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import write_journal
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
@@ -82,7 +83,7 @@ class Tx:
         # each scope its body opened, by scope id
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
-        self.site = ""  # strict test mode only: where this transaction was opened (path:line)
+        self.site = ""  # strict test mode only: who opened this transaction (path::qualname)
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -427,6 +428,26 @@ def _attribution_of(payload: str | None) -> dict[str, Any]:
     }
 
 
+def _opener_id() -> str:
+    """Strict test mode only: who opened this write transaction, `path::qualified function name`
+    (never a line), the path from the package (or the tests) on, never a home folder. The first
+    frame outside this file, `contextlib` and the database module."""
+    frame = sys._getframe(1)  # noqa: SLF001 - a cheap walk of a few frames
+    while frame.f_back is not None and frame.f_code.co_filename.endswith(_SKIP_ENDS):
+        frame = frame.f_back
+    name = frame.f_code.co_filename.replace(os.sep, "/")
+    for marker in ("/crewhub_loops/", "/tests/"):
+        if marker in name:
+            name = marker[1:] + name.rsplit(marker, 1)[1]
+            break
+    else:
+        name = name.rsplit("/", 1)[-1]
+    return f"{name}::{frame.f_code.co_qualname}"
+
+
+_SKIP_ENDS = (os.path.join("domain", "tx.py"), os.path.join("db", "connection.py"), "contextlib.py")
+
+
 @contextmanager
 def write_tx(
     db: Database, bus: Bus | None = None, *, after_commit: Callable[[], None] | None = None
@@ -444,7 +465,7 @@ def write_tx(
         tx = Tx(conn)
         tx.observer = db.event_observer
         if os.environ.get(write_journal.STRICT_ENV) == "1":
-            tx.site = _call_site()
+            tx.site = _opener_id()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:
             yield tx
