@@ -330,3 +330,77 @@ def test_the_same_plugin_in_another_task_gets_the_await_sentence() -> None:
         " across an await): no write may wait inside a write block"
     )
     assert [r[0] for r in db.query("SELECT id FROM p_mine_notes")] == [1]
+
+
+def test_a_failing_logger_never_changes_the_write_it_observes(
+    db: Database, observed: Callable[[], list[str]]
+) -> None:
+    """The observation never raises: a logging filter that raises does not turn the observed core block into an
+    error; the outer block commits and its after-commit callback runs."""
+
+    class Broken(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            raise RuntimeError("a broken log filter")
+
+    broken = Broken()
+    log = logging.getLogger(connection.__name__)
+    log.addFilter(broken)
+    ran: list[str] = []
+    try:
+        with write_tx(db, after_commit=lambda: ran.append("after commit")) as tx:
+            tx.execute("INSERT INTO notes VALUES (1, 'outer')")
+            with pytest.raises(sqlite3.OperationalError, match="within a transaction"), db.write():
+                pass  # as before: SQLite refuses the second BEGIN
+    finally:
+        log.removeFilter(broken)
+    assert rows(db) == [(1, "outer")] and ran == ["after commit"]
+
+
+def test_a_block_that_ends_first_does_not_end_another_tasks_open_block(db: Database) -> None:
+    """Task A's block is rolled back by SQLite; core task B then opens a block (observed: another task's) and waits;
+    A's block ends while B's is still open. A plugin's write then is still refused: the state keeps B's block."""
+
+    async def main() -> str:
+        a_rolled_back, b_open, a_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def a() -> str:
+            # (as before CL-885: A's COMMIT commits the transaction B began on the shared connection)
+            with db.write() as conn:
+                conn.execute("INSERT INTO notes VALUES (1, 'a')")
+                with pytest.raises(sqlite3.IntegrityError):
+                    conn.execute("INSERT OR ROLLBACK INTO notes VALUES (1, 'dup')")
+                a_rolled_back.set()
+                await b_open.wait()
+            token = connection.plugin_writer.set("mine")  # A's block ended; B's is still open
+            try:
+                with db.write() as conn:
+                    conn.execute("INSERT INTO notes VALUES (9, 'plugin')")
+            except NestedWriteBlockError as error:
+                return f"refused other_task={error.other_task}"
+            finally:
+                connection.plugin_writer.reset(token)
+                a_done.set()
+            return "committed"
+
+        async def b() -> None:
+            await a_rolled_back.wait()
+            with (
+                pytest.raises(sqlite3.OperationalError),
+                db.write(),
+            ):  # A's COMMIT ended B's transaction (as before)
+                b_open.set()
+                await a_done.wait()
+
+        said, _ = await asyncio.gather(a(), b())
+        return said
+
+    assert asyncio.run(main()) == "refused other_task=True"
+    assert 9 not in [r[0] for r in rows(db)]
+    with db.write() as conn:  # both blocks ended: the state is empty again
+        conn.execute("INSERT INTO notes VALUES (10, 'next')")
+
+
+def test_one_line_per_pair_of_sites_whatever_the_kind(observed: Callable[[], list[str]]) -> None:
+    for other_task in (False, True, False):
+        connection._observe("domain/x.py:1", other_task)  # noqa: SLF001 - the same pair of sites each time
+    assert len(observed()) == 1
