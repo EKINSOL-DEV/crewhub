@@ -132,7 +132,7 @@ def test_a_site_a_test_run_reaches_passes_and_a_new_one_fails_by_name(tmp_path: 
     assert judge(s, doc(["a.py::move"]), tmp_path) == []
     new = judge(s, doc([]), tmp_path)
     assert len(new) == 1 and new[0].startswith("NEW a.py::move writes tickets")
-    assert judge(s, doc([]), tmp_path, enforcing=False) == []  # a report, not a refusal
+    assert judge(s, doc([]), tmp_path, fail_on_new=False) == []  # a report, not a refusal
     assert (
         judge(s, doc(["a.py::move.<locals>.inner"]), tmp_path) == []
     )  # a nested issuer is its outer
@@ -170,24 +170,26 @@ def test_a_missing_partial_or_narrowed_seen_file_fails_closed(tmp_path: Path) ->
         assert judge(s, bad, tmp_path), bad
 
 
-def test_an_unresolved_or_unobserved_statement_fails_unless_its_line_is_in_the_baseline_and_a_line_locks_enforcing(
+def test_an_unresolved_or_unobserved_statement_fails_unless_its_line_is_in_the_baseline_and_a_line_locks_fail_on_new_sites(
     tmp_path: Path,
 ) -> None:
     unresolved = scan(a=SITE + "def f(conn, p):\n    for s in open(p):\n        conn.execute(s)\n")
     seen = doc(["a.py::move"])
     assert [p.split(":")[0] for p in judge(unresolved, seen, tmp_path)] == ["UNRESOLVED a.py"]
     line = {"a.py::f": "UNRESOLVED: statements read from a file"}
-    assert judge(unresolved, seen, tmp_path, baseline=line, enforcing=False) == []
-    locked = judge(unresolved, seen, tmp_path, baseline=line, enforcing=True)
-    assert len(locked) == 1 and locked[0].startswith("ENFORCING cannot be on")  # the lock, in code
+    assert judge(unresolved, seen, tmp_path, baseline=line, fail_on_new=False) == []
+    locked = judge(unresolved, seen, tmp_path, baseline=line, fail_on_new=True)
+    assert len(locked) == 1 and locked[0].startswith(
+        "FAIL_ON_NEW_SITES cannot be on"
+    )  # the lock, in code
     bare = scan(a="def move(conn):\n    conn.execute('UPDATE tickets SET a = 1')\n")
     assert judge(bare, doc(["a.py::move"]), tmp_path)[0].startswith("UNOBSERVED a.py::move")
     wrapped = scan(a=SITE + "def sneaky(conn):\n    from x import Tx\n    move(Tx(conn), 1)\n")
     assert judge(wrapped, seen, tmp_path)[0].startswith("UNOBSERVED a.py::sneaky -> a.py::move")
     held = {"a.py::move": "UNOBSERVED: a bare write"}
-    assert judge(bare, doc(["a.py::move"]), tmp_path, baseline=held, enforcing=False) == []
+    assert judge(bare, doc(["a.py::move"]), tmp_path, baseline=held, fail_on_new=False) == []
     assert judge(bare, doc(["a.py::move"]), tmp_path, baseline=held)[0].startswith(
-        "ENFORCING cannot"
+        "FAIL_ON_NEW_SITES cannot"
     )
 
 
@@ -245,3 +247,11 @@ def test_the_pinned_lists_of_the_repository_parse_and_every_generic_test_exists(
     assert len(generic) == 4
     for g in generic:
         assert cws.test_exists(Path(__file__).resolve().parents[1], g.test), g.test
+
+
+def test_the_check_has_no_name_enforcing_and_its_switch_is_a_ci_gate_that_is_on() -> None:
+    """`permission_check.ENFORCING` is the product's enforcement switch and stays OFF; this check's own
+    switch has another name, so a search for the product's never lands here."""
+    assert not hasattr(cws, "ENFORCING")
+    assert "ENFORCING" not in Path(cws.__file__).read_text(encoding="utf-8")
+    assert cws.FAIL_ON_NEW_SITES is True

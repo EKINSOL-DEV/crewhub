@@ -18,9 +18,9 @@ journalled governed write. This check compares the two:
 - UNOBSERVED: a governed site that takes no `tx` and opens no transaction of its own, or a function that
   builds a `Tx(...)` from a bare connection and calls a governed site by name: its rows would not be
   journalled. Same road as UNRESOLVED (`site | UNOBSERVED: why`).
-- THE LOCK: `ENFORCING` cannot be on while an UNRESOLVED or UNOBSERVED line exists in the baseline: such a
+- THE LOCK: `FAIL_ON_NEW_SITES` cannot be on while an UNRESOLVED or UNOBSERVED line exists in the baseline: such a
   line says the picture has a hole, and a check that fails new sites on a picture with a hole proves
-  nothing. (Tested: ENFORCING = True with such a line fails.)
+  nothing. (Tested: FAIL_ON_NEW_SITES = True with such a line fails.)
 
 `scripts/write-generic-executors.txt` is the FIXED, pinned list of the functions that execute text that is
 data (a journal statement checked before it runs, a plugin's own SQL, migration files): one line each,
@@ -55,7 +55,7 @@ import write_scan as ws  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-not-exercised-baseline.txt"
 GENERIC = Path(__file__).resolve().parent / "write-generic-executors.txt"
-ENFORCING = True
+FAIL_ON_NEW_SITES = True
 SEEN_VERSION = 1
 MIN_COLLECTED = 1000
 
@@ -173,7 +173,9 @@ def seen_problems(doc: object) -> list[str]:
 
 def test_exists(tests_root: Path, ref: str) -> bool:
     path, _, name = ref.partition("::")
-    if not re.fullmatch(r"tests/(?:[\w-]+/)*[\w-]+\.py", path) or not re.fullmatch(r"test_\w+", name):
+    if not re.fullmatch(r"tests/(?:[\w-]+/)*[\w-]+\.py", path) or not re.fullmatch(
+        r"test_\w+", name
+    ):
         return False
     target = tests_root / path
     return (
@@ -190,7 +192,7 @@ def judge(
     baseline: dict[str, str],
     generic: list[Generic],
     tests_root: Path,
-    enforcing: bool = ENFORCING,
+    fail_on_new: bool = FAIL_ON_NEW_SITES,
 ) -> tuple[list[str], str]:
     problems = seen_problems(doc)
     issuers = (
@@ -223,7 +225,7 @@ def judge(
             )
         elif site not in sites:
             problems.append(f"STALE baseline line {site}: it is no governed write site any more")
-    if enforcing:
+    if fail_on_new:
         for site in new:
             problems.append(
                 f"NEW {site} writes {', '.join(sorted(sites[site]))} and no test run reaches it:"
@@ -245,9 +247,9 @@ def judge(
         problems.append(f"UNOBSERVED {item}: {unobserved[item]}")
     for item in sorted(base_unobserved - set(unobserved)):
         problems.append(f"STALE baseline line {item}: it is no unobserved write any more")
-    if enforcing and (base_unresolved or base_unobserved):
+    if fail_on_new and (base_unresolved or base_unobserved):
         problems.append(
-            "ENFORCING cannot be on while the baseline holds an UNRESOLVED or UNOBSERVED line:"
+            "FAIL_ON_NEW_SITES cannot be on while the baseline holds an UNRESOLVED or UNOBSERVED line:"
             " resolve them first"
         )
     summary = (
