@@ -29,7 +29,8 @@ class WindowControl:
         not declare, a host it did not name, the database used too early), noted on THIS window the
         moment core makes it, from whatever thread. The loader reads it after `register(ctx)`: a
         plugin cannot hide it behind its own error (CL-859 R1a)."""
-        self._refusals.append(refusal)
+        if self._state is Window.REGISTERING:  # only the registration is judged: no accumulation
+            self._refusals.append(refusal)
 
     @property
     def refusals(self) -> tuple[Exception, ...]:

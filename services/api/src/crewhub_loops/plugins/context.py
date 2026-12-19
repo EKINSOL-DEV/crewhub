@@ -305,7 +305,7 @@ def _gate(ctx: "ContextBase") -> None:
     loader's table, never an attribute of the context."""
     state = loader_state.of(ctx)
     if state.shut_until_opened and state.control.state is not Window.OPEN:
-        raise _refusal(
+        raise core_refusal(
             state,
             f"plugin {state.plugin_id}: the database is not open yet: use it in a route or"
             " a timer, not while register(ctx) runs",
@@ -313,7 +313,7 @@ def _gate(ctx: "ContextBase") -> None:
         )
 
 
-def _refusal(state: "loader_state.State", message: str, reason: str = "refused") -> CoreRefusal:
+def core_refusal(state: "loader_state.State", message: str, reason: str = "refused") -> CoreRefusal:
     """A refusal made by core's own code of `ctx`: a `CoreRefusal`, noted on the context's window at
     the moment it is made (CL-859 R1a). The loader never isolates one, whatever the plugin's code
     does with it afterwards, and from whatever thread it was made."""
@@ -452,7 +452,7 @@ class ContextBase:
                 name,
             )
         if self._in_register:
-            raise _refusal(
+            raise core_refusal(
                 self._st,
                 f"plugin {self._st.plugin_id}: {REMOVED_SENTENCE}"
                 f" (it uses {name}, removed in CL-768)",
@@ -536,7 +536,7 @@ class ContextBase:
         greeting into it): redacted first (`agent_validation.redact_copied`)."""
         reviewed = self._st.reviewed
         if reviewed.sdk != 1 and "comment.create" not in reviewed.commands:
-            raise _refusal(
+            raise core_refusal(
                 self._st,
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
                 " in plugin.json",
@@ -654,7 +654,7 @@ class ContextBase:
             self._st.plugin_id,
             list(self._st.reviewed.hosts),
             self._transport,
-            lambda message: _refusal(self._st, message),
+            lambda message: core_refusal(self._st, message),
         )
 
     def every(self, seconds: int, fn: Callable[[], None]) -> None:
@@ -662,22 +662,22 @@ class ContextBase:
         started by the loader after every plugin loaded, and stops with the app. `fn` is plain
         sync code (the database is synchronous): it runs in a worker thread, one run at a time."""
         if isinstance(seconds, bool) or not isinstance(seconds, int):
-            raise _refusal(
+            raise core_refusal(
                 self._st, f"plugin {self._st.plugin_id}: ctx.every takes a whole number of seconds"
             )
         if not EVERY_MIN_SECONDS <= seconds <= EVERY_MAX_SECONDS:
-            raise _refusal(
+            raise core_refusal(
                 self._st,
                 f"plugin {self._st.plugin_id}: ctx.every runs at most once a minute and at least"
                 " once a day"
                 f" ({EVERY_MIN_SECONDS} to {EVERY_MAX_SECONDS} seconds), not {seconds}",
             )
         if not callable(fn):
-            raise _refusal(
+            raise core_refusal(
                 self._st, f"plugin {self._st.plugin_id}: ctx.every takes a function to call"
             )
         if len(self.timers) >= EVERY_MAX_PER_PLUGIN:
-            raise _refusal(
+            raise core_refusal(
                 self._st, f"plugin {self._st.plugin_id}: at most {EVERY_MAX_PER_PLUGIN} timers"
             )
         self.timers.append((seconds, fn))

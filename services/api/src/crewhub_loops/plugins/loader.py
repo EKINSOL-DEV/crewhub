@@ -16,7 +16,8 @@ import importlib.util
 import json
 import logging
 import sys
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -401,6 +402,23 @@ class _PackageSourceOnly(importlib.abc.MetaPathFinder):
         return spec
 
 
+@contextmanager
+def _import_scope(manifest: PluginManifest, folder: Path) -> Iterator[None]:
+    """For a bundled built-in, the source-only finder is installed for BOTH the import of its module
+    and its `register(ctx)` (a helper imported inside `register` is held to the same rule), and
+    removed in a `finally`. Any other plugin: nothing."""
+    if manifest.id not in bundled.BUNDLED_BUILT_INS:
+        yield
+        return
+    finder = _PackageSourceOnly(folder)
+    sys.meta_path.insert(0, finder)
+    try:
+        yield
+    finally:
+        if finder in sys.meta_path:
+            sys.meta_path.remove(finder)
+
+
 class _SourceOnly(importlib.machinery.SourceFileLoader):
     """Imports from the source bytes it reads, never from a cached `.pyc`: the package hash covers
     the source, so only the source may run (CL-859 R1a)."""
@@ -453,9 +471,6 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
         )
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    finder = _PackageSourceOnly(folder) if manifest.id in bundled.BUNDLED_BUILT_INS else None
-    if finder is not None:
-        sys.meta_path.insert(0, finder)
     try:
         spec.loader.exec_module(module)
     except Exception as exc:  # noqa: BLE001 - a plugin's own import error stops the start, named
@@ -465,9 +480,6 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
             reason="import_failed",
             plugin=manifest.id,
         ) from None
-    finally:
-        if finder is not None and finder in sys.meta_path:
-            sys.meta_path.remove(finder)
     if not callable(getattr(module, "register", None)):
         raise PluginError(
             f"plugin {manifest.id}: plugin.py has no register(ctx)",
@@ -550,6 +562,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             },
             sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
             load_module=_load_module,
+            import_scope=_import_scope,
             make_context=lambda manifest: _sdk2_context(
                 state, secrets, transport, manifest, guards
             ),

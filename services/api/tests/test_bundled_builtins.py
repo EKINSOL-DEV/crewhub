@@ -288,3 +288,52 @@ def test_an_absent_builtin_gives_no_depth_to_what_requires_it():
     gone = Graph({"needy": needy}, absent={"release-report"})
     assert gone.ranks["needy"] == 0
     assert "release-report" not in gone.ranks and "release-report" not in gone.requires
+
+
+def test_a_module_imported_inside_register_also_runs_from_source(tmp_path, monkeypatch):
+    import os
+    import py_compile
+
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    late = folder / "late.py"
+    late.write_text("VALUE = 'old'\n")
+    py_compile.compile(str(late), doraise=True)
+    stamp = late.stat().st_mtime_ns
+    late.write_text("VALUE = 'new'\n")
+    os.utime(late, ns=(stamp, stamp))
+    (folder / "plugin.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
+        "def register(ctx):\n    import late\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    monkeypatch.syspath_prepend(str(folder))
+    app = app_for(tmp_path, program)
+    try:
+        with TestClient(app):
+            assert sys.modules["late"].VALUE == "new"
+    finally:
+        sys.modules.pop("late", None)
+
+
+def test_the_hook_collectors_refusal_after_close_stops_the_start(tmp_path, monkeypatch):
+    source = (
+        "def register(ctx):\n    ctx.hooks.close()\n    try:\n"
+        "        ctx.hooks.register(lambda: None)\n    except Exception:\n        pass\n"
+    )
+    app = _start_with(tmp_path, monkeypatch, source)
+    with pytest.raises(PluginError, match="hooks are registered inside"), TestClient(app):
+        pass
+
+
+def test_a_window_notes_refusals_only_while_register_runs():
+    from crewhub_loops.plugins.window import WindowControl
+
+    control = WindowControl()
+    control.record(RuntimeError("before"))
+    with control.register():
+        control.record(RuntimeError("during"))
+    control.record(RuntimeError("after"))  # a runtime refusal (a route, a timer) after the start
+    assert [str(r) for r in control.refusals] == ["during"]

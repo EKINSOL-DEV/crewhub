@@ -13,6 +13,7 @@ import inspect
 import logging
 import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
@@ -312,6 +313,9 @@ def prepare(
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
     absent: Collection[str] = (),
+    import_scope: Callable[[PluginManifest, Path], AbstractContextManager[None]] = (
+        lambda manifest, folder: nullcontext()
+    ),
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -346,9 +350,10 @@ def prepare(
     for folder, manifest in ordered:
         phase = "import_failed"  # the loader's word for the running step, never the plugin's
         try:
-            module = load_module(manifest, folder)
-            phase = "register_failed"
-            regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+            with import_scope(manifest, folder):  # both the import and register(ctx) (R1a)
+                module = load_module(manifest, folder)
+                phase = "register_failed"
+                regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
         except PluginOwnFailure:
             if manifest.id not in isolated:
                 raise
