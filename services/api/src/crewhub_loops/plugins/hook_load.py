@@ -359,7 +359,8 @@ def prepare(
             with _sys_path_kept(manifest.id in isolated, manifest.id):
                 module = load_module(manifest, folder)
                 phase = "register_failed"
-                regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+                registered = collect(manifest, module, contexts[manifest.id], ranks[manifest.id])
+            regs.append(registered)  # only after the `sys.path` check: a discard never publishes
         except PluginOwnFailure:
             if manifest.id not in isolated:
                 raise

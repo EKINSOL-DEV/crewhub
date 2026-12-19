@@ -511,3 +511,78 @@ def test_an_unreadable_distribution_list_is_a_named_refusal(monkeypatch):
         monkeypatch.undo()
         bundled._allowed_top_level.cache_clear()
         bundled._allowed_top_level()
+
+
+def test_a_builtin_discarded_for_its_sys_path_never_reaches_publication(tmp_path, monkeypatch):
+    """The tuple-path failure is raised after register(ctx) returned: what it registered is not
+    published, so its `on_unload` does not run at the stop."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    marker = tmp_path / "unloaded"
+    source = (
+        "import sys\nfrom crewhub_loops.hooks import hookimpl\n"
+        "def register(ctx):\n"
+        "    @hookimpl('on_unload')\n"
+        f"    def stopping():\n        open({str(marker)!r}, 'a').write('x')\n"
+        "    ctx.hooks.register(stopping)\n"
+        "    sys.path = tuple(sys.path)\n"
+    )
+    app = _start_with(tmp_path, monkeypatch, source)
+    with TestClient(app):
+        assert [b.state for b in app.state.chl.services["plugins"].builtins] == ["unavailable"]
+    assert not marker.exists()  # the stop ran no unload hook of the discarded built-in
+    _forget_package()
+
+
+_FORMS = {
+    "import_failed": ("raise ValueError('import')\n", ""),
+    "register_raised": ("", "    raise ValueError('register')\n"),
+    "own_plugin_error": ("from . import helper\n", "    helper.fail()\n"),
+    "tuple_sys_path": ("import sys\n", "    sys.path = tuple(sys.path)\n"),
+    "core_refusal": ("", "    ctx.every(1, lambda: None)\n"),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_every_failure_form_of_a_builtin_rolls_back_everything(tmp_path, monkeypatch, form):
+    """Import failed, register raised, its own PluginError, a tuple `sys.path`: the built-in is
+    unavailable and NOTHING of it is left: not in the registry, no unload hook, no route, no module
+    of its package, `sys.path` as it was. A core refusal stops the start instead."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    before = list(sys.path)
+    top, tail = _FORMS[form]
+    marker = tmp_path / "unloaded"
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    (folder / "helper.py").write_text(
+        "from crewhub_loops.plugins.errors import PluginError\n"
+        "def fail():\n    raise PluginError('own')\n"
+    )
+    (folder / "plugin.py").write_text(
+        f"from crewhub_loops.hooks import hookimpl\n{top}"
+        "def register(ctx):\n"
+        "    @ctx.router.get('/projects/{slug}/gone')\n    def gone(slug: str) -> dict:\n"
+        "        return {}\n"
+        "    @hookimpl('on_unload')\n"
+        f"    def stopping():\n        open({str(marker)!r}, 'a').write('x')\n"
+        f"    ctx.hooks.register(stopping)\n{tail}"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    app = app_for(tmp_path, program)
+    if form == "core_refusal":
+        with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
+            pass
+    else:
+        with TestClient(app):
+            plugins = app.state.chl.services["plugins"]
+            assert [(b.id, b.state) for b in plugins.builtins] == [
+                ("release-report", "unavailable")
+            ]
+            assert plugins.get("release-report") is None
+            assert not [r for r in app.routes if "gone" in getattr(r, "path", "")]
+        assert not marker.exists()  # no unload hook of it ran at the stop
+    if form != "core_refusal":  # a stopped start ends the process: only a discard is rolled back
+        assert not [n for n in sys.modules if n.startswith("crewhub_builtin_release_report")]
+    _forget_package()
+    assert sys.path == before
