@@ -165,9 +165,13 @@ github_base=https://github.com
 origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
   [ ! -e "$install_dir/source" ] || fail 'source directory is incomplete; move it aside and rerun (keep config.json and data)'
+  # Checked again under .install-lock: a service never clones a moving branch.
+  [ "$service" = no ] || [ -n "$commit" ] || fail '--service needs --commit with a full SHA for a new checkout (see docs/install-macos-service.md)'
   # Download and verify in the private download folder (same volume), then
   # publish with one rename: an interrupted download leaves no partial source.
-  staged=$downloads/source
+  # The staged name is unique, so a checkout moved into a directory that
+  # appeared at the target is recognised below and never taken for source/.
+  staged=$downloads/crewhub-staged-checkout
   if [ -n "$commit" ]; then
     printf 'Downloading CrewHub commit %s…\n' "$commit"
     git init --quiet "$staged"
@@ -177,6 +181,9 @@ if [ ! -d "$install_dir/source/.git" ]; then
       fetch --depth 1 origin "$commit"
     git -C "$staged" checkout --detach --quiet FETCH_HEAD
     [ "$(git -C "$staged" rev-parse HEAD)" = "$commit" ] || fail 'downloaded source does not match the pinned commit'
+    # A failed status is a failure, not an empty (clean) answer.
+    staged_status=$(git -C "$staged" status --porcelain --untracked-files=normal) || fail 'cannot read the status of the downloaded source'
+    [ -z "$staged_status" ] || fail 'downloaded source has local changes; check your git configuration (filters, hooks) and rerun'
   else
     printf 'Downloading CrewHub (%s)…\n' "$ref"
     git clone --depth 1 --branch "$ref" "$origin" "$staged"
@@ -184,6 +191,11 @@ if [ ! -d "$install_dir/source/.git" ]; then
   # We hold .install-lock; still never move into or over an existing path.
   [ ! -e "$install_dir/source" ] && [ ! -L "$install_dir/source" ] || fail 'source directory appeared during download; nothing was replaced'
   mv "$staged" "$install_dir/source"
+  # mv moves INTO a directory that appeared after the check instead of failing;
+  # rename(2) cannot replace a non-empty one. Refuse anything but our checkout.
+  if [ -L "$install_dir/source" ] || [ -e "$install_dir/source/${staged##*/}" ] || [ ! -d "$install_dir/source/.git" ]; then
+    fail "source directory appeared during download; the checkout was not published, nothing was replaced"
+  fi
 else
   [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
   # An older installer fetched in place; an interrupted fetch left no commit.
@@ -192,7 +204,8 @@ else
 fi
 if [ -n "$commit" ]; then
   [ "$(git -C "$install_dir/source" rev-parse HEAD)" = "$commit" ] || fail 'source checkout does not match the pinned commit; use a new --dir or explicitly update the stopped checkout'
-  [ -z "$(git -C "$install_dir/source" status --porcelain --untracked-files=normal)" ] || fail 'pinned source checkout has local changes; preserve them and use a clean checkout'
+  source_status=$(git -C "$install_dir/source" status --porcelain --untracked-files=normal) || fail 'cannot read the status of the source checkout'
+  [ -z "$source_status" ] || fail 'pinned source checkout has local changes; preserve them and use a clean checkout'
 fi
 
 # A resumed install must not replace the environment or web assets of a live server.
