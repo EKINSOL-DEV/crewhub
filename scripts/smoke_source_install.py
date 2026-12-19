@@ -13,12 +13,14 @@ No agent program is started. Passwords and setup codes stay in process memory.
 """
 
 import argparse
+import fcntl
 import hashlib
 import http.cookiejar
 import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import stat
 import subprocess
@@ -60,6 +62,11 @@ def require_fresh(root: Path) -> None:
     marker = root / ".crewhub-source-install"
     require(marker.is_file() and not marker.is_symlink(), "not a source installation")
     require(not (root / ".install-lock").exists(), "installation is still in progress")
+    claim = root / ".service-claim"
+    require(
+        not claim.exists() and not claim.is_symlink(),
+        "another smoke check claimed this installation's service; nothing changed",
+    )
     # Include setup tokens, WAL files, uploads, sockets and previous logs, not just
     # the main database. Even an unfinished first-account setup is real state.
     for name in ("data", "run", "logs"):
@@ -204,6 +211,25 @@ class ServiceServer:
         self.root = root
         self.install_attempted = False
         self.token = None
+        # Every service command carries this claim. The CLI creates the service
+        # exclusively for it and refuses it any service it did not create.
+        self.claim = secrets.token_hex(16)
+        # flock(2) held for this whole run: while it is held, ordinary commands
+        # leave the claimed service alone; once this process is gone (even
+        # killed), the lock is released and they treat the claim as stale.
+        self.lock_fd = os.open(
+            root / ".service-claim.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.lock_fd)
+            raise SmokeFailure(
+                "another smoke check holds this installation; nothing changed"
+            ) from None
+
+    def release(self):
+        os.close(self.lock_fd)
 
     def start(self):
         if self.install_attempted:
@@ -212,6 +238,14 @@ class ServiceServer:
             # Set before the subprocess: install can create a plist and then fail.
             self.install_attempted = True
             self.command("install")
+            # A launcher that predates claims installs (or adopts) without
+            # recording one: stop here, never stop or remove that service.
+            require(
+                self.owns_service(),
+                "service install did not record this smoke check's claim (a launcher "
+                "without claim support?); nothing is stopped or removed. Check "
+                "crewhub service status and uninstall it yourself if it is the test's",
+            )
         code = subprocess.run(
             [str(self.root / "crewhub"), "setup-code"],
             capture_output=True,
@@ -223,11 +257,31 @@ class ServiceServer:
         self.token = match.group() if match else None
         return self
 
+    def owns_service(self):
+        claim = self.root / ".service-claim"
+        try:
+            fd = os.open(claim, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd) as source:
+            return source.read(64).strip() == self.claim
+
     def cleanup(self):
-        if self.install_attempted:
-            # Preflight refused an existing job/plist. The CLI independently
-            # validates ownership before removing this disposable install's job.
+        # Only a service this run's install created: an install refused because
+        # another command created one first leaves no claim with this token.
+        # The CLI checks the claim again before it removes anything.
+        if self.install_attempted and self.owns_service():
             self.command("uninstall")
+        elif self.install_attempted:
+            # Unknown ownership (for example the ownership probe itself failed):
+            # never stop what this run cannot prove is its own; say what may remain.
+            crewhub = shlex.quote(str(self.root / "crewhub"))
+            print(
+                "smoke: the service holds no claim of this run, so nothing is stopped or "
+                "removed. A service job may still be running; if it is this run's, "
+                f"remove it with: {crewhub} service uninstall",
+                file=sys.stderr,
+            )
 
     def command(self, action, *, check=True):
         result = subprocess.run(
@@ -236,6 +290,7 @@ class ServiceServer:
             text=True,
             timeout=100,
             check=False,
+            env={**os.environ, "CREWHUB_SERVICE_CLAIM": self.claim},
         )
         if check:
             require(
@@ -270,13 +325,20 @@ def exercise(root: Path, *, service=False):
         # Encloses install AND setup-code, including either failing midway.
         try:
             if service_server is not None:
-                service_server.cleanup()
+                try:
+                    service_server.cleanup()
+                finally:
+                    service_server.release()
         finally:
             lock.rmdir()
     if service_server is not None:
+        # Exit 1 also means stopped, unhealthy or an unknown manager state: only
+        # the explicit answer proves the uninstall.
+        status = service_server.command("status", check=False)
         require(
-            service_server.command("status", check=False).returncode == 1,
-            "uninstalled service is still running",
+            status.returncode == 1
+            and status.stdout.strip() == "Service not installed.",
+            "the service is still installed or its state is unknown after uninstall",
         )
         require(
             (root / "config.json").read_bytes() == original_config

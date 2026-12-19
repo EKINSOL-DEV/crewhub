@@ -2,11 +2,13 @@
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import plistlib
 import re
+import secrets
 import signal
 import socket
 import stat
@@ -19,6 +21,14 @@ from pathlib import Path
 
 from source_errors import Refused
 from source_runtime import read_config
+
+# A smoke check's random token, passed to every service command it runs.
+# Smoke checks and ordinary commands share one ownership record. This guards
+# against honest races between commands, not against hostile code.
+CLAIM_ENV = "CREWHUB_SERVICE_CLAIM"
+CLAIM_FORMAT = re.compile(r"[0-9a-f]{32}")
+INSTANCE_ENV = "CREWHUB_SERVICE_INSTANCE"
+LIFECYCLE = ("install", "start", "stop", "restart", "uninstall")
 
 
 def checked(path: Path, *, directory: bool = False) -> None:
@@ -50,6 +60,28 @@ def process_running(pid: int | None) -> bool:
     except PermissionError as exc:
         raise Refused("cannot confirm that the service process exited") from exc
     return True
+
+
+@contextlib.contextmanager
+def command_lock(root: Path):
+    """One lifecycle command at a time, held with flock(2) on a lock FILE.
+
+    The kernel releases the lock when the holding process dies, even by
+    SIGKILL, so an interrupted command never blocks later ones.
+    """
+    path = root / ".service-command.lock"
+    checked(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(
+                "another service command is running; wait for it to finish"
+            ) from None
+        yield
+    finally:
+        os.close(fd)  # releases the lock
 
 
 def login_uid() -> int:
@@ -105,6 +137,20 @@ class Service:
         self.domain = f"gui/{uid}"
         self.target = f"{self.domain}/{self.label}"
         self.plist = self.home / "Library/LaunchAgents" / f"{self.label}.plist"
+        # A copy of the plist kept when a failed start could not unload its job:
+        # the autostart plist is removed, but the loaded job stays manageable.
+        self.orphan = root / ".service-orphan.plist"
+        # Written only by a smoke check's exclusive create: who owns the service.
+        self.claim = root / ".service-claim"
+        # The smoke check holds flock(2) on this file for its whole run, so a
+        # claim is live exactly while that lock is held, whatever the claim holds.
+        self.claim_lock = root / ".service-claim.lock"
+        self.created = False  # this run published the plist
+        # An exclusive install marks the plist it publishes with this value
+        # (an environment variable launchctl print reports), so a job loaded
+        # from exactly that plist is recognised after a failed bootstrap.
+        self.instance = secrets.token_hex(16)
+        self.bootstrapped = False  # this run asked launchd to load the job
         self.logs = root / "logs"
         self.log = self.logs / "service.log"
         self.python = root / "source/services/api/.venv/bin/python"
@@ -141,8 +187,12 @@ class Service:
             if required:
                 raise Refused("service is not installed; run crewhub service install")
             return False
+        self.check_owned(self.plist)
+        return True
+
+    def check_owned(self, path: Path) -> None:
         try:
-            data = plistlib.loads(self.plist.read_bytes())
+            data = plistlib.loads(path.read_bytes())
         except (ValueError, plistlib.InvalidFileException) as exc:
             raise Refused("refusing an invalid service plist") from exc
         if (
@@ -152,7 +202,43 @@ class Service:
             or data.get("ProgramArguments") != self.argv
         ):
             raise Refused("refusing a service plist belonging to another installation")
+
+    def orphaned(self) -> bool:
+        """True when a failed start left its job loaded after removing the plist."""
+        checked(self.orphan)
+        if not self.orphan.exists():
+            return False
+        self.check_owned(self.orphan)
         return True
+
+    def keep_orphan_record(self) -> bool:
+        """Record the plist of a job that stays loaded; True once it verifies."""
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".service-orphan-", dir=self.root)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    output.write(self.plist.read_bytes())
+                with contextlib.suppress(FileExistsError):
+                    os.link(tmp, self.orphan)  # never replaces an existing record
+            finally:
+                Path(tmp).unlink(missing_ok=True)
+            return self.orphaned()
+        except (OSError, Refused) as error:
+            print(
+                f"crewhub: could not record the still-loaded job: {error}",
+                file=sys.stderr,
+            )
+            return False
+
+    def clear_orphan_record(self) -> None:
+        checked(self.orphan)
+        self.orphan.unlink(missing_ok=True)
+
+    def refuse_orphan(self) -> None:
+        if self.orphaned():
+            raise Refused(
+                "a job from a failed start is still recorded; run crewhub service uninstall first"
+            )
 
     def loaded(self) -> str | None:
         result = self.call("print", self.target)
@@ -162,13 +248,96 @@ class Service:
             raise Refused(
                 f"cannot determine service state (launchctl exit {result.returncode})"
             )
-        self.validate_plist()
+        # The plist, or the record of a job whose plist a failed start removed.
+        if not self.validate_plist(required=False) and not self.orphaned():
+            raise Refused("service is not installed; run crewhub service install")
         match = re.search(r"^\s*path = (.+?)\s*$", result.stdout, re.MULTILINE)
         if not match or Path(match[1]).resolve() != self.plist.resolve():
             raise Refused(
                 "loaded agent belongs to another plist; nothing was started or stopped"
             )
         return result.stdout
+
+    def read_claim(self) -> bytes | None:
+        # Bytes, never decoded: any content, even invalid UTF-8, is a claim
+        # whose liveness the lock decides; only an exact match is ours.
+        checked(self.claim)
+        if not self.claim.exists():
+            return None
+        fd = os.open(self.claim, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as source:
+            return source.read(64).strip()
+
+    @contextlib.contextmanager
+    def claim_released(self):
+        """Yield True, holding the claim lock, when no smoke check holds it."""
+        checked(self.claim_lock)
+        try:
+            fd = os.open(self.claim_lock, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            yield True
+            return
+        try:
+            try:
+                # flock(2): an exclusive lock any other open file holds makes
+                # LOCK_NB fail with EWOULDBLOCK. A dead process holds none.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)  # closing releases a lock taken here
+
+    def publish_claim(self, token: str) -> None:
+        # Written whole under a private name, then linked: never an empty claim.
+        fd, tmp = tempfile.mkstemp(prefix=".service-claim-", dir=self.root)
+        try:
+            with os.fdopen(fd, "w") as output:
+                output.write(token + "\n")
+            os.link(tmp, self.claim)  # EEXIST rather than replace another claim
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def authorize(self, token: str | None, *, create: bool) -> None:
+        """Let a lifecycle command act only on a service its caller may own.
+
+        A smoke check (token) creates its own service exclusively and then
+        touches only that one; an ordinary command (no token) never touches a
+        service a running smoke check created. Called under command_lock.
+        """
+        held = self.read_claim()
+        if token is None:
+            if held is None:
+                return
+            with self.claim_released() as released:
+                if not released:
+                    raise Refused(
+                        "a running smoke check owns this service; nothing changed"
+                    )
+                # No smoke check holds the lock: the claim is stale, even when
+                # empty or malformed. What the smoke left is an ordinary
+                # service of this installation now.
+                self.claim.unlink()
+            return
+        if not CLAIM_FORMAT.fullmatch(token):
+            raise Refused(f"{CLAIM_ENV} is not a valid smoke check claim")
+        if not create:
+            if held != token.encode():
+                raise Refused(
+                    "this service was not created by this smoke check; nothing changed"
+                )
+            return
+        if (
+            held is not None
+            or self.validate_plist(required=False)
+            or self.orphaned()
+            or self.loaded() is not None
+        ):
+            raise Refused(
+                "a smoke check only creates a new service; this installation already has one"
+            )
+        self.publish_claim(token)
 
     def healthy(self) -> bool:
         opener = urllib.request.build_opener(
@@ -204,6 +373,15 @@ class Service:
                 "stop this service with crewhub service stop before rebuilding"
             )
 
+    def check_log_links(self) -> None:
+        """Refuse a hard-linked log before any launchctl call or mode change."""
+        try:
+            info = self.log.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+            raise Refused(f"refusing a service log with other hard links: {self.log}")
+
     def prepare_logs(self) -> None:
         folder(self.logs, self.root)
         # Existing owned logs must be private too; creation modes alone do not
@@ -224,13 +402,32 @@ class Service:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise Refused("unsafe service log")
+            # A second name for the same file would get its mode changed and
+            # launchd's output appended; refuse before fchmod touches it.
+            if info.st_nlink != 1:
+                raise Refused(
+                    f"refusing a service log with other hard links: {self.log}"
+                )
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
 
-    def install(self) -> None:
+    def install(self, *, exclusive: bool = False) -> None:
+        """Install and start; exclusive (a smoke check) only ever creates.
+
+        In exclusive mode a plist or job that exists, or appears before this
+        run loads its own, is refused and never adopted, replaced or stopped.
+        """
+        self.check_log_links()
+        self.refuse_orphan()
         existed = self.validate_plist(required=False)
+        if exclusive and existed:
+            raise Refused("a smoke check only creates a new service; a plist exists")
         if self.loaded() is not None:
+            if exclusive:
+                raise Refused(
+                    "a smoke check only creates a new service; a job is loaded"
+                )
             self.prepare_logs()
             self.wait_ready()
             return
@@ -253,6 +450,7 @@ class Service:
                 "HOME": str(self.home),
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                 "PYTHONUNBUFFERED": "1",
+                **({INSTANCE_ENV: self.instance} if exclusive else {}),
             },
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -262,20 +460,36 @@ class Service:
             "StandardOutPath": str(self.log),
             "StandardErrorPath": str(self.log),
         }
+        self.created = self.bootstrapped = False
         with installation_interrupts():
             try:
                 fd, tmp = tempfile.mkstemp(prefix=".crewhub-", dir=self.plist.parent)
                 try:
                     with os.fdopen(fd, "wb") as output:
                         plistlib.dump(data, output)
-                    self.validate_plist(required=False)
-                    os.replace(tmp, self.plist)
+                    if not exclusive and self.validate_plist(required=False):
+                        os.replace(tmp, self.plist)
+                    else:
+                        # A new plist is an exclusive create: link(2) fails with
+                        # EEXIST rather than replace one that appeared meanwhile.
+                        os.link(tmp, self.plist)
+                    self.created = True
                 finally:
                     Path(tmp).unlink(missing_ok=True)
-                self.start()
+                if exclusive:
+                    self.start(exclusive=True)
+                else:
+                    self.start()
             except BaseException:
+                # Never stop what this run did not publish (or, exclusive: load).
+                if not self.created or (exclusive and not self.bootstrapped):
+                    if self.created:
+                        self.remove_plist_unless_loaded()
+                    raise
+                unloaded = False
                 try:
                     self.stop()
+                    unloaded = True
                 except (
                     Refused,
                     OSError,
@@ -290,10 +504,45 @@ class Service:
                     )
                 finally:
                     if not existed and self.validate_plist(required=False):
-                        self.plist.unlink()
+                        # Without a usable record, status/stop/uninstall could
+                        # not verify a still-loaded job once its plist is gone:
+                        # then the plist stays, autostart included.
+                        if unloaded or self.keep_orphan_record():
+                            self.plist.unlink()
+                        else:
+                            print(
+                                "crewhub: kept the service plist so the still-loaded job "
+                                "stays manageable; run crewhub service uninstall",
+                                file=sys.stderr,
+                            )
                 raise
 
-    def start(self) -> None:
+    def loaded_from_this_run(self) -> bool:
+        """True when the loaded job came from the plist this install published."""
+        try:
+            shown = self.loaded()
+        except (Refused, OSError, subprocess.SubprocessError):
+            return False
+        marker = rf"^\s*{INSTANCE_ENV} => {self.instance}\s*$"
+        return shown is not None and re.search(marker, shown, re.MULTILINE) is not None
+
+    def remove_plist_unless_loaded(self) -> None:
+        """Remove our own new plist, but never under a job left running."""
+        try:
+            if self.validate_plist(required=False) and self.loaded() is None:
+                self.plist.unlink()
+            return
+        except (Refused, OSError, subprocess.SubprocessError):
+            pass  # unknown state: keep the plist
+        print(
+            "crewhub: kept the service plist; a job with this label may be loaded. "
+            "Check crewhub service status",
+            file=sys.stderr,
+        )
+
+    def start(self, *, exclusive: bool = False) -> None:
+        self.check_log_links()
+        self.refuse_orphan()
         self.validate_plist()
         if self.loaded() is None:
             # Refuse a foreign server before starting an endlessly retrying agent.
@@ -307,14 +556,30 @@ class Service:
                     ) from exc
             self.prepare_logs()
             self.require_success("enable", self.target)
-            self.require_success("bootstrap", self.domain, str(self.plist))
+            try:
+                self.require_success("bootstrap", self.domain, str(self.plist))
+            except BaseException:
+                # Failed, timed out or interrupted: launchd may still have
+                # loaded our job. Ask once; only our own marker makes it ours.
+                self.bootstrapped = exclusive and self.loaded_from_this_run()
+                raise
+            self.bootstrapped = True
+        elif exclusive:
+            raise Refused("a smoke check only creates a new service; a job appeared")
         else:
             self.prepare_logs()
         try:
             self.wait_ready()
         except Refused:
             # Stop our newly loaded job on failed startup, retaining the plist/log.
-            self.stop()
+            # A failed unload is reported, but the startup failure stays the error.
+            try:
+                self.stop()
+            except (Refused, OSError, subprocess.SubprocessError) as cleanup_error:
+                print(
+                    f"crewhub: could not stop the job after the failed start: {cleanup_error}",
+                    file=sys.stderr,
+                )
             raise
         print(f"CrewHub service running at http://127.0.0.1:{self.port}/")
 
@@ -322,6 +587,7 @@ class Service:
         self.validate_plist(required=False)
         shown = self.loaded()
         if shown is None:
+            self.clear_orphan_record()
             return
         match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", shown, re.MULTILINE)
         pid = int(match[1]) if match else None
@@ -338,6 +604,7 @@ class Service:
                     "service did not finish shutting down; do not rebuild or remove its files"
                 )
             time.sleep(0.25)
+        self.clear_orphan_record()
 
     def status(self) -> int:
         self.validate_plist(required=False)
@@ -347,6 +614,12 @@ class Service:
                 "Service stopped (installed; starts at login)."
                 if self.plist.exists()
                 else "Service not installed."
+            )
+            return 1
+        if not self.plist.exists():
+            print(
+                "Service loaded, but its autostart plist was removed after a failed start;"
+                " run crewhub service uninstall."
             )
             return 1
         if (
@@ -378,16 +651,20 @@ def main(root: Path, argv: list[str]) -> int:
         "--follow", "-f", action="store_true", help="follow service logs"
     )
     args = parser.parse_args(argv)
+    token = os.environ.get(CLAIM_ENV) or None
     service = Service(root, config_required=args.action != "check-stopped")
     if (
         args.action in ("install", "start", "restart")
         and (root / ".install-lock").exists()
     ):
         raise Refused("installation is being rebuilt; wait for the installer to finish")
+    if args.action in ("install", "start", "restart"):
+        service.check_log_links()  # before any launchctl call, lock or stop
     if args.action == "status":
         return service.status()
     if args.action == "logs":
-        service.validate_plist()
+        if not service.validate_plist(required=False) and not service.orphaned():
+            service.validate_plist()
         checked(service.logs, directory=True)
         checked(service.log)
         return subprocess.call(
@@ -399,16 +676,9 @@ def main(root: Path, argv: list[str]) -> int:
                 str(service.log),
             ]
         )
-    lock = root / ".service-lock"
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError as exc:
-        raise Refused(
-            "another service command is running; remove .service-lock only if that command was interrupted"
-        ) from exc
-    try:
+    with command_lock(root):
         # Recheck after taking the service lock: the installer may have acquired
-        # its build lock between the first check and this mkdir.
+        # its build lock between the first check and this one.
         if (
             args.action in ("install", "start", "restart")
             and (root / ".install-lock").exists()
@@ -416,8 +686,19 @@ def main(root: Path, argv: list[str]) -> int:
             raise Refused(
                 "installation is being rebuilt; wait for the installer to finish"
             )
+        if args.action in LIFECYCLE:
+            service.authorize(token, create=args.action == "install")
         if args.action == "install":
-            service.install()
+            try:
+                service.install(exclusive=token is not None)
+            except BaseException:
+                # The claim covers only a job this claim's own bootstrap loaded.
+                # Without that (nothing published, or a bootstrap that failed
+                # because a job appeared from elsewhere), no claim of ours stays,
+                # so no claimed stop or uninstall can reach that job.
+                if token is not None and not service.bootstrapped:
+                    service.claim.unlink(missing_ok=True)
+                raise
         elif args.action == "start":
             service.start()
         elif args.action == "restart":
@@ -432,13 +713,13 @@ def main(root: Path, argv: list[str]) -> int:
             service.stop()
             service.validate_plist(required=False)
             service.plist.unlink(missing_ok=True)
+            if token is not None:
+                service.claim.unlink(missing_ok=True)
             print(
                 "Service removed. Configuration, accounts, uploads and source are retained."
             )
         elif args.action == "check-stopped":
             service.check_stopped()
-    finally:
-        lock.rmdir()
     if args.action == "install":
         if sys.stdout.isatty():
             # Only the interactive caller receives a code, never launchd's logs.

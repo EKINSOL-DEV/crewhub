@@ -7,7 +7,7 @@ main() {
     if [ "${1:-}" = --help ] && [ "$#" -eq 1 ]; then
         printf '%s\n' 'Install CrewHub as a macOS login service.' \
             'Usage: sh install-service.sh [--dir PATH] [--owner ID] [--port PORT]' \
-            'Development overrides require CREWHUB_COMMIT (full SHA) and CREWHUB_INSTALLER_SHA256.' \
+            'Development overrides: set both CREWHUB_COMMIT (full SHA) and CREWHUB_INSTALLER_SHA256, or neither.' \
             'The service starts now and at login. No sudo or shell-profile changes.'
         return
     fi
@@ -26,8 +26,16 @@ main() {
     # Reviewed immutable source revision and its installer digest.
     default_commit='a50fd0cea5c51fa475c1ada91f0cd7312816fb56'
     default_installer_sha256='e67e2caedee789da649524c52090538651a85e9174944d683e3d19d555e92f67'
-    commit=${CREWHUB_COMMIT:-$default_commit}
-    installer_sha256=${CREWHUB_INSTALLER_SHA256:-$default_installer_sha256}
+    # Both overrides or neither: never a reviewed default paired with an override.
+    if [ "${CREWHUB_COMMIT+x}" = x ] || [ "${CREWHUB_INSTALLER_SHA256+x}" = x ]; then
+        [ "${CREWHUB_COMMIT+x}" = x ] && [ "${CREWHUB_INSTALLER_SHA256+x}" = x ] || {
+            echo 'crewhub: set both CREWHUB_COMMIT and CREWHUB_INSTALLER_SHA256, or neither' >&2; exit 1; }
+        commit=$CREWHUB_COMMIT
+        installer_sha256=$CREWHUB_INSTALLER_SHA256
+    else
+        commit=$default_commit
+        installer_sha256=$default_installer_sha256
+    fi
     # In some macOS locales the shell range a-f also matches uppercase letters.
     case "$commit" in ''|*[!0123456789abcdef]*) echo 'crewhub: a full lowercase commit SHA is required' >&2; exit 1 ;; esac
     [ "${#commit}" -eq 40 ] || { echo 'crewhub: a full 40-character commit SHA is required' >&2; exit 1; }

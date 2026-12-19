@@ -829,5 +829,130 @@ else:
                 self.assertEqual(downloaded, not accepted)
 
 
+class SourceFetchTests(unittest.TestCase):
+    """The checkout and --service choices, with shell stand-ins and no build."""
+
+    commit = "1" * 40
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.install = self.root / "install"
+        self.calls = self.root / "calls"
+        programs = {
+            # git init --quiet DIR; git -C DIR ... (fetch, checkout, rev-parse, status)
+            "git": """
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+case "$1" in
+  init) exec mkdir -p "$3/.git" ;;
+  -C) case " $* " in *" fetch "*) [ -z "${TEST_FETCH_FAIL:-}" ] || exit 128 ;; esac
+      [ "$3" != rev-parse ] || printf '%s\\n' "$TEST_COMMIT"
+      [ "$3" != status ] || { [ -z "${TEST_STATUS_FAIL:-}" ] || exit 128; printf '%s' "${TEST_STATUS:-}"; } ;;
+  *) exit 7 ;;
+esac
+""",
+            # No uv on PATH: its download is where these runs stop, before any build.
+            "curl": "exit 22",
+            "uname": 'case "$1" in -s) echo "${TEST_OS:-Linux}" ;; *) echo x86_64 ;; esac',
+        }
+        for name, body in programs.items():
+            (self.bin / name).write_text("#!/bin/sh\n" + body)
+            (self.bin / name).chmod(0o700)
+        for name in (
+            "tar",
+            "sha256sum",
+            "shasum",
+            "mkdir",
+            "mktemp",
+            "wc",
+            "tr",
+            "rm",
+            "rmdir",
+            "mv",
+        ):
+            found = shutil.which(name)
+            if found:
+                (self.bin / name).symlink_to(found)
+        self.env = {
+            "HOME": str(self.root),
+            "PATH": str(self.bin),
+            "TEST_CALLS": str(self.calls),
+            "TEST_COMMIT": self.commit,
+        }
+
+    def run_install(self, *args, **env):
+        return subprocess.run(
+            [
+                "/bin/bash",
+                str(REPO / "scripts/install-source.sh"),
+                "--dir",
+                str(self.install),
+                *args,
+            ],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_interrupted_commit_fetch_publishes_no_partial_checkout(self):
+        # With no source/ left behind, a rerun takes the fresh-fetch path again
+        # instead of refusing a checkout that never reached the commit.
+        failed = self.run_install(
+            "--commit", self.commit, "--no-start", TEST_FETCH_FAIL="1"
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(" fetch ", self.calls.read_text())
+        self.assertFalse((self.install / "source").exists())
+        self.assertEqual(list(self.install.glob(".downloads.*")), [])
+        self.assertFalse((self.install / ".install-lock").exists())
+
+    def assert_download_not_published(self, **env):
+        result = self.run_install("--commit", self.commit, "--no-start", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("downloaded source", result.stderr)
+        self.assertFalse((self.install / "source").exists())
+
+    def test_dirty_download_is_never_published(self):
+        self.assert_download_not_published(TEST_STATUS=" M clients/x.py")
+
+    def test_failed_status_is_not_taken_for_a_clean_download(self):
+        self.assert_download_not_published(TEST_STATUS_FAIL="1")
+
+    def test_directory_appearing_at_the_target_is_never_taken_for_the_checkout(self):
+        # A source/ made between the last check and mv: mv moves INTO it.
+        (self.bin / "mv").unlink()
+        (self.bin / "mv").write_text(
+            "#!/bin/sh\n"
+            '[ -e "$0.raced" ] || { : > "$0.raced"; mkdir "$2" && printf x > "$2/theirs"; }\n'
+            "exec " + shutil.which("mv") + ' "$@"\n'
+        )
+        (self.bin / "mv").chmod(0o700)
+        result = self.run_install("--commit", self.commit, "--no-start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not published, nothing was replaced", result.stderr)
+        # The competing directory holds only its own file afterwards.
+        self.assertEqual(os.listdir(self.install / "source"), ["theirs"])
+        self.assertEqual((self.install / "source/theirs").read_text(), "x")
+
+    def test_service_never_builds_a_moving_branch(self):
+        result = self.run_install("--service", TEST_OS="Darwin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "--service needs --commit with a full SHA for a new", result.stderr
+        )
+        self.assertFalse(self.install.exists())
+        # An existing checkout is no way around the --ref refusal.
+        (self.install / "source/.git").mkdir(parents=True)
+        result = self.run_install("--service", "--ref", "develop", TEST_OS="Darwin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not --ref", result.stderr)
+        self.assertFalse(self.calls.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

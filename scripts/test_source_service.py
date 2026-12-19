@@ -1,6 +1,7 @@
 """LaunchAgent safety/lifecycle regressions; no real service manager is mutated."""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -233,6 +234,248 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.s.plist.exists())
         self.assertIn("bootout failed", errors.getvalue())
 
+    def test_job_left_loaded_by_failed_rollback_stays_manageable(self):
+        fake = self.call
+
+        def bootout_fails(*args):
+            if args[0] == "bootout":
+                self.calls.append(args)
+                return subprocess.CompletedProcess(args, 5, "", "boot-out failed")
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=bootout_fails),
+            patch.object(
+                self.s, "wait_ready", side_effect=runtime.Refused("not ready")
+            ),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(runtime.Refused, "not ready"),
+        ):
+            self.s.install()
+        self.assertTrue(self.active)
+        self.assertFalse(self.s.plist.exists())  # no autostart at the next login
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.s.status(), 1)
+        self.assertIn("autostart plist was removed", output.getvalue())
+        with self.assertRaisesRegex(runtime.Refused, "uninstall first"):
+            self.s.start()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(service.main(self.root, ["uninstall"]), 0)
+            self.assertFalse(self.active)
+            self.assertEqual(self.s.status(), 1)
+        self.assertIn("not installed", output.getvalue())
+        self.assertFalse(self.s.orphan.exists())
+
+    def run_cli(self, action, token=None):
+        with (
+            patch.dict(os.environ, {service.CLAIM_ENV: token or ""}),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return service.main(self.root, [action])
+
+    def hold_claim_lock(self):
+        # What a running smoke check does: flock(2) held for its whole run.
+        # LOCK_NB: a holder left open by a failed step fails the test, never hangs it.
+        fd = os.open(self.s.claim_lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+
+    def test_smoke_claim_is_exclusive_and_shared_with_ordinary_commands(self):
+        mine, other = "a" * 32, "b" * 32
+        holder = self.hold_claim_lock()
+        self.run_cli("install", mine)
+        self.assertTrue(self.active)
+        # A running smoke check's service: no other caller may act on it.
+        with self.assertRaisesRegex(runtime.Refused, "running smoke check owns"):
+            self.run_cli("stop")
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            self.run_cli("uninstall", other)
+        self.assertTrue(self.active)
+        # Its owner exited without clean-up: an ordinary command clears the claim.
+        os.close(holder)
+        self.run_cli("uninstall")
+        self.assertFalse(self.active)
+        self.assertFalse(self.s.claim.exists())
+        # A claimed install never adopts or replaces a service that exists.
+        self.run_cli("install")
+        before = self.s.plist.read_bytes()
+        with self.assertRaisesRegex(runtime.Refused, "only creates a new service"):
+            self.run_cli("install", mine)
+        self.assertEqual(self.s.plist.read_bytes(), before)
+        self.assertFalse(self.s.claim.exists())
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            self.run_cli("uninstall", mine)
+        self.assertTrue(self.active)
+
+    def test_stale_empty_or_malformed_claim_never_blocks_an_ordinary_install(self):
+        self.s.claim_lock.touch(mode=0o600)
+        for content in (b"", b"half-writ", b"\xff\xfe not UTF-8", b"c" * 32 + b"\n"):
+            with self.subTest(content=content):
+                self.s.claim.write_bytes(content)
+                self.s.claim.chmod(0o600)
+                holder = self.hold_claim_lock()
+                try:
+                    with self.assertRaisesRegex(runtime.Refused, "running smoke check"):
+                        self.run_cli("install")
+                finally:
+                    os.close(holder)
+                self.run_cli("install")
+                self.assertTrue(self.active)
+                self.assertFalse(self.s.claim.exists())
+                self.run_cli("uninstall")
+
+    def test_exclusive_install_never_adopts_or_stops_what_appears_later(self):
+        mkstemp = service.tempfile.mkstemp
+        foreign = plistlib.dumps(
+            {
+                "Label": self.s.label,
+                "CrewHubSourceRoot": str(self.root),
+                "ProgramArguments": self.s.argv,
+                "Note": "written by another command",
+            }
+        )
+
+        def plist_appears(*args, **kwargs):
+            self.s.plist.write_bytes(foreign)
+            return mkstemp(*args, **kwargs)
+
+        with (
+            patch.object(service.tempfile, "mkstemp", side_effect=plist_appears),
+            self.assertRaises(FileExistsError),
+        ):
+            self.s.install(exclusive=True)
+        self.assertEqual(self.s.plist.read_bytes(), foreign)
+        self.s.plist.unlink()
+        # A job with this label is loaded by somebody else after our publish.
+        fake = self.call
+
+        def job_appears(*args):
+            if args[0] == "print" and self.s.plist.exists():
+                self.active = True
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=job_appears),
+            self.assertRaisesRegex(runtime.Refused, "a job appeared"),
+        ):
+            self.s.install(exclusive=True)
+        self.assertTrue(self.active)  # not stopped
+        self.assertTrue(self.s.plist.exists())  # never removed under a running job
+        self.assertFalse(any(c[0] in ("bootout", "bootstrap") for c in self.calls))
+
+    def test_exclusive_rollback_never_stops_a_job_its_failed_bootstrap_found(self):
+        # Another actor loads the label just before our bootstrap, which fails.
+        fake = self.call
+
+        def bootstrap_loses(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                self.active = True
+                return subprocess.CompletedProcess(args, 5, "", "already loaded")
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=bootstrap_loses),
+            self.assertRaisesRegex(runtime.Refused, "bootstrap failed"),
+        ):
+            self.s.install(exclusive=True)
+        self.assertTrue(self.active)
+        self.assertFalse(any(c[0] == "bootout" for c in self.calls))
+        self.assertTrue(self.s.plist.exists())  # the running job keeps its plist
+
+    def test_claimed_install_whose_bootstrap_lost_leaves_no_claim_to_uninstall_with(
+        self,
+    ):
+        # A job appears from elsewhere just before the claimed bootstrap.
+        mine = "d" * 32
+        fake = self.call
+
+        def bootstrap_loses(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                self.active = True
+                return subprocess.CompletedProcess(args, 5, "", "already loaded")
+            return fake(*args)
+
+        holder = self.hold_claim_lock()
+        try:
+            with (
+                patch.object(service.Service, "call", side_effect=bootstrap_loses),
+                self.assertRaisesRegex(runtime.Refused, "bootstrap failed"),
+            ):
+                self.run_cli("install", mine)
+            self.assertFalse(self.s.claim.exists())
+            # The smoke's cleanup cannot reach the competing job.
+            with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+                self.run_cli("uninstall", mine)
+        finally:
+            os.close(holder)
+        self.assertTrue(self.active)
+        self.assertFalse(any(c[0] == "bootout" for c in self.calls))
+
+    def test_claimed_install_keeps_its_claim_when_launchd_loaded_its_job_but_bootstrap_timed_out(
+        self,
+    ):
+        mine = "e" * 32
+        fake = self.call
+        loaded_env = {}
+
+        def bootstrap_times_out(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                # launchd loads the plist this install published, then the call times out.
+                loaded_env.update(
+                    plistlib.loads(self.s.plist.read_bytes())["EnvironmentVariables"]
+                )
+                self.active = True
+                raise subprocess.TimeoutExpired(args, 30)
+            result = fake(*args)
+            if args[0] == "print" and self.active:
+                shown = "".join(f"\t\t{k} => {v}\n" for k, v in loaded_env.items())
+                result.stdout += "\tenvironment = {\n" + shown + "\t}\n"
+            return result
+
+        holder = self.hold_claim_lock()
+        try:
+            with (
+                patch.object(service.Service, "call", side_effect=bootstrap_times_out),
+                self.assertRaises(subprocess.TimeoutExpired),
+            ):
+                self.run_cli("install", mine)
+            # Ours: the rollback stopped it, and the claim stays for the smoke's cleanup.
+            self.assertTrue(self.s.claim.exists())
+            self.assertIn(service.INSTANCE_ENV, loaded_env)
+            self.assertTrue(any(c[0] == "bootout" for c in self.calls))
+            self.assertFalse(self.active)
+            self.assertEqual(self.run_cli("uninstall", mine), 0)
+        finally:
+            os.close(holder)
+        self.assertFalse(self.s.claim.exists())
+
+    def test_job_stays_manageable_when_its_orphan_record_cannot_be_written(self):
+        fake = self.call
+
+        def bootout_fails(*args):
+            if args[0] == "bootout":
+                return subprocess.CompletedProcess(args, 5, "", "boot-out failed")
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=bootout_fails),
+            patch.object(
+                self.s, "wait_ready", side_effect=runtime.Refused("not ready")
+            ),
+            patch.object(self.s, "keep_orphan_record", return_value=False),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+            self.assertRaisesRegex(runtime.Refused, "not ready"),
+        ):
+            self.s.install()
+        self.assertIn("kept the service plist", errors.getvalue())
+        self.assertTrue(self.s.plist.exists())
+        self.assertEqual(self.run_cli("uninstall"), 0)
+        self.assertFalse(self.active)
+        self.assertFalse(self.s.plist.exists())
+
     def test_keyboard_interrupt_rolls_back_first_install(self):
         with (
             patch.object(self.s, "start", side_effect=KeyboardInterrupt),
@@ -291,6 +534,35 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.s.logs.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.s.log.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.s.log.read_text(), "retained")
+
+    def test_hard_linked_log_is_refused_before_launchctl_or_mode_changes(self):
+        other = self.home / "other-file"
+        other.write_text("keep")
+        other.chmod(0o644)
+        self.s.logs.mkdir()
+        self.s.logs.chmod(0o755)
+        os.link(other, self.s.log)
+        with self.assertRaisesRegex(runtime.Refused, "hard links"):
+            self.run_cli("install")
+        self.assertEqual(self.calls, [])
+        self.s.log.unlink()
+        self.run_cli("install")
+        # A running service is not stopped by a restart that would refuse.
+        self.s.log.unlink()
+        os.link(other, self.s.log)
+        self.s.logs.chmod(0o755)
+        self.calls.clear()
+        for action in ("restart", "start"):
+            with (
+                self.subTest(action=action),
+                self.assertRaisesRegex(runtime.Refused, "hard links"),
+            ):
+                self.run_cli(action)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.active)
+        self.assertEqual(self.s.logs.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(other.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(other.read_text(), "keep")
 
     def test_loaded_install_and_start_tighten_existing_logs_without_restart(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -365,22 +637,33 @@ class ServiceTests(unittest.TestCase):
             service.main(self.root, ["restart"])
 
     def test_start_rechecks_build_lock_after_taking_service_lock(self):
-        mkdir = Path.mkdir
+        lock = service.command_lock
 
-        def acquire(path, *args, **kwargs):
-            result = mkdir(path, *args, **kwargs)
-            if path == self.root / ".service-lock":
-                mkdir(self.root / ".install-lock")
-            return result
+        @contextlib.contextmanager
+        def acquire(root):
+            with lock(root):
+                (self.root / ".install-lock").mkdir()
+                yield
 
         with (
-            patch.object(Path, "mkdir", acquire),
+            patch.object(service, "command_lock", acquire),
             patch.object(service.Service, "start") as start,
             self.assertRaisesRegex(runtime.Refused, "being rebuilt"),
         ):
             service.main(self.root, ["start"])
         start.assert_not_called()
-        self.assertFalse((self.root / ".service-lock").exists())
+
+    def test_command_lock_of_a_dead_command_never_blocks_the_next(self):
+        path = self.root / ".service-command.lock"
+        holder = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(holder, fcntl.LOCK_EX)  # a command that is still running
+        with self.assertRaisesRegex(runtime.Refused, "another service command"):
+            self.run_cli("install")
+        self.assertEqual(self.calls, [])
+        os.close(holder)  # it died: the kernel releases its lock, the file stays
+        self.assertTrue(path.exists())
+        self.run_cli("install")
+        self.assertTrue(self.active)
 
     def test_background_serve_never_issues_or_prints_setup_code(self):
         with (

@@ -1,6 +1,8 @@
 """Safety regressions for the explicit, destructive disposable smoke harness."""
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -35,9 +37,18 @@ class SmokeSafetyTests(unittest.TestCase):
         self.popen = patch.object(smoke.subprocess, "Popen").start()
         self.browser = patch.object(smoke, "Browser").start()
 
+    def write_claim(self, kwargs):
+        # What the CLI does first under its lock for a claimed install.
+        claim = kwargs["env"]["CREWHUB_SERVICE_CLAIM"]
+        (self.root / ".service-claim").write_text(claim + "\n")
+
     def fake_run(self, args, **kwargs):
         if args[:2] == ["/bin/launchctl", "print"]:
             return subprocess.CompletedProcess(args, 113, "", "")
+        if args[-2:] == ["service", "install"]:
+            self.write_claim(kwargs)
+        if args[-2:] == ["service", "uninstall"]:
+            (self.root / ".service-claim").unlink()
         if args[-1] == "setup-code":
             return subprocess.CompletedProcess(args, 0, "chs_" + "a" * 43, "")
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -142,6 +153,7 @@ class SmokeSafetyTests(unittest.TestCase):
     def test_install_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
             if args[-2:] == ["service", "install"]:
+                self.write_claim(kwargs)
                 return subprocess.CompletedProcess(
                     args, 1, "", "startup failed after plist"
                 )
@@ -162,6 +174,93 @@ class SmokeSafetyTests(unittest.TestCase):
             ["install", "uninstall"],
         )
         self.assertFalse((self.root / ".smoke-lock").exists())
+
+    def test_install_refused_for_another_service_never_uninstalls_it(self):
+        # Another install created this folder's service after the preflight:
+        # the CLI refuses the claimed install, so the smoke must not clean up.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 1, "", "already has one")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install"],
+        )
+
+    def test_install_without_its_claim_stops_before_setup_and_never_uninstalls(self):
+        # An older launcher ignores the claim and may adopt another service.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "did not record"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install"],
+        )
+
+    def test_failed_install_without_claim_says_a_job_may_remain_and_how_to_remove_it(
+        self,
+    ):
+        # The install failed and its ownership is unknown: no claim of this run.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 1, "", "bootstrap timed out")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        said = io.StringIO()
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            contextlib.redirect_stderr(said),
+            self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertIn("A service job may still be running", said.getvalue())
+        self.assertIn(f"{self.root / 'crewhub'} service uninstall", said.getvalue())
+        self.assertNotIn(
+            "uninstall",
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+        )
+
+    def test_final_check_needs_an_explicit_not_installed_answer(self):
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "status"]:
+                answer = "Service stopped (installed; starts at login).\n"
+                return subprocess.CompletedProcess(args, 1, answer, "")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(smoke, "exercise_fresh"),
+            self.assertRaisesRegex(smoke.SmokeFailure, "still installed"),
+        ):
+            smoke.exercise(self.root, service=True)
 
     def test_setup_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):

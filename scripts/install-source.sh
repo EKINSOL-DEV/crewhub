@@ -55,6 +55,8 @@ case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) 
 if [ "$service" = yes ]; then
   [ "$os" = darwin ] || fail '--service currently supports macOS only'
   [ "$start" = yes ] || fail '--service cannot be combined with --no-start'
+  # A background service never builds a moving branch.
+  [ "$ref_given" = no ] || fail '--service needs --commit with a full SHA, not --ref'
 fi
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
@@ -68,6 +70,9 @@ while [ -n "$parent" ] && [ ! -d "$parent" ]; do parent=${parent%/*}; done
 tail=${install_dir#"$parent"}
 parent=$(cd -P "${parent:-/}" && pwd -P)
 install_dir=${parent%/}$tail
+if [ "$service" = yes ] && [ -z "$commit" ] && [ ! -d "$install_dir/source/.git" ]; then
+  fail '--service needs --commit with a full SHA for a new checkout (see docs/install-macos-service.md)'
+fi
 
 check_path() {
   [ ! -L "$1" ] || fail "refusing symbolic link: $1"
@@ -160,25 +165,51 @@ github_base=https://github.com
 origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
   [ ! -e "$install_dir/source" ] || fail 'source directory is incomplete; move it aside and rerun (keep config.json and data)'
+  # Checked again under .install-lock: a service never clones a moving branch.
+  [ "$service" = no ] || [ -n "$commit" ] || fail '--service needs --commit with a full SHA for a new checkout (see docs/install-macos-service.md)'
+  # Download and verify in the private download folder (same volume), then
+  # publish with one rename: an interrupted download leaves no partial source.
+  # The staged name is unique, so a checkout moved into a directory that
+  # appeared at the target is recognised below and never taken for source/.
+  staged=$(mktemp -d "$downloads/checkout.XXXXXXXX")
   if [ -n "$commit" ]; then
     printf 'Downloading CrewHub commit %s…\n' "$commit"
-    git init --quiet "$install_dir/source"
-    git -C "$install_dir/source" remote add origin "$origin"
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$install_dir/source" \
+    git init --quiet "$staged"
+    git -C "$staged" remote add origin "$origin"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$staged" \
       -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false \
       fetch --depth 1 origin "$commit"
-    git -C "$install_dir/source" checkout --detach --quiet FETCH_HEAD
+    git -C "$staged" checkout --detach --quiet FETCH_HEAD
+    [ "$(git -C "$staged" rev-parse HEAD)" = "$commit" ] || fail 'downloaded source does not match the pinned commit'
+    # A failed status is a failure, not an empty (clean) answer.
+    staged_status=$(git -C "$staged" status --porcelain --untracked-files=normal) || fail 'cannot read the status of the downloaded source'
+    [ -z "$staged_status" ] || fail 'downloaded source has local changes; check your git configuration (filters, hooks) and rerun'
   else
     printf 'Downloading CrewHub (%s)…\n' "$ref"
-    git clone --depth 1 --branch "$ref" "$origin" "$install_dir/source"
+    git clone --depth 1 --branch "$ref" "$origin" "$staged"
+  fi
+  # We hold .install-lock; still never move into or over an existing path.
+  [ ! -e "$install_dir/source" ] && [ ! -L "$install_dir/source" ] || fail 'source directory appeared during download; nothing was replaced'
+  mv "$staged" "$install_dir/source"
+  # mv moves INTO a directory that appeared after the check instead of failing;
+  # rename(2) cannot replace a non-empty one. Refuse anything but our checkout.
+  if [ -L "$install_dir/source" ] || [ -e "$install_dir/source/${staged##*/}" ] || [ ! -d "$install_dir/source/.git" ]; then
+    # Take our checkout back out of a directory that appeared; leave theirs as it was.
+    if [ -e "$install_dir/source/${staged##*/}" ]; then
+      mv "$install_dir/source/${staged##*/}" "$staged" || fail "source directory appeared during download; remove ${staged##*/} from it"
+    fi
+    fail "source directory appeared during download; the checkout was not published, nothing was replaced"
   fi
 else
   [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
+  # An older installer fetched in place; an interrupted fetch left no commit.
+  git -C "$install_dir/source" rev-parse --verify --quiet HEAD >/dev/null || fail 'source checkout is incomplete; move it aside and rerun (keep config.json and data)'
   printf 'Resuming the existing checkout; --ref, --owner and --port do not replace saved choices.\n'
 fi
 if [ -n "$commit" ]; then
   [ "$(git -C "$install_dir/source" rev-parse HEAD)" = "$commit" ] || fail 'source checkout does not match the pinned commit; use a new --dir or explicitly update the stopped checkout'
-  [ -z "$(git -C "$install_dir/source" status --porcelain --untracked-files=normal)" ] || fail 'pinned source checkout has local changes; preserve them and use a clean checkout'
+  source_status=$(git -C "$install_dir/source" status --porcelain --untracked-files=normal) || fail 'cannot read the status of the source checkout'
+  [ -z "$source_status" ] || fail 'pinned source checkout has local changes; preserve them and use a clean checkout'
 fi
 
 # A resumed install must not replace the environment or web assets of a live server.
