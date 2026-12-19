@@ -134,12 +134,97 @@ def jobs_attention(result: Tick, label: str) -> list[str]:
     return [name for name in _jobs_keys(label) if result.words.get(name) == "attention"]
 
 
-def write_ready(folder: Path) -> None:
-    """The file the job units wait for: empty, 0600, put in place by one rename."""
-    temp = folder / f".{READY_FILE}.{os.getpid()}.tmp"
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    os.close(fd)
-    os.replace(temp, folder / READY_FILE)
+# CL-843: in XS/run, beside `keys-ready`: the lane watcher's key is KNOWN to this API (its word
+# is `made` or `kept`). The macOS launcher starts lane-watch only when this file and `keys-ready`
+# hold the same run id.
+LANE_READY_FILE = "lane-ready"
+
+
+def _put_marker(folder: Path, name: str, text: str) -> None:
+    """A small non-secret file, 0600, put in place by one rename. The temporary file is created
+    EXCLUSIVELY with a random part in its name (as `write_attention`): anything at that name is an
+    `OSError`, never someone else's file."""
+    temp = folder / f".{name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            data = text.encode()
+            while data:  # every byte, or a failure: a short write is never renamed into place
+                done = os.write(fd, data)
+                if done <= 0:
+                    raise OSError(f"{name}: the write made no progress")
+                data = data[done:]
+        finally:
+            os.close(fd)
+        os.replace(temp, folder / name)
+    except OSError:
+        try:
+            os.unlink(temp)  # our own leftover, by its literal name
+        except OSError:
+            pass
+        raise
+
+
+def write_ready(folder: Path, run_id: str = "") -> None:
+    """The file the job units wait for, 0600, put in place by one rename. CL-843: it holds this API
+    run's id (not a secret; the Linux units only look for the file), which `lane-ready` repeats."""
+    _put_marker(folder, READY_FILE, run_id)
+
+
+def lane_ready(result: Tick) -> bool:
+    """CL-843: the lane watcher may start: its key is known to this API (made now or kept).
+    `attention`, `left` (a principal of that name this task did not make) or no word never are."""
+    return result.words.get(f"agent-{LANE_WATCH_AGENT}.key") in ("made", "kept")
+
+
+def clear_lane_ready(folder: Path) -> None:
+    try:
+        os.unlink(folder / LANE_READY_FILE)
+    except FileNotFoundError:
+        pass
+
+
+def clear_lane_ready_at_start(folder: Path) -> None:
+    """At the start of the API. A file of an earlier run holds that run's id, so it never admits the
+    lane watcher even when it cannot be removed: a failure is logged and the start goes on."""
+    try:
+        clear_lane_ready(folder)
+    except OSError as exc:
+        log.warning("provision: an old lane-ready could not be removed (%s)", type(exc).__name__)
+
+
+class LaneReadiness:
+    """CL-843: keeps `run/lane-ready` in step with the lane watcher's word, apart from the jobs'
+    readiness: a failure here is logged (once per change) and tried again at the next `update`, and
+    never stops the round."""
+
+    def __init__(self, folder: Path, run_id: str) -> None:
+        self.folder = folder
+        self.run_id = run_id
+        self.published = False
+        self._failed: str | None = None
+
+    def update(self, result: Tick) -> bool:
+        """Make the file say `result`. True when it does."""
+        want = lane_ready(result)
+        try:
+            if want and not self.published:
+                _put_marker(self.folder, LANE_READY_FILE, self.run_id)
+            elif not want and self.published:
+                clear_lane_ready(self.folder)
+        except OSError as exc:
+            failure = type(exc).__name__
+            if failure != self._failed:
+                log.warning(
+                    "provision: the lane watcher's readiness could not be %s (%s)",
+                    "written" if want else "removed",
+                    failure,
+                )
+            self._failed = failure
+            return False
+        self.published = want
+        self._failed = None
+        return True
 
 
 def clear_ready(folder: Path) -> None:

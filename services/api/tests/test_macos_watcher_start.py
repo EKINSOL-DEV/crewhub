@@ -19,6 +19,7 @@ POSTMAN = [PYTHON, "-B", f"{XD}/current/scripts/postman-watch"]
 LANE = [PYTHON, "-I", "-B", f"{XD}/current/scripts/lane-watch"]
 SOCKET = "/local/run/api.sock"
 READY = "/local/run/keys-ready"
+LANE_READY = "/local/run/lane-ready"
 KEY = "/private/agent-lane-watch.key"
 PENDING = "/private/.pending-agent-lane-watch"
 
@@ -32,6 +33,7 @@ def mac(monkeypatch):
     state = SimpleNamespace(
         now=0.0, files={SOCKET: stat.S_IFSOCK}, handlers={}, log=io.StringIO(), tick=lambda: None
     )
+    state.ids = {}  # the run id in each readiness file of the API (keys-ready, lane-ready)
 
     class FakePath(PosixPath):
         def resolve(self):
@@ -50,6 +52,7 @@ def mac(monkeypatch):
 
     monkeypatch.setattr(service_jobs, "Path", FakePath)
     monkeypatch.setattr(service_jobs, "__file__", f"{XD}/bin/service_jobs.py")
+    monkeypatch.setattr(service_jobs, "_read_marker", lambda path: state.ids.get(str(path)))
     monkeypatch.setattr(
         service_jobs, "sys", SimpleNamespace(platform="darwin", path=[], stderr=state.log)
     )
@@ -79,10 +82,12 @@ def test_first_launch_waits_for_provisioning_then_starts_once(mac, command):
     def provision():
         if mac.now >= 2:
             mac.files[READY] = stat.S_IFREG
+            mac.ids[READY] = "run-2"
             mac.files[KEY] = stat.S_IFREG | 0o400
             mac.files[PENDING] = stat.S_IFREG
         if mac.now >= 4:
-            mac.files.pop(PENDING)
+            mac.files.pop(PENDING, None)
+            mac.ids[LANE_READY] = "run-2"  # the API confirmed the lane watcher's key in this run
 
     mac.tick = provision
     with pytest.raises(ChildStartedError):
@@ -98,7 +103,16 @@ def test_first_launch_waits_for_provisioning_then_starts_once(mac, command):
 
 @pytest.mark.parametrize(
     "cause",
-    ["no marker", "linked marker", "stale socket", "no lane key", "linked lane key", "pending"],
+    [
+        "no marker",
+        "linked marker",
+        "stale socket",
+        "no lane key",
+        "linked lane key",
+        "pending",
+        "not confirmed",
+        "confirmed in an earlier run",
+    ],
 )
 def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
     if cause != "no marker":
@@ -110,6 +124,13 @@ def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
     if cause == "pending":
         mac.files[KEY] = stat.S_IFREG | 0o400
         mac.files[PENDING] = stat.S_IFREG
+    if (
+        cause.startswith("confirmed") or cause == "not confirmed"
+    ):  # a fit key file the API did not confirm now
+        mac.files[KEY] = stat.S_IFREG | 0o400
+        mac.ids[READY] = "run-2"
+        if cause.startswith("confirmed"):
+            mac.ids[LANE_READY] = "run-1"
     command = HOST if cause in ("no marker", "linked marker", "stale socket") else LANE
     code = service_jobs.scrub_run(command)
     assert code == 1 and mac.now == 95
@@ -120,6 +141,7 @@ def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
     assert "waiting" in waiting and "timed out" in failure
     if command == LANE:
         assert "lane watcher key" in failure
+        assert ("confirm" in failure) == ("confirm" in cause)
         mac.probe.connect.assert_not_called()
     else:
         assert ("socket" if cause == "stale socket" else "service keys") in failure

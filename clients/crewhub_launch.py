@@ -318,10 +318,11 @@ def server_env(xd: Path, xc: Path, xs: Path, release: Path, install_id: str, rid
     home = os.environ["HOME"]
     run = xs / "run"
     run.mkdir(mode=0o700, exist_ok=True)
-    try:
-        os.unlink(run / "keys-ready")  # THIS run's readiness: a file of an earlier run must not admit a job (the API writes it again when its keys exist)
-    except FileNotFoundError:
-        pass
+    for marker in ("keys-ready", "lane-ready"):  # CL-843: lane-ready too
+        try:
+            os.unlink(run / marker)  # THIS run's readiness: a file of an earlier run must not admit a job (the API writes it again when its keys exist)
+        except FileNotFoundError:
+            pass
     sock = run / "api.sock"
     if len(str(sock)) >= SOCKET_PATH_LIMIT:
         raise Refused("the socket path is too long for a unix socket: use a shorter home folder")

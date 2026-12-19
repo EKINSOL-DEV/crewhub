@@ -513,6 +513,55 @@ def test_the_key_task_puts_the_ready_file_in_place_only_when_the_jobs_may_start(
     assert seen == [False, False, True]
 
 
+def test_lane_ready_repeats_this_runs_id_and_is_tried_again_after_the_round_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CL-843: `lane-ready` holds the run id `keys-ready` holds (the macOS launcher compares them), and a write that failed in the
+    last round is tried again after `run` returned, without holding the jobs' readiness back. The files are a dict."""
+    import asyncio
+
+    from crewhub_loops import service_provision as sp
+
+    settings = Settings(
+        config_dir=GENERIC,
+        state_dir=Path("/in-memory/xs/state"),
+        socket_path=Path("/in-memory/xs/run/api.sock"),
+        service_profile=True,
+        service_config_dir=Path("/in-memory/xc"),
+    )
+    files: dict[str, str] = {}
+    failures = [OSError(28, "no space"), OSError(28, "no space")]  # in the round, and once after it
+
+    def put(_folder: Path, name: str, text: str) -> None:
+        if name == sp.LANE_READY_FILE and failures:
+            raise failures.pop()
+        files[name] = text
+
+    naps: list[float] = []
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+
+    label = sp.host_label()
+    needed = [f"host-{label}.key", "agent-builder.key", "agent-postman.key", "agent-team-probe.key"]
+
+    async def fake_run(_db, _open, _label, *, on_tick, **_k):  # noqa: ANN001, ANN202
+        final = sp.Tick(
+            words={**dict.fromkeys(needed, "made"), f"agent-{sp.LANE_WATCH_AGENT}.key": "made"}
+        )
+        on_tick(final)  # the jobs' file is written; the lane watcher's write fails
+        assert sp.READY_FILE in files and sp.LANE_READY_FILE not in files
+        return final
+
+    monkeypatch.setattr(sp, "_put_marker", put)
+    monkeypatch.setattr(sp, "run", fake_run)
+    monkeypatch.setattr(api_main.asyncio, "sleep", nap)
+    state = AppState(settings=settings, db=Database(":memory:"), bus=Bus())
+    asyncio.run(api_main._provision(state))
+    assert files[sp.READY_FILE] and files[sp.LANE_READY_FILE] == files[sp.READY_FILE]
+    assert naps == [sp.TICK_SECONDS]
+
+
 def test_a_readiness_file_of_an_earlier_run_never_admits_a_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

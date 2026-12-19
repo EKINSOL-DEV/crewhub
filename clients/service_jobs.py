@@ -229,6 +229,31 @@ def _lane_key_ready() -> bool:
     return False
 
 
+def _read_marker(path: Path) -> str | None:
+    """CL-843: the run id in a readiness file of the API (`keys-ready`, `lane-ready`; not a secret), or None when it
+    is not a small regular file of ours. Opened without following a link."""
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 64:
+            return None
+        return os.read(fd, 65).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _lane_confirmed(run: Path) -> bool:
+    """CL-843: the API confirmed the lane watcher's key in THIS run: `lane-ready` holds the run id `keys-ready` holds.
+    A file of an earlier run holds another id, so it never admits the watcher."""
+    run_id = _read_marker(run / "keys-ready")
+    return bool(run_id) and _read_marker(run / "lane-ready") == run_id
+
+
 def _waiting_for(watcher: str, deadline: float) -> str | None:
     """Return a fixed, path-free reason while provisioning or a restart is in progress. `deadline`: the monotonic end
     of the wait, the socket probe's cap."""
@@ -249,6 +274,8 @@ def _waiting_for(watcher: str, deadline: float) -> str | None:
         return "the service keys"
     if watcher == "lane-watch" and not _lane_key_ready():
         return "the lane watcher key"
+    if watcher == "lane-watch" and not _lane_confirmed(path.parent):
+        return "the service to confirm the lane watcher key"
     # A crash can leave both the old socket and marker behind. Send no data.
     budget = deadline - time.monotonic()  # read right before the probe: the checks above take time too
     if budget <= 0:
