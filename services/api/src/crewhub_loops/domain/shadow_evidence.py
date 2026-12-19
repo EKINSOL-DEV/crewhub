@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.timeutil import now_iso
 
@@ -208,3 +209,73 @@ def record_batch(
             add_taint(tx, boot_id, feature_id, reason, day, stamp)
         if mark:
             stop_boot(tx, boot_id)
+
+
+# ---- the window: when the comparison counts ------------------------------------------------------
+
+# What the shadow must have SEEN before a comparison window means anything (CL-859 W3e-2): every
+# hook, and for each every decision type and reason the built-in decides. A piece of W3e-2 may be
+# deployed alone; the window counts only from the moment all four hooks are live. This table is
+# the one list (the owner's card prints it literally).
+REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
+    "on_observation": ("resume", "onset_attention", "onset_stalled", "nudge", "escalate"),
+    "on_planned_scan": ("planned",),
+    "delivery_check": (
+        "stalled",
+        "attention",
+        "stalled_unanswered",
+        "planned_stale",
+        "planned_stale_late",
+    ),
+    "compose_nudge": (
+        "stall",
+        "attention",
+        "unanswered",
+        "alert",
+        "planned_agent",
+        "planned_coordinator",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Window:
+    """`start_boot`: the first boot from which every hook has been live (None: not yet). `missing`:
+    the (hook, kind) pairs of `REQUIRED_COVERAGE` with no compared answer since then. `ready`: a
+    window exists and nothing is missing."""
+
+    start_boot: int | None
+    missing: tuple[tuple[str, str], ...]
+
+    @property
+    def ready(self) -> bool:
+        return self.start_boot is not None and not self.missing
+
+
+def window(reader: Reader) -> Window:
+    """Read the counters (never writes). A hook is live in the first boot that compared anything
+    for it (a skipped answer is no comparison); the window starts at the latest of those four."""
+    first: dict[str, int] = {}
+    for r in reader.query(
+        "SELECT hook, min(boot_id) AS first FROM builtin_shadow"
+        " WHERE feature_id = 'watchdog-nudge' AND outcome != 'skipped' GROUP BY hook"
+    ):
+        first[str(r["hook"])] = int(r["first"])
+    live = [first.get(hook) for hook in REQUIRED_COVERAGE]
+    start = None if None in live else max(b for b in live if b is not None)
+    if start is None:
+        return Window(None, tuple((h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds))
+    seen = {
+        (str(r["hook"]), str(r["kind"]))
+        for r in reader.query(
+            "SELECT DISTINCT hook, kind FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"
+            " AND outcome != 'skipped' AND boot_id >= ?",
+            (start,),
+        )
+    }
+    return Window(
+        start,
+        tuple(
+            (h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds if (h, k) not in seen
+        ),
+    )

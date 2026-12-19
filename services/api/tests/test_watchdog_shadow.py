@@ -799,3 +799,38 @@ def test_the_shutdown_line_ends_with_the_three_shadow_fields_and_the_old_seven_d
     )
     d.shadow_report = ("hung", 4, 1)
     assert d.report_line() == seven + "; shadow: hung; shadow_skipped: 4; shadow_tainted: 1"
+
+
+def test_the_window_counts_only_from_the_boot_where_every_hook_is_live_and_names_what_is_missing(
+    db: Database,
+):
+    def seen(boot: int, hook: str, kind: str, outcome: Any = "equal") -> None:
+        with write_tx(db) as tx:
+            ev.raise_counter(tx, boot, "watchdog-nudge", hook, kind, outcome)
+
+    every = [(h, k) for h, kinds in ev.REQUIRED_COVERAGE.items() for k in kinds]
+    assert ev.window(db).start_boot is None and list(ev.window(db).missing) == every
+    first = ev.start_boot(db)
+    for hook in ("on_observation", "on_planned_scan", "delivery_check"):  # 2a, 2b, 2d live
+        seen(first, hook, ev.REQUIRED_COVERAGE[hook][0])
+    seen(first, "compose_nudge", "stall", "skipped")  # a skipped answer is no comparison
+    assert ev.window(db).start_boot is None and not ev.window(db).ready
+    second = ev.start_boot(db)  # 2c goes live in the next boot: the window starts there
+    seen(second, "compose_nudge", "stall")
+    now = ev.window(db)
+    assert now.start_boot == second and not now.ready
+    assert ("on_observation", "nudge") in now.missing  # the first boot's counters do not count
+    for hook, kind in every:  # everything seen in or after the start boot
+        seen(second, hook, kind)
+    assert ev.window(db).ready and ev.window(db).missing == ()
+
+
+def test_the_required_coverage_names_every_kind_the_views_can_carry():
+    import typing
+
+    from crewhub_loops.hooks import nudge_views as v
+
+    hints = typing.get_type_hints(v.ComposeInput)
+    assert set(ev.REQUIRED_COVERAGE["compose_nudge"]) == set(typing.get_args(hints["kind"]))
+    observed = set(typing.get_args(typing.get_type_hints(v.ObservationFacts)["observed"]))
+    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - {"none"}
