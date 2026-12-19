@@ -206,6 +206,8 @@ class OwnTables:
     is refused."""
 
     def __init__(self, tx: Tx, plugin_id: str, db: Database) -> None:
+        if not db.owns(tx.conn):  # the rule is set on the connection the statement runs on
+            raise PluginError(f"plugin {plugin_id}: a write transaction of another database")
         self._tx = tx
         self._plugin_id = plugin_id
         self._prefix = prefix_of(plugin_id)
@@ -281,16 +283,14 @@ class PluginReader:
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> list[sqlite3.Row]:
-        with self._db.lock:  # `authorized` takes it too (reentrant)
-            with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
-                return self._db.query(sql, params)
+        with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
+            return self._db.query(sql, params)
 
     def query_one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Row | None:
-        with self._db.lock:  # `authorized` takes it too (reentrant)
-            with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
-                return self._db.query_one(sql, params)
+        with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
+            return self._db.query_one(sql, params)
 
 
 def _gate(ctx: "ContextBase") -> None:

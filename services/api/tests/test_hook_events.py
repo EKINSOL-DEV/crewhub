@@ -284,6 +284,31 @@ def test_an_isolated_subscriber_that_fails_restores_max_seq_and_the_candidates_a
     assert store.unclean() == [] and store._clean == {}  # nothing was published from the Tx
 
 
+def test_a_read_window_never_waits_for_a_project_check_lock(project_db: Any) -> None:
+    store = FeatureStateStore()
+    lock = store._project_lock(PROJECT)
+    done: list[Any] = []
+
+    def read_in_a_window() -> None:
+        try:
+            with project_db.reading() as window:
+                done.append(store.read(window, PROJECT, frozenset()))
+        except BaseException as exc:  # noqa: BLE001 - the test reports it below
+            done.append(exc)
+
+    lock.acquire()
+    try:
+        worker = threading.Thread(target=read_in_a_window)
+        worker.start()
+        worker.join(2)
+        finished = not worker.is_alive()
+    finally:
+        lock.release()
+    worker.join(2)
+    assert finished and len(done) == 1 and not isinstance(done[0], BaseException)
+    assert store.unclean() == [] and store._clean == {}  # nothing was published from the window
+
+
 def test_the_event_declarations_equal_the_closed_lists_and_the_hooks_are_declared() -> None:
     declared = event_declarations()
     assert [t for t, *_ in declared] == list(EVENT_TYPES)

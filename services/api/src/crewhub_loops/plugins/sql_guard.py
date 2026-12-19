@@ -34,7 +34,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import AuthorizerBusyError, Database
 from crewhub_loops.plugins.errors import PluginError
 
 _OK = sqlite3.SQLITE_OK
@@ -132,21 +132,22 @@ def authorized(db: Database, plugin_id: str, prefix: str, *, may_write: bool) ->
         refused.append(_target(action, arg1, arg2))
         return _DENY
 
-    with db.lock:
-        if db.authorizer_open:
-            raise PluginError(f"plugin {plugin_id}: a statement cannot be run inside a statement")
-        try:
-            with db.authorizing(judge):
-                try:
-                    yield
-                except sqlite3.DatabaseError:
-                    if refused:
-                        rule = f"a table named {prefix}... only" if may_write else "no table at all"
-                        raise PluginError(
-                            f"plugin {plugin_id}: a statement here may write {rule}"
-                            f" (refused: {refused[0]})"
-                        ) from None
-                    raise
-        finally:
-            if slipped:
-                _report_slipped()
+    try:
+        with db.authorizing(judge):
+            try:
+                yield
+            except sqlite3.DatabaseError:
+                if refused:
+                    rule = f"a table named {prefix}... only" if may_write else "no table at all"
+                    raise PluginError(
+                        f"plugin {plugin_id}: a statement here may write {rule}"
+                        f" (refused: {refused[0]})"
+                    ) from None
+                raise
+    except AuthorizerBusyError:
+        raise PluginError(
+            f"plugin {plugin_id}: a statement cannot be run inside a statement"
+        ) from None
+    finally:
+        if slipped:
+            _report_slipped()
