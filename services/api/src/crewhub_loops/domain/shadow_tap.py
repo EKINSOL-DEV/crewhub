@@ -63,3 +63,17 @@ class ShadowCompose:
     blocked_names: tuple[str, ...] = ()
     episode_valid: bool = True
     stalled_delivery: bool = True
+
+
+@dataclass(frozen=True)
+class ShadowDelivery:
+    """One revalidation of a queued nudge or notice by its MODE (the only part of the question the
+    built-in decides today: the project's `watchdog_nudge` switch is core's own and is read first,
+    so a switched-off project is never asked). `core_allowed`: core let it go on."""
+
+    reason: str
+    ticket_key: str
+    project_id: str
+    now: datetime
+    mode: str
+    core_allowed: bool

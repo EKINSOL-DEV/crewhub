@@ -24,7 +24,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments as comments_service
-from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login
+from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login, shadow_tap
 from crewhub_loops.domain.common import Reader, clip, get_principal, has_subtasks
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.delivery_kind_base import ClaimVerdict
@@ -35,6 +35,7 @@ from crewhub_loops.domain.delivery_text import (
 from crewhub_loops.domain.delivery_text import with_workflow as _with_workflow  # noqa: F401
 from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.projects import require_active_project
+from crewhub_loops.domain.shadow_tap import ShadowDelivery
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 
@@ -436,15 +437,40 @@ def stall_send_check(
     return "defer" if kinds - {"attended"} else "obsolete"
 
 
-def nudging_allowed(reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None") -> bool:
+def _shadow_delivery(
+    reader: Reader, ticket_id: str, reason: str, cfg: "WatchdogConfig | None", allowed: bool
+) -> None:
+    """CL-859 W3e-2d: hand the shadow one revalidation by mode (see `ShadowDelivery`). Reads the
+    ticket's key and project only when a shadow is armed; no config = nothing to ask."""
+
+    def make() -> object:
+        found = reader.query_one("SELECT key, project_id FROM tickets WHERE id = ?", (ticket_id,))
+        if cfg is None or found is None:
+            raise LookupError  # nothing to ask (swallowed by the tap)
+        return ShadowDelivery(
+            reason, str(found["key"]), str(found["project_id"]), utcnow(), cfg.mode, allowed
+        )
+
+    shadow_tap.offer(make)
+
+
+def nudging_allowed(
+    reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None", reason: str = "stalled"
+) -> bool:
     """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
-    Without a config the answer is no: an unconfigured caller must never send."""
+    Without a config the answer is no: an unconfigured caller must never send.
+
+    `reason`: what is being revalidated (a delivery reason or notification code), for the shadow."""
     from crewhub_loops.domain.nudge_switch import intervenes
 
     if cfg is None or cfg.mode != "nudge":
+        _shadow_delivery(reader, ticket_id, reason, cfg, False)
         return False
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
-    return ticket is not None and intervenes(reader, str(ticket["project_id"]))
+    allowed = ticket is not None and intervenes(reader, str(ticket["project_id"]))
+    if allowed:  # a project that switched it off is core's own refusal: the built-in is not asked
+        _shadow_delivery(reader, ticket_id, reason, cfg, True)
+    return allowed
 
 
 WATCHDOG_ALERT_CODES = frozenset({"attention", "stalled_unanswered"})
@@ -1610,6 +1636,8 @@ def _planned_still_due(tx: Tx, row: sqlite3.Row, cfg: "WatchdogConfig | None") -
     none is left."""
     from crewhub_loops.domain.watchdog import prune_planned_members  # watchdog imports this module
 
+    if cfg is not None and row["ticket_id"]:
+        _shadow_delivery(tx, str(row["ticket_id"]), str(row["code"]), cfg, cfg.mode == "nudge")
     if cfg is None or cfg.mode != "nudge":
         tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (row["id"],))
         return False
@@ -1659,7 +1687,9 @@ def claim_notification(
             row["sent_at"] is None
             and row["claimed_at"] is None
             and _is_nudge_notification(row)
-            and not (row["tid"] and nudging_allowed(tx, str(row["tid"]), watchdog_cfg))
+            and not (
+                row["tid"] and nudging_allowed(tx, str(row["tid"]), watchdog_cfg, str(row["code"]))
+            )
         ):
             tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
             outcome = "withdrawn"

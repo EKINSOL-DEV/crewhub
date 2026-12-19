@@ -1739,3 +1739,54 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     assert [r.core_text for r in raws] == plain  # what the shadow compared is what was said
     # nothing is handed over while no shadow is armed
     shadow_tap.offer(lambda: pytest.fail("built with no shadow"))
+
+
+def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in_and_core_is_unchanged(
+    tmp_path: Path, pkg: SimpleNamespace
+):
+    from crewhub_loops.domain import deliveries, shadow_tap
+
+    check = pkg.hooks["delivery_check"]
+    db = Database(tmp_path / "d.db")
+    migrated(db)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:  # CL-1's project has switched the nudge on
+        tx.execute(
+            "INSERT INTO project_features (project_id, key, value, revision, updated_at, updated_by)"
+            " VALUES ('pr_1', 'watchdog_nudge', 'true', 1, ?, 'lead')",
+            (PLANNED_STAMP,),
+        )
+    row = {"id": "n1", "recipient_id": "lead", "ticket_id": "t_CL-1", "code": "planned_stale"}
+
+    def asked(mode: str | None) -> tuple[list[Any], list[bool]]:
+        cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
+        raws: list[Any] = []
+        shadow_tap.arm(raws.append)
+        try:
+            with write_tx(db, None) as tx:
+                said = [
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg),
+                    deliveries._planned_still_due(tx, row, cfg),  # type: ignore[arg-type]
+                ]
+        finally:
+            shadow_tap.disarm()
+        return raws, said
+
+    for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
+        raws, said = asked(mode)
+        assert said[0] is want  # core's own answers, armed or not
+        plain = deliveries.nudging_allowed(
+            db, "t_CL-1", None if mode is None else WatchdogConfig(mode=mode)
+        )  # type: ignore[arg-type]
+        assert plain is want
+        assert len(raws) == (0 if mode is None else 2)
+        for raw in raws:
+            item = shadow_setup.delivery_item(raw)
+            got = shadow_setup.normalise(check(item.facts["facts"]))
+            assert got == shadow_setup.normalise(item.core), (mode, raw)
+            assert item.project_id == "pr_1" and raw.ticket_key == "CL-1"
+    # a project that switched it off is core's own refusal: the built-in is not asked
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE project_features SET value = 'false'")
+    raws, said = asked("nudge")
+    assert said[0] is False and len(raws) == 1  # only the Planned notice's mode check

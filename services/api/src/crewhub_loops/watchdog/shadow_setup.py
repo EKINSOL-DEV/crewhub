@@ -16,7 +16,7 @@ from typing import Any, Final
 
 from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
-from crewhub_loops.domain.shadow_tap import ShadowCompose
+from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery
 from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
@@ -108,6 +108,11 @@ IGNORED_FIELDS: Final[tuple[tuple[str, str, str], ...]] = (
         "reason",
         "core's decision table answers a bare no: it has no reason word to compare with",
     ),
+    (
+        "Deny",
+        "reason",
+        "core's mode gate answers yes or no: it has no reason word to compare with",
+    ),
 )
 
 
@@ -118,6 +123,27 @@ def normalise(answer: object) -> object:
         if type(answer).__name__ == cls and dataclasses.is_dataclass(answer):
             return dataclasses.replace(answer, **{field: ""})  # type: ignore[type-var]
     return answer
+
+
+def delivery_item(raw: ShadowDelivery) -> Item:
+    """The question `delivery_check` is asked when core revalidates a queued nudge or notice by the
+    mode, and core's own answer (it went on, or it did not). A `Deny`'s reason is a word core's
+    mode gate does not have (it answers yes or no): it is on `IGNORED_FIELDS`."""
+    view = v.DeliveryFacts(
+        reason=raw.reason,
+        ticket_key=raw.ticket_key,
+        now=to_iso(raw.now),
+        mode=raw.mode,  # type: ignore[arg-type]
+        gate=None,
+    )
+    return Item(
+        hook="delivery_check",
+        kind=raw.reason,
+        facts={"facts": view},
+        core=v.Allow() if raw.core_allowed else v.Deny(reason=""),
+        project_id=raw.project_id,
+        norm=normalise,
+    )
 
 
 def compose_item(raw: ShadowCompose) -> Item:
@@ -207,7 +233,9 @@ def planned_item(raw: ShadowPlanned) -> Item:
     )
 
 
-def to_item(raw: ShadowRaw | ShadowPlanned | ShadowCompose, cfg: WatchdogConfig) -> Item:
+def to_item(
+    raw: ShadowRaw | ShadowPlanned | ShadowCompose | ShadowDelivery, cfg: WatchdogConfig
+) -> Item:
     """The question `on_observation` is asked for one ticket, and core's own answer.
 
     The built-in is asked what it would do given what core CLAIMED (`observed` = core's action),
@@ -219,6 +247,8 @@ def to_item(raw: ShadowRaw | ShadowPlanned | ShadowCompose, cfg: WatchdogConfig)
         return planned_item(raw)
     if isinstance(raw, ShadowCompose):
         return compose_item(raw)
+    if isinstance(raw, ShadowDelivery):
+        return delivery_item(raw)
     f, g, action = raw.facts, raw.gate, raw.decision.action
     last = g["last_stall_nudge_at"]
     gate = v.SendGate(

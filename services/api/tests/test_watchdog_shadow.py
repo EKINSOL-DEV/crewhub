@@ -774,7 +774,7 @@ def test_the_normaliser_drops_only_the_listed_fields_and_everything_else_still_d
     from crewhub_loops.hooks import nudge_views as v
     from crewhub_loops.watchdog.shadow_setup import IGNORED_FIELDS, normalise
 
-    assert [(c, f) for c, f, _ in IGNORED_FIELDS] == [("Decline", "reason")]
+    assert [(c, f) for c, f, _ in IGNORED_FIELDS] == [("Decline", "reason"), ("Deny", "reason")]
     assert all(why for _, _, why in IGNORED_FIELDS)  # each carries the reason it cannot match
     core = v.Decline(reason="")
     assert ws.compare(core, ok(v.Decline(reason="mode")), normalise)[0] == "equal"
