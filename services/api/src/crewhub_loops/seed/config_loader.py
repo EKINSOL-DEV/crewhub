@@ -398,19 +398,22 @@ def installation_data(conn: sqlite3.Connection) -> list[str]:
     from crewhub_loops.db.migrate import migrate  # noqa: PLC0415
 
     scratch = Database(":memory:")
-    migrate(scratch.conn)
-    tables = [
-        str(r[0])
-        for r in scratch.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        )
-    ]
-    used: list[str] = []
-    for table in tables:
-        have = conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]  # noqa: S608
-        base = scratch.conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]  # noqa: S608
-        if have > base:
-            used.append(table)
+    with scratch.exclusive(
+        "a private in-memory database: its migration and its baseline"
+    ) as scratch_conn:
+        migrate(scratch_conn)
+        tables = [
+            str(r[0])
+            for r in scratch_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        used: list[str] = []
+        for table in tables:
+            have = conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]  # noqa: S608
+            base = scratch_conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]  # noqa: S608
+            if have > base:
+                used.append(table)
     return used
 
 

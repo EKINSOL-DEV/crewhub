@@ -8,13 +8,12 @@ from crewhub_loops.domain.tx import write_tx
 
 
 def get_prefs(db: Database, user_id: str) -> SidebarPrefs:
-    with db.lock:
-        rows = db.conn.execute(
-            "SELECT p.project_id, p.favorite FROM user_project_prefs p"
-            " JOIN projects j ON j.id = p.project_id"
-            " WHERE p.user_id = ? AND j.archived_at IS NULL ORDER BY p.position",
-            (user_id,),
-        ).fetchall()
+    rows = db.query(
+        "SELECT p.project_id, p.favorite FROM user_project_prefs p"
+        " JOIN projects j ON j.id = p.project_id"
+        " WHERE p.user_id = ? AND j.archived_at IS NULL ORDER BY p.position",
+        (user_id,),
+    )
     return SidebarPrefs(
         items=[
             SidebarItem(project_id=str(r["project_id"]), favorite=bool(r["favorite"])) for r in rows

@@ -5,10 +5,7 @@ from crewhub_loops.db.connection import Database
 
 
 def get_seen(db: Database, user_id: str) -> int:
-    with db.lock:
-        row = db.conn.execute(
-            "SELECT activity_seen_seq FROM users WHERE principal_id = ?", (user_id,)
-        ).fetchone()
+    row = db.query_one("SELECT activity_seen_seq FROM users WHERE principal_id = ?", (user_id,))
     return int(row["activity_seen_seq"]) if row is not None else 0
 
 

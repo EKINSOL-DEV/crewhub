@@ -227,16 +227,16 @@ def fetch_events(
     where, params = _where(after, flt)
     # `where` is built from fixed fragments with named placeholders; values are always bound.
     sql = _SELECT.replace("@WHERE@", where)
-    with db.lock:
-        rows = db.conn.execute(sql, {**params, "limit": limit}).fetchall()
+    with db.reading() as reader:
+        rows = reader.query(sql, {**params, "limit": limit})
         recipients: dict[int, list[str]] = {}
         if rows:
             marks = ", ".join("?" for _ in rows)
-            for r in db.conn.execute(
-                _RECIPIENTS.replace("@MARKS@", marks), [r["seq"] for r in rows]
+            for r in reader.query(
+                _RECIPIENTS.replace("@MARKS@", marks), tuple(r["seq"] for r in rows)
             ):
                 recipients.setdefault(r["event_seq"], []).append(r["recipient_id"])
-        notes = relevance(db.conn, flt.notify_for, rows) if flt.notify_for and rows else {}
+        notes = relevance(reader, flt.notify_for, rows) if flt.notify_for and rows else {}
         opens: dict[int, str] = {}
         if flt.notify_for and rows:  # CL-772: the owner's ticketless notice (else nothing is read)
             owner = flt.owner_settings.owner_user_id if flt.owner_settings else None

@@ -122,7 +122,8 @@ def name_owner(
     """The whole road after the host checks: OK or REFUSED; a refusal changes nothing."""
     settings = settings or owner_settings()
     refusals = {**_FIXED, "named-once": named_once_sentence}
-    word = answer(db.conn, settings)
+    with db.exclusive("command line: one read of the owner's name state") as conn:
+        word = answer(conn, settings)
     if word != "none":
         out(refusals[word])
         return REFUSED

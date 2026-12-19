@@ -16,9 +16,9 @@ is refused with a `PluginError` that names the plugin and, where SQLite gives on
 The authorizer belongs to a CONNECTION, which the whole server shares. So:
 
 - `authorized` takes `Database.lock` (an RLock) itself, for the one statement: no other thread that
-  respects the lock is inside the connection while the rule is set, and core code that uses the
-  raw connection is held to the same lock by `tests/test_db_conn_under_lock.py`. A NEW raw use
-  without the lock is a hang risk, not a slow read: that test fails on it;
+  respects the lock is inside the connection while the rule is set. The connection is private to
+  `Database` (CL-878: `reading()`, `write()` and `exclusive()` all hold the lock, and a test fails
+  on a module outside `db/` that names it), and the rule is set by `Database.authorizing`;
 - the judge also answers OK for any thread but the one that set it (a second net, for a core
   statement that slipped past the lock: it is never judged by a plugin's rule);
 - the rule is set for ONE statement, by the thread that runs it, with no `await` in between, and is
@@ -32,8 +32,9 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import contextmanager
 
+from crewhub_loops.db.connection import Database
 from crewhub_loops.plugins.errors import PluginError
 
 _OK = sqlite3.SQLITE_OK
@@ -66,7 +67,6 @@ _WORDS = {
 }
 log = logging.getLogger(__name__)
 _slipped_logged = False  # once per process
-_OPEN: set[int] = set()  # the connections that have a plugin's window open (guarded by their lock)
 
 
 def _target(action: int, arg1: str | None, arg2: str | None) -> str:
@@ -88,7 +88,7 @@ def _target(action: int, arg1: str | None, arg2: str | None) -> str:
 def _report_slipped() -> None:
     """The second net fired: a statement from another thread reached a plugin's authorizer, so some
     core code used the connection without `Database.lock` (the invariant of
-    `tests/test_db_conn_under_lock.py` broke). Said once per process, with no SQL text; the
+    `Database` broke). Said once per process, with no SQL text; the
     statement was let through, as before."""
     global _slipped_logged  # noqa: PLW0603 - once per process
     if _slipped_logged:
@@ -104,17 +104,10 @@ def _report_slipped() -> None:
 
 
 @contextmanager
-def authorized(
-    conn: sqlite3.Connection,
-    lock: AbstractContextManager[object],
-    plugin_id: str,
-    prefix: str,
-    *,
-    may_write: bool,
-) -> Iterator[None]:
+def authorized(db: Database, plugin_id: str, prefix: str, *, may_write: bool) -> Iterator[None]:
     """Hold the connection to a plugin's rule for the statements run inside the block (ONE call:
     the rows must be fetched inside it), under the database's lock, then put it back whatever
-    happened."""
+    happened. The connection never leaves `Database` (`authorizing` sets and clears the rule)."""
     owner = threading.get_ident()
     own = prefix.lower()
     refused: list[str] = []
@@ -139,25 +132,21 @@ def authorized(
         refused.append(_target(action, arg1, arg2))
         return _DENY
 
-    with lock:
-        if id(conn) in _OPEN:
+    with db.lock:
+        if db.authorizer_open:
             raise PluginError(f"plugin {plugin_id}: a statement cannot be run inside a statement")
-        _OPEN.add(id(conn))
-        try:  # (the registration and its removal are both inside: a failed set leaves nothing)
-            conn.set_authorizer(judge)
-            try:
-                yield
-            except sqlite3.DatabaseError:
-                if refused:
-                    rule = f"a table named {prefix}... only" if may_write else "no table at all"
-                    raise PluginError(
-                        f"plugin {plugin_id}: a statement here may write {rule}"
-                        f" (refused: {refused[0]})"
-                    ) from None
-                raise
+        try:
+            with db.authorizing(judge):
+                try:
+                    yield
+                except sqlite3.DatabaseError:
+                    if refused:
+                        rule = f"a table named {prefix}... only" if may_write else "no table at all"
+                        raise PluginError(
+                            f"plugin {plugin_id}: a statement here may write {rule}"
+                            f" (refused: {refused[0]})"
+                        ) from None
+                    raise
         finally:
-            with suppress(sqlite3.Error):  # (a closed connection has nothing to clear)
-                conn.set_authorizer(None)
-            _OPEN.discard(id(conn))
             if slipped:
                 _report_slipped()

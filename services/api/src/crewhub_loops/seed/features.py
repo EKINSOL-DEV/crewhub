@@ -199,7 +199,8 @@ def _import_missing(dry_run: bool) -> int:
             db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
             try:
                 # CL-444: this command may create the database; CL-536: behind the backup gate
-                backup_gate.migrate(db.conn, settings)
+                with db.exclusive("command line: the gated migration, one process") as conn:
+                    backup_gate.migrate(conn, settings)
                 plan = import_missing(db, settings.config_dir)
             finally:
                 db.close()
@@ -264,7 +265,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_newer(exc)
     try:
         # CL-444: this command may create the database; CL-536: behind the backup gate
-        backup_gate.migrate(db.conn, settings)
+        with db.exclusive("command line: the gated migration, one process") as conn:
+            backup_gate.migrate(conn, settings)
         report = seed_features(db, args.file, dry_run=args.features_dry_run)
     except backup_gate.BackupGateRefused as exc:  # CL-536: no backup proof, no migration
         print(f"crewhub-seed: {exc}", file=sys.stderr)

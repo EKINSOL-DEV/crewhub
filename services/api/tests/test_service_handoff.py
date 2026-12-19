@@ -6,6 +6,7 @@ import plistlib
 import sqlite3
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -247,6 +248,10 @@ def test_unloaded_agents_reach_the_existing_migration_path(candidate, monkeypatc
         def __init__(self, path, *, busy_timeout_ms):
             assert candidate.unloaded == set(candidate.gone_at)
             self.conn = sqlite3.connect(":memory:", isolation_level=None)
+
+        @contextmanager
+        def exclusive(self, _reason):
+            yield self.conn
 
         def close(self):
             self.conn.close()

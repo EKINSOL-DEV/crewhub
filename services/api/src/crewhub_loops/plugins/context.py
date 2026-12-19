@@ -38,7 +38,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -205,11 +205,11 @@ class OwnTables:
     to the thread that made it and to its `with` block: another thread, or any use after the block,
     is refused."""
 
-    def __init__(self, tx: Tx, plugin_id: str, lock: AbstractContextManager[object]) -> None:
+    def __init__(self, tx: Tx, plugin_id: str, db: Database) -> None:
         self._tx = tx
         self._plugin_id = plugin_id
         self._prefix = prefix_of(plugin_id)
-        self._lock = lock
+        self._db = db
         self._owner = threading.get_ident()
         self._dead = False  # set the moment SQLite ends the transaction itself
 
@@ -230,7 +230,7 @@ class OwnTables:
                 f"plugin {self._plugin_id}: this write transaction was ended by SQLite (a"
                 " ROLLBACK): nothing more can be written in it"
             )
-        with authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True):
+        with authorized(self._db, self._plugin_id, self._prefix, may_write=True):
             try:
                 yield
             finally:
@@ -282,18 +282,14 @@ class PluginReader:
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> list[sqlite3.Row]:
         with self._db.lock:  # `authorized` takes it too (reentrant)
-            with authorized(
-                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
-            ):
+            with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
                 return self._db.query(sql, params)
 
     def query_one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Row | None:
         with self._db.lock:  # `authorized` takes it too (reentrant)
-            with authorized(
-                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
-            ):
+            with authorized(self._db, self._plugin_id, self._prefix, may_write=False):
                 return self._db.query_one(sql, params)
 
 
@@ -424,7 +420,7 @@ class ContextBase:
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
         with write_tx(self._db, self._bus) as tx:
-            yield OwnTables(tx, self._st.plugin_id, self._db.lock)
+            yield OwnTables(tx, self._st.plugin_id, self._db)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""
