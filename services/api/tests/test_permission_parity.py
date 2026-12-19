@@ -48,8 +48,10 @@ from permission_parity_world import (
     VAULT,
     WHO,
     Probe,
+    Watch,
     World,
-    as_,
+    app_tasks,
+    in_memory,
     make_client,
 )
 
@@ -60,9 +62,28 @@ PROBED = ("member", "admin", "agent", "designated_lead", "operator", "router")
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
-    with record_in_memory_for_module_app():  # no write-boundary database on disk (test rule 2)
-        for client in make_client(tmp_path_factory.mktemp("parity")):
-            yield World(client)
+    # nothing on disk, no thread, for the module's whole life (test rule 2; `Watch`, `in_memory`);
+    # the in-memory write-boundary record stays as a second net (its worker is not started)
+    folder = tmp_path_factory.mktemp("parity")
+    watch = Watch()
+    with record_in_memory_for_module_app(), in_memory(watch):
+        for client in make_client(folder, watch):
+            yield World(client, watch=watch)
+        left = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    if watch.found or left:
+        pytest.fail(
+            f"the parity world touched the disk or started a thread: {watch.found[:5]}"
+            f"{' and more' if len(watch.found) > 5 else ''}; left in its folder: {left}",
+            pytrace=False,
+        )
+
+
+def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
+    """Test rule 2 for the world itself, as far as it has run: nothing written, made or started.
+    The fixture checks the same at the module's end, after every row and the app's shutdown."""
+    assert world.watch.found == []
+    assert app_tasks(world.client) == []
+    assert list(world.client.app.state.chl.settings.state_dir.iterdir()) == []
 
 
 def soon() -> str:
@@ -654,6 +675,7 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
     states=("project_member",),
 )
 def _propose(w: World, who: Any, state: str | None) -> Any:
+    w.label("board")  # the rule's label
     good = state == "project_member"
     ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
     if ordinary:
@@ -681,22 +703,49 @@ def _propose(w: World, who: Any, state: str | None) -> Any:
             membership(w, who.id, False)
 
 
+def draft_attachment(w: World, uploader: Any) -> str:
+    """An unbound upload of `uploader`, as `UploadService` stores its row (no file on disk)."""
+    import hashlib
+
+    from crewhub_loops.ids import PREFIXES, new_id
+    from crewhub_loops.timeutil import now_iso, utcnow
+    from crewhub_loops.uploads import store
+
+    at_id = new_id(PREFIXES["attachment"])
+    with w.client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        conn.execute(
+            "INSERT INTO attachments (id, uploader_id, filename, mime, size, sha256,"
+            " width, height, storage_key, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                at_id,
+                uploader.id,
+                "n.txt",
+                "text/plain",
+                5,
+                hashlib.sha256(b"hello").hexdigest(),
+                None,
+                None,
+                store.storage_key(at_id, utcnow()),
+                now_iso(),
+            ),
+        )
+    return at_id
+
+
 @probe(
     "attachment.delete",
     cond="author",
     states=("uploader",),
 )
 def _attachment_delete(w: World, who: Any, state: str | None) -> Any:
-    """A BOUND attachment: the uploader binds it to a ticket (a comment), then `who` deletes it."""
+    """A BOUND attachment: the uploader binds it to a ticket (a comment), then `who` deletes it. The
+    draft is seeded as the upload road stores it (its row; no file: the delete reads only the row)."""
     good = state == "uploader"
     uploader = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
     key = w.ticket()
     if uploader.kind == "agent":
         give(w, key, uploader)
-    as_(w.client, uploader)
-    made = w.client.post("/api/attachments", files={"file": ("n.txt", b"hello", "text/plain")})
-    assert made.status_code == 201, made.text
-    attachment = made.json()["attachment"]["id"]
+    attachment = draft_attachment(w, uploader)
     bound = w.send(
         uploader,
         "POST",

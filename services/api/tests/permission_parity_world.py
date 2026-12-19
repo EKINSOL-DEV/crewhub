@@ -9,13 +9,23 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 
 from __future__ import annotations
 
+import asyncio
+import builtins
+import contextlib
+import io
 import os
+import sqlite3
+import sys
+import sysconfig
+import threading
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+import pytest
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
@@ -81,17 +91,271 @@ CREWHUB_LEAD = Principal(
 ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", role="admin")
 
 
-def make_client(tmp: Path) -> Iterator[TestClient]:
-    # generated here: a plugin secret is stored under it (never a real key)
-    key = tmp / "plugin-secrets.key"
-    key.write_bytes(os.urandom(32))
-    key.chmod(0o400)
+# Test rule 2 for the world's whole life (the lead's line for CL-850 S0): nothing lands on disk and no
+# thread starts, from the world's start through every row to its teardown. `Watch` records each try
+# when it happens (also one the app then catches), with the code that made it:
+# - on disk: an `open` in a writing mode, an `os.open` with a writing or creating flag (tempfile goes
+#   through it), `os.mkdir` (`os.makedirs` and `Path.mkdir` go through it), and a sqlite3 connection to
+#   anything but an in-memory database (`:memory:`, or a `file:` URI with `mode=memory` opened with
+#   `uri=True`). A read-only open is allowed (the seed config, the plugin manifests).
+# - a thread: every `threading.Thread.start`. Allowed, by the exact chain that starts it: ONE, the test
+#   client's own portal (`starlette.testclient` through `anyio.from_thread.start_blocking_portal`), and
+#   the event loop's worker pool when the FRAMEWORK runs a sync route or dependency in it
+#   (`starlette.concurrency.run_in_threadpool` through `anyio.to_thread.run_sync`; a server does the
+#   same). A thread the app's own code asks anyio (or anything else) for is recorded.
+# Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), each made for every test of the
+# repo, not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder)
+# and conftest's private home of a test (`child_env.set_safe_defaults`, an empty folder).
+# Not watched: sockets, child processes (conftest guards those per module) and an anonymous memory file.
+ALLOWED_DISK = (
+    ("/_pytest/pathlib.py", "make_numbered_dir"),
+    ("/tests/child_env.py", "set_safe_defaults"),
+)
+_STDLIB = sysconfig.get_paths()["stdlib"]
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _stdlib(filename: str) -> bool:
+    return filename.startswith(_STDLIB) and "site-packages" not in filename
+
+
+@dataclass
+class Watch:
+    found: list[str] = field(default_factory=list)
+    wrappers: set[Any] = field(default_factory=set)
+    portals: int = 0  # the test client's portal threads started (one is allowed)
+
+    def chain(self) -> list[tuple[str, str, int]]:
+        """(file, function, line) of the frames outside the standard library, innermost first."""
+        out = []
+        frame = sys._getframe(1)
+        while frame is not None:
+            code = frame.f_code
+            if code not in self.wrappers and not _stdlib(code.co_filename):
+                out.append((code.co_filename, code.co_name, frame.f_lineno))
+            frame = frame.f_back
+        return out
+
+    def note(self, what: str, chain: list[tuple[str, str, int]]) -> None:
+        where = chain[0] if chain else ("?", "?", 0)
+        if not any(where[0].endswith(f) and where[1] == fn for f, fn in ALLOWED_DISK):
+            self.found.append(f"{what} (from {where[0].rsplit('/src/', 1)[-1]}:{where[2]})")
+
+    def disk(self, what: str) -> None:
+        self.note(what, self.chain())
+
+    def thread(self, thread: threading.Thread) -> None:
+        chain = self.chain()
+        portal = (
+            len(chain) >= 2
+            and chain[0][0].endswith("/anyio/from_thread.py")
+            and chain[0][1] == "start_blocking_portal"
+            and chain[1][0].endswith("/starlette/testclient.py")
+        )
+        if portal and self.portals == 0:
+            self.portals += 1
+            return
+        pool = (
+            len(chain) >= 3
+            and chain[0][0].endswith("/anyio/_backends/_asyncio.py")
+            and chain[0][1] == "run_sync_in_worker_thread"
+            and chain[1][0].endswith("/anyio/to_thread.py")
+            and chain[2][0].endswith("/starlette/concurrency.py")
+            and chain[2][1] == "run_in_threadpool"
+        )
+        if pool:
+            return
+        where = chain[0] if chain else ("?", "?", 0)
+        self.found.append(
+            f"thread {thread.name!r} started (from {where[0].rsplit('/site-packages/', 1)[-1].rsplit('/src/', 1)[-1]}:{where[2]})"
+        )
+
+
+def in_memory_sqlite(database: Any, uri: bool) -> bool:
+    """`:memory:`, or a `file:` URI opened with `uri=True` whose query's `mode` is exactly `memory`."""
+    name = str(database)
+    if name == ":memory:":
+        return True
+    parts = urllib.parse.urlsplit(name)
+    return (
+        uri
+        and parts.scheme == "file"
+        and urllib.parse.parse_qs(parts.query).get("mode") == ["memory"]
+    )
+
+
+def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
+    real_open, real_os_open, real_mkdir = builtins.open, os.open, os.mkdir
+    real_connect, real_start = sqlite3.connect, threading.Thread.start
+
+    def w_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
+        if not isinstance(file, int) and any(c in mode for c in "wax+"):
+            watch.disk(f"open({file}, {mode!r})")
+        return real_open(file, mode, *a, **k)
+
+    def w_os_open(path: Any, flags: int, *a: Any, **k: Any) -> Any:
+        if flags & _WRITE_FLAGS:
+            watch.disk(f"os.open({path}) for writing")
+        return real_os_open(path, flags, *a, **k)
+
+    def w_mkdir(path: Any, *a: Any, **k: Any) -> Any:
+        watch.disk(f"mkdir({path})")
+        return real_mkdir(path, *a, **k)
+
+    def w_connect(database: Any, *a: Any, **k: Any) -> Any:
+        if not in_memory_sqlite(database, bool(k.get("uri", False))):
+            watch.disk(f"sqlite3.connect({str(database)!r})")
+        return real_connect(database, *a, **k)
+
+    def w_start(thread: threading.Thread) -> None:
+        watch.thread(thread)
+        real_start(thread)
+
+    watch.wrappers.update(
+        f.__code__
+        for f in (w_open, w_os_open, w_mkdir, w_connect, w_start)
+        + (Watch.chain, Watch.note, Watch.disk, Watch.thread)
+    )
+    mp.setattr(builtins, "open", w_open)
+    mp.setattr(io, "open", w_open)
+    mp.setattr(os, "open", w_os_open)
+    mp.setattr(os, "mkdir", w_mkdir)
+    mp.setattr(sqlite3, "connect", w_connect)
+    mp.setattr(threading.Thread, "start", w_start)
+
+
+def app_tasks(client: TestClient) -> list[str]:
+    """The tasks of the app's own code still scheduled on the client's event loop: a plugin timer is a
+    task that sleeps and then runs its callback on an executor thread, so it is caught before it runs."""
+
+    async def scheduled() -> list[str]:
+        names = []
+        for task in asyncio.all_tasks():
+            code = getattr(task.get_coro(), "cr_code", None)
+            if code is not None and "/crewhub_loops/" in code.co_filename:
+                names.append(code.co_qualname)
+        return sorted(names)
+
+    return list(client.portal.call(scheduled))  # type: ignore[union-attr]
+
+
+class MemoryExports:
+    """The reports export's folder in memory: each zip is an anonymous memory file (Linux `memfd`), the
+    response is made from its bytes and its removal closes it. Only the file, its response and its
+    clean-up are replaced: the route's membership check and the second one in `build_to_file` run."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = root / ".tmp" / "exports"  # a name only: nothing is made there
+        self.fd: int | None = None
+        self.files: dict[str, int] = {}
+
+    def names(self) -> list[str]:
+        return list(self.files)
+
+    def lstat(self, name: str) -> os.stat_result:
+        return os.fstat(self.files[name])
+
+    def unlink(self, name: str) -> None:
+        os.close(self.files.pop(name))
+
+    def create(self, name: str) -> int:
+        self.files[name] = os.memfd_create(name)
+        return os.dup(self.files[name])  # the builder closes its copy; the file stays until removed
+
+    def close(self) -> None:
+        return None
+
+    def discard(self, path: Path) -> None:
+        if path.name in self.files:
+            self.unlink(path.name)
+
+    def response(self, path: Path, **kw: Any) -> Response:
+        fd = self.files[path.name]
+        os.lseek(fd, 0, os.SEEK_SET)
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return Response(b"".join(chunks), **kw)
+
+
+# The app's own workers, timers and files (test rule 2), each replaced for the world's life:
+# - not started: the permission observer (its database and thread; it also takes no events), the
+#   write-boundary record's thread, the uploads janitor's thread, the pane sweeper, and every plugin
+#   timer (registered, never scheduled: conftest's `_register_plugin_timers_only`, as the door world);
+# - in memory: the device-cookie key and the plugin-secrets key (generated here once per world, never
+#   a real key), the reports export (`MemoryExports`);
+# - not made: the upload store's folders, and a stored file's removal (a probe seeds its attachment row).
+@contextlib.contextmanager
+def in_memory(watch: Watch) -> Iterator[None]:
+    from conftest import _register_plugin_timers_only
+    from crewhub_loops.api import main
+    from crewhub_loops.api.routers import events, reports
+    from crewhub_loops.auth import setup as auth_setup
+    from crewhub_loops.auth.permission_observer import Observer
+    from crewhub_loops.auth.write_boundary_record import Recorder
+    from crewhub_loops.domain import report_export
+    from crewhub_loops.plugins import secrets as plugin_secrets
+    from crewhub_loops.uploads import store
+    from crewhub_loops.uploads.janitor import Janitor
+
+    async def no_sweep(state: Any) -> None:
+        return None
+
+    device_key = os.urandom(32)
+    secrets_key = plugin_secrets.Key(os.urandom(32))
+    exports: dict[str, MemoryExports] = {}
+
+    def exports_dir(root: Path, *, create: bool) -> MemoryExports:
+        return exports.setdefault(str(root), MemoryExports(root))
+
+    def discard(path: Path) -> None:
+        for folder in exports.values():
+            folder.discard(path)
+
+    real_stat = os.stat
+
+    def stat(path: Any, *a: Any, **k: Any) -> os.stat_result:
+        """`build_to_file` reads the size of its export by its path: an in-memory one answers."""
+        for folder in exports.values():
+            if folder.files and str(path).startswith(str(folder.path)):
+                name = os.path.basename(str(path))
+                if name in folder.files:
+                    return os.fstat(folder.files[name])
+        return real_stat(path, *a, **k)
+
+    def file_response(path: Path, **kw: Any) -> Response:
+        background = kw.pop("background", None)
+        for folder in exports.values():
+            if path.name in folder.files:
+                return folder.response(path, background=background, **kw)
+        raise AssertionError(f"no export {path.name} in memory")
+
+    with pytest.MonkeyPatch.context() as mp:
+        _watched(watch, mp)
+        for worker in (Observer, Recorder, Janitor):
+            mp.setattr(worker, "start", lambda self: None)
+        mp.setattr(Observer, "submit", lambda self, event: None)
+        mp.setattr(main, "start_plugin_timers", _register_plugin_timers_only)
+        mp.setattr(main, "_pane_sweeper", no_sweep)
+        for module in (auth_setup, events):
+            mp.setattr(module, "load_or_create_key", lambda state_dir: device_key)
+        mp.setattr(plugin_secrets, "read_key_file", lambda path: ("ready", secrets_key))
+        mp.setattr(store, "ensure_root", lambda root: None)
+        mp.setattr(store, "remove", lambda root, key: None)
+        mp.setattr(report_export, "_open_exports_dir", exports_dir)
+        mp.setattr(report_export, "discard", discard)
+        mp.setattr(reports, "FileResponse", file_response)
+        mp.setattr(os, "stat", stat)
+        yield
+
+
+def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
     settings = Settings(
         state_dir=tmp,
         db_path=Path(":memory:"),
         uploads_dir=tmp / "uploads",
         config_dir=CONFIG,
-        plugin_secrets_key_file=key,
+        plugin_secrets_key_file=tmp / "plugin-secrets.key",  # never made: `in_memory` gives the key
         watchdog_mode="off",
     )
     app = create_app(settings)
@@ -116,15 +380,9 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
             id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
         )
         state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
-        as_(c, WHO["admin"])  # the second admin (the unfavourable state of the owner-only rows)
-        made = c.post(
-            "/api/users",
-            json={"id": "admin-b", "displayName": "B", "role": "admin"},
-        )
-        assert made.status_code == 201, made.text
-        label = c.post("/api/labels", json={"name": "board", "color": "coral"})  # a rule's label
-        assert label.status_code == 201, label.text
-        yield c
+        yield c  # the second admin and the rule's label are made by the first request that needs them
+        if watch is not None:  # the module's end, before the app shuts down
+            watch.found.extend(f"task {name} still scheduled" for name in app_tasks(c))
 
 
 def as_(client: TestClient, who: Principal) -> None:
@@ -147,13 +405,30 @@ class World:
     features_on: set[tuple[str, str]] = field(
         default_factory=set
     )  # (project, feature) switched on by a probe's setup, so it is switched once
+    watch: Watch = field(default_factory=Watch)  # what the world tried on disk or as a thread
+    seeded: set[str] = field(
+        default_factory=set
+    )  # the world's seeds made so far, each by the first request that needs it (not at the start)
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
+        if who.id == ADMIN2.id and "admin2" not in self.seeded:
+            made = self.admin(
+                "POST", "/api/users", json={"id": ADMIN2.id, "displayName": "B", "role": "admin"}
+            )
+            assert made.status_code == 201, made.text
+            self.seeded.add("admin2")
         as_(self.client, who)
         return self.client.request(method, url, **kw)
 
     def admin(self, method: str, url: str, **kw: Any) -> Any:
         return self.send(WHO["admin"], method, url, **kw)
+
+    def label(self, name: str) -> None:
+        """A global label, made once."""
+        if f"label:{name}" not in self.seeded:
+            made = self.admin("POST", "/api/labels", json={"name": name, "color": "coral"})
+            assert made.status_code == 201, made.text
+            self.seeded.add(f"label:{name}")
 
     def ticket(self, **extra: Any) -> str:
         made = self.admin("POST", "/api/tickets", json={"project": PROJECT, "title": "P", **extra})
