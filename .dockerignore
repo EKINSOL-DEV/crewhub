@@ -7,6 +7,7 @@
 **/.ruff_cache
 **/.mypy_cache
 **/.pytest_cache
+**/.DS_Store
 apps/web/dist
 apps/web/test-results
 run

@@ -103,7 +103,12 @@ class PlannedCandidate:
     waiting_min: int
     threshold_min: int  # how long in Planned before this notice is due
     window_min: int  # at most one such notice per recipient in this many minutes
-    last_notice_at: str | None = None  # the recipient's LAST Planned notice (this level), if any
+    # the recipient's LAST Planned notice of EITHER level, if any: when it was last tried to be said
+    # (`COALESCE(claimed_at, created_at)`); the window is one per recipient, whatever the level
+    last_notice_at: str | None = None
+    # the recipient has a Planned notice that is still waiting to be said (unsent and unclaimed): it
+    # blocks another one however old it is (a recipient that cannot be reached gets no queue)
+    notice_waiting: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,6 +172,7 @@ class NoticeMember:
     recipient: str | None = (
         None  # who THIS ticket's line goes to by default (the mapping a grouping is held to)
     )
+    project: str | None = None  # the project of the ticket: a message never mixes two projects
 
 
 @dataclass(frozen=True)
