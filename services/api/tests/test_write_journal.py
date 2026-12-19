@@ -320,3 +320,56 @@ def test_a_journal_statement_on_a_main_table_is_refused_and_the_write_goes_on() 
             with pytest.raises(ValueError):
                 wj._run(conn, sql)
     assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"
+
+
+def test_a_move_with_the_journal_off_reads_nothing_journal_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crewhub_loops.domain import board
+
+    monkeypatch.setenv(wj.ENV, "off")
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    narrow = db.query_one("SELECT id, status FROM tickets WHERE id = ?", (t["id"],))
+    with write_tx(db, None) as tx:  # an old schema's row: no park, resolution or subtask columns
+        board._move_scope(tx, narrow, "in_progress", (None, None))  # no IndexError
+        board._renumber_scope(tx, narrow, "in_progress", (None, None), [str(t["id"])])
+    moved = move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_progress",
+        after_id=None,
+    )  # fmt: skip
+    assert moved["status"] == "in_progress"
+
+
+def test_an_unsupported_move_is_counted_uncovered_and_said_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from crewhub_loops.domain import board
+
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "ab"]
+    row = db.query_one("SELECT * FROM tickets WHERE id = ?", (made[0]["id"],))
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        with write_tx(db, None):
+            assert board._move_actions(row, "no_such_status", (None, None)) == ()
+            board._move_actions(row, "no_such_status", (None, None))
+    assert len([r for r in caplog.records if "no row for" in r.getMessage()]) == 1
+
+
+def test_a_reorder_inside_done_that_renumbers_is_covered() -> None:
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "abc"]
+    ids = [str(t["id"]) for t in made]
+    for t in made:  # all three to Done
+        move_ticket(db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="done", after_id=None)  # fmt: skip
+    with write_tx(db, None) as tx:  # squeeze two positions to under 1e-6 apart
+        tx.execute("UPDATE tickets SET position = 1 WHERE id = ?", (ids[0],))
+        tx.execute("UPDATE tickets SET position = 1.0000001 WHERE id = ?", (ids[1],))
+    wj.reset_process_state()
+    fresh = db.query_one("SELECT version FROM tickets WHERE id = ?", (ids[2],))
+    move_ticket(
+        db, None, ids[2], actor_id="nick", version=int(fresh["version"]), status="done",
+        after_id=ids[0],
+    )  # fmt: skip
+    assert wj.counts().get(("tickets", "update", "covered"), 0) >= 4, wj.counts()  # it renumbered
+    assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()
