@@ -187,7 +187,9 @@ def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestC
     three = _ask(client, closed, PRESS_LEAD, ["Late?"])
     as_(client, PERSON)
     version = client.get(f"/api/tickets/{closed}").json()["ticket"]["version"]
-    moved = client.post(f"/api/tickets/{closed}/move", json={"status": "done", "version": version})
+    moved = client.post(
+        f"/api/tickets/{closed}/move", json={"status": "done", "afterId": None, "version": version}
+    )
     assert moved.status_code == 200, moved.text
     as_(client, CATALOG)  # no right: 403 before the closed ticket's 409, like the other grill roads
     assert client.post(f"/api/tickets/{closed}/grill/rounds/{three}/withdraw").status_code == 403
