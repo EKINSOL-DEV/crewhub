@@ -230,6 +230,7 @@ def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
         )
         if session.exitstatus == 0:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    _wj_publish(session)  # CL-853 B2a: last, so `complete` knows every guard above
 
 
 real_migrate = runner.migrate
@@ -1763,6 +1764,7 @@ _wj_worker_errors: list[str] = []
 _wj_deselected = [0]
 _wj_deselected_by_workers = [0]
 _wj_issuers_by_workers: set[str] = set()  # CL-853 B2a: the write sites the workers reached
+_wj_pending: dict[str, Any] = {}  # the controller's verdict, published after the session guards
 
 
 def wj_baseline() -> dict[str, str]:
@@ -1791,6 +1793,9 @@ def pytest_configure(config: Any) -> None:
     from crewhub_loops.domain import write_journal as _wj
 
     _wj.force_strict(_wj_mode(config) != "")
+    if _wj_mode(config) == "full" and not hasattr(config, "workerinput"):
+        # CL-853 B2a: a file an earlier run left must never be read as this run's
+        _wj_forget_seen_file(config)
 
 
 def pytest_deselected(items: Any) -> None:
@@ -1979,15 +1984,56 @@ def _wj_finish(session: Any) -> None:
             for name in ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
             if getattr(option, name, None)
         ]
+        if not _wj_whole_suite(config):
+            narrowed.append("args")
         if narrowed or _wj_deselected[0] or _wj_deselected_by_workers[0]:
             failures.append(
-                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a "
-                "deselected test on a worker): a partial run"
+                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a file or "
+                "node selection, a deselected test on a worker): a partial run"
             )
-    if mode == "full":
-        failures += _wj_write_seen_file(config, _wj.seen_issuers(), complete=not failures)
     if failures:
         out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
+        session.exitstatus = 1
+    _wj_pending.clear()
+    if mode == "full":  # published by `_wj_publish`, after the session's other guards have spoken
+        _wj_pending.update(failures=list(failures), own=_wj.seen_issuers())
+
+
+def _wj_whole_suite(config: Any) -> bool:
+    """Full mode judges the WHOLE test root: the arguments must be the tests folder (or the api
+    folder above it), never a file or a node: a subset proves nothing about the sites."""
+    tests = Path(__file__).resolve().parent
+    args = getattr(config, "args", None)
+    if not args:
+        return False
+    for arg in args:
+        if "::" in str(arg) or Path(str(arg)).resolve() not in (tests, tests.parent):
+            return False
+    return True
+
+
+def _wj_forget_seen_file(config: Any) -> None:
+    path = str(config.getini("write_sites_seen") or "")
+    if path:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def _wj_publish(session: Any) -> None:
+    """CL-853 B2a: write the seen file as the very last step of the controller's session end:
+    `complete` only when the run's own exit status is still 0 AND the journal checks found
+    nothing. A path that cannot be written fails the run."""
+    if not _wj_pending:
+        return
+    failures = list(_wj_pending["failures"])
+    own = list(_wj_pending["own"])
+    _wj_pending.clear()
+    complete = int(session.exitstatus) == 0 and not failures
+    problems = _wj_write_seen_file(session.config, own, complete=complete)
+    if problems:
+        sys.stderr.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *problems]) + "\n")
         session.exitstatus = 1
 
 
@@ -2016,12 +2062,22 @@ def _wj_write_seen_file(config: Any, own: list[str], *, complete: bool) -> list[
     }
     try:
         import json as _json
+        import tempfile
 
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            _json.dump(document, handle, indent=1)
-            handle.write("\n")
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(
+            dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + "."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                _json.dump(document, handle, indent=1)
+                handle.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError as error:
         return [f"the write-sites file {path} cannot be written: {error.strerror or error}"]
     return []
@@ -2031,7 +2087,7 @@ def _wj_nodedown(node: Any, error: Any = None) -> None:
     out = getattr(node, "workeroutput", {})
     if error:
         _wj_worker_errors.append(f"a worker went down with an error: {str(error)[:120]}")
-    if "wj_seen" in out:
+    if "wj_seen" in out and "wj_issuers" in out:  # a missing key is not an empty list
         _wj_workers["reported"] += 1
     _wj_seen_by_workers.update(out.get("wj_seen", []))
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
