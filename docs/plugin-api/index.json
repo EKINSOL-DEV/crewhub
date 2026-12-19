@@ -1,0 +1,12 @@
+{
+  "files": [
+    "hook-api.json",
+    "plugin-manifest.schema.json"
+  ],
+  "format": 1,
+  "hook_api": "2.1.0",
+  "sdks": [
+    1,
+    2
+  ]
+}
