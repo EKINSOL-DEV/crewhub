@@ -71,36 +71,85 @@ _own: dict[int, tuple[int, int]] = {}
 
 
 def own_changes(conn: sqlite3.Connection) -> int:
-    """How many rows the journal's own statements wrote on this connection (state, scope rows).
-    `conn.total_changes` counts them; a guard that reads it as "this transaction changed data"
-    (`delegations._InFlight`) reads `net_changes` instead."""
+    """How many rows the journal's own statements and triggers wrote on this connection. A live
+    connection's `total_changes` never falls below the one last seen here, so if it did, the id was
+    REUSED by a new connection: the stale count is dropped. The last seen total is kept on every
+    read."""
     own, last = _own.get(id(conn), (0, 0))
-    return own if conn.total_changes >= last else 0
+    total = conn.total_changes
+    if total < last:
+        own = 0
+    _own[id(conn)] = (own, total)
+    return own
+
+
+def _bump(cid: int) -> int:
+    """Called by the generated triggers (the SQL function `wj_own`) after each row they
+    write: SQLite keeps a trigger's change in `total_changes` even when the statement that fired it
+    fails and rolls back, so each is counted here as it happens."""
+    own, last = _own.get(cid, (0, 0))
+    _own[cid] = (own + 1, last)
+    return 1
 
 
 def net_changes(conn: sqlite3.Connection) -> int:
     return conn.total_changes - own_changes(conn)
 
 
-_TEMP_ONLY = re.compile(
-    r"^\s*(?:CREATE TEMP (?:TABLE|TRIGGER) \w+"
-    r"|DROP (?:TRIGGER|TABLE) IF EXISTS temp\.\w+"
-    r"|INSERT INTO temp\.\w+"
-    r"|UPDATE temp\.\w+ SET"
-    r"|DELETE FROM temp\.\w+)",
+_TABLES = "(?:write_state|write_scope_open|write_journal)"
+_TEMP_ONLY = re.compile(  # noqa: S608 - a pattern, not a query
+    rf"^\s*(?:CREATE TEMP TABLE {_TABLES} "  # noqa: S608
+    rf"|DROP TABLE IF EXISTS temp\.{_TABLES}$"
+    r"|DROP TRIGGER IF EXISTS temp\.wj_\w+$"
+    rf"|INSERT INTO temp\.{_TABLES}[ (]"
+    rf"|UPDATE temp\.{_TABLES} SET "
+    rf"|DELETE FROM temp\.{_TABLES}(?: WHERE |$))",
     re.I,
 )
+_SEQ_TRIGGER = (
+    "CREATE TEMP TRIGGER wj_seq BEFORE INSERT ON write_journal"
+    " WHEN NEW.seq IS NOT (SELECT COALESCE(MAX(seq), 0) + 1 FROM write_journal)"
+    " BEGIN SELECT RAISE(ABORT, 'write journal: the next sequence number only'); END"
+)
+_ROW_COLUMNS = "(seq, tbl, op, object_id, row_key, cols, val, scope_id)"
+_ROW_TRIGGER = re.compile(  # noqa: S608 - a pattern, not a query
+    r"^CREATE TEMP TRIGGER wj_(\w+)_(?:i|u|d) AFTER (?:INSERT|UPDATE|DELETE) ON main\.(\w+)"  # noqa: S608
+    r" WHEN \(SELECT active FROM write_state\) = 1 BEGIN"
+    r" INSERT INTO write_journal " + re.escape(_ROW_COLUMNS) + r" VALUES \((?P<values>[^;]*)\);"
+    r" SELECT wj_own\(\); END$"
+)
+_ALLOWED_FROM = frozenset({"write_journal", "write_scope_open"})
+
+
+def _trigger_ok(sql: str) -> bool:
+    """A CREATE TEMP TRIGGER is one of the two generated forms: the sequence trigger, or a row
+    trigger ON a governed table of main whose body is exactly one INSERT INTO write_journal and the
+    counting call, its values reading only the journal's own tables."""
+    if sql == _SEQ_TRIGGER:
+        return True
+    m = _ROW_TRIGGER.match(sql)
+    if m is None or m.group(2) not in GOVERNED or m.group(1) != m.group(2):
+        return False
+    body = re.sub(r"'[^']*'", "''", m.group("values"))  # the op names are string literals
+    if re.search(r"\b(?:INSERT|UPDATE|DELETE|DROP|ATTACH|CREATE|REPLACE|PRAGMA)\b", body, re.I):
+        return False
+    return {f.lower() for f in re.findall(r"\bFROM\s+(\w+)", body, re.I)} <= _ALLOWED_FROM
 
 
 def _temp_only(sql: str) -> None:
     """The journal's row changes are subtracted from `total_changes` (`net_changes`), so a statement
-    of `_run` must never reach a main table: it starts with one of a closed list of temp-only forms,
-    and a data statement names no `main` and holds no second statement. Anything else raises, inside
-    the journal's own guard (the journal switches off; the user's write goes on)."""
+    of `_run` must never reach a main table: it is one of a closed list of temp-only forms (the
+    TEMP tables of the journal, its own triggers' generated forms only), and a data statement names
+    no `main` and holds no second statement. Anything else raises, inside the journal's own guard
+    (the journal switches off; the user's write goes on)."""
+    head = sql.lstrip()
+    if head.upper().startswith("CREATE TEMP TRIGGER"):
+        if not _trigger_ok(sql):
+            raise ValueError("write journal: a trigger that is not one of the generated forms")
+        return
     if _TEMP_ONLY.match(sql) is None:
         raise ValueError("write journal: a statement outside the temp-only forms")
-    head = sql.lstrip().upper()
-    if not head.startswith(("CREATE", "DROP")) and (
+    if not head.upper().startswith(("CREATE", "DROP")) and (
         re.search(r"\bmain\b", sql, re.I) or ";" in sql.rstrip().rstrip(";")
     ):
         raise ValueError("write journal: a data statement that names main or holds two statements")
@@ -110,12 +159,13 @@ def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) ->
     """One statement of the journal's own (temp-only, checked), its row changes counted as the
     journal's."""
     _temp_only(sql)
+    own = own_changes(conn)
     before = conn.total_changes
     try:
         conn.execute(sql, params)
     finally:
         total = conn.total_changes
-        _own[id(conn)] = (own_changes(conn) + total - before, total)
+        _own[id(conn)] = (own + total - before, total)
 
 
 _unsupported: set[str] = set()
@@ -222,7 +272,7 @@ def _trigger_sql(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]
             "INSERT INTO write_journal"  # noqa: S608
             " (seq, tbl, op, object_id, row_key, cols, val, scope_id)"
             f" VALUES ({seq}, '{table}', '{op}', {ref}.{g.object_col}, {key(ref)}, {cols},"
-            f" {value(ref)}, {scope});"
+            f" {value(ref)}, {scope}); SELECT wj_own();"
         )
 
     def create(suffix: str, event: str, body: str) -> str:
@@ -243,6 +293,9 @@ def install(conn: sqlite3.Connection) -> bool:
     for table, g in GOVERNED.items():
         if _problems(conn, table, g):
             return False
+    cid = id(conn)
+    _own[cid] = (0, conn.total_changes)  # a new connection never inherits a dead one's count
+    conn.create_function("wj_own", 0, lambda: _bump(cid))
     statements = [
         "CREATE TEMP TABLE write_state (one INTEGER PRIMARY KEY CHECK (one = 1),"
         " active INTEGER NOT NULL) WITHOUT ROWID",
@@ -251,16 +304,14 @@ def install(conn: sqlite3.Connection) -> bool:
         "CREATE TEMP TABLE write_journal (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL,"
         " op TEXT NOT NULL, object_id TEXT, row_key TEXT, cols TEXT NOT NULL, val TEXT,"
         " scope_id INTEGER) WITHOUT ROWID",
-        "CREATE TEMP TRIGGER wj_seq BEFORE INSERT ON write_journal"
-        " WHEN NEW.seq IS NOT (SELECT COALESCE(MAX(seq), 0) + 1 FROM write_journal)"
-        " BEGIN SELECT RAISE(ABORT, 'write journal: the next sequence number only'); END",
+        _SEQ_TRIGGER,
     ]
     for table, g in GOVERNED.items():
         statements.extend(_trigger_sql(conn, table, g))
     try:
         for sql in statements:
             _run(conn, sql)
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError):
         _drop(conn)
         for name in ("write_journal", "write_scope_open", "write_state"):
             conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
