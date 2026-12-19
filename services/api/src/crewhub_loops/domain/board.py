@@ -297,17 +297,18 @@ def _move_scope(
         actions = actions_for_move(old, status, stored, result)
     except (KeyError, ValueError):
         actions = ()
+    groups = {"bookkeeping", "move", "wait", "assign"}
+    if (
+        ticket["parked_until"] is not None
+    ):  # a status change clears a park (migration 109's trigger)
+        groups.add("park")
     footprint = [
-        Entry(
-            "tickets",
-            "update",
-            tid,
-            columns=frozenset({"bookkeeping", "move", "wait", "assign"}),
-            value=status,
-        )
+        Entry("tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions)
     ]
     if old == "in_progress" and status != "in_progress":
-        footprint.append(Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID))
+        footprint.append(
+            Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID, actions=actions)
+        )
     return authorize(tx, actions, tuple(footprint))
 
 

@@ -98,6 +98,7 @@ def set_ready(
                     "insert" if ready else "delete",
                     ticket_id,
                     key=AWAITING_DEPLOY_ID,
+                    actions=("ticket.mark_ready",),
                 ),
             ),
         ):
