@@ -649,8 +649,16 @@
       "base": null,
       "built_by": "core",
       "fields": {
+        "blocked_names": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
         "code": {
           "required": true,
+          "type": "str | None"
+        },
+        "created_at": {
+          "required": false,
           "type": "str | None"
         },
         "delivery_id": {
@@ -660,6 +668,10 @@
         "detail": {
           "required": true,
           "type": "str | None"
+        },
+        "episode_valid": {
+          "required": false,
+          "type": "bool"
         },
         "holders": {
           "required": true,
@@ -697,6 +709,10 @@
           "required": true,
           "type": "str"
         },
+        "stalled_delivery": {
+          "required": false,
+          "type": "bool"
+        },
         "threshold_min": {
           "required": true,
           "type": "int"
@@ -721,7 +737,11 @@
         "minutes",
         "threshold_min",
         "holders",
-        "max_keys_chars"
+        "max_keys_chars",
+        "created_at",
+        "blocked_names",
+        "episode_valid",
+        "stalled_delivery"
       ]
     },
     "ComposedGroup": {
@@ -875,6 +895,14 @@
       "base": null,
       "built_by": "core",
       "fields": {
+        "blocked_names": {
+          "required": false,
+          "type": "tuple[str, ...]"
+        },
+        "project": {
+          "required": false,
+          "type": "str | None"
+        },
         "quiet_since": {
           "required": true,
           "type": "str | None"
@@ -894,6 +922,10 @@
         "ticket_key": {
           "required": true,
           "type": "str"
+        },
+        "who": {
+          "required": false,
+          "type": "str | None"
         }
       },
       "kw_only": false,
@@ -902,7 +934,10 @@
         "reminder",
         "quiet_since",
         "subtasks",
-        "recipient"
+        "recipient",
+        "project",
+        "blocked_names",
+        "who"
       ]
     },
     "ObservationFacts": {
@@ -1035,6 +1070,10 @@
           "required": true,
           "type": "Literal['agent', 'coordinator']"
         },
+        "notice_waiting": {
+          "required": false,
+          "type": "bool"
+        },
         "recipient": {
           "required": true,
           "type": "str"
@@ -1064,7 +1103,8 @@
         "waiting_min",
         "threshold_min",
         "window_min",
-        "last_notice_at"
+        "last_notice_at",
+        "notice_waiting"
       ]
     },
     "SendGate": {

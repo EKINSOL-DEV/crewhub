@@ -1,0 +1,1412 @@
+"""CL-859 W3d: the bundled `watchdog-nudge` package (the four decision hooks, dormant until a later
+slice calls them). In memory; the package is loaded the way the loader loads it (source only, no
+bytecode written into the repository's plugins folder), and every parity table runs through the
+four functions the package REGISTERED, not through its helpers."""
+
+import ast
+import importlib
+import importlib.util
+import itertools
+import json
+import logging
+import shutil
+import sys
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+import test_nudge_golden as w2
+import test_nudge_notice_golden as w2n
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.state import AppState
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import delivery_kinds, nudge_text, watchdog
+from crewhub_loops.domain import notification_lines as nl
+from crewhub_loops.domain.subtasks import compress_keys
+from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
+from crewhub_loops.hooks import nudge_views as v
+from crewhub_loops.hooks.spec import MARK
+from crewhub_loops.plugins import bundled, hook_load
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
+from crewhub_loops.settings import Settings
+from world_db import migrated
+
+ROOT = Path(__file__).resolve().parents[3]
+PACKAGE = ROOT / "plugins" / "watchdog-nudge"
+NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+LOGGER = "crewhub_loops.plugins.bundled"
+FILES = {"plugin.json", "plugin.py", "policy.py", "text.py", "decide.py"}
+
+
+def iso(minutes_ago: int | None) -> str | None:
+    if minutes_ago is None:
+        return None
+    return (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+class Hooks:
+    def __init__(self) -> None:
+        self.registered: list[Any] = []
+
+    def register(self, fn: Any) -> None:
+        self.registered.append(fn)
+
+
+class FakeCtx:
+    """Only `hooks`: __slots__ gives it no other attribute, so a read of `ctx.read` or `ctx.now`
+    and an assignment such as `ctx.timers = [...]` raise AttributeError."""
+
+    __slots__ = ("hooks",)
+
+    def __init__(self) -> None:
+        self.hooks = Hooks()
+
+
+@pytest.fixture(scope="module")
+def pkg() -> Iterator[SimpleNamespace]:
+    """`plugins/watchdog-nudge` as a package, from source, with NO bytecode written (the loader's
+    own way: the folder is never on `sys.path`). `hooks` are the four functions its `register`
+    handed over, by hook name: what the parity tables call."""
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    name = "chl_test_watchdog_nudge"
+    top = ModuleType(name)
+    top.__path__ = [str(PACKAGE)]
+    sys.modules[name] = top
+    try:
+        ctx = FakeCtx()
+        importlib.import_module(f"{name}.plugin").register(ctx)
+        hooks = {getattr(fn, MARK).spec: fn for fn in ctx.hooks.registered}
+        yield SimpleNamespace(hooks=hooks)
+    finally:
+        sys.dont_write_bytecode = old
+        for key in [k for k in sys.modules if k == name or k.startswith(f"{name}.")]:
+            del sys.modules[key]
+
+
+# ---- the package itself ------------------------------------------------------------------------
+
+
+def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_removes_core_s():
+    domain = ROOT / "services" / "api" / "src" / "crewhub_loops" / "domain"
+    assert (PACKAGE / "policy.py").read_bytes() == (domain / "nudge_policy.py").read_bytes()
+    assert (PACKAGE / "text.py").read_bytes() == (domain / "nudge_text.py").read_bytes()
+
+
+def test_the_inventory_entry_is_the_hash_of_exactly_the_five_committed_files():
+    """No folder is copied or filtered: the folder AS IT IS must hold exactly the five files (a
+    cache, a `.DS_Store` or an editor file fails here, as it would fail the loader) and hash to
+    the entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
+    assert {p.name for p in PACKAGE.iterdir()} == FILES
+    manifest = json.loads((PACKAGE / "plugin.json").read_text())
+    assert bundled.inventory(ROOT / "plugins") == {
+        "watchdog-nudge": {
+            "id": "watchdog-nudge",
+            "version": manifest["version"],
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(PACKAGE),
+        }
+    }, "the package changed: commit it, then run scripts/bundled_inventory.py --write"
+
+
+NUDGE_VIEWS = "crewhub_loops.hooks.nudge_views"
+# The import statements of each file, EXACTLY: (level, module, sorted names). A plain `import`, an
+# alias, an attribute road into the hooks package, a parent-relative import or a new name fails.
+IMPORTS: dict[str, set[tuple[int, str | None, tuple[str, ...]]]] = {
+    "plugin.py": {
+        (0, "typing", ("Any",)),
+        (0, "crewhub_loops.hooks", ("hookimpl",)),
+        (
+            0,
+            NUDGE_VIEWS,
+            (
+                "Allow",
+                "ComposeInput",
+                "Composition",
+                "Decline",
+                "DeliveryFacts",
+                "Deny",
+                "Eligibility",
+                "Intervene",
+                "ObservationFacts",
+                "PlannedBatch",
+            ),
+        ),
+        (1, None, ("decide",)),
+    },
+    "decide.py": {
+        (0, "collections.abc", ("Sequence",)),
+        (0, "datetime", ("UTC", "datetime")),
+        (0, "typing", ("Any",)),
+        (
+            0,
+            NUDGE_VIEWS,
+            (
+                "Allow",
+                "ComposeInput",
+                "ComposedGroup",
+                "Composition",
+                "Decline",
+                "DeliveryFacts",
+                "Deny",
+                "EligibleItem",
+                "Eligibility",
+                "Intervene",
+                "NoticeMember",
+                "ObservationFacts",
+                "PlannedBatch",
+                "SendGate",
+            ),
+        ),
+        (1, None, ("policy", "text")),
+    },
+    "policy.py": {
+        (0, "collections.abc", ("Callable",)),
+        (0, "datetime", ("datetime", "timedelta")),
+        (0, "typing", ("Literal",)),
+    },
+    "text.py": {(0, "collections.abc", ("Sequence",))},
+}
+PLAIN_IMPORTS = {
+    "plugin.py": set(),
+    "decide.py": {"re", "unicodedata"},
+    "policy.py": set(),
+    "text.py": set(),
+}
+FORBIDDEN_NAMES = {
+    "router",  # a route, or a route dependency (`Depends`)
+    "Depends",
+    "APIRouter",
+    "every",  # a timer, wrapped or not
+    "timers",  # a timer assigned or appended to
+    "partial",
+    "on_unload",  # an SDK 1 callback
+    "sys",
+    "importlib",
+    "__import__",
+    "open",
+    "eval",
+    "exec",
+    "globals",
+    "setattr",
+}
+
+
+def test_each_file_has_exactly_the_imports_it_may_and_names_no_route_timer_or_sdk1_callback():
+    for name, expected in IMPORTS.items():
+        froms: set[tuple[int, str | None, tuple[str, ...]]] = set()
+        plain: set[str] = set()
+        tree = ast.parse((PACKAGE / name).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(a.asname is None for a in node.names), name
+                plain |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                assert all(a.asname is None for a in node.names), name
+                froms.add((node.level, node.module, tuple(sorted(a.name for a in node.names))))
+            elif isinstance(node, ast.Name | ast.Attribute):
+                used = node.id if isinstance(node, ast.Name) else node.attr
+                assert used not in FORBIDDEN_NAMES, (name, used)
+        assert froms == {(lv, mod, tuple(sorted(n))) for lv, mod, n in expected}, name
+        assert plain == PLAIN_IMPORTS[name], name
+    manifest = json.loads((PACKAGE / "plugin.json").read_text())
+    assert (manifest["sdk"], manifest["commands"], manifest["contributes"]) == (2, [], {})
+    assert not manifest["secrets"] and not manifest["hosts"]
+    assert not {"routes", "migrations", "web", "hostTasks"} & set(manifest)
+
+
+def test_the_context_is_used_for_one_thing_only_ctx_hooks_register():
+    """No `ctx.read`, `ctx.now`, `ctx.timers = ...`, `ctx.every`, `ctx.router`: every use of `ctx`
+    in `plugin.py` is `ctx.hooks.register(...)`; the other files never name it."""
+    tree = ast.parse((PACKAGE / "plugin.py").read_text())
+    bases = {
+        id(n.value)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id == "ctx":
+                assert node.attr == "hooks", node.attr
+        if isinstance(node, ast.Name) and node.id == "ctx" and id(node) not in bases:
+            pytest.fail("ctx is passed or stored as a value")
+    registers = [
+        n.func.attr  # type: ignore[attr-defined]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Attribute)
+        and n.func.value.attr == "hooks"
+    ]
+    assert registers == ["register"]
+    for name in ("decide.py", "policy.py", "text.py"):
+        names = {
+            n.id
+            for n in ast.walk(ast.parse((PACKAGE / name).read_text()))
+            if isinstance(n, ast.Name)
+        }
+        assert "ctx" not in names, name
+
+
+def test_register_hands_over_exactly_the_four_decision_hooks_and_a_stray_use_of_ctx_raises(
+    pkg: SimpleNamespace,
+):
+    assert sorted(pkg.hooks) == sorted(v.DECISION_HOOKS)
+    ctx = FakeCtx()
+    with pytest.raises(AttributeError):
+        ctx.timers = []  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        _ = ctx.read  # type: ignore[attr-defined]
+
+
+# ---- the real start: genuine, loaded, said once, nothing but the four hooks ---------------------
+
+
+def started(plugins_dir: Path, tmp_path: Path) -> AppState:
+    db = Database(":memory:")
+    migrated(db)
+    state = AppState(
+        settings=Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=plugins_dir,
+            watchdog_mode="off",
+        ),
+        db=db,
+        bus=Bus(),
+    )
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    return state
+
+
+def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing_but_the_hooks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        state = started(bundled.program_plugins_dir(), tmp_path)
+    lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.name == LOGGER]
+    assert lines == [(LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)")]
+    registry = state.services["plugins"]
+    assert [(b.id, b.state) for b in registry.builtins] == [("watchdog-nudge", "ok")]
+    table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
+    for hook in v.DECISION_HOOKS:
+        assert [i.feature_id for i in table.impls[hook]] == ["watchdog-nudge"], hook
+    # the REAL collected owner: no timer, no route, nothing it keeps for later
+    owner = registry.installed["watchdog-nudge"].context
+    assert owner.timers == [] and list(owner.router.routes) == []
+    # no lifecycle callback either: the default lifespan, no startup or shutdown handler
+    assert owner.router.on_startup == [] and owner.router.on_shutdown == []
+    assert type(owner.router.lifespan_context).__name__ == "_DefaultLifespan"
+    # exactly the four decision hooks in the real registry: no on_unload, no event hook
+    assert sorted(
+        hook
+        for hook, impls in table.impls.items()
+        if any(i.feature_id == "watchdog-nudge" for i in impls)
+    ) == sorted(v.DECISION_HOOKS)
+    described = state.services[hook_load.HOOKS_SERVICE_KEY].registry.describe_installed()
+    assert not [r for r in described["routes"] if r["feature"] == "watchdog-nudge"]
+    assert not list(PACKAGE.rglob("*.pyc")), "the loader wrote bytecode into the package"
+
+
+def test_an_override_folder_says_nothing_about_the_shipped_built_ins(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        started(tmp_path / "no-such-folder", tmp_path)
+    assert [r for r in caplog.records if r.name == LOGGER] == []
+
+
+# The texts the operator's smoke reads (logger, level, message): pinned, a change is a decision.
+@pytest.mark.parametrize(
+    ("genuine", "removed", "unavailable", "level", "message"),
+    [
+        (("watchdog-nudge",), (), (), "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+        ((), (), (), "ERROR", "built-in plugin watchdog-nudge: missing (kind=bundled_missing)"),
+        (
+            (),
+            (),
+            ("watchdog-nudge",),
+            "ERROR",
+            "built-in plugin watchdog-nudge: unavailable (kind=discarded)",
+        ),
+        (
+            (),
+            ("watchdog-nudge",),
+            (),
+            "INFO",
+            "built-in plugin watchdog-nudge: removed (kind=removed)",
+        ),
+    ],
+)
+def test_the_start_lines_the_smoke_reads_are_pinned(
+    genuine: tuple[str, ...],
+    removed: tuple[str, ...],
+    unavailable: tuple[str, ...],
+    level: str,
+    message: str,
+    caplog: pytest.LogCaptureFixture,
+):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        bundled.report_shipped(bundled.program_plugins_dir(), genuine, removed, unavailable)
+    assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
+        (LOGGER, level, message)
+    ]
+
+
+# ---- MUST 1: the program's plugins folder in every installed layout -----------------------------
+
+MODULE = "crewhub_loops/plugins/bundled.py"
+
+
+@pytest.mark.parametrize(
+    ("file", "plugins"),
+    [
+        (f"/app/services/api/src/{MODULE}", "/app/plugins"),  # the image
+        (f"/work/crewhub/services/api/src/{MODULE}", "/work/crewhub/plugins"),  # a checkout
+        (  # a service release (clients/service_release.py: <release>/.venv, wheel, non-editable)
+            f"/srv/rel/r1/.venv/lib/python3.13/site-packages/{MODULE}",
+            "/srv/rel/r1/plugins",
+        ),
+        (  # a source install (scripts/install-source.sh: <source>/services/api/.venv)
+            f"/home/u/crewhub/source/services/api/.venv/lib/python3.13/site-packages/{MODULE}",
+            "/home/u/crewhub/source/plugins",
+        ),
+    ],
+)
+def test_the_program_plugins_folder_is_derived_for_every_layout(file: str, plugins: str):
+    assert bundled.plugins_dir_for(PurePosixPath(file)) == PurePosixPath(plugins)  # type: ignore[arg-type]
+
+
+def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
+    """A program folder of `layout` holding a copy of the real package and inventory, and the
+    `__file__` of a `bundled.py` that would sit in that layout."""
+    if layout == "release":
+        base = tmp_path / "real" / "release"
+        site = base / ".venv" / "lib" / "python3.13" / "site-packages"
+    else:
+        base = tmp_path / "real" / "source"
+        site = base / "services" / "api" / ".venv" / "lib" / "python3.13" / "site-packages"
+    plugins = base / "plugins"
+    shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
+    shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
+    return plugins, site / MODULE
+
+
+@pytest.mark.parametrize("layout", ["release", "source"])
+def test_an_installed_layout_finds_the_package_genuine_and_an_override_stays_untrusted(
+    layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    plugins, fake_file = _program(tmp_path, layout)
+    monkeypatch.setattr(bundled, "__file__", str(fake_file))
+    assert bundled.program_plugins_dir() == plugins.resolve()
+    assert discover_plugins(plugins).genuine == {"watchdog-nudge"}
+    other = tmp_path / "other" / "plugins"  # an operator's folder holding the same package
+    shutil.copytree(plugins, other)
+    with pytest.raises(PluginError) as refused:
+        discover_plugins(other)
+    assert refused.value.reason == "reserved_id"
+
+
+def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    plugins, fake_file = _program(tmp_path, "release")
+    monkeypatch.setattr(bundled, "__file__", str(fake_file))
+    link = tmp_path / "home"
+    link.symlink_to(tmp_path / "real")  # a home behind a symlink
+    for spelled in (link / "release" / "plugins", plugins / ".." / "plugins", plugins):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            bundled.report_shipped(spelled, {"watchdog-nudge"}, {}, {})
+        assert [r.getMessage() for r in caplog.records] == [
+            "built-in plugin watchdog-nudge: ok (genuine)"
+        ], spelled
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        bundled.report_shipped(tmp_path / "other", set(), {}, {})  # another folder: quiet
+    assert caplog.records == []
+
+
+# ---- the hook functions the package registered, against core -----------------------------------
+
+
+def gate(blocked: bool) -> v.SendGate:
+    return v.SendGate(
+        open_delivery=blocked,
+        last_stall_nudge_at=None,
+        agent_nudges_last_hour=0,
+        tick_nudges=0,
+        agent_cap_per_hour=3,
+        tick_cap=5,
+        joins_group=False,
+        group_full=False,
+    )
+
+
+def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleNamespace):
+    on_observation = pkg.hooks["on_observation"]
+    cfg = WatchdogConfig(mode="nudge")
+    rows = 0
+    axes = itertools.product(
+        (None, "stalled"),  # state
+        ("attended", "attention", "unattended"),  # verdict
+        (None, 40),  # unattended since (only an onset reads it)
+        (0, 1, 2),  # nudges
+        (None, 10, 45),  # last nudge
+        (False, True),  # send blocked
+        (None, "forwarded", "queued"),  # delivery state
+        (False, True),  # escalated
+    )
+    for state, kind, un, n, last, blocked, dstate, esc in axes:
+        if state is None and (n or last or dstate or esc):
+            continue
+        if state is not None and un is not None:
+            continue
+        core = decide(
+            Facts(
+                now=NOW,
+                cfg=cfg,
+                verdict=Verdict(kind),
+                last_activity=NOW - timedelta(minutes=30),
+                state=state,
+                unattended_since=None if un is None else NOW - timedelta(minutes=un),
+                detected_at=None if state is None else NOW - timedelta(minutes=60),
+                nudges=n,
+                last_nudge_at=None if last is None else NOW - timedelta(minutes=last),
+                nudge_delivery_state=dstate,
+                nudge_delivery_updated_at=NOW - timedelta(minutes=20) if dstate else None,
+                escalated=esc,
+                send_blocked=blocked,
+            )
+        )
+        observed = core.action if core.action in ("onset_stalled", "nudge", "escalate") else "none"
+        facts = v.ObservationFacts(
+            ticket_key="CL-1",
+            now=iso(0) or "",
+            observed=observed,  # type: ignore[arg-type]
+            mode="nudge",
+            state=state,
+            verdict=kind,  # type: ignore[arg-type]
+            last_activity=iso(30) or "",
+            unattended_since=iso(un),
+            detected_at=iso(60) if state else None,
+            nudges=n,
+            last_nudge_at=iso(last),
+            nudge_delivery_state=dstate,
+            nudge_delivery_updated_at=iso(20) if dstate else None,
+            escalated=esc,
+            gate=gate(blocked),
+            max_nudges=cfg.max_nudges,
+            renudge_min=cfg.renudge_min,
+            escalate_after_nudge_min=cfg.escalate_after_nudge_min,
+        )
+        got = on_observation(facts)
+        want: Any
+        if core.action == "onset_stalled":
+            want = v.Intervene(kind="nudge") if core.nudge else None
+        elif core.action in ("nudge", "escalate"):
+            want = v.Intervene(kind=core.action)
+        else:
+            want = None
+        if want is None:
+            assert isinstance(got, v.Decline), (core, got, facts)
+        else:
+            assert got == want, (core, got, facts)
+        rows += 1
+    assert rows > 60
+
+
+def test_an_observation_that_core_claims_but_the_rules_refuse_is_declined(pkg: SimpleNamespace):
+    on_observation = pkg.hooks["on_observation"]
+    facts = v.ObservationFacts(
+        ticket_key="CL-1",
+        now=iso(0) or "",
+        observed="nudge",
+        mode="nudge",
+        state="stalled",
+        verdict="unattended",
+        last_activity=iso(30) or "",
+        unattended_since=None,
+        detected_at=iso(60),
+        nudges=2,  # the budget is spent
+        last_nudge_at=iso(45),
+        nudge_delivery_state=None,
+        nudge_delivery_updated_at=None,
+        escalated=False,
+        gate=gate(False),
+        max_nudges=2,
+        renudge_min=30,
+        escalate_after_nudge_min=15,
+    )
+    assert isinstance(on_observation(facts), v.Decline)
+    off = on_observation(v.ObservationFacts(**{**facts.__dict__, "mode": "observe", "nudges": 0}))
+    assert isinstance(off, v.Decline) and off.reason == "mode"
+
+
+def test_the_delivery_check_allows_only_in_mode_nudge(pkg: SimpleNamespace):
+    delivery_check = pkg.hooks["delivery_check"]
+    for mode, allowed in (("nudge", True), ("observe", False), ("off", False)):
+        facts = v.DeliveryFacts(
+            reason="stalled",
+            ticket_key="CL-1",
+            now=iso(0) or "",
+            mode=mode,  # type: ignore[arg-type]
+            gate=None,
+        )
+        assert isinstance(delivery_check(facts), v.Allow if allowed else v.Deny)
+
+
+# ---- MUST 2: the Planned pass --------------------------------------------------------------------
+
+
+def cand(
+    key: str,
+    level: str = "agent",
+    recipient: str = "lead",
+    waiting: int = 40,
+    last: int | None = None,
+    waiting_notice: bool = False,
+) -> v.PlannedCandidate:
+    cfg = WatchdogConfig()
+    return v.PlannedCandidate(
+        ticket_key=key,
+        level=level,  # type: ignore[arg-type]
+        recipient=recipient,
+        waiting_min=waiting,
+        threshold_min=cfg.planned_agent_min if level == "agent" else cfg.planned_coordinator_min,
+        window_min=cfg.planned_window_min,
+        last_notice_at=iso(last),
+        notice_waiting=waiting_notice,
+    )
+
+
+def scan(pkg: SimpleNamespace, *candidates: v.PlannedCandidate) -> list[tuple[str, str]]:
+    got = pkg.hooks["on_planned_scan"](v.PlannedBatch(now=iso(0) or "", candidates=candidates))
+    return [(i.ticket_key, i.level) for i in got.items]
+
+
+def test_the_planned_scan_follows_the_pass_of_core(pkg: SimpleNamespace):
+    late = {"level": "coordinator", "waiting": 130}
+    table: list[tuple[str, tuple[v.PlannedCandidate, ...], list[tuple[str, str]]]] = [
+        ("due", (cand("A"),), [("A", "agent")]),
+        ("not yet", (cand("A", waiting=29),), []),
+        ("window open", (cand("A", last=29),), []),
+        ("window closed", (cand("A", last=30),), [("A", "agent")]),
+        ("a stamp from the future is old", (cand("A", last=-5),), [("A", "agent")]),
+        # the one window is per recipient, whatever the level
+        ("agent notice 10 min ago holds the coordinator", (cand("A", last=10, **late),), []),
+        # a notice still waiting blocks however old it is (60 min)
+        ("a waiting notice 60 min old", (cand("A", last=60, waiting_notice=True),), []),
+        ("a waiting notice with no stamp", (cand("A", waiting_notice=True),), []),
+        # both levels for one recipient in ONE batch: the agent notice first, the recipient reserved
+        (
+            "both levels, one recipient",
+            (cand("A", recipient="coord", **late), cand("B", recipient="coord")),
+            [("B", "agent")],
+        ),
+        (
+            "both levels, two recipients",
+            (cand("A", recipient="coord", **late), cand("B", recipient="lead")),
+            [("B", "agent"), ("A", "coordinator")],
+        ),
+        (
+            "several tickets of one recipient are all eligible",
+            (cand("A"), cand("B")),
+            [("A", "agent"), ("B", "agent")],
+        ),
+        (
+            "the agent level not due: the coordinator is not held",
+            (cand("A", recipient="coord", **late), cand("B", recipient="coord", waiting=5)),
+            [("A", "coordinator")],
+        ),
+    ]
+    for label, candidates, want in table:
+        assert scan(pkg, *candidates) == want, label
+
+
+# ---- MUST 3, 4, 5: the words and the grouping -------------------------------------------------------
+
+BASE = "https://h.example/p/acme/tickets"
+
+
+def compose_input(
+    kind: str,
+    members: tuple[v.NoticeMember, ...],
+    **over: Any,
+) -> v.ComposeInput:
+    base: dict[str, Any] = {
+        "kind": kind,
+        "now": "2026-12-19T12:00:00.000Z",
+        "prefix": "postman: [ev 7]",
+        "link": f"{BASE}/CL-21",
+        "recipient": "lead",
+        "members": members,
+        "who": "lane-a",
+        "delivery_id": None,
+        "code": None,
+        "detail": None,
+        "minutes": 47,
+        "threshold_min": 0,
+        "holders": (),
+        "max_keys_chars": 220,
+    }
+    base.update(over)
+    return v.ComposeInput(**base)
+
+
+def mem(
+    key: str,
+    quiet: str | None,
+    reminder: int = 1,
+    subtasks: str | None = None,
+    recipient: str | None = None,
+    project: str | None = None,
+) -> v.NoticeMember:
+    return v.NoticeMember(
+        ticket_key=key,
+        reminder=reminder,
+        quiet_since=quiet,
+        subtasks=subtasks,
+        recipient=recipient,
+        project=project,
+    )
+
+
+def groups(pkg: SimpleNamespace, i: v.ComposeInput) -> tuple[v.ComposedGroup, ...]:
+    return pkg.hooks["compose_nudge"](i).groups
+
+
+def texts(pkg: SimpleNamespace, i: v.ComposeInput) -> list[str]:
+    return [g.text for g in groups(pkg, i)]
+
+
+def test_every_stall_line_of_the_w2_golden_is_replayed_through_the_plugin(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    """The very cases of `test_nudge_golden.py`, core's own text as the expectation. (The two
+    cases with no ticket at all are the wiring's: it always passes the delivery's own ticket.)"""
+    payload = {
+        "ticket": "CL-21",
+        "quietMinutes": 47,
+        "quietSince": "2026-12-19T10:29:00Z",
+        "nudge": 1,
+    }
+    q1, q2 = "2026-12-19T10:29:00Z", "2026-12-19T11:13:00Z"
+    cases: list[tuple[Any, ...]] = [
+        ([w2.member("t1", "CL-21", q1, 1)], {}, payload, (mem("CL-21", q1, 1),)),
+        (
+            [],
+            {"t1": "2 of 5"},
+            {**payload, "nudge": 2},
+            (mem("CL-21", q1, 2, subtasks="2 of 5"),),
+        ),
+        (
+            [w2.member("t1", "CL-21", q2, 1), w2.member("t2", "CL-41", q1, 3)],
+            {"t2": "1 open"},
+            payload,
+            (mem("CL-21", q2, 1), mem("CL-41", q1, 3, subtasks="1 open")),
+        ),
+        (
+            [w2.member("t1", "CL-21", q2, 2), w2.member("t2", "CL-41", q1, 1)],
+            {},
+            payload,
+            (mem("CL-21", q2, 2), mem("CL-41", q1, 1)),
+        ),
+        (
+            [w2.member("t1", "CL-21", q2, 1), w2.member("t2", "CL-41", q1, 1)],
+            {},
+            payload,
+            (mem("CL-21", q2, 1), mem("CL-41", q1, 1)),
+        ),
+        (  # the ticket the delivery sits on has resumed: one ticket, ANOTHER one
+            [w2.member("t9", "CL-9", "2026-12-19T11:00:00Z", 1)],
+            {},
+            payload,
+            (mem("CL-9", "2026-12-19T11:00:00Z", 1),),
+        ),
+    ]
+    for core_members, kids, core_payload, members in cases:
+        want = w2._text(monkeypatch, core_members, kids, core_payload)
+        assert texts(pkg, compose_input("stall", members)) == [want]
+
+
+def test_each_split_group_of_a_stall_has_its_own_link_minutes_and_since(pkg: SimpleNamespace):
+    q1, q2 = "2026-12-19T10:29:00Z", "2026-12-19T11:13:00Z"
+    members = (
+        mem("CL-10", q1, recipient="lead-a", project="p1"),
+        mem("CL-11", q2, recipient="lead-b", project="p1"),
+        mem("CL-12", q2, recipient="lead-b", project="p2"),
+    )
+    got = groups(pkg, compose_input("stall", members))
+    assert [(g.recipient, g.ticket_keys) for g in got] == [
+        ("lead-a", ("CL-10",)),
+        ("lead-b", ("CL-11",)),
+        ("lead-b", ("CL-12",)),
+    ]  # never one message across a lead or a project
+    assert [g.text for g in got] == [
+        nudge_text.group_line(
+            prefix="postman: [ev 7]",
+            shown=key,
+            many=False,
+            minutes=minutes,
+            since=since,
+            subtasks=[],
+            reminder=1,
+            link=f"{BASE}/{key}",
+        )
+        for key, minutes, since in (
+            ("CL-10", 91, "10:29"),
+            ("CL-11", 47, "11:13"),
+            ("CL-12", 47, "11:13"),
+        )
+    ]
+
+
+def test_a_stall_is_never_cut_by_the_keys_budget_core_already_kept_it_within_it(
+    pkg: SimpleNamespace,
+):
+    """Core defers the excess ticket (`group_full` in the send gate) and hands over only the
+    members of ONE message: the plugin does not split it again."""
+    q = "2026-12-19T10:29:00Z"
+    members = tuple(mem(f"CL-{n}", q) for n in range(1000, 1030))
+    got = groups(pkg, compose_input("stall", members, max_keys_chars=60))
+    assert len(got) == 1 and len(got[0].ticket_keys) == 30
+
+
+def test_attention_notices_are_packed_into_several_messages_as_core_packs_them(
+    pkg: SimpleNamespace,
+):
+    keys = [f"CL-{n}" for n in range(1000, 1028)]  # 28 keys of 7 characters + a separator
+    got = groups(
+        pkg, compose_input("attention", tuple(mem(k, None) for k in keys), who="lane-a", minutes=30)
+    )
+    want = watchdog._pack(list(keys), lambda k: k)  # core: by key length + 1 against KEYS_BUDGET
+    assert len(want) == 2
+    assert [list(g.ticket_keys) for g in got] == want
+    assert [g.text for g in got] == [
+        nudge_text.attention_line(tickets=compress_keys(chunk), who="lane-a", minutes=30)
+        for chunk in want
+    ]
+
+
+def core_text(
+    monkeypatch: pytest.MonkeyPatch, fn: str, row: dict[str, Any], **fake: Any
+) -> str | None:
+    w2n._fake(monkeypatch, **fake)
+    return getattr(nl, fn)(None, row, w2n.NOW)  # type: ignore[no-any-return]
+
+
+def notice(kind: str, keys: tuple[str, ...], **over: Any) -> v.ComposeInput:
+    quiet = over.pop("quiet", "2026-12-19T10:29:00Z")
+    count = over.pop("count", 2)
+    members = tuple(mem(k, quiet, reminder=count) for k in keys)
+    return compose_input(
+        kind,
+        members,
+        recipient="coord",
+        who=over.pop("who", "lead-a"),
+        delivery_id=over.pop("delivery", "d_1"),
+        code=over.pop("code", "uncertain"),
+        detail=over.pop("detail", None),
+        minutes=30,
+        **over,
+    )
+
+
+def test_every_notice_case_of_the_w2_golden_is_replayed_through_the_plugin(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    row = w2n._row
+    named = {"members": [{"name": "lane-a", "status": "blocked"}, {"name": "b", "status": "idle"}]}
+    assert texts(pkg, notice("attention", ("CL-1", "CL-2"), who="lane-a", quiet=None)) == [
+        core_text(monkeypatch, "_attention", row(), payload=named)
+    ]
+    # an unanswered escalation: a count out of range prints 0, no lead falls back to "lane"
+    assert texts(pkg, notice("unanswered", ("CL-1", "CL-2"))) == [
+        core_text(monkeypatch, "_unanswered", row())
+    ]
+    assert texts(pkg, notice("unanswered", ("CL-1", "CL-2"), count=250, who="")) == [
+        core_text(
+            monkeypatch,
+            "_unanswered",
+            row(delivery_recipient_id=None),
+            quiet=("2026-12-19T10:29:00Z", 250),
+        )
+    ]
+    for quiet in (None, "not a time"):  # no usable quiet time: no notice
+        assert groups(pkg, notice("unanswered", ("CL-1",), quiet=quiet)) == ()
+        assert core_text(monkeypatch, "_unanswered", row(), quiet=(quiet, 1)) is None
+    # the alert of the nudge's own delivery: with a detail, without one, a count out of range
+    assert texts(pkg, notice("alert", ("CL-1", "CL-2"), detail="no_pane")) == [
+        core_text(monkeypatch, "_nudge_alert", row(last_error="no_pane"))
+    ]
+    assert texts(pkg, notice("alert", ("CL-1", "CL-2"), code="unroutable")) == [
+        core_text(monkeypatch, "_nudge_alert", row(code="unroutable"))
+    ]
+    assert texts(pkg, notice("alert", ("CL-1", "CL-2"), count=250, detail="no_pane")) == [
+        core_text(
+            monkeypatch,
+            "_nudge_alert",
+            row(last_error="no_pane"),
+            quiet=("2026-12-19T10:29:00Z", 250),
+        )
+    ]
+
+
+def planned_core(monkeypatch: pytest.MonkeyPatch, code: str, assignees: list[str]) -> str | None:
+    members = [{"key": f"CL-{n}", "assignee_id": a} for n, a in enumerate(assignees, 1)]
+    monkeypatch.setattr(watchdog, "planned_members", lambda reader, nid, rid: members)
+    return nl._planned(None, w2n._row(code=code), w2n.NOW)  # type: ignore[arg-type]
+
+
+def planned_plugin(pkg: SimpleNamespace, kind: str, assignees: list[str]) -> list[str]:
+    keys = tuple(f"CL-{n}" for n in range(1, len(assignees) + 1))
+    agent = kind == "planned_agent"
+    minutes = watchdog.PLANNED_AGENT_MIN if agent else watchdog.PLANNED_COORDINATOR_MIN
+    return texts(
+        pkg,
+        compose_input(
+            kind,
+            tuple(mem(k, None) for k in keys),
+            threshold_min=minutes,
+            holders=tuple(assignees),
+        ),
+    )
+
+
+def test_both_planned_summaries_of_the_w2_golden_are_replayed_through_the_plugin(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    for n in (1, watchdog.PLANNED_SHOWN + 2):
+        names = ["agent0"] * n
+        assert planned_plugin(pkg, "planned_agent", names) == [
+            planned_core(monkeypatch, "planned_stale", names)
+        ]
+    for holders in (
+        ["agent0", "agent1", "agent2", "agent3"],
+        ["agent1", "agent2", "agent3", "agent0"],  # sorted, and the first three
+        ["agent1", "agent1", "agent2"],  # one name once
+        ["a" * 40, "b"],  # clipped
+        ["bad name", "ok"],  # an unusable name is `?`
+    ):
+        assert planned_plugin(pkg, "planned_coordinator", holders) == [
+            planned_core(monkeypatch, "planned_stale_late", holders)
+        ]
+    assert planned_core(monkeypatch, "planned_stale", []) is None  # no ticket left: no notice
+    assert groups(pkg, compose_input("planned_agent", ())) == ()
+
+
+def test_a_stall_with_no_member_says_nothing(pkg: SimpleNamespace):
+    """The wiring always passes the delivery's own ticket as a member (an Open note of the PR)."""
+    assert groups(pkg, compose_input("stall", ())) == ()
+
+
+# ---- the roads and the dormant state ------------------------------------------------------------
+
+
+def test_every_shipping_road_carries_the_plugins_folder_whole_and_writes_no_bytecode_into_it():
+    """CL-859 W3c/W3d: the image copies `plugins` to /app/plugins and, after its compile steps,
+    never writes bytecode at run time (a cached file in a package would change its hash); the
+    desktop bundle maps `plugins` to `resources/plugins`; neither image build takes a cache or a
+    stray editor file."""
+    docker = (ROOT / "infra" / "api.Dockerfile").read_text()
+    lines = [line.strip() for line in docker.splitlines() if not line.lstrip().startswith("#")]
+    compile_at = next(n for n, line in enumerate(lines) if "compileall" in line)
+    assert lines.index("ENV PYTHONDONTWRITEBYTECODE=1") > compile_at
+    assert any(line.endswith("plugins /app/plugins") and line.startswith("COPY") for line in lines)
+    spec = (ROOT / "apps" / "desktop" / "sidecar" / "crewhub-sidecar.spec").read_text()
+    assert '(str(root / "plugins"), "resources/plugins"),' in spec
+    ignored = (ROOT / ".dockerignore").read_text().split()
+    assert {"**/__pycache__", "**/*.pyc", "**/.ruff_cache", "**/.DS_Store"} <= set(ignored)
+
+
+def test_no_path_in_src_calls_run_targeted_yet():
+    """Dormant (CL-859 W3d): the watchdog keeps using core's own rules until the shadow slice. A
+    CALL of `run_targeted` (or a reference to it as a value) anywhere in src; its definition and
+    words in comments do not count."""
+    src = ROOT / "services" / "api" / "src" / "crewhub_loops"
+    used = []
+    for path in src.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+            if name == "run_targeted":
+                used.append(path.relative_to(src).as_posix())
+    assert used == []
+
+
+# ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------
+
+
+def test_a_retried_stall_counts_its_minutes_to_the_deliverys_creation_not_to_now(
+    pkg: SimpleNamespace,
+):
+    quiet, created = "2026-12-19T10:29:00Z", "2026-12-19T11:00:00.000Z"
+    members = (mem("CL-9", quiet),)  # the delivery's own ticket (CL-21) has resumed: a group line
+    retried = groups(pkg, compose_input("stall", members, created_at=created))
+    fresh = groups(pkg, compose_input("stall", members))
+    assert "31 min" in retried[0].text and "91 min" in fresh[0].text  # 11:00 vs 12:00, from 10:29
+    assert retried[0].text.replace("31 min", "91 min") == fresh[0].text
+
+
+def test_attention_members_are_never_packed_across_a_lead_or_a_project(pkg: SimpleNamespace):
+    members = (
+        mem("CL-1", None, recipient="lead-a", project="p1"),
+        mem("CL-2", None, recipient="lead-a", project="p1"),
+        mem("AC-1", None, recipient="lead-a", project="p2"),
+        mem("CL-3", None, recipient="lead-b", project="p1"),
+    )
+    got = groups(pkg, compose_input("attention", members, recipient="coord", who="lane-a"))
+    assert [g.ticket_keys for g in got] == [("CL-1", "CL-2"), ("AC-1",), ("CL-3",)]
+    assert {g.recipient for g in got} == {"coord"}  # the coordinator is the recipient of each
+
+
+def attention_core(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], **fake: Any) -> str | None:
+    return core_text(monkeypatch, "_attention", row, **fake)
+
+
+def test_the_attention_names_the_lanes_clipped_else_the_agent_else_lane_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    keys = ("CL-1", "CL-2")
+    long = "x" * 24
+    four = [{"name": n, "status": "blocked"} for n in ("a", "b", "c", long)]
+    cases: list[tuple[dict[str, Any], dict[str, Any]]] = [
+        (
+            {"members": [{"name": long, "status": "blocked"}]},
+            {"blocked_names": (long,), "who": "z"},
+        ),
+        ({"members": four}, {"blocked_names": ("a", "b", "c", long), "who": "z"}),
+        ({"agent": "lead-z"}, {"who": "lead-z"}),  # no blocked lane: the agent
+        ({"agent": "y" * 25}, {"who": "y" * 25}),  # the agent is clipped too
+        ({}, {"who": ""}),  # nothing: "lane"
+    ]
+    for payload, over in cases:
+        want = attention_core(monkeypatch, w2n._row(), payload=payload)
+        assert texts(pkg, notice("attention", keys, quiet=None, **over)) == [want], payload
+    # a key that is not t:<ticket>:<episode>:attention: core says nothing, the caller says so
+    assert attention_core(monkeypatch, w2n._row(dedupe_key="x")) is None
+    assert groups(pkg, notice("attention", keys, quiet=None, episode_valid=False)) == ()
+
+
+def test_an_alert_of_a_delivery_that_is_not_a_stalls_says_nothing_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    assert core_text(monkeypatch, "_nudge_alert", w2n._row(delivery_reason="lane")) is None
+    assert groups(pkg, notice("alert", ("CL-1",), stalled_delivery=False)) == ()
+    assert groups(pkg, notice("alert", ("CL-1",))) != ()
+
+
+def test_the_longest_quiet_is_the_minimum_raw_stamp_as_cores_sql_takes_it(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    """min() of the raw strings: an empty one wins, and then it cannot be read: no notice (the old
+    plugin dropped it and used the other ticket's time)."""
+    good = "2026-12-19T11:00:00.000Z"
+    for kind, fn in (("unanswered", "_unanswered"), ("alert", "_nudge_alert")):
+        members = (mem("CL-1", ""), mem("CL-2", good))
+        i = compose_input(kind, members, recipient="coord", delivery_id="d_1", code="uncertain")
+        assert groups(pkg, i) == ()
+        assert core_text(monkeypatch, fn, w2n._row(), quiet=("", 1)) is None
+        # with the stamps in the other order the minimum is the earlier REAL one, as in core
+        ok = compose_input(
+            kind,
+            (mem("CL-1", good), mem("CL-2", "2026-12-19T10:29:00Z")),
+            recipient="coord",
+            delivery_id="d_1",
+            code="uncertain",
+            who="lead-a",
+        )
+        assert "(since 10:29 UTC)" in texts(pkg, ok)[0]
+
+
+def test_a_frozen_folder_behind_a_symlink_is_resolved_like_the_other_roads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    real = tmp_path / "real"
+    (real / "resources" / "plugins").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(sys, "_MEIPASS", str(link), raising=False)
+    assert bundled.program_plugins_dir() == (real / "resources" / "plugins").resolve()
+    assert bundled.same_folder(link / "resources" / "plugins", bundled.program_plugins_dir())
+
+
+def load_inventory_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "chl_bundled_inventory", ROOT / "scripts" / "bundled_inventory.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_inventory_hashes_the_committed_blobs_and_refuses_what_differs_from_them(
+    tmp_path: Path,
+):
+    inv = load_inventory_script()
+    tracked = [
+        inv.Tracked(PurePosixPath("plugin.json"), "100644", b'{"id": "x"}\n'),
+        inv.Tracked(PurePosixPath("a.py"), "100644", b"x = 1\nprint(x)\n"),
+    ]
+    folder = tmp_path / "x"
+    folder.mkdir()
+    for t in tracked:
+        (folder / t.path).write_bytes(t.data)
+    assert inv.problems(tracked, folder, "") == []
+    # the digest is the loader's own, over the blobs
+    assert inv.digest_of(tracked) == bundled.package_sha256(folder)
+    # git calls a CRLF copy clean (.gitattributes), the loader hashes its bytes: refused
+    (folder / "a.py").write_bytes(b"x = 1\r\nprint(x)\r\n")
+    assert any("differs" in p for p in inv.problems(tracked, folder, ""))
+    (folder / "a.py").write_bytes(tracked[1].data)
+    # an untracked or ignored file, a symlink, a mode that is not a plain file, git's own status
+    (folder / ".DS_Store").write_bytes(b"")
+    assert any("not the tracked" in p for p in inv.problems(tracked, folder, ""))
+    (folder / ".DS_Store").unlink()
+    (folder / "a.py").unlink()
+    (folder / "a.py").symlink_to(folder / "plugin.json")
+    assert any("not a plain file" in p for p in inv.problems(tracked, folder, ""))
+    (folder / "a.py").unlink()
+    (folder / "a.py").write_bytes(tracked[1].data)
+    assert any(
+        "mode 120000" in p
+        for p in inv.problems([inv.Tracked(PurePosixPath("a.py"), "120000", b"")], folder, "")
+    )
+    assert inv.problems(tracked, folder, "!! plugins/x/__pycache__/\n")
+
+
+def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob():
+    """Independent of the script: the committed bytes of the package carry no CR, so the checkout
+    on any platform (autocrlf or not) hashes as the inventory says."""
+    for path in PACKAGE.iterdir():
+        assert b"\r" not in path.read_bytes(), path.name
+
+
+def test_each_lead_of_an_attention_notice_names_its_own_lanes_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    def lead(key: str, name: str) -> v.NoticeMember:
+        return v.NoticeMember(
+            ticket_key=key,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient=name,
+            project="p1",
+            blocked_names=(name,),
+        )
+
+    got = groups(
+        pkg,
+        compose_input(
+            "attention",
+            (lead("CL-1", "lead-a"), lead("CL-2", "lead-b")),
+            recipient="coord",
+            minutes=30,
+        ),
+    )
+    want = [
+        core_text(
+            monkeypatch,
+            "_attention",
+            w2n._row(),
+            payload={"members": [{"name": n, "status": "blocked"}]},
+            tickets=k,
+        )
+        for k, n in (("CL-1", "lead-a"), ("CL-2", "lead-b"))
+    ]
+    assert [g.text for g in got] == want
+    assert "lead-a blocked" in want[0] and "lead-b blocked" in want[1]
+    # the agent fallback is per lead as well
+    agent = [
+        v.NoticeMember(
+            ticket_key=k,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient=k,
+            project="p1",
+            who=w,
+        )
+        for k, w in (("CL-1", "ag-a"), ("CL-2", ""))
+    ]
+    got = groups(pkg, compose_input("attention", tuple(agent), recipient="coord", minutes=30))
+    assert [g.text.split(": ")[2].split(" ")[0] for g in got] == ["ag-a", "lane"]
+
+
+# ---- the parity grid: every kind of line over many leads, projects and tickets ---------------------
+#
+# Each cell builds the SAME situation twice: as the plugin's input, and as the rows and replaced reads of
+# core's own functions (`_stalled_message`, `notification_lines`, `watchdog._pack`, the Planned summaries). The
+# full text and the recipient of EVERY message must be equal. Leads 1-3 x projects 1-2 x one or many
+# tickets per lead/project (one cell of the "many" shapes is long enough to split by the keys budget),
+# the tickets of the leads interleaved, and the three ways an attention notice names its lanes.
+
+GRID_NOW = "2026-12-19T12:00:00.000Z"
+CORE_BUDGET = watchdog.KEYS_BUDGET
+
+
+class Cell(SimpleNamespace):
+    key: str
+    lead: str
+    project: str
+    quiet: str
+    nudges: int
+    names: str  # attention: "names" | "agent" | "lane"
+
+
+def shapes() -> list[tuple[int, int, str]]:
+    return [(n_l, n_p, size) for n_l in (1, 2, 3) for n_p in (1, 2) for size in ("one", "many")]
+
+
+def cells(n_leads: int, n_projects: int, size: str) -> list[Cell]:
+    per = {"one": 1}.get(size, 3)
+    out: list[Cell] = []
+    for n in range(per):  # interleaved: ticket n of every lead/project before ticket n+1
+        for lead_no in range(1, n_leads + 1):
+            for proj_no in range(1, n_projects + 1):
+                count = 70 if (size == "many" and (lead_no, proj_no, n) == (1, 1, 2)) else 1
+                for extra in range(count):  # one cell long enough to split by the keys budget
+                    number = 1000 + 100 * lead_no + 10 * proj_no + n * 40 + extra
+                    out.append(
+                        Cell(
+                            key=f"CL-{number}",
+                            lead=f"lead-{lead_no}",
+                            project=f"p{proj_no}",
+                            quiet=f"2026-12-19T{9 + n % 3:02d}:{(lead_no * 7 + proj_no * 11 + extra * 3) % 60:02d}:00Z",
+                            nudges=1 + (n + extra) % 3,
+                            names=("names", "agent", "lane")[(lead_no + proj_no + n + extra) % 3],
+                        )
+                    )
+    return out
+
+
+def partitions(items: list[Cell]) -> list[list[Cell]]:
+    order: dict[tuple[str, str], list[Cell]] = {}
+    for c in items:
+        order.setdefault((c.lead, c.project), []).append(c)
+    return list(order.values())
+
+
+def minutes_to(now: str, quiet: str) -> int:
+    done = datetime.fromisoformat(now.replace("Z", "+00:00")) - datetime.fromisoformat(
+        quiet.replace("Z", "+00:00")
+    )
+    return int(done.total_seconds() // 60)
+
+
+def core_stall(monkeypatch: pytest.MonkeyPatch, chunk: list[Cell], own: Cell) -> str:
+    monkeypatch.setattr(
+        delivery_kinds,
+        "stall_live_members",
+        lambda *a, **k: [w2.member(c.key, c.key, c.quiet, c.nudges) for c in chunk],
+    )
+    monkeypatch.setattr(delivery_kinds, "open_children_text", lambda reader, ids: {})
+    payload = {
+        "ticket": own.key,
+        "quietMinutes": minutes_to(GRID_NOW, own.quiet),
+        "quietSince": own.quiet,
+        "nudge": own.nudges,
+    }
+    ticket_id = own.key if [c.key for c in chunk] == [own.key] else "no-such-ticket"
+    row = {"ticket_id": ticket_id, "event_seq": 7, "created_at": "2026-12-19T12:00:00Z"}
+    return delivery_kinds._stalled_message(  # type: ignore[arg-type]
+        w2.FakeReader(payload), row, "postman: [ev 7]", f"{BASE}/{chunk[0].key}"
+    )
+
+
+def blocked(c: Cell) -> tuple[tuple[str, ...], str]:
+    if c.names == "names":
+        return (f"{c.key}-lane", "x" * 24, "b", "c"), ""
+    return (), (c.key + "-agent" if c.names == "agent" else "")
+
+
+def core_payload(c: Cell) -> dict[str, Any]:
+    names, agent = blocked(c)
+    if names:
+        return {"members": [{"name": n, "status": "blocked"} for n in names], "agent": "ignored"}
+    return {"agent": agent} if agent else {}
+
+
+def as_member(c: Cell) -> v.NoticeMember:
+    names, agent = blocked(c)
+    return v.NoticeMember(
+        ticket_key=c.key,
+        reminder=c.nudges,
+        quiet_since=c.quiet,
+        subtasks=None,
+        recipient=c.lead,
+        project=c.project,
+        blocked_names=names,
+        who=agent,
+    )
+
+
+@pytest.mark.parametrize(("n_leads", "n_projects", "size"), shapes())
+def test_compose_nudge_agrees_with_core_over_the_grid(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, n_leads: int, n_projects: int, size: str
+):
+    items = cells(n_leads, n_projects, size)
+    members = tuple(as_member(c) for c in items)
+    base = dict(members=members, max_keys_chars=CORE_BUDGET, recipient="coord")
+
+    # stall: one message per lead/project, to that lead, with its own link and numbers. A stall group is
+    # never longer than the keys budget: core defers the excess to the next tick (`group_full`), so
+    # only the first pack of a long partition is a delivery
+    sent = [part[: len(watchdog._pack(part, lambda c: c.key)[0])] for part in partitions(items)]
+    stall_items = [c for part in sent for c in part]
+    own = stall_items[0]
+    want: list[tuple[str, str]] = [
+        (
+            part[0].lead,
+            core_stall(monkeypatch, part, own if part[0] is own and len(part) == 1 else part[0]),
+        )
+        for part in sent
+    ]
+    stall = compose_input(
+        "stall",
+        members=tuple(as_member(c) for c in stall_items),
+        max_keys_chars=CORE_BUDGET,
+        recipient="coord",
+        link=f"{BASE}/{own.key}",
+        minutes=minutes_to(GRID_NOW, own.quiet),
+        created_at=GRID_NOW,
+    )
+    assert [(g.recipient, g.text) for g in groups(pkg, stall)] == want
+
+    # attention: one message per lead/project chunk to the coordinator, each naming ITS lead's lanes
+    want = []
+    for part in partitions(items):
+        for chunk in watchdog._pack(part, lambda c: c.key):
+            want.append(
+                (
+                    "coord",
+                    core_text(
+                        monkeypatch,
+                        "_attention",
+                        w2n._row(),
+                        payload=core_payload(chunk[0]),
+                        tickets=compress_keys([c.key for c in chunk]),
+                    ),
+                )
+            )
+    attention = compose_input("attention", **base | dict(minutes=30))
+    assert [(g.recipient, g.text) for g in groups(pkg, attention)] == want
+
+    # unanswered and the nudge's own alert: ONE message, the longest quiet and the highest count
+    quiet = min(c.quiet for c in items)
+    count = max(c.nudges for c in items)
+    for kind, fn, row in (
+        ("unanswered", "_unanswered", w2n._row()),
+        ("alert", "_nudge_alert", w2n._row(last_error="no_pane")),
+    ):
+        lead = n_leads == 1  # one lead is named; several: none, which core calls "lane"
+        row = {**row, "delivery_recipient_id": "lead-1" if lead else None}
+        expect = core_text(
+            monkeypatch,
+            fn,
+            row,
+            quiet=(quiet, count),
+            tickets=compress_keys([c.key for c in items]),
+        )
+        got = groups(
+            pkg,
+            compose_input(
+                kind,
+                **base
+                | dict(
+                    who="lead-1" if lead else "",
+                    delivery_id="d_1",
+                    code="uncertain",
+                    detail="no_pane",
+                ),
+            ),
+        )
+        assert [(g.recipient, g.text) for g in got] == [("coord", expect)], kind
+
+    # both Planned summaries over the tickets' holders: the text AND who gets it
+    holders = [c.lead for c in items]
+    for code, kind in (
+        ("planned_stale", "planned_agent"),
+        ("planned_stale_late", "planned_coordinator"),
+    ):
+        minutes = (
+            watchdog.PLANNED_AGENT_MIN
+            if kind == "planned_agent"
+            else watchdog.PLANNED_COORDINATOR_MIN
+        )
+        got = groups(
+            pkg,
+            compose_input(
+                kind,
+                tuple(mem(f"CL-{n}", None) for n in range(1, len(holders) + 1)),
+                recipient="r1",
+                threshold_min=minutes,
+                holders=tuple(holders),
+            ),
+        )
+        assert [(g.recipient, g.text) for g in got] == [
+            ("r1", planned_core(monkeypatch, code, holders))
+        ], kind
+
+
+def test_a_members_own_who_beats_the_inputs_names_and_each_chunk_names_its_own_first_ticket(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    def member(key: str, **own: Any) -> v.NoticeMember:
+        return v.NoticeMember(
+            ticket_key=key,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient="l",
+            project="p",
+            **own,
+        )
+
+    # the input's names stand in only for a ticket that carries neither names nor an agent
+    got = groups(
+        pkg,
+        compose_input(
+            "attention",
+            (member("CL-1", who="agent-b"), member("CL-2")),
+            recipient="coord",
+            minutes=30,
+            blocked_names=("lane-a",),
+            max_keys_chars=6,  # one ticket per message
+        ),
+    )
+    assert [g.text.split(": ")[2].split(" ")[0] for g in got] == ["agent-b", "lane-a"]
+    # chunks of one partition: each is named by ITS first ticket, as core reads it
+    keys = [f"CL-{n}" for n in range(1000, 1030)]
+    members = tuple(member(k, who="x" if n < 14 else "y") for n, k in enumerate(keys))
+    got = groups(
+        pkg,
+        compose_input(
+            "attention", members, recipient="coord", minutes=30, max_keys_chars=CORE_BUDGET
+        ),
+    )
+    assert len(got) == 2
+    want = [
+        core_text(
+            monkeypatch,
+            "_attention",
+            w2n._row(),
+            payload={"agent": a},
+            tickets=compress_keys(list(c)),
+        )
+        for a, c in (("x", keys[:27]), ("y", keys[27:]))
+    ]
+    assert [g.text for g in got] == want
+    assert (
+        " x blocked" in got[0].text and " y blocked" in got[1].text
+    )  # chunk 2 starts at ticket 27 (y)

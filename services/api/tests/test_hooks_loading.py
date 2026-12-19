@@ -29,7 +29,7 @@ from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import DECISION_SPECS, SPECS
-from crewhub_loops.plugins import hook_load, loader_state, migrations
+from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
@@ -438,7 +438,11 @@ def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
             ),
         ),
     }
-    moved = [(f, m) for f, m in discover_plugins(ROOT / "plugins") if m.sdk == 2]
+    moved = [
+        (f, m)
+        for f, m in discover_plugins(ROOT / "plugins")
+        if m.sdk == 2 and m.id not in bundled.BUNDLED_BUILT_INS  # a built-in never had SDK 1 rows
+    ]
     assert [f.name for f, _m in moved] == sorted(seeds)  # a plugin that moves is added to `seeds`
     schema_sql = "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?"
     for folder, manifest in moved:

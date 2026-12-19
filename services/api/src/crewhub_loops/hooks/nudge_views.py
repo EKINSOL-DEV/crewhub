@@ -103,7 +103,12 @@ class PlannedCandidate:
     waiting_min: int
     threshold_min: int  # how long in Planned before this notice is due
     window_min: int  # at most one such notice per recipient in this many minutes
-    last_notice_at: str | None = None  # the recipient's LAST Planned notice (this level), if any
+    # the recipient's LAST Planned notice of EITHER level, if any: when it was last tried to be said
+    # (`COALESCE(claimed_at, created_at)`); the window is one per recipient, whatever the level
+    last_notice_at: str | None = None
+    # the recipient has a Planned notice that is still waiting to be said (unsent and unclaimed): it
+    # blocks another one however old it is (a recipient that cannot be reached gets no queue)
+    notice_waiting: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,6 +172,11 @@ class NoticeMember:
     recipient: str | None = (
         None  # who THIS ticket's line goes to by default (the mapping a grouping is held to)
     )
+    project: str | None = None  # the project of the ticket: a message never mixes two projects
+    # an attention notice, per ticket (each lead has its own blocked lanes and agent): the blocked
+    # lanes' names, and the agent when none is blocked; unset: the input's own
+    blocked_names: tuple[str, ...] = ()
+    who: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +201,17 @@ class ComposeInput:
     threshold_min: int  # a Planned notice: how long in Planned
     holders: tuple[str, ...]  # a coordinator's Planned notice: who holds the tickets
     max_keys_chars: int  # characters of keys one message may hold
+    # a stall: when the DELIVERY was made; the quiet minutes are counted to it, so a retry later
+    # repeats the same line. None: counted to `now`.
+    created_at: str | None = None
+    # an attention notice: the blocked lanes' names (the notice names the first three); empty: it
+    # names `who` (the agent), and `who` empty: "lane"
+    blocked_names: tuple[str, ...] = ()
+    # the conditions under which core says nothing, decided by the caller from the stored rows:
+    # an attention notice whose dedupe key is not `t:<ticket>:<episode>:attention`, and an alert
+    # of a delivery that is not a stall's
+    episode_valid: bool = True
+    stalled_delivery: bool = True
 
 
 @dataclass(frozen=True, kw_only=True)

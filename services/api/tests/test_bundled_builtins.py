@@ -134,7 +134,11 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
         app.dependency_overrides[current_principal] = lambda: ADMIN
         response = client.get("/api/plugins")
         listed = response.json()
-    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "ERROR" and r.name == "crewhub_loops.plugins.hook_load"
+    ]  # (this fake program folder lacks the shipped watchdog-nudge: its own `missing` line is pinned elsewhere)
     assert errors == ["plugins: bundled built-in release-report discarded: register_failed"]
     assert response.status_code == 200, listed
     assert listed["builtins"] == [

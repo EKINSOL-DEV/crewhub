@@ -616,6 +616,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             type(exc).__name__,
         )
         raise
+    bundled.report_shipped(directory, found.genuine, removed, prepared.unavailable)
     log.info(
         "plugins: %d loaded from %s (%s)",
         len(registry.installed),

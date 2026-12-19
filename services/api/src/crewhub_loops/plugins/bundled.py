@@ -48,21 +48,55 @@ BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge
 # package adds its id here (R2 `release-report`, W3 `watchdog-nudge`), so nothing is demanded of a
 # program that does not carry it yet.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
+# The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
+# it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
+# are pinned by a test. A closed list: it grows with the package that ships.
+SHIPPED_BUNDLED: frozenset[str] = frozenset({"watchdog-nudge"})
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 4 * 1024 * 1024
 
 
+def plugins_dir_for(module_file: Path) -> Path:
+    """The program's `plugins/` folder, from where THIS module's file sits (a pure function of the
+    path; no folder is looked for). Four layouts, none chosen by what exists on the machine:
+    - the image and a source checkout run `<root>/services/api/src/crewhub_loops/...`:
+      `<root>/plugins` (`/app/plugins` in the image);
+    - a service release (`clients/service_release.py`) installs the wheel into `<release>/.venv`:
+      `<release>/plugins`;
+    - a source install (`scripts/install-source.sh`) installs it into `<source>/services/api/.venv`:
+      `<source>/plugins`.
+    A `.venv` ancestor counts only when the file sits under its `lib/*/site-packages`."""
+    parts = module_file.parts
+    if "site-packages" in parts:
+        for venv in module_file.parents:
+            if venv.name == ".venv" and parts[len(venv.parts) : len(venv.parts) + 1] == ("lib",):
+                base = venv.parent
+                if base.name == "api" and base.parent.name == "services":
+                    base = base.parent.parent  # <source>/services/api/.venv
+                return base / "plugins"
+    return module_file.parents[5] / "plugins"
+
+
 def program_plugins_dir() -> Path:
     """The program's own `plugins/` folder, from where the program itself runs: the desktop bundle's
-    `resources/plugins` when frozen, else the `plugins/` next to the source tree (that is
-    `/app/plugins` in the image, because the program runs from `/app` there). Never a folder chosen
-    by what else happens to exist on the machine."""
+    `resources/plugins` when frozen, else the folder `plugins_dir_for` derives from this file (that
+    is `/app/plugins` in the image). Never a folder chosen by what else happens to exist on the
+    machine."""
     frozen = getattr(sys, "_MEIPASS", None)
     if frozen:
-        return Path(frozen) / "resources" / "plugins"
-    return Path(__file__).resolve().parents[5] / "plugins"
+        return Path(frozen).resolve() / "resources" / "plugins"
+    return plugins_dir_for(Path(__file__).resolve())
+
+
+def same_folder(a: Path, b: Path) -> bool:
+    """The two paths are one folder (symlinks, `..` and relative spellings resolved); an unreadable
+    path is not."""
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
 
 
 def trusted_root() -> Path | None:
@@ -333,3 +367,29 @@ def builtin_states(
         elif plugin_id in genuine:
             states.append(BuiltinState(plugin_id, "ok"))
     return states
+
+
+def report_shipped(
+    directory: Path,
+    genuine: Collection[str],
+    removed: Collection[str],
+    unavailable: Collection[str],
+) -> None:
+    """ONE line per shipped built-in at the end of a start (logger `crewhub_loops.plugins.bundled`):
+    INFO `built-in plugin <id>: ok (genuine)`, ERROR `built-in plugin <id>: missing
+    (kind=bundled_missing)` or `built-in plugin <id>: unavailable (kind=discarded)`, INFO
+    `built-in plugin <id>: removed (kind=removed)` when an admin removed it. The id and a fixed kind
+    word only, no plugin text. Said only when the plugins folder IS the program's own: a test app or
+    an operator's override folder is not the shipped release and stays quiet. (A package that is
+    present but not genuine never gets here: it stopped the start with its own loader line.)"""
+    if not same_folder(directory, program_plugins_dir()):
+        return
+    for plugin_id in sorted(SHIPPED_BUNDLED):
+        if plugin_id in removed:
+            log.info("built-in plugin %s: removed (kind=removed)", plugin_id)
+        elif plugin_id in unavailable:
+            log.error("built-in plugin %s: unavailable (kind=discarded)", plugin_id)
+        elif plugin_id in genuine:
+            log.info("built-in plugin %s: ok (genuine)", plugin_id)
+        else:
+            log.error("built-in plugin %s: missing (kind=bundled_missing)", plugin_id)
