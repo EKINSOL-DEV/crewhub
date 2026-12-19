@@ -88,6 +88,8 @@ crewhub ticket progress AP-3 "starting the export fix"
 # ask a person a ROUND of questions (choices as buttons, a recommended answer): see "Asking a person"
 crewhub ticket ask AP-3 --question "Bleed?" --option "3 mm" --option "5 mm" --recommend "3 mm" --question "Which paper?"
 crewhub ticket withdraw AP-3
+# take ONE round back (the other rounds and the wait stay, unless no open question is left)
+crewhub ticket grill-withdraw AP-3 --round 1
 
 # read the questions of a ticket with their answers (a GRILL ticket is the same thing on a ticket made only to ask; `ticket grill` is the older name)
 crewhub ticket ask AP-3
