@@ -22,7 +22,12 @@ from typing import TypeVar
 F = TypeVar("F", bound=Callable[..., object])
 
 
-RESERVED_ARGS = frozenset({"project_id", "spec_name", "self"})  # the names `Session.call` uses
+RESERVED_ARGS = frozenset(
+    {"project_id", "spec_name", "feature_id", "self"}
+)  # the names a call uses
+# The ONE hook that took `feature_id` before it was reserved (`run_targeted` names the feature
+# positionally, so a hook argument of that name could never collide, but a new one is not allowed):
+RESERVED_EXCEPTIONS = {"on_state_changed": frozenset({"feature_id"})}
 
 
 class Kind(StrEnum):
@@ -81,10 +86,11 @@ class HookSpec:
         object.__setattr__(self, "scope", Scope(self.scope))
         if not self.name or self.name != self.name.strip():
             raise ValueError("a hook has a name")
-        if set(self.args) & RESERVED_ARGS:
-            raise ValueError(
-                f"hook {self.name}: {sorted(set(self.args) & RESERVED_ARGS)} are names of the call"
-            )
+        reserved = set(self.args) & (
+            RESERVED_ARGS - RESERVED_EXCEPTIONS.get(self.name, frozenset())
+        )
+        if reserved:
+            raise ValueError(f"hook {self.name}: {sorted(reserved)} are names of the call")
         if len(set(self.args)) != len(self.args):
             raise ValueError(f"hook {self.name}: an argument is named twice")
         if self.firstresult and self.kind is not Kind.VETO and self.kind is not Kind.COLLECT:

@@ -31,6 +31,7 @@ from crewhub_loops.hooks.nudge_views import (
     Eligibility,
     ObservationAnswer,
 )
+from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import bundled, hook_load
 from crewhub_loops.plugins.errors import PluginError
@@ -138,6 +139,7 @@ def marked(hook: str, name: str = "impl") -> Callable[..., object]:
 @pytest.fixture(autouse=True)
 def fresh_refusal_log() -> None:
     dispatch._targeted_logged.clear()  # one line per hook and kind PER PROCESS: each test starts fresh
+    dispatch._targeted_summarised.clear()
 
 
 def test_the_loader_passes_the_exemption_only_to_the_owner_that_is_genuine():
@@ -522,3 +524,52 @@ def test_the_loader_refuses_a_genuine_owner_when_the_removals_could_not_be_read(
         with TestClient(app):
             pass
     assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", OWNER)
+
+
+def test_feature_id_is_a_reserved_argument_name_except_for_the_one_hook_that_had_it():
+    with pytest.raises(ValueError, match="feature_id"):
+        HookSpec("another", Kind.COLLECT, args=("feature_id",))
+    with pytest.raises(ValueError, match="feature_id"):
+        HookSpec("on_unload", Kind.COLLECT, args=("feature_id", "enabled"))  # not its exception
+    HookSpec("on_state_changed", Kind.COLLECT, args=("feature_id", "enabled"))  # the named one
+    with pytest.raises(ValueError, match="project_id"):  # the exception is narrow: only feature_id
+        HookSpec("on_state_changed", Kind.COLLECT, args=("project_id",))
+    assert all(
+        "feature_id" not in s.args for s in SPECS if s.name != "on_state_changed"
+    )  # nobody else has it
+
+
+def test_the_same_refusal_on_two_hooks_through_two_dispatchers_is_one_line_per_hook(
+    caplog: pytest.LogCaptureFixture,
+):
+    sessions = [world({})[1] for _ in range(2)]  # two dispatchers
+    with caplog.at_level(logging.WARNING, logger="crewhub_loops.hooks.dispatch"):
+        for session in sessions:
+            for hook in ("compose_nudge", "on_planned_scan"):
+                got = session.run_targeted(hook, OWNER, wrong=1)  # the same kind on each hook
+                assert got.reason == "bad_arguments"
+            for hook in ("on_state_changed", "on_unload", "on_event"):  # known, not decision hooks
+                assert session.run_targeted(hook, OWNER).reason == "not_open"
+            assert session.run_targeted("no_such", OWNER).reason == "not_open"
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2 + 3 + 1, lines
+    for hook in ("compose_nudge", "on_planned_scan", "on_state_changed", "on_unload", "on_event"):
+        assert sum(f"run_targeted {hook}:" in line for line in lines) == 1, hook
+    assert sum("run_targeted no_such:" in line for line in lines) == 1  # the real name, always
+    assert not any(" other" in line for line in lines)
+
+
+def test_the_refusal_log_has_a_fixed_number_of_keys_and_then_one_summary(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(dispatch, "TARGETED_MAX_KEYS", 3)
+    _, session = world({})
+    with caplog.at_level(logging.WARNING, logger="crewhub_loops.hooks.dispatch"):
+        for n in range(10):  # ten different names, twice each
+            session.run_targeted(f"made_up_{n}", OWNER)
+            session.run_targeted(f"made_up_{n}", OWNER)
+        session.run_targeted("compose_nudge", OWNER, wrong=1)  # a new key above the cap
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 3 + 1, lines  # the three keys, then ONE summary, however many more
+    assert lines[-1] == "hooks: run_targeted: further refusals summarised"
+    assert len(dispatch._targeted_logged) == 3  # the set cannot grow past the cap

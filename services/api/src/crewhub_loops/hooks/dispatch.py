@@ -313,21 +313,28 @@ class Dispatcher:
 _targeted_logged: set[tuple[str, str]] = (
     set()
 )  # (hook, kind) of a `run_targeted` refusal, per process
+_targeted_summarised: list[bool] = []  # the one "further refusals summarised" line was logged
 _targeted_lock = threading.Lock()
+TARGETED_MAX_KEYS = 64  # distinct (hook, kind) lines per process; above it ONE summary line
 
 
 def _log_targeted_once(hook: str, kind: str, exc: BaseException | None) -> None:
+    hook = hook[:60]  # a name core code passes; never unbounded text in a log line
+    args: tuple[str, ...]
     with _targeted_lock:
         if (hook, kind) in _targeted_logged:
             return
-        _targeted_logged.add((hook, kind))
+        if len(_targeted_logged) >= TARGETED_MAX_KEYS:
+            if _targeted_summarised:
+                return
+            _targeted_summarised.append(True)
+            line, args = "hooks: run_targeted: further refusals summarised", ()
+        else:
+            _targeted_logged.add((hook, kind))
+            line = "hooks: run_targeted %s: refused: %s%s"
+            args = (hook, kind, f" ({type(exc).__name__})" if exc else "")
     try:
-        log.warning(
-            "hooks: run_targeted %s: refused: %s%s",
-            hook,
-            kind,
-            f" ({type(exc).__name__})" if exc else "",
-        )
+        log.warning(line, *args)
     except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
         pass
 
@@ -470,9 +477,9 @@ class Session:
 
     def _refused(self, hook: str, kind: str, exc: BaseException | None = None) -> Targeted:
         """The one refusal: a fixed word, ONE log line per hook and kind in the whole process (the
-        exception CLASS only, never a plugin's text; a name the caller made up is not printed)."""
-        name = hook if hook in DECISION_HOOKS else "other"
-        _log_targeted_once(name, kind, exc)
+        exception CLASS only, never a plugin's text). `hook` is the name the caller asked for (core
+        code, never a plugin's text); the number of distinct (hook, kind) lines is capped."""
+        _log_targeted_once(hook, kind, exc)
         status = "failed" if kind == "failed" else "malformed" if kind == "malformed" else "missing"
         return Targeted(status, None, kind)  # type: ignore[arg-type]
 
