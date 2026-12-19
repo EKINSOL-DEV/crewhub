@@ -715,10 +715,10 @@ class PluginLifecycle:
 
     `open(app, state)`: load every plugin (`setup_plugins`), then start the timers they registered.
     `close()`: stop the timers (a run in flight ends before the database closes), then run the
-    SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Each step is guarded: one that
-    raises is logged by its class name only and the next one still runs, so a plugin can never keep
-    the rest of the shutdown (the watchdog, the database) from running. `close` is idempotent and a
-    no-op when `open` did not complete.
+    SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Exactly the calls the lifespan
+    made before, in the same order, with the same errors: an exception from a step propagates and
+    the steps after it do not run. `close` runs once (a second call does nothing) and does nothing
+    when `open` did not complete.
 
     The timer starter is injected: the app passes its own module-level `start_plugin_timers`,
     looked up at call time, so the test worlds that replace that name keep working unedited."""
@@ -728,22 +728,17 @@ class PluginLifecycle:
         self._registry: PluginRegistry | None = None
 
     def open(self, app: FastAPI, state: AppState) -> PluginRegistry:
-        self._registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
-        self._start_timers(self._registry)
-        return self._registry
+        registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
+        self._start_timers(registry)
+        self._registry = registry  # set only when the whole start went through
+        return registry
 
     async def close(self) -> None:
         registry, self._registry = self._registry, None
         if registry is None:
             return
-        try:
-            await stop_plugin_timers(registry)  # a run in flight ends before the db closes
-        except Exception as exc:  # noqa: BLE001 - the rest of the shutdown goes on
-            log.warning("plugins: stopping the timers raised (%s)", type(exc).__name__)
-        try:
-            unload_plugins(registry)  # CL-273: every `ctx.on_unload` undo runs when the app stops
-        except Exception as exc:  # noqa: BLE001 - the rest of the shutdown goes on
-            log.warning("plugins: the undos raised (%s)", type(exc).__name__)
+        await stop_plugin_timers(registry)  # a run in flight ends before the db closes
+        unload_plugins(registry)  # CL-273: every `ctx.on_unload` undo runs when the app stops
 
 
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
