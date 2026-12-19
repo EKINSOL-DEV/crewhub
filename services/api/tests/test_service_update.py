@@ -10,6 +10,7 @@ that the pointer is a valid release and that the backup snapshot survived on the
 finished forward, and the service has been started.
 """
 
+import functools
 import hashlib
 import io
 import json
@@ -38,9 +39,14 @@ XD, XC, XS, UNITS = (
 )
 OLD_RID, NEW_RID = "v1+" + "a" * 40, "v2+" + "b" * 40
 IID = "0123456789abcdef0123"
-PUBKEY = (
-    (Path(__file__).resolve().parents[3] / "signing" / "minisign.pub").read_text().strip()
-)  # the repository's own key (CL-536: one source, no literal)
+
+
+@functools.cache
+def pubkey() -> str:
+    """The repository's own public key (CL-536: one source, no literal), read on first use (CL-836: a module that only imports a name from this file reads nothing)."""
+    return (Path(__file__).resolve().parents[3] / "signing" / "minisign.pub").read_text().strip()
+
+
 HELPER = (
     "HELPER='import sys\\n\\nMAX_MEMBERS, MAX_BYTES = 50_000, 600 * 1024 * 1024\\n"
     'REQUIRED = ("RELEASE", "WEB-BUILT", "install.sh", "services/api/src/crewhub_loops/db/migrations/004_m.sql")\\n'
@@ -141,8 +147,14 @@ def wrapper_text(version: str) -> bytes:
     return service_cmd.wrapper_body(XD, XS, XC).encode()
 
 
+# CL-836: the power-cut matrix (`power_cut_cases`) is built at collection, when every importer of this module collects it. It only lists which recovery steps an update cut
+# leads to; the update reads the manifest's key only for its form (`service_extract.PUBKEY_RE`) and hands it to the fake `minisign`, which answers by rule, so the steps
+# never depend on the key's bytes. The probe uses this key of the right form, and collection reads no file; every test's World still carries the repository's own key.
+STEP_PROBE_KEY = "A" * 56
+
+
 class World:
-    def __init__(self, tar_bytes: bytes = GOOD) -> None:
+    def __init__(self, tar_bytes: bytes = GOOD, *, key: str | None = None) -> None:
         self.fs = FakeFs()
         self.db = FakeDb(self.fs)
         self.active = True  # the service runs from the start
@@ -180,7 +192,7 @@ class World:
             "install_id": IID,
             "port": 8420,
             "release": OLD_RID,
-            "pubkey": PUBKEY,
+            "pubkey": pubkey() if key is None else key,
             "uploads_backup": False,
         }
         fs.put(XC / "service.json", json.dumps(manifest))
@@ -439,7 +451,7 @@ def test_the_signature_the_digest_the_pinned_key_and_the_tag_are_checked() -> No
     world.run.rules.insert(0, (lambda argv: argv[:2] == ["/usr/bin/minisign", "-V"], (1, "")))
     before = untouched(world)
     assert world.update_new() == 6 and untouched(world) == before
-    assert ["-P", PUBKEY] == next(
+    assert ["-P", pubkey()] == next(
         c for c in world.run.calls if c[:2] == ["/usr/bin/minisign", "-V"]
     )[-2:]  # the key is the one from the manifest
     # the tarball is not the one the signed list names
@@ -592,7 +604,7 @@ def power_cut_cases() -> list:
         patch.setattr(service_cmd, "_tool", lambda candidates, _what: candidates[0])
         for mode in ("power", "kill"):
             for update_cut in UPDATE_CUTS:
-                world = World()
+                world = World(key=STEP_PROBE_KEY)
                 cut_the_update(world, mode, update_cut)
                 world.seen.clear()
                 assert world.update() == 0

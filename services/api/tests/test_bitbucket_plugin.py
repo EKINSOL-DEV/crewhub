@@ -125,6 +125,9 @@ def world(tmp_path: Path) -> Iterator[World]:
         yield World(client, settings.public_url)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_two_pull_requests_become_the_list_and_nothing_is_asked_twice(world: World) -> None:
     world.report_twg(True)
     world.couple()
@@ -156,6 +159,9 @@ def test_two_pull_requests_become_the_list_and_nothing_is_asked_twice(world: Wor
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_each_word_is_a_state_and_the_kept_list_survives_a_failed_refresh(world: World) -> None:
     world.report_twg(True)
     world.couple()
@@ -187,6 +193,9 @@ def test_each_word_is_a_state_and_the_kept_list_survives_a_failed_refresh(world:
     assert gone["lastWord"] == "expired" and [p["title"] for p in gone["pullRequests"]] == ["Kept"]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_only_an_admin_couples_and_nobody_sees_a_list_an_id_or_a_label_of_a_computer(
     world: World,
 ) -> None:
@@ -223,6 +232,9 @@ def test_only_an_admin_couples_and_nobody_sees_a_list_an_id_or_a_label_of_a_comp
     assert world.host not in str(admin) + str(member) and "mac" not in str(admin) + str(member)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_the_plugin_off_for_a_project_is_refused_and_twg_missing_asks_nothing(world: World) -> None:
     was, world.who = world.who, ADMIN
     revision = next(
@@ -255,6 +267,9 @@ def test_the_plugin_off_for_a_project_is_refused_and_twg_missing_asks_nothing(wo
     assert world.get_prs()["taskOpen"] and world.tasks() == 1
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_project_b_never_sees_project_a_not_even_through_busy(world: World) -> None:
     world.report_twg(True)
     world.couple(A, "secret-repo-of-a")

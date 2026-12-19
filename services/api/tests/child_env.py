@@ -2,13 +2,17 @@
 client) inherits them. The live-paths guard (`live_paths_guard.py`, CL-637) is an audit hook of ONE process: a child does not inherit it, and a child that falls back to a
 default (the client's `/run/crewhub-loops/api.sock`, the server's `/state`, `/data/uploads`, a secrets folder, the cache and run folders of the user's home) is neither
 blocked nor recorded. The cure here is the environment: `conftest.py` (`_no_caller_pane_environment`, after it clears the caller's HERDR_* and CREWHUB_*) sets each of the
-variables below to a path under the test's OWN temp folder, with `monkeypatch` (undone per test; per process under `-n 2`, each worker sets its own). THREAT MODEL: honest
-mistakes (a test that forgets to name a path), not an adversary: a child that clears its environment, or an interpreter a test starts with `env={...}` of its own, is not covered.
+variables below to a path under a folder that is never made, inside an UNWRITABLE folder of the worker (`unwritable_root`, CL-836: no temp folder and no home per test), with
+`monkeypatch` (undone per test; per process under `-n 2`, each worker sets its own). A read there finds nothing; a write there fails at once, in the test that tried it. A test
+that needs a real, empty home and real temp paths asks for conftest's `private_home` fixture: the same variables under its OWN temp folder, as every test had before CL-836.
+THREAT MODEL: honest mistakes (a test that forgets to name a path), not an adversary: a child that clears its environment, or an interpreter a test starts with `env={...}` of
+its own, is not covered.
 
 The paths are not created: a child that reads one finds nothing (a connect to the socket is refused, a folder is absent), which is the clean "not set up here". A test that
 needs a real folder sets the variable itself, after the fixture. `test_child_env.py` shows a child Python's paths under the temp folder, and that every absolute default path of
 `Settings` has its variable here (a new one fails that test until it is covered)."""
 
+import errno
 from pathlib import Path
 
 import pytest
@@ -120,13 +124,41 @@ def private_home(root: Path) -> Path:
     return root.parent / f"{root.name}-home"
 
 
-def set_safe_defaults(monkeypatch: pytest.MonkeyPatch, root: Path) -> dict[str, str]:
+def unwritable_root(base: Path) -> Path:
+    """CL-836: the folder every test's safe paths and HOME point under unless it asks for a private home: `<base>/no-home/never-made`, where `<base>/no-home` is made once,
+    EMPTY and read-only, so `never-made` can never be made. A read under it finds nothing (the clean "not set up here"); a write under it fails at once, in the test that
+    tried it, so no two tests can share a home by accident. A read-only folder does not stop root (a CI container, a self-hoster running as root): the write is TRIED, and
+    when it succeeds this raises, and the session stops before any test runs. Nothing is silently writable. The folder must be made HERE (a folder that is already there
+    raises: its contents and mode are not this function's), and only a refusal for the folder's permissions (EACCES, EPERM, EROFS) counts as "not writable": any other error
+    (a full disk, a quota, an I/O error) is raised as it is, never read as a pass."""
+    folder = base / "no-home"
+    folder.mkdir()
+    folder.chmod(0o555)
+    probe = folder / "write-probe"
+    try:
+        probe.mkdir()
+    except OSError as refused:
+        if refused.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return folder / "never-made"
+        raise
+    probe.rmdir()
+    raise RuntimeError(
+        f"CL-836: {folder} is read-only and was written all the same (this process may be root): the tests' safe paths would be writable and shared by every test. "
+        "Run the tests as an ordinary user; nothing was run."
+    )
+
+
+def set_safe_defaults(
+    monkeypatch: pytest.MonkeyPatch, root: Path, *, make_home: bool = True
+) -> dict[str, str]:
     """Point every variable of `SAFE_PATHS` at a path under `root` (nothing is created), HOME at a private, EMPTY home that is created (code looks at its home: `lstat`, a
     folder strictly under it, so a missing one is a different answer), and remove the mode switches; returns what was set. Everything that is relative to HOME (the backup
-    client's config and state, the Claude and Codex configuration and skill installs, the host client's `~/.local` folders, `lane-watch`'s `~` spool) follows it."""
+    client's config and state, the Claude and Codex configuration and skill installs, the host client's `~/.local` folders, `lane-watch`'s `~` spool) follows it.
+    `make_home=False` (CL-836: the autouse defaults under `unwritable_root`) points HOME at the same place and makes nothing."""
     set_to = {name: str(root / relative) for name, relative in SAFE_PATHS.items()}
     home = private_home(root)
-    home.mkdir(exist_ok=True)
+    if make_home:
+        home.mkdir(exist_ok=True)
     set_to["HOME"] = str(home)
     for name, value in set_to.items():
         monkeypatch.setenv(name, value)
