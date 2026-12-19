@@ -86,7 +86,7 @@ def program_plugins_dir() -> Path:
     machine."""
     frozen = getattr(sys, "_MEIPASS", None)
     if frozen:
-        return Path(frozen) / "resources" / "plugins"
+        return Path(frozen).resolve() / "resources" / "plugins"
     return plugins_dir_for(Path(__file__).resolve())
 
 

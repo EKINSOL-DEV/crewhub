@@ -5,6 +5,7 @@ four functions the package REGISTERED, not through its helpers."""
 
 import ast
 import importlib
+import importlib.util
 import itertools
 import json
 import logging
@@ -301,6 +302,15 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
     # the REAL collected owner: no timer, no route, nothing it keeps for later
     owner = registry.installed["watchdog-nudge"].context
     assert owner.timers == [] and list(owner.router.routes) == []
+    # no lifecycle callback either: the default lifespan, no startup or shutdown handler
+    assert owner.router.on_startup == [] and owner.router.on_shutdown == []
+    assert type(owner.router.lifespan_context).__name__ == "_DefaultLifespan"
+    # exactly the four decision hooks in the real registry: no on_unload, no event hook
+    assert sorted(
+        hook
+        for hook, impls in table.impls.items()
+        if any(i.feature_id == "watchdog-nudge" for i in impls)
+    ) == sorted(v.DECISION_HOOKS)
     described = state.services[hook_load.HOOKS_SERVICE_KEY].registry.describe_installed()
     assert not [r for r in described["routes"] if r["feature"] == "watchdog-nudge"]
     assert not list(PACKAGE.rglob("*.pyc")), "the loader wrote bytecode into the package"
@@ -930,3 +940,152 @@ def test_no_path_in_src_calls_run_targeted_yet():
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
     assert used == []
+
+
+# ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------
+
+
+def test_a_retried_stall_counts_its_minutes_to_the_deliverys_creation_not_to_now(
+    pkg: SimpleNamespace,
+):
+    quiet, created = "2026-12-19T10:29:00Z", "2026-12-19T11:00:00.000Z"
+    members = (mem("CL-9", quiet),)  # the delivery's own ticket (CL-21) has resumed: a group line
+    retried = groups(pkg, compose_input("stall", members, created_at=created))
+    fresh = groups(pkg, compose_input("stall", members))
+    assert "31 min" in retried[0].text and "91 min" in fresh[0].text  # 11:00 vs 12:00, from 10:29
+    assert retried[0].text.replace("31 min", "91 min") == fresh[0].text
+
+
+def test_attention_members_are_never_packed_across_a_lead_or_a_project(pkg: SimpleNamespace):
+    members = (
+        mem("CL-1", None, recipient="lead-a", project="p1"),
+        mem("CL-2", None, recipient="lead-a", project="p1"),
+        mem("AC-1", None, recipient="lead-a", project="p2"),
+        mem("CL-3", None, recipient="lead-b", project="p1"),
+    )
+    got = groups(pkg, compose_input("attention", members, recipient="coord", who="lane-a"))
+    assert [g.ticket_keys for g in got] == [("CL-1", "CL-2"), ("AC-1",), ("CL-3",)]
+    assert {g.recipient for g in got} == {"coord"}  # the coordinator is the recipient of each
+
+
+def attention_core(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], **fake: Any) -> str | None:
+    return core_text(monkeypatch, "_attention", row, **fake)
+
+
+def test_the_attention_names_the_lanes_clipped_else_the_agent_else_lane_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    keys = ("CL-1", "CL-2")
+    long = "x" * 24
+    four = [{"name": n, "status": "blocked"} for n in ("a", "b", "c", long)]
+    cases: list[tuple[dict[str, Any], dict[str, Any]]] = [
+        (
+            {"members": [{"name": long, "status": "blocked"}]},
+            {"blocked_names": (long,), "who": "z"},
+        ),
+        ({"members": four}, {"blocked_names": ("a", "b", "c", long), "who": "z"}),
+        ({"agent": "lead-z"}, {"who": "lead-z"}),  # no blocked lane: the agent
+        ({"agent": "y" * 25}, {"who": "y" * 25}),  # the agent is clipped too
+        ({}, {"who": ""}),  # nothing: "lane"
+    ]
+    for payload, over in cases:
+        want = attention_core(monkeypatch, w2n._row(), payload=payload)
+        assert texts(pkg, notice("attention", keys, quiet=None, **over)) == [want], payload
+    # a key that is not t:<ticket>:<episode>:attention: core says nothing, the caller says so
+    assert attention_core(monkeypatch, w2n._row(dedupe_key="x")) is None
+    assert groups(pkg, notice("attention", keys, quiet=None, episode_valid=False)) == ()
+
+
+def test_an_alert_of_a_delivery_that_is_not_a_stalls_says_nothing_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    assert core_text(monkeypatch, "_nudge_alert", w2n._row(delivery_reason="lane")) is None
+    assert groups(pkg, notice("alert", ("CL-1",), stalled_delivery=False)) == ()
+    assert groups(pkg, notice("alert", ("CL-1",))) != ()
+
+
+def test_the_longest_quiet_is_the_minimum_raw_stamp_as_cores_sql_takes_it(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    """min() of the raw strings: an empty one wins, and then it cannot be read: no notice (the old
+    plugin dropped it and used the other ticket's time)."""
+    good = "2026-12-19T11:00:00.000Z"
+    for kind, fn in (("unanswered", "_unanswered"), ("alert", "_nudge_alert")):
+        members = (mem("CL-1", ""), mem("CL-2", good))
+        i = compose_input(kind, members, recipient="coord", delivery_id="d_1", code="uncertain")
+        assert groups(pkg, i) == ()
+        assert core_text(monkeypatch, fn, w2n._row(), quiet=("", 1)) is None
+        # with the stamps in the other order the minimum is the earlier REAL one, as in core
+        ok = compose_input(
+            kind,
+            (mem("CL-1", good), mem("CL-2", "2026-12-19T10:29:00Z")),
+            recipient="coord",
+            delivery_id="d_1",
+            code="uncertain",
+            who="lead-a",
+        )
+        assert "(since 10:29 UTC)" in texts(pkg, ok)[0]
+
+
+def test_a_frozen_folder_behind_a_symlink_is_resolved_like_the_other_roads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    real = tmp_path / "real"
+    (real / "resources" / "plugins").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(sys, "_MEIPASS", str(link), raising=False)
+    assert bundled.program_plugins_dir() == (real / "resources" / "plugins").resolve()
+    assert bundled.same_folder(link / "resources" / "plugins", bundled.program_plugins_dir())
+
+
+def load_inventory_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "chl_bundled_inventory", ROOT / "scripts" / "bundled_inventory.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_inventory_hashes_the_committed_blobs_and_refuses_what_differs_from_them(
+    tmp_path: Path,
+):
+    inv = load_inventory_script()
+    tracked = [
+        inv.Tracked(PurePosixPath("plugin.json"), "100644", b'{"id": "x"}\n'),
+        inv.Tracked(PurePosixPath("a.py"), "100644", b"x = 1\nprint(x)\n"),
+    ]
+    folder = tmp_path / "x"
+    folder.mkdir()
+    for t in tracked:
+        (folder / t.path).write_bytes(t.data)
+    assert inv.problems(tracked, folder, "") == []
+    # the digest is the loader's own, over the blobs
+    assert inv.digest_of(tracked) == bundled.package_sha256(folder)
+    # git calls a CRLF copy clean (.gitattributes), the loader hashes its bytes: refused
+    (folder / "a.py").write_bytes(b"x = 1\r\nprint(x)\r\n")
+    assert any("differs" in p for p in inv.problems(tracked, folder, ""))
+    (folder / "a.py").write_bytes(tracked[1].data)
+    # an untracked or ignored file, a symlink, a mode that is not a plain file, git's own status
+    (folder / ".DS_Store").write_bytes(b"")
+    assert any("not the tracked" in p for p in inv.problems(tracked, folder, ""))
+    (folder / ".DS_Store").unlink()
+    (folder / "a.py").unlink()
+    (folder / "a.py").symlink_to(folder / "plugin.json")
+    assert any("not a plain file" in p for p in inv.problems(tracked, folder, ""))
+    (folder / "a.py").unlink()
+    (folder / "a.py").write_bytes(tracked[1].data)
+    assert any(
+        "mode 120000" in p
+        for p in inv.problems([inv.Tracked(PurePosixPath("a.py"), "120000", b"")], folder, "")
+    )
+    assert inv.problems(tracked, folder, "!! plugins/x/__pycache__/\n")
+
+
+def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob():
+    """Independent of the script: the committed bytes of the package carry no CR, so the checkout
+    on any platform (autocrlf or not) hashes as the inventory says."""
+    for path in PACKAGE.iterdir():
+        assert b"\r" not in path.read_bytes(), path.name

@@ -197,6 +197,17 @@ class ComposeInput:
     threshold_min: int  # a Planned notice: how long in Planned
     holders: tuple[str, ...]  # a coordinator's Planned notice: who holds the tickets
     max_keys_chars: int  # characters of keys one message may hold
+    # a stall: when the DELIVERY was made; the quiet minutes are counted to it, so a retry later
+    # repeats the same line. None: counted to `now`.
+    created_at: str | None = None
+    # an attention notice: the blocked lanes' names (the notice names the first three); empty: it
+    # names `who` (the agent), and `who` empty: "lane"
+    blocked_names: tuple[str, ...] = ()
+    # the conditions under which core says nothing, decided by the caller from the stored rows:
+    # an attention notice whose dedupe key is not `t:<ticket>:<episode>:attention`, and an alert
+    # of a delivery that is not a stall's
+    episode_valid: bool = True
+    stalled_delivery: bool = True
 
 
 @dataclass(frozen=True, kw_only=True)

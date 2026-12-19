@@ -202,6 +202,17 @@ def _minutes(now: str, since: datetime | None) -> int:
     return max(0, int((parse(now) - since).total_seconds() // 60))
 
 
+def _attention_who(i: ComposeInput) -> str:
+    """The lanes a notice names: the first three blocked ones (each clipped), else the agent, else
+    "lane"."""
+    if i.blocked_names:
+        names = [short(n) for n in i.blocked_names]
+        return ",".join(names[:MAX_NAMES]) + (
+            f",+{len(names) - MAX_NAMES}" if len(names) > MAX_NAMES else ""
+        )
+    return short(i.who or "lane")
+
+
 def _count(members: Sequence[NoticeMember]) -> int:
     n = max((m.reminder for m in members), default=0)
     return n if 0 <= n < 100 else 0
@@ -238,7 +249,7 @@ def _stall(i: ComposeInput) -> tuple[ComposedGroup, ...]:
                 prefix=i.prefix,
                 shown=compress_keys(keys),
                 many=len(chunk) > 1,
-                minutes=_minutes(i.now, min(stamps) if stamps else None),
+                minutes=_minutes(i.created_at or i.now, min(stamps) if stamps else None),
                 since=_since(chunk),
                 subtasks=[(k, m.subtasks) for k, m in zip(keys, chunk, strict=True) if m.subtasks],
                 reminder=reminder,
@@ -265,25 +276,40 @@ def compose(i: ComposeInput) -> Composition:
     if i.kind == "stall":
         return Composition(groups=_stall(i))
     if i.kind == "attention":
-        groups = tuple(
-            ComposedGroup(
-                recipient=i.recipient,
-                ticket_keys=tuple(m.ticket_key for m in chunk),
-                text=text.attention_line(
-                    tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
-                    who=i.who,
-                    minutes=i.minutes,
-                ),
+        if not i.episode_valid or not i.members:
+            return Composition(groups=())
+        who = _attention_who(i)
+        parts: dict[tuple[str | None, str | None], list[NoticeMember]] = {}
+        for m in i.members:  # one message never mixes two leads or two projects
+            parts.setdefault((m.recipient, m.project), []).append(m)
+        return Composition(
+            groups=tuple(
+                ComposedGroup(
+                    recipient=i.recipient,
+                    ticket_keys=tuple(m.ticket_key for m in chunk),
+                    text=text.attention_line(
+                        tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
+                        who=who,
+                        minutes=i.minutes,
+                    ),
+                )
+                for part in parts.values()
+                for chunk in _pack(part, i.max_keys_chars)
             )
-            for chunk in _pack(i.members, i.max_keys_chars)
         )
-        return Composition(groups=groups)
     keys = [safe(m.ticket_key) for m in i.members]
     if i.kind in ("unanswered", "alert"):
-        stamps = _stamps(i.members)
-        if not stamps or not i.delivery_id or not keys:
+        if i.kind == "alert" and not i.stalled_delivery:
             return Composition(groups=())
-        since = min(stamps)
+        # the longest quiet, as core's SQL takes it: the minimum RAW stamp (an empty one wins), then
+        # parsed; an unusable one is no notice
+        raws = [m.quiet_since for m in i.members if m.quiet_since is not None]
+        if not raws or not i.delivery_id or not keys:
+            return Composition(groups=())
+        try:
+            since = parse(min(raws))
+        except ValueError:
+            return Composition(groups=())
         common: dict[str, Any] = {
             "tickets": compress_keys(keys),
             "lead": short(i.who or "lane"),
