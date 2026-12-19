@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from crewhub_loops.contracts.hosts import HostReportIn
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import migrate
@@ -40,6 +42,9 @@ def world() -> Database:
     return db
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_doctor_report_body_reaches_the_api_and_the_tools_fact_turns_true(monkeypatch) -> None:
     crewhub = cli()
     db = world()

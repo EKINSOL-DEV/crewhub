@@ -219,6 +219,9 @@ IDS = [
 ]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 @pytest.mark.parametrize(("real_door", "name", "half"), CASES, ids=IDS, indirect=["real_door"])
 def test_the_door_of_a_desktop_write_route(real_door, name, half) -> None:  # type: ignore[no-untyped-def]
     check_route(real_door, ROUTES[name], half)

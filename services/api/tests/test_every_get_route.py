@@ -288,6 +288,9 @@ def test_every_get_route_never_fails_for_the_router_agent(readonly: TestClient, 
     still_untouched(readonly)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_an_agents_keys_say_which_scope_each_one_has(client: TestClient) -> None:
     """CL-244: the deploy lead had an agent key and an admin key and nothing showed which was which."""
     import secrets
@@ -304,6 +307,9 @@ def test_an_agents_keys_say_which_scope_each_one_has(client: TestClient) -> None
     assert sorted(k["scope"] for k in listed["keys"]) == ["admin", "agent"]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_the_crewhub_lead_removes_a_trial_lead_with_its_admin_key(client: TestClient) -> None:
     """Prod, 7/10 (CL-247): `crewhub agent remove` with the admin key got 403 before the route ran:
     DELETE /api/agents/<name> was not in the admin key's route list."""
@@ -331,6 +337,9 @@ def test_the_crewhub_lead_removes_a_trial_lead_with_its_admin_key(client: TestCl
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_the_admin_key_may_ask_who_it_is_and_nothing_else_new(client: TestClient) -> None:
     """CL-268: a person's shell with the crewhub lead's ADMIN key asks `GET /api/auth/me` (`agent start --worker` checks the caller is a lead). It was refused
     before the route ran (outside the admin key scope); exactly that one read is allowed now."""

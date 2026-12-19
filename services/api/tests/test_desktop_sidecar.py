@@ -119,6 +119,9 @@ def test_the_serve_environment_is_names_and_paths_on_loopback_and_the_parent_wat
     assert entry.parent_alive(os.getpid())
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_build_scripts_parse() -> None:
     for script in (ROOT / "apps" / "desktop" / "scripts").glob("*.sh"):
         assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0  # noqa: S603, S607
@@ -1459,6 +1462,9 @@ def test_adopt_listener_refuses_anything_else_and_closes_it(what, capsys) -> Non
         os.close(extra)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_listening_socket_handed_to_a_child_process_is_the_one_it_accepts_on() -> None:
     """The road itself, with real processes: the parent binds and listens, the child gets the descriptor by `pass_fds` (inheritable for that one child),
     adopts it and accepts the parent's connection; the parent can close its own copy after the spawn and the port is still the child's."""
@@ -2148,6 +2154,9 @@ def test_the_importers_a_bundle_test_made_are_not_left_in_the_path_cache(
         world.close()
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_release_sidecar_started_as_a_program_refuses_a_lab_option_before_the_data_folder(
     tmp_path: Path,
 ) -> None:
@@ -2192,6 +2201,9 @@ def test_the_old_trust_program_environment_key_changes_nothing(
     assert "CHL_TRUST_PROGRAM" not in (ENTRY.parent / "entry.py").read_text()
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_release_app_refuses_a_sidecar_folder_that_is_not_marked_release_before_anything_is_built(
     tmp_path: Path,
 ) -> None:
@@ -2386,6 +2398,9 @@ def test_the_byte_scrub_matches_the_home_on_a_path_boundary_and_a_non_utf8_accou
     )  # ours too: class only
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_jobs_uncaught_traceback_is_scrubbed_by_the_supervisor_before_its_log_and_a_slow_disk_never_blocks_it(
     tmp_path, monkeypatch
 ) -> None:
@@ -2479,6 +2494,9 @@ def test_an_uncaught_exception_is_written_inside_the_scrub_as_class_and_frames_w
     assert "login-like-synthetic-value" not in written and str(home) not in written
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_traceback_logged_by_a_handler_the_engine_does_not_own_keeps_no_foreign_message(
     tmp_path, monkeypatch
 ) -> None:
@@ -2510,6 +2528,9 @@ def test_a_traceback_logged_by_a_handler_the_engine_does_not_own_keeps_no_foreig
     assert "unable to open" not in written and "second line" not in written
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_traceback_that_arrives_as_a_plain_message_is_cut_at_the_writer(
     tmp_path, monkeypatch
 ) -> None:
@@ -2664,6 +2685,9 @@ def _stream_handler(fmt: str):  # noqa: ANN202
     return handler
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 @pytest.mark.parametrize(
     ("config_logging", "handler_format", "prefix"),
     [
@@ -2689,6 +2713,9 @@ def test_a_failed_lifespan_through_the_real_route_leaves_no_message_line_in_the_
     assert prefix in written
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_logged_exception_with_and_without_a_traceback_under_the_default_logging_prefix(
     tmp_path, monkeypatch
 ) -> None:
@@ -2726,6 +2753,9 @@ def test_a_logged_exception_with_and_without_a_traceback_under_the_default_loggi
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_traceback_module_is_class_only_with_chains_and_put_back_on_exit(
     tmp_path, monkeypatch
 ) -> None:
@@ -2772,6 +2802,9 @@ def test_the_traceback_module_is_class_only_with_chains_and_put_back_on_exit(
     ) == originals
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_warning_prints_where_and_what_kind_never_its_text_also_through_the_logging_capture(
     tmp_path, monkeypatch
 ) -> None:

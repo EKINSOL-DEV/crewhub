@@ -31,7 +31,7 @@ import live_paths_guard  # noqa: E402
 import no_plugins  # noqa: E402
 import release_env  # noqa: E402
 from caller_env import clear_caller_environment
-from child_env import private_home, set_safe_defaults
+from child_env import set_safe_defaults, unwritable_root
 from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live in tests/order_switch.py; importing them here registers them)
     pytest_addoption,
     pytest_collection_modifyitems,
@@ -655,6 +655,11 @@ def pytest_sessionstart(session: Any) -> None:
     if session.config.pluginmanager.has_plugin("dsession"):
         return
 
+    # CL-836: the one folder every test's safe paths point under (tests/child_env.py `unwritable_root`), made here, before any test: it raises when the folder can be
+    # written all the same (root), and the session stops before any test runs
+    global _never_made
+    _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
+
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -870,37 +875,120 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
         )
 
 
+# CL-836: set by `pytest_sessionstart` in the process that runs the tests
+_never_made: Path | None = None
+
+# CL-836 (review): a write under the never-made folder fails (the folder is read-only), but code that swallows the `OSError` would hide it. So every ATTEMPT is recorded by
+# an audit hook of this process, and the test that made one fails at its teardown, naming the path. Only writes (an `open` for writing, a made, moved, removed or changed
+# entry, a copy into it, a database file there); a read finds nothing, as it should. A child process is not watched: its write fails, and the test sees it only through
+# the child's own answer.
+_WRITE_EVENTS: dict[str, tuple[int, ...]] = {
+    "os.mkdir": (0,),
+    "os.remove": (0,),
+    "os.rmdir": (0,),
+    "os.rename": (0, 1),
+    "os.symlink": (1,),
+    "os.link": (1,),
+    "os.truncate": (0,),
+    "os.chmod": (0,),
+    "os.chown": (0,),
+    "os.utime": (0,),
+    "shutil.copyfile": (1,),
+    "shutil.copytree": (1,),
+    "shutil.move": (0, 1),
+    "shutil.rmtree": (0,),
+    "sqlite3.connect": (0,),
+}
+_OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_stray_writes: list[str] = []
+# the never-made folder's parent (`no-home`) while a test runs, else empty: that folder ITSELF and everything under it
+_watch_stray: list[str] = []
+
+
+def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
+    if not _watch_stray:
+        return
+    if event == "open":
+        mode, flags = args[1], args[2]
+        if not (
+            (isinstance(mode, str) and any(c in mode for c in "wax+"))
+            or (isinstance(flags, int) and flags & _OPEN_WRITE_FLAGS)
+        ):
+            return
+        indexes: tuple[int, ...] = (0,)
+    else:
+        found = _WRITE_EVENTS.get(event)
+        if found is None:
+            return
+        indexes = found
+    for index in indexes:
+        value = args[index] if index < len(args) else None
+        if isinstance(value, (str, bytes, os.PathLike)):
+            text = os.fsdecode(value)
+            # also no-home itself: a chmod, rmdir or rename of it would make the place writable for the next tests
+            if text == _watch_stray[0] or text.startswith(_watch_stray[0] + os.sep):
+                _stray_writes.append(f"{event} {text}")
+
+
+sys.addaudithook(_record_stray_write)
+
+
 @pytest.fixture(autouse=True)
-def _no_caller_pane_environment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> "Iterator[None]":  # `Iterator` is imported further down this file
+def _no_caller_pane_environment(monkeypatch: pytest.MonkeyPatch) -> "Iterator[None]":
     """CL-632: every HERDR_* and CREWHUB_* variable of the caller is cleared for each test (tests/caller_env.py); a test that needs one sets it itself.
-    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) is pointed at a path under the
-    test's own temp folder, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only)."""
+    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) and HOME are pointed at a
+    safe path, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only). CL-836: that path is under the worker's
+    never-made folder (`child_env.unwritable_root`): no temp folder and no home is made per test, a read finds nothing, a write fails in the test that tried it. A test that
+    needs a real, empty home asks for `private_home`."""
     clear_caller_environment(monkeypatch)
     monkeypatch.setenv(
         "CHL_OWNER_USER_ID", OWNER_ID
     )  # CL-752: the tests' owner (tests/owner_id.py)
-    set_safe_defaults(monkeypatch, tmp_path)
-    yield
+    if _never_made is None:
+        raise RuntimeError(
+            "CL-836: pytest_sessionstart did not make the never-made folder of this process: the safe paths have nowhere to point"
+        )
+    set_safe_defaults(monkeypatch, _never_made, make_home=False)
+    _stray_writes.clear()
+    _watch_stray[:] = [str(_never_made.parent)]
     try:
-        private_home(
-            tmp_path
-        ).rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
+        yield
+    finally:
+        _watch_stray.clear()
+    if _stray_writes:
+        tried = sorted(set(_stray_writes))
+        _stray_writes.clear()
+        pytest.fail(
+            f"CL-836: this test tried to write under the never-made folder (HOME or a safe default path; it was refused): {'; '.join(tried[:5])}. "
+            'Name its own folder (`tmp_path`), or ask for `@pytest.mark.usefixtures("private_home")` when the code must find a real, empty home.',
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def private_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> "Iterator[Path]":  # `Iterator` is imported further down this file
+    """CL-836, opt-in (by name or `@pytest.mark.usefixtures("private_home")`): what every test had before CL-836. The safe paths are under the test's OWN temp folder and HOME
+    is a private, EMPTY home that exists (`child_env.private_home`, a sibling of the temp folder). For a test whose code looks at its home (a lead's folder is the home, a
+    listing of it) or that checks those paths themselves. Returns the home."""
+    set_safe_defaults(monkeypatch, tmp_path)
+    home = child_env.private_home(tmp_path)
+    yield home
+    try:
+        home.rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
     except OSError:
         pass
 
 
 @pytest.fixture(autouse=True)
-def _no_real_host_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def _no_real_host_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """CL-530: the host watch reads THIS computer's `lane.toml` from the host config folder: a test that does not name its own folder must never see the real one (the deploy lead wrote
     the real `lane.toml` on the machine that runs this suite, and the old-road tests then answered `no_lane`). A folder that does not exist is the clean "not set up here"; a test that sets
-    `CHL_HOST_CONFIG_DIR` itself overrides this."""
-    monkeypatch.setenv(
-        "CHL_HOST_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "no-host-config")
-    )
+    `CHL_HOST_CONFIG_DIR` itself overrides this. CL-836 (review): it is under the worker's read-only never-made folder, so it can never be made: before, it was one writable
+    folder that every test of a worker shared."""
+    assert _never_made is not None, "CL-836: pytest_sessionstart did not make the never-made folder"
+    monkeypatch.setenv("CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config"))
 
 
 # -- CL-610.9: the real door ---------------------------------------------------------------------------------------------------------------
@@ -1210,7 +1298,12 @@ class _DoorWorld:
             pytest.MonkeyPatch.context() as mp
         ):  # what the autouse fixtures give every other test, for the building of this app
             mp.setenv("CHL_AGENT_HOME", str(self.tmp))
-            mp.setenv("CHL_HOST_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "no-host-config"))
+            assert _never_made is not None, (
+                "CL-836: pytest_sessionstart did not make the never-made folder"
+            )
+            mp.setenv(
+                "CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config")
+            )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only

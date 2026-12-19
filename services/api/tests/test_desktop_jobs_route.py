@@ -395,6 +395,9 @@ def the_owner_and_boing_exist(c: TestClient) -> None:
         )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
     desktop: TestClient,
 ) -> None:
@@ -490,6 +493,9 @@ def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
     ] and "/Users" not in json.dumps([dict(a) for a in audited])
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_one_run_at_a_time_across_processes_and_time_alone_frees_nothing(
     desktop: TestClient, tmp_path: Path
 ) -> None:

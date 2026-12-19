@@ -5,6 +5,7 @@ proof (units that start, a killed process that comes back, a start after logout,
 """
 
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -37,9 +38,12 @@ def load(name: str):  # noqa: ANN201
 service_cmd = load("service_cmd")
 service_backup = sys.modules["service_backup"]
 SOURCE_INFRA = Path(__file__).resolve().parents[3] / "infra" / "service"
-RELEASE_KEY = (
-    Path(__file__).resolve().parents[3] / "signing" / "minisign.pub"
-).read_text()  # the release public key of this repository (one source, CL-536)
+
+
+@functools.cache
+def release_key() -> str:
+    """The release public key of this repository (one source, CL-536), read on first use (CL-836: a module that only imports a name from this file reads nothing)."""
+    return (Path(__file__).resolve().parents[3] / "signing" / "minisign.pub").read_text()
 
 
 class Recorder:
@@ -90,7 +94,7 @@ def release_dir(tmp: Path) -> Path:
     (source / "WEB-BUILT").write_text("built-web=apps/web/dist\n")
     (source / "signing").mkdir()
     (source / "signing" / "minisign.pub").write_text(
-        RELEASE_KEY
+        release_key()
     )  # the repository's own key (CL-536: one source, no literal)
     return source
 

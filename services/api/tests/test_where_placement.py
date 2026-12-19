@@ -9,7 +9,7 @@ from test_start_proof import Harness
 
 
 def home() -> str:
-    """CL-638: the test's own private, empty HOME (CL-639 gives every test one, `tests/child_env.py`): the folder a lead start is made in. It is read here, when a test runs: never the
+    """CL-638: the test's own private, empty HOME (conftest's `private_home`, CL-836: the tests that start a lead ask for it): the folder a lead start is made in. It is read here, when a test runs: never the
     real home of the machine that runs the suite."""
     return str(Path.home())
 
@@ -31,6 +31,9 @@ def person_start(h: Harness, where: str | None) -> tuple[str, str, dict]:
     return h.start(pane=None, where=where)  # the caller is `boss` (CREWHUB_ADMIN)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_three_places_make_exactly_these_herdr_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,6 +84,9 @@ def test_a_word_outside_the_list_is_refused_before_any_herdr_call(
         assert h.calls == []  # not even a typed variable
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_space_needs_no_anchor_but_split_and_tab_do(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -103,6 +109,7 @@ def test_space_needs_no_anchor_but_split_and_tab_do(
         flag.start(pane=None, where="space", session="-s")
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_the_lead_start_road_takes_where_from_the_lane_and_refuses_another_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
