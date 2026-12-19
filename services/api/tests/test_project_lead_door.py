@@ -9,10 +9,10 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import projects
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def key(agent: str, scope: str = "admin") -> Principal:
@@ -29,7 +29,7 @@ def key(agent: str, scope: str = "admin") -> Principal:
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in (

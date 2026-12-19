@@ -16,7 +16,6 @@ from crewhub_loops.auth.deps import Principal, _owner_in_force
 from crewhub_loops.auth.service import HOST, AuthService
 from crewhub_loops.auth.setup import SetupService
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agent_validation import owner_problem
 from crewhub_loops.domain.tx import write_tx
@@ -26,13 +25,14 @@ from test_setup_lead import (  # noqa: F401  (`waiting`: the fixture of a fresh 
     choose,
     waiting,
 )
+from world_db import migrated, on_conn
 
 PASSWORD = "a-long-enough-password-cl752"
 
 
 def _fresh() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     return db
 
 
@@ -59,10 +59,10 @@ def test_the_terminal_login_and_the_owner_session_never_take_an_admin_who_carrie
     db = _fresh()
     _admin(db, OWNER_UNSET)
     _admin(db, "ada")
-    assert not _owner_ok(
-        db.conn, OWNER_UNSET, OWNER_UNSET
+    assert not on_conn(
+        db, _owner_ok, OWNER_UNSET, OWNER_UNSET
     )  # the login code, its redeeming, the owner requests (decide, execute)
-    assert _owner_ok(db.conn, "ada", "ada")
+    assert on_conn(db, _owner_ok, "ada", "ada")
     state = SimpleNamespace(db=db, settings=SimpleNamespace(owner_user_id=OWNER_UNSET))
     held = Principal(id=OWNER_UNSET, kind="user", display_name="x", via="session", role="admin")
     with pytest.raises(ApiError) as refused:

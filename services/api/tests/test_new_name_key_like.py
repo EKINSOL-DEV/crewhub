@@ -34,7 +34,6 @@ from crewhub_loops.auth.setup import SetupService, decide_setup
 from crewhub_loops.contracts.common import PrincipalId
 from crewhub_loops.contracts.lanes import Name
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_admin, agent_validation, consistency
 from crewhub_loops.domain import owner_requests as engine
 from crewhub_loops.domain.agent_validation import (
@@ -55,6 +54,7 @@ from test_consistency import NOW, seeded, switch_comments, ticket
 from test_delegated_writes_consume import ASK, standard
 from test_delegated_writes_consume import world as delegation_world
 from test_setup_lead import owner as seed_owner
+from world_db import migrated
 
 CONFIG = Path(__file__).resolve().parents[3] / "config"
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
@@ -327,7 +327,7 @@ def test_post_users(client: TestClient, cls: str) -> None:
 
 def _setup(owner_user_id: str | None) -> tuple[Database, Callable[[str], Callable[[], Any]]]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     decide_setup(db, allow_legacy=False)
     token, _ = setup_token.issue(db)
     service = SetupService(AuthService(db), owner_user_id=owner_user_id)
@@ -369,7 +369,7 @@ def test_post_setup_lead(desk: TestClient, cls: str) -> None:
         answer_of_main(db, lead_post(desk, name, session="bad session!"))[0] == 400
     )  # another field
     done = Database(":memory:")  # the assistant is already named: 409, as on main
-    migrate(done.conn)
+    migrated(done)
     seed_all(done, CONFIG / "generic", lead_name="boing", lead_session="main")
     seed_owner(done)
     call = caught(
@@ -654,7 +654,7 @@ def test_crewhub_users_create_prints_the_sentence_and_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     before = snapshot(db)
     monkeypatch.setattr(
         db, "close", lambda: None

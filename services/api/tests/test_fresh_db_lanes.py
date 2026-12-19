@@ -14,10 +14,10 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agents, export
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
 OWNER = Principal(id="owner", kind="user", display_name="Owner", via="session", role="admin")
@@ -42,7 +42,7 @@ def lane(db: Database, name: str) -> dict:
 
 def test_a_fresh_database_owns_its_lanes_and_an_old_one_does_not() -> None:
     fresh = Database(":memory:")
-    migrate(fresh.conn)
+    migrated(fresh)
     seed_all(
         fresh, GENERIC, lead_name="crewhub-lead", lead_session="default"
     )  # names set: as before CL-303
@@ -69,7 +69,7 @@ def test_a_fresh_database_owns_its_lanes_and_an_old_one_does_not() -> None:
     old = Database(
         ":memory:"
     )  # an installation made before: it holds an agent, has no marker and no authority row
-    migrate(old.conn)
+    migrated(old)
     now = now_iso()
     with old.write() as conn:
         conn.execute(
@@ -104,7 +104,7 @@ class World:
         if existing is not None:
             (self.cfg / "agents.tsv").write_text(existing)
         self.db = Database(":memory:")
-        migrate(self.db.conn)
+        migrated(self.db)
         seed_all(self.db, GENERIC)
         with self.db.write() as conn:
             conn.execute(

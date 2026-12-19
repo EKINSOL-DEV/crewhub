@@ -14,11 +14,11 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import setup_plugins
 from crewhub_loops.settings import Settings
+from world_db import migrated
 
 
 def _plugin(directory: Path, plugin_id: str, register: str = "pass") -> None:
@@ -49,7 +49,7 @@ def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates
     tmp_path: Path, kept: str, new: str
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     _plugin(tmp_path / "first", kept)
     _load(tmp_path, db, "first")  # the first is installed, then removed: its table and its row stay
     _plugin(tmp_path / "second", new)
@@ -77,7 +77,7 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     tmp_path: Path,
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
