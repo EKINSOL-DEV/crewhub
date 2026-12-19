@@ -244,7 +244,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket.milestone",
         "ticket",
         "Set, clear or transfer a ticket's milestone through the ticket",
-        "YYCCC----",
+        "YYCYC----",
         router="-",
         note="a person, the project's lead agent or the milestone's owner agent; a transfer "
         "needs standing on the source AND the target (domain/milestone_members.py:54-79)",
@@ -291,7 +291,7 @@ ACTIONS: tuple[Action, ...] = (
         "card.ask",
         "comment",
         "Ask a Grill round",
-        "--CCY----",
+        "--CYY----",
         note="an agent that is the ticket's assignee, the project's lead or an operator "
         "(an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)",
     ),
@@ -471,7 +471,7 @@ ACTIONS: tuple[Action, ...] = (
         "milestone.members",
         "project",
         "Attach, detach or prepare tickets in a milestone (including creating a held ticket)",
-        "YYCCC----",
+        "YYCYC----",
         router="-",
         note="a person, the project's lead agent or the milestone's owner agent; a transfer "
         "needs standing on the source AND the target (domain/milestone_members.py:54-79; "
