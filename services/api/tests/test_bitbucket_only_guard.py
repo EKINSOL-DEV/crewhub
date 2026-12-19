@@ -43,7 +43,7 @@ def _as(monkeypatch: pytest.MonkeyPatch, **funcargs: object) -> SimpleNamespace:
     item = SimpleNamespace(
         nodeid="tests/test_x.py::test_y", fixturenames=[*funcargs], funcargs=funcargs
     )
-    monkeypatch.setitem(conftest._current_item, 0, item)
+    monkeypatch.setattr(conftest, "_current_item", [item])
     return item
 
 
