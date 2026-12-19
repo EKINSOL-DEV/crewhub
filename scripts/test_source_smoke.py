@@ -1,6 +1,8 @@
 """Safety regressions for the explicit, destructive disposable smoke harness."""
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -216,6 +218,34 @@ class SmokeSafetyTests(unittest.TestCase):
         self.assertEqual(
             [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
             ["install"],
+        )
+
+    def test_failed_install_without_claim_says_a_job_may_remain_and_how_to_remove_it(
+        self,
+    ):
+        # The install failed and its ownership is unknown: no claim of this run.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 1, "", "bootstrap timed out")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        said = io.StringIO()
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            contextlib.redirect_stderr(said),
+            self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertIn("A service job may still be running", said.getvalue())
+        self.assertIn(f"{self.root / 'crewhub'} service uninstall", said.getvalue())
+        self.assertNotIn(
+            "uninstall",
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
         )
 
     def test_final_check_needs_an_explicit_not_installed_answer(self):

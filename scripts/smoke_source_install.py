@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import stat
 import subprocess
@@ -272,9 +273,13 @@ class ServiceServer:
         if self.install_attempted and self.owns_service():
             self.command("uninstall")
         elif self.install_attempted:
+            # Unknown ownership (for example the ownership probe itself failed):
+            # never stop what this run cannot prove is its own; say what may remain.
+            crewhub = shlex.quote(str(self.root / "crewhub"))
             print(
-                "smoke: the service holds no claim of this run (its install did not load "
-                "it); nothing is stopped or removed. Check crewhub service status.",
+                "smoke: the service holds no claim of this run, so nothing is stopped or "
+                "removed. A service job may still be running; if it is this run's, "
+                f"remove it with: {crewhub} service uninstall",
                 file=sys.stderr,
             )
 
