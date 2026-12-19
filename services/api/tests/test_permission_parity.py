@@ -21,7 +21,7 @@ import inspect
 import itertools
 import re
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -110,6 +110,7 @@ STANDINGS: dict[str, str] = {
     "owner": "the instance owner (the unfavourable admin is the second admin, ADMIN2)",
     "parent_assignee": "the assignee of the parent ticket",
     "project_lead": "the project's own lead agent",
+    "project_admin": "an agent with a live project_admin right on the target's project",
     "project_member": "a member of the project",
     "requested_lead": "the release's requested lead",
     "uploader": "the uploader of the attachment",
@@ -766,21 +767,216 @@ def _card_answer(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "Because"})
 
 
+def wrote(got: Any, shows: Callable[[dict[str, Any]], bool]) -> None:
+    """A positive row proves its write: an allowed request is a 200 whose answer shows the change (a 2xx that
+    changed nothing must not pass as allowed)."""
+    if got.status_code < 300:
+        assert got.status_code == 200, got.text
+        assert shows(got.json()), got.text
+
+
+CHECKLIST_RULE = (
+    "au_PARITYCHECKLIST"  # the one seeded rule (state off) the checklist rows' lists name
+)
+
+
+def checklist_line(w: World) -> tuple[str, str, str]:
+    """A fresh ticket with ONE list of one line, as an automation's `add_checklist` action leaves it (rows seeded in
+    memory, the rule is never run): the automation is `off`, in the ticket's own project, with a well-formed action.
+    The row proves who may tick a line, not how a list is made."""
+    from crewhub_loops.ids import PREFIXES, new_id
+    from crewhub_loops.timeutil import now_iso
+
+    key = w.ticket()
+    now = now_iso()
+    checklist, item = new_id(PREFIXES["checklist"]), new_id(PREFIXES["checklist_item"])
+    with w.client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        ticket_id, project_id = conn.execute(
+            "SELECT id, project_id FROM tickets WHERE key = ?", (key,)
+        ).fetchone()
+        if "checklist_rule" not in w.seeded:
+            conn.execute(
+                "INSERT INTO automations (id, project_id, name, state, when_type, actions_json,"
+                " created_by, created_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    CHECKLIST_RULE,
+                    project_id,
+                    "Checklist",
+                    "off",
+                    "created",
+                    '[{"type": "add_checklist", "title": "Check", "items": ["One"]}]',
+                    OWNER_ID,
+                    now,
+                    OWNER_ID,
+                    now,
+                ),
+            )
+            w.seeded.add("checklist_rule")
+        conn.execute(
+            "INSERT INTO ticket_checklists (id, ticket_id, automation_id, title, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (checklist, ticket_id, CHECKLIST_RULE, "Check", now),
+        )
+        conn.execute(
+            "INSERT INTO ticket_checklist_items (id, checklist_id, position, text) VALUES (?,?,?,?)",
+            (item, checklist, 0, "One"),
+        )
+    return key, checklist, item
+
+
 @probe("ticket.checklist")
 def _checklist(w: World, who: Any, state: str | None) -> Any:
-    return w.send(
-        who, "PUT", f"/api/tickets/{w.ticket()}/checklists/x/items/y", json={"done": True}
-    )
+    """A person ticks the one line of a seeded list (`checklist_line`, a fresh ticket per request): an allowed tick
+    is a 200 and is the caller's; the caller then unticks it and the attribution clears."""
+    key, checklist, item = checklist_line(w)
+    road = f"/api/tickets/{key}/checklists/{checklist}/items/{item}"
+
+    def done_by() -> Any:
+        db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+        row = db.query_one("SELECT done_by FROM ticket_checklist_items WHERE id = ?", (item,))
+        return row["done_by"]
+
+    got = w.send(who, "PUT", road, json={"done": True})
+    wrote(got, lambda _: done_by() == who.id)
+    if got.status_code == 200:
+        cleared = w.send(who, "PUT", road, json={"done": False})
+        assert cleared.status_code == 200, cleared.text
+        assert done_by() is None
+    return got
 
 
 @probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),))
 def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
-    return w.send(
+    """Each request on a project of its own with exactly ONE report, made 30 days old: the preview (7 days) lists it,
+    the caller confirms it, and an allowed archive takes exactly that one; the batch is undone after."""
+    from datetime import timedelta
+
+    from crewhub_loops.timeutil import to_iso, utcnow
+
+    slug = new_project(w)["slug"]
+    base = f"/api/projects/{slug}/reports"
+    made = w.admin("POST", base, json={"title": "Old", "summary": "s"})
+    assert made.status_code == 201, made.text
+    number = int(made.json()["report"]["number"])
+    with w.client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        conn.execute(
+            "UPDATE reports SET created_at = ? WHERE number = ? AND project_id ="
+            " (SELECT id FROM projects WHERE slug = ?)",
+            (to_iso(utcnow() - timedelta(days=30)), number, slug),
+        )
+    preview = w.admin("GET", f"{base}/archive/preview", params={"olderThanDays": 7}).json()
+    assert preview["count"] == 1, preview
+    reports = [{"number": r["number"], "version": r["version"]} for r in preview["reports"]]
+    got = w.send(who, "POST", f"{base}/archive", json={"olderThanDays": 7, "reports": reports})
+    if got.status_code < 300:
+        body = got.json()
+        undone = w.admin("POST", f"{base}/archive/{body['batch']}/undo")  # before any assertion
+        assert got.status_code == 200, got.text
+        assert (body["count"], body["changed"], body["added"]) == (1, [], []), body
+        assert undone.status_code == 200, undone.text
+    return got
+
+
+# -- S1 (CL-850 follow-up): the six project-admin actions, sent as a person. Their agent kinds wait for the grant
+# world (S2), their admin key for a delegation (S3). Each request works on a target of its own.
+@probe("milestone.admin", roads=(("PATCH", "/api/milestones/{ref}"),))
+def _milestone_admin(w: World, who: Any, state: str | None) -> Any:
+    ms = milestone(w)
+    got = w.send(
         who,
-        "POST",
-        f"/api/projects/{PROJECT}/reports/archive",
-        json={"olderThanDays": 7, "reports": [{"number": 1, "version": 1}]},
+        "PATCH",
+        f"/api/milestones/{ms['key']}",
+        json={"revision": ms["revision"], "title": "Renamed"},
     )
+    wrote(got, lambda b: b["milestone"]["title"] == "Renamed")
+    return got
+
+
+@probe("project.admin_fields", roads=(("PATCH", "/api/projects/{slug}"),))
+def _admin_fields(w: World, who: Any, state: str | None) -> Any:
+    """A field only a human admin changes (the release setting that stays on the project)."""
+    p = new_project(w)
+    got = w.send(
+        who,
+        "PATCH",
+        f"/api/projects/{p['slug']}",
+        json={"revision": p["revision"], "appNote": "own"},
+    )
+    wrote(got, lambda b: b["project"]["appNote"] == "own")
+    return got
+
+
+@probe("project.configure", roads=(("PATCH", "/api/projects/{slug}"),))
+def _configure(w: World, who: Any, state: str | None) -> Any:
+    """A field a project_admin right reaches (name, description, colour, icon)."""
+    p = new_project(w)
+    got = w.send(
+        who,
+        "PATCH",
+        f"/api/projects/{p['slug']}",
+        json={"revision": p["revision"], "description": "Changed"},
+    )
+    wrote(got, lambda b: b["project"]["description"] == "Changed")
+    return got
+
+
+@probe("project.labels", roads=(("PATCH", "/api/projects/{slug}/labels/{label_id}"),))
+def _labels(w: World, who: Any, state: str | None) -> Any:
+    """A label of the project itself (a global label has its own roads and standing)."""
+    n = next(COUNTER)
+    made = w.admin(
+        "POST", f"/api/projects/{PROJECT}/labels", json={"name": f"pl{n}", "color": "coral"}
+    )
+    assert made.status_code == 201, made.text
+    label = made.json()["label"]
+    got = w.send(
+        who,
+        "PATCH",
+        f"/api/projects/{PROJECT}/labels/{label['id']}",
+        json={"revision": label["revision"], "name": f"pl{n}b"},
+    )
+    wrote(got, lambda b: b["label"]["name"] == f"pl{n}b")
+    return got
+
+
+def new_repo(w: World, project: str = PROJECT) -> dict[str, Any]:
+    made = w.admin(
+        "POST",
+        f"/api/projects/{project}/repos",
+        json={"owner": "acme", "name": f"r{next(COUNTER)}"},
+    )
+    assert made.status_code == 201, made.text
+    return dict(made.json()["repo"])
+
+
+@probe("project.repos", roads=(("PATCH", "/api/projects/{slug}/repos/{repo_id}"),))
+def _repos(w: World, who: Any, state: str | None) -> Any:
+    repo = new_repo(w)
+    got = w.send(
+        who,
+        "PATCH",
+        f"/api/projects/{PROJECT}/repos/{repo['id']}",
+        json={"revision": repo["revision"], "defaultBranch": "dev"},
+    )
+    wrote(got, lambda b: b["repo"]["defaultBranch"] == "dev")
+    return got
+
+
+@probe("project.repo_admin", roads=(("POST", "/api/projects/{slug}/repos/{repo_id}/retire"),))
+def _repo_admin(w: World, who: Any, state: str | None) -> Any:
+    """Retiring a repo of its own, in a project of its own (never a release target); a retirement is undone, the
+    unretire sent before any assertion so it cannot hide the first failure."""
+    slug = new_project(w)["slug"]
+    repo = new_repo(w, slug)
+    base = f"/api/projects/{slug}/repos/{repo['id']}"
+    got = w.send(who, "POST", f"{base}/retire", json={"revision": repo["revision"]})
+    if got.status_code < 300:
+        revision = got.json()["repo"]["revision"]
+        back = w.admin("POST", f"{base}/unretire", json={"revision": revision})
+        wrote(got, lambda b: b["repo"]["retiredAt"] is not None)
+        assert back.status_code == 200, back.text
+        assert back.json()["repo"]["retiredAt"] is None, back.text
+    return got
 
 
 def new_project(w: World) -> dict[str, Any]:
@@ -1238,12 +1434,24 @@ def observed_letter(favourable: list[str], unfavourable: str, meta: Meta) -> str
 
 
 # Cells moved to the unprobed list, each with its reason (a success the world cannot build yet).
+PROJECT_ADMIN_WHY = "grant_world"  # a key of `verification.REASONS`
+PROJECT_ADMIN_ACTIONS = (
+    "milestone.admin",
+    "project.admin_fields",
+    "project.configure",
+    "project.labels",
+    "project.repos",
+    "project.repo_admin",
+)
 LEAD_WHY = "lead_rights"  # a key of `verification.REASONS`: a reason is worded once, there
 SKIPPED: dict[tuple[str, str], str] = {
     **{("project.lead", k): LEAD_WHY for k in ("agent", "designated_lead", "operator", "router")},
-    ("ticket.checklist", "member"): "checklist",
-    ("ticket.checklist", "admin"): "checklist",
-    ("project.reports_bulk", "admin"): "report_age",
+    # the project-admin actions' agent kinds: a project_admin right is not built in the world yet (S2)
+    **{
+        (a, k): PROJECT_ADMIN_WHY
+        for a in PROJECT_ADMIN_ACTIONS
+        for k in ("agent", "designated_lead", "operator", "router")
+    },
     # the catalogue letter C against the guard's Y: the project's own lead always passes (may_organise, may_ask);
     # with the lead kept and the state isolated the guard gives Y (an owner question on CL-850)
     ("card.ask", "designated_lead"): "disagrees",
@@ -1443,17 +1651,23 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "card.ask": ("assignee", "project_lead", "asks_a_person"),
     "comment.delete": ("author",),
     "comment.edit_own": ("author",),
+    "milestone.admin": ("project_admin", "delegation"),
     "milestone.members": ("milestone_owner", "project_lead"),
+    "project.admin_fields": ("delegation",),
+    "project.configure": ("project_admin", "delegation"),
     "project.create_archive": ("delegation",),
     "project.features": ("delegation",),
     "project.image": ("owner",),
     "project.lead": ("crewhub_lead",),
+    "project.labels": ("project_admin", "delegation"),
     "project.links": ("owner",),
     "project.members_add": ("owner", "delegation"),
     "project.members_remove": ("delegation",),
+    "project.repo_admin": ("delegation",),
     "project.report_comment_edit": ("author",),
     "project.reports_change": ("author",),
     "project.reports_export": ("project_member", "project_lead"),
+    "project.repos": ("project_admin", "delegation"),
     "release.delete": ("untagged",),
     "release.edit": ("requested_lead", "no_lead_change", "no_member_change", "draft"),
     "release.publish": ("requested_lead", "open_publish_request"),
@@ -1495,6 +1709,11 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    **{
+        (a, "project_admin"): "a project_admin right is not built in the world yet (S2)"
+        for a in ("milestone.admin", "project.configure", "project.labels", "project.repos")
+    },
+    **{(a, "delegation"): "the admin key's delegation is not built" for a in PROJECT_ADMIN_ACTIONS},
     ("project.create_archive", "delegation"): "the admin key's delegation is not built",
     ("project.features", "delegation"): "the admin key's delegation is not built",
     ("project.members_add", "delegation"): "the admin key's delegation is not built",
@@ -1515,17 +1734,23 @@ CLAUSES_READ: dict[str, str] = {
     "card.ask": "30ea61db3e90",
     "comment.delete": "0dc102594982",
     "comment.edit_own": "36e93749111f",
+    "milestone.admin": "5c5d1c0705e1",
     "milestone.members": "86b8d3f7835e",
+    "project.admin_fields": "fdab41e6dfc7",
+    "project.configure": "e30afe83f26d",
     "project.create_archive": "50c394d7d88e",
     "project.features": "14cc735bacc4",
     "project.image": "7f42aa55681a",
+    "project.labels": "13ef806c10f3",
     "project.lead": "854ec0342ab3",
     "project.links": "9e2cd2c279ba",
     "project.members_add": "b1b7143714a7",
     "project.members_remove": "f55db65248c6",
+    "project.repo_admin": "184b2a54ced0",
     "project.report_comment_edit": "556e38490c48",
     "project.reports_change": "0dc102594982",
     "project.reports_export": "ded94753804c",
+    "project.repos": "c34496b663c0",
     "release.delete": "ab3ab22a3d77",
     "release.edit": "e228a6cb1513",
     "release.publish": "d47f772d86c9",
@@ -1804,15 +2029,7 @@ MUST_COVER = (
     "ticket.progress", "ticket.edit_text", "project.configure", "project.admin_fields", "project.repo_admin",
     "project.repos", "project.labels", "milestone.admin", "ticket.release_held",
 )  # fmt: skip
-PROJECT_ADMIN_WHY = "grant_world"
-MUST_COVER_LISTED: dict[str, str] = {
-    "project.configure": PROJECT_ADMIN_WHY,
-    "project.admin_fields": PROJECT_ADMIN_WHY,
-    "project.repo_admin": "grant_world_key",
-    "project.repos": PROJECT_ADMIN_WHY,
-    "project.labels": PROJECT_ADMIN_WHY,
-    "milestone.admin": PROJECT_ADMIN_WHY,
-}
+MUST_COVER_LISTED: dict[str, str] = {}  # every must-cover action has a probe (CL-850 S1)
 
 
 def test_every_must_cover_action_is_probed_or_listed_with_a_reason() -> None:
@@ -1934,6 +2151,32 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     },
     "project.reports": {
         ("POST", "/api/projects/{slug}/reports/{number}/comments"): "project.reports:comment-road",
+    },
+    "milestone.admin": {
+        ("POST", "/api/milestones/{ref}/archive"): "milestone.admin:archive-move-restore-create",
+        ("POST", "/api/milestones/{ref}/move"): "milestone.admin:archive-move-restore-create",
+        ("POST", "/api/milestones/{ref}/restore"): "milestone.admin:archive-move-restore-create",
+        ("POST", "/api/projects/{slug}/milestones"): "milestone.admin:archive-move-restore-create",
+    },
+    "project.labels": {
+        ("POST", "/api/projects/{slug}/labels"): "project.labels:create-and-delete",
+        ("DELETE", "/api/projects/{slug}/labels/{label_id}"): "project.labels:create-and-delete",
+        ("POST", "/api/labels"): "project.labels:global-labels",
+        ("PATCH", "/api/labels/{label_id}"): "project.labels:global-labels",
+        ("DELETE", "/api/labels/{label_id}"): "project.labels:global-labels",
+    },
+    "project.repos": {
+        ("POST", "/api/projects/{slug}/repos"): "project.repos:create-road",
+    },
+    "project.repo_admin": {
+        (
+            "POST",
+            "/api/projects/{slug}/repos/{repo_id}/unretire",
+        ): "project.repo_admin:unretire-and-release-target",
+        (
+            "PUT",
+            "/api/projects/{slug}/release-target",
+        ): "project.repo_admin:unretire-and-release-target",
     },
     "project.reports_bulk": {
         (
