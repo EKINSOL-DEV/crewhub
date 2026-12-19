@@ -72,6 +72,24 @@ _WRITE = re.compile(
     re.I,
 )
 
+# CL-877: a write that sits INSIDE a statement a read method was given (`UPDATE ... RETURNING`, a
+# `WITH ... DELETE`). The statement is read after its string literals and comments are taken out and
+# after `ON CONFLICT DO UPDATE SET` (an upsert of the statement's own table) is taken out, so a
+# word in a text or a column named `updated_at` never counts.
+_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+_UPSERT = re.compile(r"\bdo\s+update\s+set\b", re.I)
+_WRITE_ANYWHERE = re.compile(
+    r"""\b(?:insert\s+(?:or\s+\w+\s+)?into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["`\[]?([\w.]+)""",
+    re.I,
+)
+
+
+def _write_targets(sql: str) -> list[str]:
+    """The tables a statement writes to, wherever in the statement the write sits."""
+    bare = _COMMENT.sub(" ", _LITERAL.sub("''", sql))
+    return _WRITE_ANYWHERE.findall(_UPSERT.sub(" ", bare))
+
 
 # CL-768: what a plugin made for the older SDK meets when it calls a name that was removed (crewhub
 # runs on one computer). The sentence is fixed: no value of the plugin's own is in it.
@@ -163,10 +181,21 @@ class OwnTables:
             )
         return self._tx.execute(sql, params)
 
+    def _held_to_own_tables(self, sql: str) -> None:
+        """CL-877: a read method holds the same rule as `execute`: a statement that writes (and
+        returns rows, `UPDATE ... RETURNING`) may write to the plugin's own tables only."""
+        if any(not _in_own_tables(self._prefix, name) for name in _write_targets(sql)):
+            raise PluginError(
+                f"plugin {self._plugin_id}: a statement that writes holds a table named"
+                f" {self._prefix}... only"
+            )
+
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+        self._held_to_own_tables(sql)
         return self._tx.query(sql, params)
 
     def query_one(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Row | None:
+        self._held_to_own_tables(sql)
         return self._tx.query_one(sql, params)
 
 
