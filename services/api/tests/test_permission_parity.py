@@ -50,6 +50,7 @@ from permission_parity_world import (
     Probe,
     Watch,
     World,
+    app_tasks,
     in_memory,
     make_client,
 )
@@ -66,7 +67,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     folder = tmp_path_factory.mktemp("parity")
     watch = Watch()
     with record_in_memory_for_module_app(), in_memory(watch):
-        for client in make_client(folder):
+        for client in make_client(folder, watch):
             yield World(client, watch=watch)
         left = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
     if watch.found or left:
@@ -81,6 +82,7 @@ def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
     """Test rule 2 for the world itself, as far as it has run: nothing written, made or started.
     The fixture checks the same at the module's end, after every row and the app's shutdown."""
     assert world.watch.found == []
+    assert app_tasks(world.client) == []
     assert list(world.client.app.state.chl.settings.state_dir.iterdir()) == []
 
 

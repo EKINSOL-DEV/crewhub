@@ -9,6 +9,7 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import contextlib
 import io
@@ -169,6 +170,21 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(threading.Thread, "start", w_start)
 
 
+def app_tasks(client: TestClient) -> list[str]:
+    """The tasks of the app's own code still scheduled on the client's event loop: a plugin timer is a
+    task that sleeps and then runs its callback on an executor thread, so it is caught before it runs."""
+
+    async def scheduled() -> list[str]:
+        names = []
+        for task in asyncio.all_tasks():
+            code = getattr(task.get_coro(), "cr_code", None)
+            if code is not None and "/crewhub_loops/" in code.co_filename:
+                names.append(code.co_qualname)
+        return sorted(names)
+
+    return list(client.portal.call(scheduled))  # type: ignore[union-attr]
+
+
 class MemoryExports:
     """The reports export's folder in memory: each zip is an anonymous memory file (Linux `memfd`), the
     response is made from its bytes and its removal closes it. Only the file, its response and its
@@ -279,7 +295,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
         yield
 
 
-def make_client(tmp: Path) -> Iterator[TestClient]:
+def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
     settings = Settings(
         state_dir=tmp,
         db_path=Path(":memory:"),
@@ -311,6 +327,8 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
         )
         state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
         yield c  # the second admin and the rule's label are made by the first request that needs them
+        if watch is not None:  # the module's end, before the app shuts down
+            watch.found.extend(f"task {name} still scheduled" for name in app_tasks(c))
 
 
 def as_(client: TestClient, who: Principal) -> None:
