@@ -18,7 +18,7 @@ from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
-from crewhub_loops.hooks.registry import Registry, Route
+from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
@@ -221,11 +221,13 @@ def test_an_sdk1_route_with_a_malformed_method_never_stops_a_start() -> None:
         router.add_api_route("/projects/{slug}/x", lambda slug: {}, methods=methods)
         return SimpleNamespace(router=router, timers=[], undo=[])
 
-    bad = hook_load._declared(manifest, contributes(["GET", ""]), 0)  # noqa: SLF001
-    assert bad.routes == () and bad.feature_id == "old"
-    Registry(SPECS).publish([bad])  # and it publishes
-    good = hook_load._declared(manifest, contributes(["GET"]), 0)  # noqa: SLF001
-    assert good.routes == (Route("GET", "/projects/{slug}/x"),)
+    def recorded(methods: list[str]) -> list[dict[str, str]]:
+        registry = Registry(SPECS)
+        registry.publish([hook_load._declared(manifest, contributes(methods), 0)])  # noqa: SLF001
+        return registry.describe_installed()["routes"]
+
+    assert recorded(["GET", ""]) == []  # the fallback: nothing recorded, and it still publishes
+    assert recorded(["GET"]) == [{"feature": "old", "method": "GET", "path": "/projects/{slug}/x"}]
 
 
 def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(

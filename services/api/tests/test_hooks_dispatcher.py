@@ -230,7 +230,7 @@ def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> Non
     for bad in (-1, True, "1"):
         with pytest.raises(HookRegistrationError, match="rank is 0 or more"):
             registry.publish([feature("a", rank=bad)])  # type: ignore[arg-type]
-    for kind in ("web", "route"):  # a route is no declaration kind: it is `Registration.routes`
+    for kind in ("web", "route"):  # a route is no declaration kind: it is its own inventory
         with pytest.raises(HookRegistrationError, match="not declarable"):
             registry.publish([feature("a", declared=(Declaration(kind, "GET /x"),))])
     with pytest.raises(HookRegistrationError, match="twice"):
