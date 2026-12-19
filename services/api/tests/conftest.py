@@ -1793,6 +1793,7 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
     if mode not in ("1", "full"):
         yield
         return
+    _wj.revive()  # a test that switched the journal off must not hide the next test's writes (the worker's order)
     _wj.strict_take()
     yield
     rows = _wj.strict_take()

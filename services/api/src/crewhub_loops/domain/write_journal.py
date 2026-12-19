@@ -496,6 +496,15 @@ def strict_on() -> bool:
     return bool(_strict_forced) or os.environ.get(STRICT_ENV) in ("1", "full")
 
 
+def revive() -> None:
+    """Tests: a journal an earlier test switched off for the process is on again (strict mode
+    judges every test with a live journal, whatever ran before it in the same worker). The
+    counts and the own-change state stay."""
+    with _lock:
+        _dead.clear()
+        _off_logged.clear()
+
+
 def strict_take() -> list[tuple[str, str, str | None, str]]:
     """Tests: the uncovered rows kept in strict mode since the last call (and forget them)."""
     with _lock:
