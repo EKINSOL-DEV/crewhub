@@ -514,34 +514,51 @@ from crewhub_loops.api.security import iter_api_routes  # noqa: E402
 
 _real_openapi = FastAPI.openapi
 _schemas: dict[frozenset[tuple[str, tuple[str, ...]]], dict[str, Any]] = {}
-# CL-875: the bitbucket-only route set (an app whose ONLY plugin is bitbucket) is built by the session fixture `bitbucket_only_schema`, in the worker of a module that asks for
-# it, not on every worker at the session start. A test that reaches that schema without asking for the fixture is an error at that first use, whether the schema happens to
-# be cached in its worker or not (never a silent build in the test's own time, CL-425).
+# CL-875: the bitbucket-only route set is built by the session fixture `bitbucket_only_schema`, in the worker of a module that asks for it, not on every worker at
+# the session start. ONE identity for the guard and the cache: the route set's key (below). It is the bitbucket-only set when it is the default core route set
+# (`_core_key`, recorded at the session start from the no-plugin app) plus routes under `/api/plugins/bitbucket/` and nothing else, whatever other plugin is
+# installed without routes. A test that reaches that schema must have the fixture's own value (`_bitbucket_only_token`: a parameter or a local fixture of the same
+# name does not count), and the schema must be there. Otherwise the violation is RECORDED against the running test before the error is raised, and the test fails
+# at its teardown (`_bitbucket_only_asked`): a route handler that turns the error into a 500 cannot hide it. Never a silent build in a test's own time (CL-425).
 BITBUCKET_ONLY = "bitbucket_only_schema"
+_BITBUCKET_ROUTES = "/api/plugins/bitbucket/"
+_bitbucket_only_token = object()
+_bitbucket_violations: list[str] = []
 _building_bitbucket_only = [False]
-_current_item: list[Any] = [
-    None
-]  # the test being run (`pytest_runtest_protocol`), None outside one
+_core_key: list[frozenset[tuple[str, tuple[str, ...]]]] = []
+# the test being run (`pytest_runtest_protocol`), None outside one
+_current_item: list[Any] = [None]
 
 
-def _plugin_ids(app: FastAPI) -> frozenset[str] | None:
-    try:
-        return frozenset(app.state.chl.services["plugins"].installed)
-    except (AttributeError, KeyError, TypeError):
-        return None
+def _route_key(app: FastAPI) -> frozenset[tuple[str, tuple[str, ...]]]:
+    return frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(app))
+
+
+def _is_bitbucket_only(key: frozenset[tuple[str, tuple[str, ...]]]) -> bool:
+    if not _core_key or not _core_key[0] <= key:
+        return False
+    extra = key - _core_key[0]
+    return bool(extra) and all(path.startswith(_BITBUCKET_ROUTES) for path, _ in extra)
 
 
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
-    if _plugin_ids(self) == {"bitbucket"} and not _building_bitbucket_only[0]:
+    key = _route_key(self)
+    if _is_bitbucket_only(key) and not _building_bitbucket_only[0]:
         item = _current_item[0]
-        if item is None or BITBUCKET_ONLY not in getattr(item, "fixturenames", ()):
-            raise RuntimeError(
-                f"CL-875: {getattr(item, 'nodeid', 'outside a test')} reaches the schema of the bitbucket-only route set without asking for the `{BITBUCKET_ONLY}` fixture: "
+        asked = (
+            item is not None
+            and getattr(item, "funcargs", {}).get(BITBUCKET_ONLY) is _bitbucket_only_token
+        )
+        if not asked or key not in _schemas:
+            message = (
+                f"CL-875: {getattr(item, 'nodeid', 'outside a test')} reaches the schema of the bitbucket-only route set without the `{BITBUCKET_ONLY}` fixture having run for it: "
                 f'give its module `pytestmark = pytest.mark.usefixtures("{BITBUCKET_ONLY}")` (conftest builds it once per worker, in the setup)'
             )
+            if item is not None:
+                _bitbucket_violations.append(message)
+            raise RuntimeError(message)
     if self.openapi_schema is not None:
         return self.openapi_schema
-    key = frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(self))
     if key not in _schemas:
         _schemas[key] = _real_openapi(self)
     self.openapi_schema = _schemas[key]
@@ -551,8 +568,10 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
 FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
 
 
-def _warm_route_set(state: Path, plugins_dir: Path | None) -> None:
-    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins)."""
+def _warm_route_set(
+    state: Path, plugins_dir: Path | None
+) -> frozenset[tuple[str, tuple[str, ...]]]:
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key."""
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -570,10 +589,11 @@ def _warm_route_set(state: Path, plugins_dir: Path | None) -> None:
     )
     with TestClient(create_app(settings), base_url="http://localhost") as client:
         client.app.openapi()  # type: ignore[attr-defined]
+        return _route_key(client.app)  # type: ignore[arg-type]
 
 
 @pytest.fixture(scope="session")
-def bitbucket_only_schema() -> None:
+def bitbucket_only_schema() -> object:
     """CL-875: the schema of an app whose only plugin is bitbucket, built once per worker in the setup of the first test that asks (by name or the module's `usefixtures`),
     so no test carries the build in its own time (CL-425). A test that reaches that schema without asking is an error (`_cached_openapi`)."""
     import tempfile
@@ -584,9 +604,24 @@ def bitbucket_only_schema() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(repo / "plugins" / "bitbucket", root / "plugins" / "bitbucket")
-            _warm_route_set(root / "state", root / "plugins")
+            key = _warm_route_set(root / "state", root / "plugins")
     finally:
         _building_bitbucket_only[0] = False
+    assert _is_bitbucket_only(key) and key in _schemas, (
+        "CL-875: the fixture's app is not the bitbucket-only route set the guard knows"
+    )
+    return _bitbucket_only_token
+
+
+@pytest.fixture(autouse=True)
+def _bitbucket_only_asked() -> "Iterator[None]":  # `Iterator` is imported further down this file
+    """CL-875: a violation `_cached_openapi` recorded while this test ran fails the test, even when a route handler turned the error into an answer."""
+    _bitbucket_violations.clear()
+    yield
+    if _bitbucket_violations:
+        found = _bitbucket_violations[0]
+        _bitbucket_violations.clear()
+        pytest.fail(found, pytrace=False)
 
 
 # CL-328: FastAPI works out the dependency tree of a route (signature, parameters, sub-dependencies) at every app start: ~100 apps x ~700 routes, a third of the
@@ -727,7 +762,9 @@ def pytest_sessionstart(session: Any) -> None:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
         _warm_route_set(root / "default", None)
-        _warm_route_set(root / "no-plugins-state", root / "no-plugins")
+        _core_key[:] = [
+            _warm_route_set(root / "no-plugins-state", root / "no-plugins")
+        ]  # CL-875: the core route set the bitbucket-only identity is measured against
 
     # The objects every test shares (the modules, the route sets and schemas built above) are moved out of the collector's reach, and the collector does not run
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
