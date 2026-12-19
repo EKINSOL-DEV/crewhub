@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
 import threading
 from collections import Counter
@@ -75,8 +76,34 @@ def net_changes(conn: sqlite3.Connection) -> int:
     return conn.total_changes - own_changes(conn)
 
 
+_TEMP_ONLY = re.compile(
+    r"^\s*(?:CREATE TEMP (?:TABLE|TRIGGER) \w+"
+    r"|DROP (?:TRIGGER|TABLE) IF EXISTS temp\.\w+"
+    r"|INSERT INTO temp\.\w+"
+    r"|UPDATE temp\.\w+ SET"
+    r"|DELETE FROM temp\.\w+)",
+    re.I,
+)
+
+
+def _temp_only(sql: str) -> None:
+    """The journal's row changes are subtracted from `total_changes` (`net_changes`), so a statement
+    of `_run` must never reach a main table: it starts with one of a closed list of temp-only forms,
+    and a data statement names no `main` and holds no second statement. Anything else raises, inside
+    the journal's own guard (the journal switches off; the user's write goes on)."""
+    if _TEMP_ONLY.match(sql) is None:
+        raise ValueError("write journal: a statement outside the temp-only forms")
+    head = sql.lstrip().upper()
+    if not head.startswith(("CREATE", "DROP")) and (
+        re.search(r"\bmain\b", sql, re.I) or ";" in sql.rstrip().rstrip(";")
+    ):
+        raise ValueError("write journal: a data statement that names main or holds two statements")
+
+
 def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) -> None:
-    """One statement of the journal's own, its row changes counted as the journal's."""
+    """One statement of the journal's own (temp-only, checked), its row changes counted as the
+    journal's."""
+    _temp_only(sql)
     before = conn.total_changes
     try:
         conn.execute(sql, params)
@@ -200,7 +227,7 @@ def install(conn: sqlite3.Connection) -> bool:
             return False
     statements = [
         "CREATE TEMP TABLE write_state (active INTEGER NOT NULL)",
-        "INSERT INTO write_state VALUES (0)",
+        "INSERT INTO temp.write_state VALUES (0)",
         "CREATE TEMP TABLE write_scope_open (scope_id INTEGER PRIMARY KEY) WITHOUT ROWID",
         "CREATE TEMP TABLE write_journal (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL,"
         " op TEXT NOT NULL, object_id TEXT, row_key TEXT, cols TEXT NOT NULL, val TEXT,"

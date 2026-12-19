@@ -277,3 +277,46 @@ def test_a_move_that_renumbers_the_column_covers_the_other_tickets_position() ->
         status=str(made[2]["status"]), after_id=ids[0],
     )  # fmt: skip
     assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()
+
+
+def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    real = wj._temp_only
+
+    def record(sql: str) -> None:
+        seen.append(sql)
+        real(sql)
+
+    monkeypatch.setattr(wj, "_temp_only", record)
+    db, _ = world()
+    t = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # install, begin, observe
+    with write_tx(db, None) as tx:  # a scope
+        with wj.authorize(
+            tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", str(t["id"])),)
+        ):
+            tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+    monkeypatch.setattr(wj, "_covered", lambda *_a: 1 / 0)  # the failure path
+    create_ticket(db, None, actor_id="nick", project="demo", title="u")
+    assert len(seen) > 20
+    assert all(wj._TEMP_ONLY.match(sql) for sql in seen)
+    assert not any(" main." in sql.lower() for sql in seen if not sql.startswith("CREATE"))
+    kinds = {sql.split("temp.")[0].split(" ")[0] for sql in seen}
+    assert {"CREATE", "INSERT", "UPDATE", "DELETE"} <= kinds
+
+
+def test_a_journal_statement_on_a_main_table_is_refused_and_the_write_goes_on() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    with db.write() as conn:
+        for sql in (
+            "UPDATE tickets SET title = 'x'",
+            "DELETE FROM tickets",
+            "INSERT INTO main.tickets SELECT * FROM tickets",
+            "UPDATE temp.write_state SET active = 1; UPDATE tickets SET title = 'x'",
+            "INSERT INTO temp.write_journal SELECT 1 FROM main.tickets",
+        ):
+            with pytest.raises(ValueError):
+                wj._run(conn, sql)
+    assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"
