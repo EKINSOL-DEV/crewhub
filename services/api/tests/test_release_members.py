@@ -607,21 +607,46 @@ def test_the_set_becomes_these_git_pathspecs() -> None:
     ]
 
 
-def test_the_release_set_never_ships_the_ci_workflows() -> None:
-    def github_includes(text: str) -> list[str]:
-        includes, _, problems = CHECK.parse_set(text)  # type: ignore[attr-defined]
-        assert problems == []
-        return [
-            f"release-set.txt:{number}: {path}"
-            for number, path in includes
-            if path.partition("/")[0] == ".github"
-        ]
+CI_FILES = [".github/workflows/ci.yml", ".github/dependabot.yml"]
 
-    text = (ROOT / "scripts" / "release-set.txt").read_text()
-    assert github_includes(text) == []
-    assert github_includes("clients/\n.github/workflows/\n") == [
-        "release-set.txt:2: .github/workflows/"
-    ]
+
+def _archived(text: str, files: list[str]) -> list[str] | None:
+    """What the release maker would archive of `files` (`check_release_members.py --pathspecs`: the set's lines judged against the
+    tree, then the check's own reading of the set, which `--set` in check.sh proves equal to git's pathspecs); None when the
+    maker refuses the set and archives nothing."""
+    problems, includes, excludes = CHECK.line_problems(text, files)  # type: ignore[attr-defined]
+    return None if problems else CHECK.shipped_of(files, includes, excludes)  # type: ignore[attr-defined]
+
+
+def _tree_for(text: str) -> list[str]:
+    """A FAKE tracked-file list (no git) that gives every line of the set a file to match, plus the CI files: each include one product
+    file, each exclude one file of its own kind (a folder: a test module in it; "*": "test_x" in its place)."""
+    includes, excludes, problems = CHECK.parse_set(text)  # type: ignore[attr-defined]
+    assert problems == []
+    files = [p + "keep.txt" if p.endswith("/") else p for _n, p in includes]
+    for _n, pattern, _kind in excludes:
+        files.append(
+            pattern + "test_x.py" if pattern.endswith("/") else pattern.replace("*", "test_x")
+        )
+    return sorted(set(files + CI_FILES))
+
+
+def test_the_release_set_never_ships_the_ci_workflows() -> None:
+    """CL-810: the EXPANDED set, not the include lines. The real scripts/release-set.txt over a tree that has CI files: nothing under
+    .github/ is archived. An include that takes .github/ along is caught in that list. The broader includes a person might write (the
+    root, a glob) never reach the archive: the parser refuses a "*" in an include, and the root matches no tracked file in the
+    check's reading, so the maker refuses the whole set."""
+    real = (ROOT / "scripts" / "release-set.txt").read_text()
+    files = _tree_for(real)
+    archived = _archived(real, files)
+    assert archived is not None and "clients/keep.txt" in archived
+    assert [f for f in archived if f.startswith(".github/")] == []
+    # a broad include that takes .github along shows up in the expanded list
+    wide = _archived(real + ".github/\n", files)
+    assert wide is not None and [f for f in wide if f.startswith(".github/")] == sorted(CI_FILES)
+    # the root and a glob: refused before anything is archived
+    assert _archived(real + ".\n", files) is None
+    assert _archived(real + "*\n", files) is None
 
 
 def test_the_two_test_fakes_are_not_in_the_shipped_list() -> None:
