@@ -12,10 +12,11 @@
 
 PUBLIC TEXT ONLY. Every key and every string of these files is published, and many come from docstrings and descriptions in the code.
 Two locks, both run before anything is written or compared:
-1. REVIEW (the lock that holds): `reviewed-text.json` is a committed ledger of the sha256 of every string a person has read and
-   accepted for publication. `--check` fails on any string whose hash is not in it, naming only its JSON path and the hash, never the
-   text. A person reads the new text in the generated file (`git diff docs/plugin-api/`), and only then runs `--record-reviewed`;
-   the ledger change is part of the same reviewed PR.
+1. REVIEW (the lock that holds): `reviewed-text.json` is a committed ledger of the sha256 of every string a reviewer has read and
+   accepted for publication. A reviewer is an agent or a person; the ledger does not say which, the PR that changes it does.
+   `--check` fails on any string whose hash is not in it, naming only its JSON path and the hash, never the text. The reviewer
+   reads the new text in the generated file (`git diff docs/plugin-api/`), and only then runs `--record-reviewed`; the ledger
+   change is part of the same reviewed PR.
 2. PATTERNS (an early catch, not a proof): `RULES` refuse URLs other than the allowed sites and the public repository, other host
    names, IP addresses, home folders, lane-shaped agent names, ticket keys and internal build steps, in every mode.
 A finding never prints the text: a key that is not reviewed is shown as its hash, and a stale file is reported without a diff. Files
