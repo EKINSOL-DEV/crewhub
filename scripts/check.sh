@@ -384,7 +384,7 @@ case $mods_rc in
   *) say_fail "it did not run through" "desktop shell: self-test (did not run)" ;;
 esac
 
-run "write road: GOVERNED_TABLES, WRITE_INVENTORY, SYSTEM_ACTIONS and their bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
+run "write road: GOVERNED_TABLES and its bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
 
 step "skills: each skill's served text is the reviewed text (scripts/check_skills.py)"
 python3 scripts/check_skills.py . || mark "skills: a skill text and its REVIEWED record disagree"
