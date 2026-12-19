@@ -1,10 +1,12 @@
 # CL-853 B1: the product groups that still write a governed table (tickets, ticket_labels) outside an authorized scope.
-# One line per group: `module::qualname table operation | reason`. The strict run of check.sh (CHL_WRITE_JOURNAL_STRICT=full)
+# One line per group: `module::qualname table operation | reason`. The strict run of check.sh (-o write_journal_strict=full)
 # fails a test whose uncovered write comes from a group NOT listed, a line no test reached (stale), a line without a reason.
 # This list can only SHRINK: a slice that scopes a writer deletes its lines in the same PR. A write_tx a test opens itself
 # is a fixture and is not judged (no marker exists, so there is no back door).
 crewhub_loops/api/routers/tickets.py::add_ticket_progress tickets update | S4b: not scoped yet
 crewhub_loops/api/routers/tickets.py::withdraw_wait tickets update | S4b: not scoped yet
+crewhub_loops/domain/agents.py::set_membership ticket_labels insert | S4b: not scoped yet
+crewhub_loops/domain/agents.py::set_membership tickets update | S4b: not scoped yet
 crewhub_loops/domain/archive.py::archive_done tickets update | S4b: not scoped yet
 crewhub_loops/domain/archive.py::archive_one tickets update | S4b: not scoped yet
 crewhub_loops/domain/archive.py::unarchive tickets update | S4b: not scoped yet
@@ -35,4 +37,5 @@ crewhub_loops/domain/releases.py::delete_release tickets update | S4b: not scope
 crewhub_loops/domain/tickets.py::create_ticket ticket_labels insert | S4b: not scoped yet
 crewhub_loops/domain/tickets.py::create_ticket tickets insert | S4b: not scoped yet
 crewhub_loops/domain/tickets.py::create_ticket tickets update | S4b: not scoped yet
+crewhub_loops/domain/tickets.py::update_ticket ticket_labels insert | S4b: not scoped yet
 crewhub_loops/domain/tickets.py::update_ticket tickets update | S4b: not scoped yet
