@@ -1,29 +1,46 @@
-"""CL-859 W3e-1: the SHADOW of the `watchdog-nudge` built-in, DORMANT: no call site, nothing starts it.
+"""CL-859 W3e-1: the SHADOW of the `watchdog-nudge` built-in, DORMANT: no call site, nothing
+starts it.
 
-The idea (plan CL-859 §4.1): at a decision point core builds its facts, answers, and ACTS, exactly as before. A shadow then asks the
-built-in the same question on the same frozen facts, compares the two answers byte for byte, and counts the outcome. The built-in's answer
-is never used. This module is the whole mechanism, so that the slice that wires it (W3e-2) only has to hand it `(hook, kind, facts, core's
+The idea (plan CL-859 §4.1): at a decision point core builds its facts, answers, and ACTS, exactly
+as before. A shadow then asks the
+built-in the same question on the same frozen facts, compares the two answers byte for byte, and
+counts the outcome. The built-in's answer
+is never used. This module is the whole mechanism, so that the slice that wires it (W3e-2) only
+has to hand it `(hook, kind, facts, core's
 answer)`:
 
-* `Shadow.submit(items)`: the tick's side. ONE `put_nowait` of the tick's whole list; it never waits, never reads the database and never
+* `Shadow.submit(items)`: the tick's side. ONE `put_nowait` of the tick's whole list; it never
+waits, never reads the database and never
   runs the built-in. A full queue drops the list and counts it (`skipped`, taint `queue_full`).
-* ONE worker thread (daemon) takes a list, asks `evaluate(item)` for each item (in W3e-2 that is `Session.run_targeted`; here it is
-  injected, so a test needs no plugin), compares, and writes the batch's evidence through the ordinary `write_tx`. Per list a TIME
-  BUDGET (`BUDGET_S`, 200 ms): the items the budget did not reach are counted `skipped` and the batch is tainted (`budget`). A call
-  slower than `SLOW_S` (50 ms) is flagged `slow` (a case row, even when equal). A thread cannot be interrupted, so a call that hangs is
+* ONE worker thread (daemon) takes a list, asks `evaluate(item)` for each item (in W3e-2 that is
+`Session.run_targeted`; here it is
+  injected, so a test needs no plugin), compares, and writes the batch's evidence through the
+  ordinary `write_tx`. Per list a TIME
+  BUDGET (`BUDGET_S`, 200 ms): the items the budget did not reach are counted `skipped` and the
+  batch is tainted (`budget`). A call
+  slower than `SLOW_S` (50 ms) is flagged `slow` (a case row, even when equal). A thread cannot be
+  interrupted, so a call that hangs is
   not stopped: `stop` gives up on it after a fixed short limit.
-* The evidence write NEVER retries and never waits for the database's lock: if the lock is not free at once, or the write fails, the
-  batch's results are lost and that is a TAINT (`write_busy`, `write_failed`), kept in memory and written with the next batch that gets
+* The evidence write NEVER retries and never waits for the database's lock: if the lock is not
+free at once, or the write fails, the
+  batch's results are lost and that is a TAINT (`write_busy`, `write_failed`), kept in memory and
+  written with the next batch that gets
   through. A window with a taint is not approved, so a lost write can never look like agreement.
-* `stop(join_s)` NEVER blocks the shutdown for longer than `join_s`: a sentinel, a bounded join; a worker still alive afterwards is
-  counted (`worker_hung`, and the items still queued are counted `skipped`) and left to die with the process (it is a daemon and holds
-  no lock while it runs a built-in). The clean-stop mark of the boot is written only when the worker really ended.
-* Outcomes: `equal`, `differ`, `missing` (the built-in is absent, off or unavailable: never "no difference"), `error` (it raised, or its
+* `stop(join_s)` NEVER blocks the shutdown for longer than `join_s`: a sentinel, a bounded join; a
+worker still alive afterwards is
+  counted (`worker_hung`, and the items still queued are counted `skipped`) and left to die with
+  the process (it is a daemon and holds
+  no lock while it runs a built-in). The clean-stop mark of the boot is written only when the
+  worker really ended.
+* Outcomes: `equal`, `differ`, `missing` (the built-in is absent, off or unavailable: never "no
+difference"), `error` (it raised, or its
   answer is malformed), `skipped` (not asked: budget, a full queue, a hung worker).
-* The kill switch is `Settings.watchdog_shadow`, read ONCE by whoever creates the shadow (the start): off by default; this module does not
+* The kill switch is `Settings.watchdog_shadow`, read ONCE by whoever creates the shadow (the
+start): off by default; this module does not
   read settings.
 
-What is stored: counts by (feature, hook, kind, outcome, day, boot), and for a non-equal or slow result a case with the sha256 of the two
+What is stored: counts by (feature, hook, kind, outcome, day, boot), and for a non-equal or slow
+result a case with the sha256 of the two
 canonical answers. Never a ticket key, a name or a text."""
 
 from __future__ import annotations
@@ -54,7 +71,8 @@ STOP_JOIN_S = 2.0  # how long a stop waits for the worker
 
 @dataclass(frozen=True)
 class Item:
-    """One question: the hook asked, a kind word, the frozen facts (what the hook is called with, by name), and
+    """One question: the hook asked, a kind word, the frozen facts (what the hook is called with,
+    by name), and
     core's own answer to the same facts."""
 
     hook: str
@@ -64,7 +82,8 @@ class Item:
 
 
 def canonical(value: object) -> bytes:
-    """The answer as canonical JSON: dataclasses as objects tagged with their class, tuples and lists as lists, keys
+    """The answer as canonical JSON: dataclasses as objects tagged with their class, tuples and
+    lists as lists, keys
     sorted, no spaces. An unknown type raises TypeError (the caller counts `error`)."""
 
     def plain(v: object) -> object:
@@ -83,7 +102,8 @@ def canonical(value: object) -> bytes:
 
 
 def digest(core: object, plugin: object) -> str:
-    """sha256 of the two canonical answers, the plugin's after the core's, separated by a zero byte."""
+    """sha256 of the two canonical answers, the plugin's after the core's, separated by a zero
+    byte."""
     h = hashlib.sha256()
     h.update(canonical(core))
     h.update(b"\0")
@@ -142,7 +162,8 @@ class Shadow:
 
     # lifecycle: whoever creates the shadow (the app's lifespan, in W3e-2) --------------------
     def start(self) -> None:
-        """A boot row, then the worker. A database that refuses the boot row leaves the shadow OFF (nothing is queued)."""
+        """A boot row, then the worker. A database that refuses the boot row leaves the shadow OFF
+        (nothing is queued)."""
         if self._thread is not None:
             return
         try:

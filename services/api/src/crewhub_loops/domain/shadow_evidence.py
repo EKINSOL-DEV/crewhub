@@ -1,11 +1,16 @@
-"""CL-859 W3e-1: the writers of the shadow's evidence (`119_builtin_shadow.sql`), DORMANT: nothing calls them yet.
+"""CL-859 W3e-1: the writers of the shadow's evidence (`119_builtin_shadow.sql`), DORMANT: nothing
+calls them yet.
 
-A shadow compares a built-in's answer with core's on the same frozen facts and RECORDS what it saw; it never acts on it. These
-functions are the only writers of the four tables. They run inside a `write_tx` the caller opened (`record_batch` opens one), and
-they never use an upsert or OR REPLACE: the counter is UPDATE-then-INSERT (its trigger refuses a count that does not go up), a case
+A shadow compares a built-in's answer with core's on the same frozen facts and RECORDS what it
+saw; it never acts on it. These
+functions are the only writers of the four tables. They run inside a `write_tx` the caller opened
+(`record_batch` opens one), and
+they never use an upsert or OR REPLACE: the counter is UPDATE-then-INSERT (its trigger refuses a
+count that does not go up), a case
 and a taint are plain INSERTs (their triggers refuse a second of the same id and any change).
 
-Only fixed words and numbers are stored: a feature id, a hook, a kind, an outcome, a day, a boot, a count and a digest of the two answers.
+Only fixed words and numbers are stored: a feature id, a hook, a kind, an outcome, a day, a boot,
+a count and a digest of the two answers.
 Never a ticket, a person, a name or a text."""
 
 from __future__ import annotations
@@ -48,13 +53,15 @@ _WORD = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 def word(value: str) -> str:
-    """A hook or kind word as stored: lower-case letters, digits and underscores; anything else is `other`."""
+    """A hook or kind word as stored: lower-case letters, digits and underscores; anything else is
+    `other`."""
     return value if _WORD.fullmatch(value) else "other"
 
 
 @dataclass(frozen=True)
 class Result:
-    """One comparison, as the worker hands it over: a counter step and, for a non-equal or slow one, a case."""
+    """One comparison, as the worker hands it over: a counter step and, for a non-equal or slow
+    one, a case."""
 
     feature_id: str
     hook: str
@@ -107,18 +114,20 @@ def raise_counter(
 
 
 def add_case(tx: Tx, boot_id: int, result: Result) -> bool:
-    """A case row for a non-equal or slow result, unless the key already holds `CASES_PER_KEY` in this boot.
+    """A case row for a non-equal or slow result, unless the key already holds `CASES_PER_KEY` in
+    this boot.
     Returns whether a row was written."""
     hook, kind = word(result.hook), word(result.kind)
     held = tx.query_one(
-        "SELECT count(*) AS n FROM builtin_shadow_cases WHERE feature_id = ? AND hook = ? AND kind = ?"
-        " AND outcome = ? AND boot_id = ?",
+        "SELECT count(*) AS n FROM builtin_shadow_cases WHERE feature_id = ? AND hook = ?"
+        " AND kind = ? AND outcome = ? AND boot_id = ?",
         (result.feature_id, hook, kind, result.outcome, boot_id),
     )
     if held is not None and int(held["n"]) >= CASES_PER_KEY:
         return False
     tx.execute(
-        "INSERT INTO builtin_shadow_cases (id, feature_id, hook, kind, outcome, slow, digest, day, boot_id, created_at)"
+        "INSERT INTO builtin_shadow_cases (id, feature_id, hook, kind, outcome, slow, digest, day,"
+        " boot_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             uuid.uuid4().hex,
@@ -154,8 +163,10 @@ def record_batch(
     *,
     stop: bool = False,
 ) -> None:
-    """ONE ordinary write transaction for a batch: its counters, its cases and its taints (feature, reason). A
-    failure rolls the whole batch back and is the caller's to count as a taint: nothing here retries. `stop` marks the
+    """ONE ordinary write transaction for a batch: its counters, its cases and its taints
+    (feature, reason). A
+    failure rolls the whole batch back and is the caller's to count as a taint: nothing here
+    retries. `stop` marks the
     boot's clean stop in the same transaction."""
     with write_tx(db) as tx:
         for r in results:

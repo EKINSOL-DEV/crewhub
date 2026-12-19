@@ -81,7 +81,7 @@ GOVERNED: dict[str, Governed] = {
 # Not governed, with the reason (the event log and the rows derived from it, §2.7 item 7).
 EXEMPT: dict[str, Exempt] = {
     "builtin_shadow_boots": Exempt(
-        "CL-859 W3e: evidence of a built-in's shadow; written only by `domain/shadow_evidence.py`, append-only by trigger",
+        "CL-859 W3e: a built-in shadow's evidence; only `domain/shadow_evidence.py` writes it",
         ("boot_id", "started_at", "stopped_at", "accounted_at"),
     ),
     "builtin_shadow": Exempt(
@@ -104,7 +104,7 @@ EXEMPT: dict[str, Exempt] = {
         ),
     ),
     "builtin_shadow_taints": Exempt(
-        "CL-859 W3e: evidence that was lost (a taint stops a window's approval); append-only by trigger",
+        "CL-859 W3e: evidence that was lost (a taint stops a window's approval); append-only",
         ("id", "feature_id", "reason", "day", "boot_id", "created_at"),
     ),
     "sqlite_sequence": Exempt("SQLite's own counter table", ("name", "seq")),
