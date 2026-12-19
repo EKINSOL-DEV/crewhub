@@ -19,6 +19,7 @@ Nothing here reads the server. The views are what `watchdog.Facts`, `nudge_polic
 `nudge_text` are made of today."""
 
 import dataclasses
+import enum
 import types
 import typing
 from dataclasses import dataclass
@@ -74,14 +75,14 @@ class ObservationAnswer:
     base, or any other subclass)."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Intervene(ObservationAnswer):
     """The watchdog should tell the lead: the next nudge, or the escalation to the coordinator."""
 
     kind: Literal["nudge", "escalate"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Decline(ObservationAnswer):
     """It should not; `reason` is a short word for the evidence, never shown to a person."""
 
@@ -110,13 +111,13 @@ class PlannedBatch:
     candidates: tuple[PlannedCandidate, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EligibleItem:
     ticket_key: str
     level: Literal["agent", "coordinator"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Eligibility:
     """What `on_planned_scan` answers: the (ticket, notice) pairs of the batch that are eligible."""
 
@@ -140,12 +141,12 @@ class DeliveryAnswer:
     """Base of what `delivery_check` answers: exactly `Allow` or `Deny`."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Allow(DeliveryAnswer):
     """The delivery may go on."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Deny(DeliveryAnswer):
     """It may not (a missing or failing implementation is a denial as well)."""
 
@@ -160,8 +161,8 @@ class NoticeMember:
     reminder: int  # nudges of this ticket so far (a line says "reminder N" from the second)
     quiet_since: str | None
     subtasks: str | None  # the open-subtask text of a parent, or None
-    recipient: str = (
-        ""  # who THIS ticket's line goes to by default (the explicit mapping a grouping is held to)
+    recipient: str | None = (
+        None  # who THIS ticket's line goes to by default (the mapping a grouping is held to)
     )
 
 
@@ -189,7 +190,7 @@ class ComposeInput:
     max_keys_chars: int  # characters of keys one message may hold
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ComposedGroup:
     """One message: who it goes to, which of the input's tickets it carries, and its text."""
 
@@ -198,7 +199,7 @@ class ComposedGroup:
     text: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Composition:
     """What `compose_nudge` answers: the messages, grouping included. Core validates the text and
     the recipients and sends nothing from a group that fails."""
@@ -242,40 +243,79 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
 )
 
 
-def type_text(tp: Any) -> str:
-    """ONE text for a type, however it is spelled: `Optional[X]`, `X | None` and `Union[X, None]`
-    are the same text; the members of a union and of a `Literal` are sorted (`None` last)."""
+def _lit(value: Any) -> str:
+    return f"{type(value).__name__}.{value.name}" if isinstance(value, enum.Enum) else repr(value)
+
+
+def type_text(tp: Any, refs: set[type] | None = None, _active: tuple[Any, ...] = ()) -> str:
+    """ONE text for a type, however it is spelled, recursive for every parametrised type:
+    `Optional[X]`, `X | None` and `Union[X, None]` are one text, `typing.List[X]` and `list[X]`
+    are one text, the members of a union and of a `Literal` are sorted (`None` last), every other
+    argument keeps its place. A `type X = ...` alias is resolved (a cycle is an error). A class
+    that is not a builtin or of this module is named with its module. `refs` (when given)
+    collects every plain class met."""
+    if tp is None or tp is type(None):
+        return "None"
+    if tp is Ellipsis:
+        return "..."
+    if isinstance(tp, list):  # the parameter list of a Callable
+        return "[" + ", ".join(type_text(a, refs, _active) for a in tp) + "]"
+    if isinstance(tp, typing.TypeAliasType):
+        if tp in _active:
+            raise TypeError("a recursive type alias cannot be published")
+        return type_text(tp.__value__, refs, (*_active, tp))
     origin = typing.get_origin(tp)
     args = typing.get_args(tp)
     if origin is Literal:
-        return "Literal[" + ", ".join(sorted(repr(a) for a in args)) + "]"
+        return "Literal[" + ", ".join(sorted({_lit(a) for a in args})) + "]"
     if origin is typing.Union or origin is types.UnionType:
-        parts = sorted({type_text(a) for a in args if a is not type(None)})
+        parts = sorted({type_text(a, refs, _active) for a in args if a is not type(None)})
         return " | ".join(parts + (["None"] if type(None) in args else []))
-    if origin is tuple:
-        return "tuple[" + ", ".join("..." if a is Ellipsis else type_text(a) for a in args) + "]"
-    if tp is type(None):
-        return "None"
-    return getattr(tp, "__name__", str(tp))
+    if origin is not None:
+        name = getattr(origin, "__name__", None)
+        if not isinstance(name, str):
+            raise TypeError("a type that cannot be published")
+        if not args:
+            return name
+        return name + "[" + ", ".join(type_text(a, refs, _active) for a in args) + "]"
+    if isinstance(tp, type):
+        if refs is not None:
+            refs.add(tp)
+        own = tp.__module__ in ("builtins", __name__)
+        return tp.__name__ if own else f"{tp.__module__}.{tp.__qualname__}"
+    raise TypeError("a type that cannot be published")
 
 
 def describe_views() -> dict[str, Any]:
-    """`{Class: {"built_by": "core"|"plugin", "fields": {name: {"type": text, "required": bool}}}}`
-    for every view class: what `hook-api.json` publishes under `views`, so the compatibility check
-    can hold the shapes to additions only. A base class with no fields is published with none."""
+    """`{Class: {"built_by", "kw_only", "order", "base", "fields": {name: {"type", "required"}}}}`
+    for every view class: what `hook-api.json` publishes under `views`, so the compatibility
+    check can hold the shapes to additions only. `order` is the declared field order (the
+    positional order of a view that is not `kw_only`); `base` is the answer base class a
+    plugin-built view must be an instance of. A dataclass that a field refers to and that is not
+    in `VIEW_CLASSES` is an error."""
     out: dict[str, Any] = {}
+    refs: set[type] = set()
     for cls in VIEW_CLASSES:
         hints = typing.get_type_hints(cls)
-        fields = {
-            f.name: {
-                "type": type_text(hints[f.name]),
-                "required": f.default is dataclasses.MISSING
-                and f.default_factory is dataclasses.MISSING,
-            }
-            for f in dataclasses.fields(cls)
-        }
+        fields = dataclasses.fields(cls)
+        bases = [b.__name__ for b in cls.__bases__ if b is not object]
         out[cls.__name__] = {
             "built_by": "plugin" if cls.__name__ in PLUGIN_BUILT else "core",
-            "fields": fields,
+            "kw_only": bool(cls.__dataclass_params__.kw_only),  # type: ignore[attr-defined]
+            "order": [f.name for f in fields],
+            "base": ", ".join(bases) if bases else None,
+            "fields": {
+                f.name: {
+                    "type": type_text(hints[f.name], refs),
+                    "required": f.default is dataclasses.MISSING
+                    and f.default_factory is dataclasses.MISSING,
+                }
+                for f in fields
+            },
         }
+    outside = sorted(
+        c.__name__ for c in refs if dataclasses.is_dataclass(c) and c not in VIEW_CLASSES
+    )
+    if outside:
+        raise TypeError(f"a view refers to a dataclass that is not in VIEW_CLASSES: {outside}")
     return out

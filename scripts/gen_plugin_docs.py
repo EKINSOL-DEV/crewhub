@@ -315,7 +315,10 @@ def self_test(files: dict[str, Any]) -> list[str]:
     for same in spellings:
         if len({type_text(t) for t in same}) != 1:
             failures.append("self-test: one type written in different ways gave different texts")
-    if type_text(str) == type_text(int) or type_text(str | None) == type_text(str):
+    if type_text(typing.List[str]) != type_text(list[str]):  # noqa: UP006
+        failures.append("self-test: typing.List[str] and list[str] gave different texts")
+    different = ((str, int), (str | None, str), (list[str], list[int]), (dict[str, int], dict[str, str]), (tuple[list[int], ...], tuple[list[str], ...]))
+    if any(type_text(a) == type_text(b) for a, b in different):
         failures.append("self-test: two different types gave one text")
     return failures
 

@@ -639,10 +639,14 @@
   "version": "2.3.0",
   "views": {
     "Allow": {
+      "base": "DeliveryAnswer",
       "built_by": "plugin",
-      "fields": {}
+      "fields": {},
+      "kw_only": true,
+      "order": []
     },
     "ComposeInput": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "code": {
@@ -701,9 +705,27 @@
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "kind",
+        "now",
+        "prefix",
+        "link",
+        "recipient",
+        "members",
+        "who",
+        "delivery_id",
+        "code",
+        "detail",
+        "minutes",
+        "threshold_min",
+        "holders",
+        "max_keys_chars"
+      ]
     },
     "ComposedGroup": {
+      "base": null,
       "built_by": "plugin",
       "fields": {
         "recipient": {
@@ -718,27 +740,44 @@
           "required": true,
           "type": "tuple[str, ...]"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "recipient",
+        "ticket_keys",
+        "text"
+      ]
     },
     "Composition": {
+      "base": null,
       "built_by": "plugin",
       "fields": {
         "groups": {
           "required": true,
           "type": "tuple[ComposedGroup, ...]"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "groups"
+      ]
     },
     "Decline": {
+      "base": "ObservationAnswer",
       "built_by": "plugin",
       "fields": {
         "reason": {
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "reason"
+      ]
     },
     "DeliveryFacts": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "gate": {
@@ -761,27 +800,46 @@
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "reason",
+        "ticket_key",
+        "now",
+        "mode",
+        "gate"
+      ]
     },
     "Deny": {
+      "base": "DeliveryAnswer",
       "built_by": "plugin",
       "fields": {
         "reason": {
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "reason"
+      ]
     },
     "Eligibility": {
+      "base": null,
       "built_by": "plugin",
       "fields": {
         "items": {
           "required": true,
           "type": "tuple[EligibleItem, ...]"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "items"
+      ]
     },
     "EligibleItem": {
+      "base": null,
       "built_by": "plugin",
       "fields": {
         "level": {
@@ -792,18 +850,29 @@
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "ticket_key",
+        "level"
+      ]
     },
     "Intervene": {
+      "base": "ObservationAnswer",
       "built_by": "plugin",
       "fields": {
         "kind": {
           "required": true,
           "type": "Literal['escalate', 'nudge']"
         }
-      }
+      },
+      "kw_only": true,
+      "order": [
+        "kind"
+      ]
     },
     "NoticeMember": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "quiet_since": {
@@ -812,7 +881,7 @@
         },
         "recipient": {
           "required": false,
-          "type": "str"
+          "type": "str | None"
         },
         "reminder": {
           "required": true,
@@ -826,9 +895,18 @@
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "reminder",
+        "quiet_since",
+        "subtasks",
+        "recipient"
+      ]
     },
     "ObservationFacts": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "detected_at": {
@@ -903,9 +981,31 @@
           "required": true,
           "type": "Literal['attended', 'attention', 'unattended', 'unavailable']"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "now",
+        "observed",
+        "mode",
+        "state",
+        "verdict",
+        "last_activity",
+        "unattended_since",
+        "detected_at",
+        "nudges",
+        "last_nudge_at",
+        "nudge_delivery_state",
+        "nudge_delivery_updated_at",
+        "escalated",
+        "gate",
+        "max_nudges",
+        "renudge_min",
+        "escalate_after_nudge_min"
+      ]
     },
     "PlannedBatch": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "candidates": {
@@ -916,9 +1016,15 @@
           "required": true,
           "type": "str"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "now",
+        "candidates"
+      ]
     },
     "PlannedCandidate": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "last_notice_at": {
@@ -949,9 +1055,20 @@
           "required": true,
           "type": "int"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "level",
+        "recipient",
+        "waiting_min",
+        "threshold_min",
+        "window_min",
+        "last_notice_at"
+      ]
     },
     "SendGate": {
+      "base": null,
       "built_by": "core",
       "fields": {
         "agent_cap_per_hour": {
@@ -986,7 +1103,18 @@
           "required": true,
           "type": "int"
         }
-      }
+      },
+      "kw_only": false,
+      "order": [
+        "open_delivery",
+        "last_stall_nudge_at",
+        "agent_nudges_last_hour",
+        "tick_nudges",
+        "agent_cap_per_hour",
+        "tick_cap",
+        "joins_group",
+        "group_full"
+      ]
     }
   }
 }
