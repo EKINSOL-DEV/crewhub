@@ -24,7 +24,10 @@ stays in `sys.modules` after a discard.
 Anything short of that is judged as before: a refusal. An unreadable or malformed `bundled.json`
 exempts nothing (fail closed). The threat model is honest mistakes, not hostile code."""
 
+import ast
+import functools
 import hashlib
+import importlib.metadata
 import json
 import logging
 import sys
@@ -135,6 +138,38 @@ def package_sha256(folder: Path) -> str | None:
     return digest.hexdigest()
 
 
+@functools.cache
+def _allowed_top_level() -> frozenset[str]:
+    """The top-level names an absolute import in a bundled package may name: the standard library,
+    the program's own package, and what an installed distribution provides."""
+    installed = set(importlib.metadata.packages_distributions())
+    return frozenset(sys.stdlib_module_names) | installed | {"crewhub_loops"}
+
+
+def absolute_imports_known(folder: Path) -> bool:
+    """A STATIC provenance rule, fail closed (CL-859 R1a): every level-0 import of every `.py` file
+    of the package (`import x`, `from x import y`) names a top-level module that is standard
+    library, `crewhub_loops`, or provided by an installed distribution. Anything else (a sibling
+    imported as `import helper`, which only another plugin's `helper` could answer) means the
+    package is not genuine: a built-in reaches its own modules with `from . import helper`. A file
+    that does not parse is not genuine either."""
+    allowed = _allowed_top_level()
+    try:
+        for path in sorted(folder.rglob("*.py")):
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+            for node in ast.walk(tree):
+                names: list[str] = []
+                if isinstance(node, ast.Import):
+                    names = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    names = [node.module]
+                if any(n.partition(".")[0] not in allowed for n in names):
+                    return False
+    except (OSError, SyntaxError, ValueError):
+        return False
+    return True
+
+
 def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     """True only for a genuine bundled built-in (see the module text). Reads the whole package once
     more to hash it."""
@@ -149,7 +184,11 @@ def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     if entry is None or entry.get("version") != manifest.version or entry.get("sdk") != 2:
         return False
     digest = package_sha256(folder)
-    return digest is not None and entry.get("package_sha256") == digest
+    return (
+        digest is not None
+        and entry.get("package_sha256") == digest
+        and absolute_imports_known(folder)
+    )
 
 
 @dataclass(frozen=True)

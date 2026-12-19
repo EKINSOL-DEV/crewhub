@@ -13,7 +13,16 @@ import inspect
 import logging
 import os
 import sys
-from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
@@ -347,9 +356,10 @@ def prepare(
     for folder, manifest in ordered:
         phase = "import_failed"  # the loader's word for the running step, never the plugin's
         try:
-            module = load_module(manifest, folder)
-            phase = "register_failed"
-            regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+            with _sys_path_kept(manifest.id in isolated):
+                module = load_module(manifest, folder)
+                phase = "register_failed"
+                regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
         except PluginOwnFailure:
             if manifest.id not in isolated:
                 raise
@@ -389,6 +399,18 @@ def prepare(
             plugin=who or "",
         )
     return Prepared(registry, graph, ordered, contexts, unavailable)
+
+
+@contextmanager
+def _sys_path_kept(keep: bool) -> Iterator[None]:
+    """For a genuine built-in: `sys.path` is what it was before its import and `register(ctx)`,
+    after a success and after a failure alike (CL-859 R1a)."""
+    saved = list(sys.path)
+    try:
+        yield
+    finally:
+        if keep:
+            sys.path[:] = saved
 
 
 def release_modules(folder: Path) -> None:

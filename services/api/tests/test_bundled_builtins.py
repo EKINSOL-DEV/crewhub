@@ -149,6 +149,9 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
 
 
+bundled._allowed_top_level()  # the installed-distribution list is read once, at import
+
+
 def _forget_package() -> None:
     for name in [n for n in sys.modules if n.startswith("crewhub_builtin_")]:
         sys.modules.pop(name, None)
@@ -244,16 +247,14 @@ def test_only_a_refusal_core_recorded_is_fatal_a_builtins_own_plugin_error_is_it
         "def fail():\n    raise PluginError('its own initialisation failed')\n"
     )  # not plugin.py: only that file is scanned, so the test can build the plugin's own error
     (folder / "plugin.py").write_text(
-        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
-        "import helper\ndef register(ctx):\n    helper.fail()\n"
+        "from . import helper\ndef register(ctx):\n    helper.fail()\n"
     )
     inventory(program, {"release-report": str(bundled.package_sha256(folder))})
-    monkeypatch.syspath_prepend(str(folder))
     app = app_for(tmp_path, program)
     with TestClient(app):
         registry = app.state.chl.services["plugins"]
         assert [(b.id, b.state) for b in registry.builtins] == [("release-report", "unavailable")]
-    sys.modules.pop("helper", None)
+    _forget_package()
 
 
 def test_a_package_holding_a_cache_file_is_not_genuine(tmp_path, monkeypatch):
@@ -440,3 +441,35 @@ def test_after_a_discard_the_package_prefix_is_gone_and_sys_path_is_unchanged(
         assert not [n for n in sys.modules if n.startswith("crewhub_builtin_release_report")]
         assert sys.path == before
         assert [b.state for b in app.state.chl.services["plugins"].builtins] == ["unavailable"]
+
+
+def test_an_absolute_import_of_a_sibling_makes_the_package_not_genuine(tmp_path, monkeypatch):
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    (folder / "helper.py").write_text("X = 1\n")
+    for source, genuine in (
+        ("from . import helper\nimport json\nfrom fastapi import Depends\n", True),
+        ("import helper\n", False),
+        ("from helper import X\n", False),
+        ("import json, helper\n", False),
+        ("def f(:\n", False),
+    ):
+        (folder / "plugin.py").write_text(source)
+        assert bundled.absolute_imports_known(folder) is genuine, source
+
+
+@pytest.mark.parametrize("body", ["pass", "raise ValueError('own')"])
+def test_a_builtin_that_changes_sys_path_leaves_it_unchanged_after_load_and_after_discard(
+    tmp_path, monkeypatch, body
+):
+    before = list(sys.path)
+    source = (
+        "import sys\nsys.path.insert(0, '/nowhere-at-all')\n"
+        f"def register(ctx):\n    sys.path.insert(0, '/nowhere-either')\n    {body}\n"
+    )
+    app = _start_with(tmp_path, monkeypatch, source)
+    with TestClient(app):
+        assert sys.path == before
+    _forget_package()
