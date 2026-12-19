@@ -14,6 +14,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry, dispatch, hookimpl
@@ -33,7 +34,8 @@ from crewhub_loops.hooks.nudge_views import (
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import bundled, hook_load
 from crewhub_loops.plugins.errors import PluginError
-from test_hooks_loading import bare
+from test_bundled_exemption import inventory, make
+from test_hooks_loading import app_for, bare
 
 OWNER = "watchdog-nudge"
 ANSWERS: dict[str, Callable[[], object]] = {
@@ -336,8 +338,8 @@ def test_only_the_exact_answer_classes_are_ok(hook: str):
         foreign = [lambda: base(), lambda: type("Hold", (base,), {})()]
     sub = type("Sub", (type(ANSWERS[hook]()),), {})  # a subclass of a real answer class
     foreign.append(lambda: sub.__new__(sub))
-    for make in foreign:
-        _, session = world({OWNER: {hook: decision_impl(hook, make)}})
+    for build in foreign:
+        _, session = world({OWNER: {hook: decision_impl(hook, build)}})
         got = run(session, hook)
         assert (got.status, got.reason) == ("malformed", "malformed"), hook
 
@@ -478,3 +480,45 @@ def test_an_interrupt_or_an_exit_is_not_swallowed(stop: type[BaseException]):
     _, session = world({OWNER: {"compose_nudge": decision_impl("compose_nudge", stops)}})
     with pytest.raises(stop):
         run(session, "compose_nudge")
+
+
+OWNER_SOURCE = (
+    "from crewhub_loops.hooks import hookimpl\n\n"
+    "def register(ctx):\n"
+    "    @hookimpl('compose_nudge')\n"
+    "    def compose(input):\n"
+    "        return None\n\n"
+    "    ctx.hooks.register(compose)\n"
+)
+
+
+def owner_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The loader's REAL path: a genuine bundled `watchdog-nudge` (its folder and its `bundled.json`
+    entry) that implements a decision hook, started through `setup_plugins`."""
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, OWNER)
+    (program / OWNER / "plugin.py").write_text(OWNER_SOURCE)
+    inventory(program, {OWNER: str(bundled.package_sha256(program / OWNER))})
+    return app_for(tmp_path, program)
+
+
+def test_the_loader_collects_a_genuine_owner_when_the_removals_were_read_and_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    app = owner_app(tmp_path, monkeypatch)
+    with TestClient(app):
+        dispatcher = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY]
+        impls = dispatcher.registry.table.impls["compose_nudge"]
+        assert [i.feature_id for i in impls] == [OWNER]
+
+
+def test_the_loader_refuses_a_genuine_owner_when_the_removals_could_not_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(bundled, "read_removals", lambda db: None)  # what an unreadable table gives
+    app = owner_app(tmp_path, monkeypatch)
+    with pytest.raises(PluginError, match="not open to plugins yet") as refused:
+        with TestClient(app):
+            pass
+    assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", OWNER)
