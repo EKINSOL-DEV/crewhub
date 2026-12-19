@@ -974,32 +974,35 @@ def lane_program_dir_for_start(db: Database, *, actor: Any, name: str) -> dict[s
     none). `GET /api/lanes` is unchanged."""
     refuse_pairing(actor)
     denied = "only the owner, an operator or the crewhub lead (for a plain lead) may read this"
-    tx = Tx(db.conn)
-    agent = tx.query_one(
-        "SELECT role, successor_id, is_coordinator, is_operator, is_launcher, is_crewhub_lead,"
-        " disabled FROM agents WHERE principal_id = ?",
-        (name,),
-    )
-    if agent is None:
-        raise ApiError("not_found", "agent not found", status=404)
-    lane = tx.query_one(
-        "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
-    )
-    if not actor.is_admin:
-        mine = tx.query_one(
-            "SELECT is_operator, is_crewhub_lead, disabled FROM agents WHERE principal_id = ?",
-            (actor.id,),
+    with db.lock:  # one hold for the whole read: no raw use of the shared connection outside it
+        tx = Tx(db.conn)
+        agent = tx.query_one(
+            "SELECT role, successor_id, is_coordinator, is_operator, is_launcher, is_crewhub_lead,"
+            " disabled FROM agents WHERE principal_id = ?",
+            (name,),
         )
-        if mine is None or mine["disabled"]:
-            raise ApiError("not_your_team", denied, status=403)
-        if mine["is_operator"]:
-            allowed = agent["role"] == "lead" or bool(agent["is_operator"])
-        elif mine["is_crewhub_lead"]:  # its admin key (the route let no other agent key through)
-            allowed = not not_a_plain_lead_for(tx, actor.id, name, agent) or lane is None
-        else:  # another lead's key: refused here too, whatever the route let through
-            allowed = False
-        if not allowed:
-            raise ApiError("not_your_team", denied, status=403)
+        if agent is None:
+            raise ApiError("not_found", "agent not found", status=404)
+        lane = tx.query_one(
+            "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
+        )
+        if not actor.is_admin:
+            mine = tx.query_one(
+                "SELECT is_operator, is_crewhub_lead, disabled FROM agents WHERE principal_id = ?",
+                (actor.id,),
+            )
+            if mine is None or mine["disabled"]:
+                raise ApiError("not_your_team", denied, status=403)
+            if mine["is_operator"]:
+                allowed = agent["role"] == "lead" or bool(agent["is_operator"])
+            elif mine[
+                "is_crewhub_lead"
+            ]:  # its admin key (the route let no other agent key through)
+                allowed = not not_a_plain_lead_for(tx, actor.id, name, agent) or lane is None
+            else:  # another lead's key: refused here too, whatever the route let through
+                allowed = False
+            if not allowed:
+                raise ApiError("not_your_team", denied, status=403)
     return _program_dir_answer(name, lane)
 
 
