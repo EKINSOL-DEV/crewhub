@@ -196,6 +196,28 @@ class SmokeSafetyTests(unittest.TestCase):
             ["install"],
         )
 
+    def test_install_without_its_claim_stops_before_setup_and_never_uninstalls(self):
+        # An older launcher ignores the claim and may adopt another service.
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "install"]:
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            self.assertRaisesRegex(smoke.SmokeFailure, "did not record"),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
+            ["install"],
+        )
+
     def test_setup_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
             if args[-1] == "setup-code":

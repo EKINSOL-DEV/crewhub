@@ -13,6 +13,7 @@ No agent program is started. Passwords and setup codes stay in process memory.
 """
 
 import argparse
+import fcntl
 import hashlib
 import http.cookiejar
 import json
@@ -211,7 +212,23 @@ class ServiceServer:
         self.token = None
         # Every service command carries this claim. The CLI creates the service
         # exclusively for it and refuses it any service it did not create.
-        self.claim = f"{os.getpid()}:{secrets.token_hex(16)}"
+        self.claim = secrets.token_hex(16)
+        # flock(2) held for this whole run: while it is held, ordinary commands
+        # leave the claimed service alone; once this process is gone (even
+        # killed), the lock is released and they treat the claim as stale.
+        self.lock_fd = os.open(
+            root / ".service-claim.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.lock_fd)
+            raise SmokeFailure(
+                "another smoke check holds this installation; nothing changed"
+            ) from None
+
+    def release(self):
+        os.close(self.lock_fd)
 
     def start(self):
         if self.install_attempted:
@@ -220,6 +237,14 @@ class ServiceServer:
             # Set before the subprocess: install can create a plist and then fail.
             self.install_attempted = True
             self.command("install")
+            # A launcher that predates claims installs (or adopts) without
+            # recording one: stop here, never stop or remove that service.
+            require(
+                self.owns_service(),
+                "service install did not record this smoke check's claim (a launcher "
+                "without claim support?); nothing is stopped or removed. Check "
+                "crewhub service status and uninstall it yourself if it is the test's",
+            )
         code = subprocess.run(
             [str(self.root / "crewhub"), "setup-code"],
             capture_output=True,
@@ -289,7 +314,10 @@ def exercise(root: Path, *, service=False):
         # Encloses install AND setup-code, including either failing midway.
         try:
             if service_server is not None:
-                service_server.cleanup()
+                try:
+                    service_server.cleanup()
+                finally:
+                    service_server.release()
         finally:
             lock.rmdir()
     if service_server is not None:
