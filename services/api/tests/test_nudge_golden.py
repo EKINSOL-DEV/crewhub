@@ -1,0 +1,164 @@
+"""CL-859 W2: today's nudge decisions and nudge texts, pinned byte for byte BEFORE they move into the
+pure `nudge_policy` and `nudge_text` (a refactor changes nothing a person sees). In memory, no database."""
+
+import hashlib
+import itertools
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from crewhub_loops.domain import delivery_kinds, watchdog
+from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide, send_block_reasons
+
+NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+
+
+def _minutes(m: int | None) -> datetime | None:
+    return None if m is None else NOW - timedelta(minutes=m)
+
+
+def _grid() -> list[tuple[Any, ...]]:
+    """Every combination of the facts that change a decision (the thresholds are the defaults)."""
+    rows = []
+    axes = itertools.product(
+        ("off", "observe", "nudge"),  # mode
+        (None, "stalled", "attention"),  # state
+        ("unavailable", "attended", "attention", "unattended"),  # verdict
+        (None, "x"),  # excluded
+        (False, True),  # reassigned
+        (None, 5, 12, 40),  # unattended for (min)
+        (3, 25, 90),  # quiet for (min)
+        (None, 60),  # detected at (min ago)
+        (0, 1, 2),  # nudges so far
+        (None, 10, 45),  # last nudge (min ago)
+        (False, True),  # send blocked
+        (None, "forwarded", "queued"),  # delivery state
+        (False, True),  # escalated
+    )
+    for mode, state, kind, excl, re, un, quiet, det, n, last, blocked, dstate, esc in axes:
+        if mode != "nudge" and (n or last or dstate or esc):
+            continue  # those facts only matter in mode nudge
+        if state is None and (det or n or last or dstate or esc):
+            continue  # no open episode: no episode facts
+        rows.append((mode, state, kind, excl, re, un, quiet, det, n, last, blocked, dstate, esc))
+    return rows
+
+
+def _decisions() -> list[str]:
+    out = []
+    for mode, state, kind, excl, re, un, quiet, det, n, last, blocked, dstate, esc in _grid():
+        f = Facts(
+            now=NOW,
+            cfg=WatchdogConfig(mode=mode),
+            verdict=Verdict(kind),
+            last_activity=NOW - timedelta(minutes=quiet),
+            state=state,
+            excluded=excl,
+            reassigned=re,
+            unattended_since=_minutes(un),
+            detected_at=_minutes(det),
+            nudges=n,
+            last_nudge_at=_minutes(last),
+            nudge_delivery_state=dstate,
+            nudge_delivery_updated_at=_minutes(20) if dstate else None,
+            escalated=esc,
+            send_blocked=blocked,
+        )
+        d = decide(f)
+        out.append(f"{d.action}|{d.resolution}|{int(d.nudge)}")
+    return out
+
+
+def test_every_decision_of_today_is_pinned() -> None:
+    decisions = _decisions()
+    digest = hashlib.sha256("\n".join(decisions).encode()).hexdigest()
+    counts = {k: decisions.count(k) for k in sorted(set(decisions))}
+    assert (len(decisions), digest) == GOLDEN_DECISIONS, counts
+
+
+def _blocks() -> list[str]:
+    out = []
+    cfg = WatchdogConfig()
+    for open_delivery, last, agent_n, tick_n, joins, full in itertools.product(
+        (False, True), (None, 5, 31), (0, 2, 3), (0, 4, 5), (False, True), (False, True)
+    ):
+        out.append(
+            "|".join(
+                send_block_reasons(
+                    open_delivery=open_delivery,
+                    last_stall_nudge_at=_minutes(last),
+                    agent_nudges_last_hour=agent_n,
+                    tick_nudges=tick_n,
+                    now=NOW,
+                    cfg=cfg,
+                    joins_group=joins,
+                    group_full=full,
+                )
+            )
+        )
+    return out
+
+
+def test_every_send_gate_of_today_is_pinned() -> None:
+    blocks = _blocks()
+    digest = hashlib.sha256("\n".join(blocks).encode()).hexdigest()
+    assert (len(blocks), digest) == GOLDEN_BLOCKS, {k: blocks.count(k) for k in sorted(set(blocks))}
+
+
+class FakeReader:
+    """The one query the stall lines make of the reader: the nudge event's payload."""
+
+    def __init__(self, payload: dict[str, Any] | None) -> None:
+        self.payload = payload
+
+    def query_one(self, sql: str, params: tuple[object, ...] = ()) -> dict[str, Any] | None:
+        assert "FROM events" in sql
+        return None if self.payload is None else {"payload": json.dumps(self.payload)}
+
+
+def _text(monkeypatch: pytest.MonkeyPatch, members: list[dict[str, Any]], kids: dict[str, str], payload: dict[str, Any] | None, row_extra: dict[str, Any] | None = None) -> str:
+    monkeypatch.setattr(delivery_kinds, "stall_live_members", lambda *a, **k: members)
+    monkeypatch.setattr(delivery_kinds, "open_children_text", lambda reader, ids: kids)
+    row = {"ticket_id": "t1", "event_seq": 7, "created_at": "2026-12-19T12:00:00Z", **(row_extra or {})}
+    return delivery_kinds._stalled_message(  # type: ignore[arg-type]
+        FakeReader(payload), row, "postman: [ev 7]", "https://h.example/p/acme/tickets/CL-21"  # type: ignore[arg-type]
+    )
+
+
+def member(i: str, key: str, quiet: str, nudges: int) -> dict[str, Any]:
+    return {"id": i, "key": key, "quiet_since": quiet, "nudges": nudges}
+
+
+def test_the_stall_lines_of_today_are_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"ticket": "CL-21", "quietMinutes": 47, "quietSince": "2026-12-19T10:29:00Z", "nudge": 1}
+    lone = [member("t1", "CL-21", "2026-12-19T10:29:00Z", 1)]
+    assert _text(monkeypatch, lone, {}, payload) == (
+        "postman: [ev 7] stalled CL-21: quiet 47 min (since 10:29 UTC), no one on it"
+        " \u2014 reply on the ticket or move it: https://h.example/p/acme/tickets/CL-21"
+    )
+    assert _text(monkeypatch, [], {"t1": "2 of 5"}, {**payload, "nudge": 2}) == (
+        "postman: [ev 7] stalled CL-21: quiet 47 min (since 10:29 UTC), no one on it"
+        " \u2014 reply on the ticket or move it (CL-21: open subtasks 2 of 5) (reminder 2)"
+        ": https://h.example/p/acme/tickets/CL-21"
+    )
+    assert _text(monkeypatch, [], {}, None).startswith("postman: [ev 7] stalled : quiet 0 min (since ? UTC)")
+    many = [
+        member("t1", "CL-21", "2026-12-19T11:13:00Z", 1),
+        member("t2", "CL-41", "2026-12-19T10:29:00Z", 3),
+    ]
+    assert _text(monkeypatch, many, {"t2": "1 open"}, payload) == (
+        "postman: [ev 7] stalled CL-21,CL-41: quiet 91 min (since 10:29 UTC) for the longest,"
+        " no one on them \u2014 reply on each ticket or move it (CL-41: open subtasks 1 open)"
+        " (reminder 3): https://h.example/p/acme/tickets/CL-21"
+    )
+    other = [member("t9", "CL-9", "2026-12-19T11:00:00Z", 1)]  # the ticket it sits on has resumed
+    assert _text(monkeypatch, other, {}, payload) == (
+        "postman: [ev 7] stalled CL-9: quiet 60 min (since 11:00 UTC), no one on it"
+        " \u2014 reply on the ticket or move it: https://h.example/p/acme/tickets/CL-9"
+    )
+
+
+GOLDEN_DECISIONS: tuple[int, str] = (0, "")
+GOLDEN_BLOCKS: tuple[int, str] = (0, "")
