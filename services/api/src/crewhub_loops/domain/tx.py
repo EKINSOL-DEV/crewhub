@@ -109,7 +109,11 @@ class Tx:
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Cursor:
-        return self.conn.execute(sql, params)
+        try:
+            return self.conn.execute(sql, params)
+        finally:
+            if not self.conn.in_transaction:  # SQLite ended it itself (INSERT OR ROLLBACK)
+                write_journal.end(self)
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()

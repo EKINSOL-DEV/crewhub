@@ -571,3 +571,55 @@ def test_a_statement_checked_in_full_once_is_not_checked_again_but_a_new_one_sti
     with pytest.raises(ValueError):
         wj._temp_only("DELETE FROM tickets")  # never accepted, still refused
     assert "DELETE FROM tickets" not in wj._accepted
+
+
+def test_a_rollback_sqlite_does_itself_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    seen: list[bool] = []
+    with pytest.raises(
+        sqlite3.IntegrityError
+    ):  # the error leaves the block, as a real write's does
+        with write_tx(db, None) as tx:
+            try:
+                tx.execute(
+                    "INSERT OR ROLLBACK INTO principals (id, kind, display_name, created_at)"
+                    " VALUES ('nick', 'user', 'N', 'x')"
+                )
+            finally:
+                seen.append(tx.write_journal_on)  # SQLite ended the transaction: the flag is off
+            raise AssertionError("unreachable")
+    assert seen == [False]
+    with db.write() as conn:  # a bare write on the same connection right after
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
+
+
+def test_a_rolled_back_transaction_does_not_reset_the_own_count_of_a_live_connection() -> None:
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    entry = (wj.Entry("tickets", "update", str(t["id"])),)
+    with db.write() as conn:  # the journal is not installed: tx 1 installs it, then rolls back
+        wj._drop(conn)
+        for name in ("write_journal", "write_scope_open"):
+            conn.execute(f"DROP TABLE temp.{name}")
+    with pytest.raises(RuntimeError):  # tx 1: a scope is opened, the transaction rolls back
+        with write_tx(db, None) as tx:
+            with wj.authorize(tx, ("ticket.set_fields",), entry):
+                tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+                raise RuntimeError("rolled back")
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # tx 2: a no-op delegated write: nothing user-made changed
+            with wj.authorize(tx, ("ticket.set_fields",), ()):
+                pass
+    finally:
+        delegated_in_flight.reset(token)
