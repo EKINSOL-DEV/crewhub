@@ -3,6 +3,7 @@ SDK 1 plugin loads as it did. Five tests; the plugin folders are built here or a
 own three. Nothing here calls a hook: every hook is in observe mode."""
 
 import json
+import types
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
+from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.errors import PluginError
@@ -285,3 +288,92 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     assert own_error.value.plugin == "own"
     with pytest.raises(PluginError, match="inside register"):
         kept[0].hooks.register(lambda: None)
+
+
+ASK = "host_task.ask"
+# (what the manifest declares, the capabilities the registry then holds, or how it is refused)
+# `refused` is the reason word of the `PluginError` the manifest reader raises, or the exception
+# class the registry raises when the manifest read is skipped on purpose
+CAPABILITY_CASES = [
+    ({}, ([], []), None),
+    ({"commands": ["comment.create"]}, (["comment.create"], []), None),
+    (
+        {"commands": [ASK], "hostTasks": ["twg.bitbucket.prs"]},
+        ([ASK], ["twg.bitbucket.prs"]),
+        None,
+    ),
+    (
+        {"commands": [ASK, "comment.create"], "hostTasks": ["git.gh.prs", "git.gh.commits"]},
+        (["comment.create", ASK], ["git.gh.commits", "git.gh.prs"]),
+        None,
+    ),
+    ({"hostTasks": ["twg.bitbucket.prs"]}, None, "invalid_manifest"),
+    ({"commands": [ASK]}, None, "invalid_manifest"),
+    ({"commands": ["comment.create", "comment.create"]}, None, "invalid_manifest"),
+    ({"commands": [ASK], "hostTasks": ["git.gh.prs", "git.gh.prs"]}, None, "invalid_manifest"),
+    ({"commands": [ASK], "hostTasks": ["no.such.task"]}, None, "invalid_manifest"),
+    ({"commands": [ASK], "hostTasks": ["git.clone"]}, None, "invalid_manifest"),
+    ({"commands": ["comment.delete"]}, None, "invalid_manifest"),
+    ({"sdk": 1, "commands": ["comment.create"]}, None, "invalid_manifest"),
+    # the manifest read skipped: `collect` still hands the registry the ORIGINAL list (a set made
+    # there would hide the duplicate), and the registry refuses it before it publishes anything
+    (
+        {"commands": [ASK, ASK], "hostTasks": ["git.gh.prs"], "skip": True},
+        None,
+        HookRegistrationError,
+    ),
+]
+CAPABILITY_IDS = [
+    "none",
+    "comment",
+    "ask-with-a-task",
+    "two-commands-two-tasks",
+    "tasks-without-the-command",
+    "the-command-without-tasks",
+    "command-twice",
+    "task-twice",
+    "unknown-task",
+    "core-only-task",
+    "unknown-command",
+    "sdk1-with-commands",
+    "duplicate-through-collect",
+]
+
+
+@pytest.mark.parametrize(("declared", "held", "refused"), CAPABILITY_CASES, ids=CAPABILITY_IDS)
+def test_an_sdk2_manifests_commands_and_host_tasks_reach_the_published_registry_whole(
+    tmp_path: Path,
+    declared: dict[str, Any],
+    held: tuple[list[str], list[str]] | None,
+    refused: str | type[HookRegistrationError] | None,
+) -> None:
+    """CL-858 (S1): what an SDK 2 manifest declares is what `collect` hands the registry (as
+    tuples) and what the registry then publishes; a half pair, a duplicate and a name the core does
+    not know each stop the start. A refusal is told by its exception class, its reason word and the
+    plugin it names, never by its wording."""
+    declared = dict(declared)
+    skip = declared.pop("skip", False)
+    folder = plugin(tmp_path, "asks", SDK2_PLUGIN, **declared)
+    module = types.ModuleType("asks")
+    module.register = lambda ctx: None  # type: ignore[attr-defined]
+    registry = Registry(SPECS)
+    if refused is None:
+        registry.publish([hook_load.collect(read_manifest(folder), module, 0)])
+        expected = [{"feature": "asks", "commands": held[0], "host_tasks": held[1]}] if held else []
+        # a feature that declares nothing holds no capabilities, and is not listed
+        assert registry.describe_installed()["capabilities"] == (
+            expected if any(held or ()) else []
+        )
+    elif isinstance(refused, str):
+        with pytest.raises(PluginError) as stopped:
+            read_manifest(folder)
+        assert (stopped.value.reason, stopped.value.plugin) == (refused, "asks")
+    else:
+        assert (
+            skip
+        )  # only the case that bypasses the manifest read expects the registry's own class
+        manifest = PluginManifest.model_validate(json.loads((folder / "plugin.json").read_text()))
+        with pytest.raises(refused) as stopped_by_registry:
+            registry.publish([hook_load.collect(manifest, module, 0)])
+        assert stopped_by_registry.value.feature_id == "asks"
+        assert registry.describe_installed()["capabilities"] == []  # nothing was published

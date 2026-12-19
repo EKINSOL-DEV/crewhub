@@ -135,7 +135,13 @@ def read_manifest(folder: Path) -> PluginManifest:
             plugin=name,
         )
     if manifest.sdk != SDK_VERSION:
-        _refuse_sdk2_manifest(manifest)
+        _check_sdk2_manifest(manifest)
+    elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
+        raise PluginError(
+            f"plugin {name}: commands are for an sdk 2 plugin; an sdk 1 plugin has none",
+            reason="invalid_manifest",
+            plugin=name,
+        )
     if manifest.secrets and not manifest.hosts:
         raise PluginError(
             f"plugin {name}: it declares secrets, so it must declare the hosts it calls (`hosts`)",
@@ -161,18 +167,22 @@ def read_manifest(folder: Path) -> PluginManifest:
     return manifest
 
 
-def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
-    """CL-852: an SDK 2 plugin gets a `ctx` with hooks only: no secrets, hosts, host tasks or
-    routes, so a manifest that declares them is refused (it could never use them), and the hook
-    API it asks for must be the one this server has."""
+def _check_sdk2_manifest(manifest: PluginManifest) -> None:
+    """CL-852: an SDK 2 plugin declares no secrets, hosts or installation-wide routes yet, so a
+    manifest that declares them is refused (it could never use them), and the hook API it asks for
+    must be the one this server has. CL-858: it MAY declare host tasks and commands; the rule for
+    them (unique names, the closed table of commands, host tasks and `host_task.ask` together) is
+    the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's name is
+    checked against the core's closed list in `read_manifest`."""
     name = manifest.id
-    if manifest.secrets or manifest.hosts or manifest.host_tasks or manifest.installation_wide:
+    if manifest.secrets or manifest.hosts or manifest.installation_wide:
         raise PluginError(
-            f"plugin {name}: an sdk 2 plugin declares no secrets, hosts, host tasks or"
+            f"plugin {name}: an sdk 2 plugin declares no secrets, hosts or"
             " installation-wide routes yet",
             reason="invalid_manifest",
             plugin=name,
         )
+    hook_load.refuse_bad_capabilities(manifest)  # the registry's ONE rule, at the manifest
     wanted = manifest.requires.hooks
     if wanted is None:
         raise PluginError(
