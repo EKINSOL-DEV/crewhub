@@ -12,6 +12,7 @@ The paths are not created: a child that reads one finds nothing (a connect to th
 needs a real folder sets the variable itself, after the fixture. `test_child_env.py` shows a child Python's paths under the temp folder, and that every absolute default path of
 `Settings` has its variable here (a new one fails that test until it is covered)."""
 
+import errno
 from pathlib import Path
 
 import pytest
@@ -127,15 +128,19 @@ def unwritable_root(base: Path) -> Path:
     """CL-836: the folder every test's safe paths and HOME point under unless it asks for a private home: `<base>/no-home/never-made`, where `<base>/no-home` is made once,
     EMPTY and read-only, so `never-made` can never be made. A read under it finds nothing (the clean "not set up here"); a write under it fails at once, in the test that
     tried it, so no two tests can share a home by accident. A read-only folder does not stop root (a CI container, a self-hoster running as root): the write is TRIED, and
-    when it succeeds this raises, and the session stops before any test runs. Nothing is silently writable."""
+    when it succeeds this raises, and the session stops before any test runs. Nothing is silently writable. The folder must be made HERE (a folder that is already there
+    raises: its contents and mode are not this function's), and only a refusal for the folder's permissions (EACCES, EPERM, EROFS) counts as "not writable": any other error
+    (a full disk, a quota, an I/O error) is raised as it is, never read as a pass."""
     folder = base / "no-home"
-    folder.mkdir(exist_ok=True)
+    folder.mkdir()
     folder.chmod(0o555)
     probe = folder / "write-probe"
     try:
         probe.mkdir()
-    except OSError:
-        return folder / "never-made"
+    except OSError as refused:
+        if refused.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return folder / "never-made"
+        raise
     probe.rmdir()
     raise RuntimeError(
         f"CL-836: {folder} is read-only and was written all the same (this process may be root): the tests' safe paths would be writable and shared by every test. "

@@ -147,8 +147,14 @@ def wrapper_text(version: str) -> bytes:
     return service_cmd.wrapper_body(XD, XS, XC).encode()
 
 
+# CL-836: the power-cut matrix (`power_cut_cases`) is built at collection, when every importer of this module collects it. It only lists which recovery steps an update cut
+# leads to; the update reads the manifest's key only for its form (`service_extract.PUBKEY_RE`) and hands it to the fake `minisign`, which answers by rule, so the steps
+# never depend on the key's bytes. The probe uses this key of the right form, and collection reads no file; every test's World still carries the repository's own key.
+STEP_PROBE_KEY = "A" * 56
+
+
 class World:
-    def __init__(self, tar_bytes: bytes = GOOD) -> None:
+    def __init__(self, tar_bytes: bytes = GOOD, *, key: str | None = None) -> None:
         self.fs = FakeFs()
         self.db = FakeDb(self.fs)
         self.active = True  # the service runs from the start
@@ -186,7 +192,7 @@ class World:
             "install_id": IID,
             "port": 8420,
             "release": OLD_RID,
-            "pubkey": pubkey(),
+            "pubkey": pubkey() if key is None else key,
             "uploads_backup": False,
         }
         fs.put(XC / "service.json", json.dumps(manifest))
@@ -598,7 +604,7 @@ def power_cut_cases() -> list:
         patch.setattr(service_cmd, "_tool", lambda candidates, _what: candidates[0])
         for mode in ("power", "kill"):
             for update_cut in UPDATE_CUTS:
-                world = World()
+                world = World(key=STEP_PROBE_KEY)
                 cut_the_update(world, mode, update_cut)
                 world.seen.clear()
                 assert world.update() == 0
