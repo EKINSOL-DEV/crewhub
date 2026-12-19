@@ -244,7 +244,9 @@ class ServiceTests(unittest.TestCase):
 
         with (
             patch.object(self.s, "call", side_effect=bootout_fails),
-            patch.object(self.s, "wait_ready", side_effect=runtime.Refused("not ready")),
+            patch.object(
+                self.s, "wait_ready", side_effect=runtime.Refused("not ready")
+            ),
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaisesRegex(runtime.Refused, "not ready"),
         ):
@@ -278,9 +280,11 @@ class ServiceTests(unittest.TestCase):
         run("install", mine)
         self.assertTrue(self.active)
         # A running smoke check's service: no other caller may act on it.
-        with patch.object(service, "process_running", return_value=True):
-            with self.assertRaisesRegex(runtime.Refused, "smoke check owns"):
-                run("stop")
+        with (
+            patch.object(service, "process_running", return_value=True),
+            self.assertRaisesRegex(runtime.Refused, "smoke check owns"),
+        ):
+            run("stop")
         with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
             run("uninstall", other)
         self.assertTrue(self.active)

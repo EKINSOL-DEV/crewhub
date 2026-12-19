@@ -860,7 +860,17 @@ esac
         for name, body in programs.items():
             (self.bin / name).write_text("#!/bin/sh\n" + body)
             (self.bin / name).chmod(0o700)
-        for name in ("tar", "sha256sum", "mkdir", "mktemp", "wc", "tr", "rm", "rmdir", "mv"):
+        for name in (
+            "tar",
+            "sha256sum",
+            "mkdir",
+            "mktemp",
+            "wc",
+            "tr",
+            "rm",
+            "rmdir",
+            "mv",
+        ):
             found = shutil.which(name)
             if found:
                 (self.bin / name).symlink_to(found)
@@ -873,7 +883,13 @@ esac
 
     def run_install(self, *args, **env):
         return subprocess.run(
-            ["/bin/bash", str(REPO / "scripts/install-source.sh"), "--dir", str(self.install), *args],
+            [
+                "/bin/bash",
+                str(REPO / "scripts/install-source.sh"),
+                "--dir",
+                str(self.install),
+                *args,
+            ],
             env={**self.env, **env},
             capture_output=True,
             text=True,
@@ -884,7 +900,9 @@ esac
     def test_interrupted_commit_fetch_publishes_no_partial_checkout(self):
         # With no source/ left behind, a rerun takes the fresh-fetch path again
         # instead of refusing a checkout that never reached the commit.
-        failed = self.run_install("--commit", self.commit, "--no-start", TEST_FETCH_FAIL="1")
+        failed = self.run_install(
+            "--commit", self.commit, "--no-start", TEST_FETCH_FAIL="1"
+        )
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn(" fetch ", self.calls.read_text())
         self.assertFalse((self.install / "source").exists())

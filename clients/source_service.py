@@ -321,7 +321,9 @@ class Service:
             # A second name for the same file would get its mode changed and
             # launchd's output appended; refuse before fchmod touches it.
             if info.st_nlink != 1:
-                raise Refused(f"refusing a service log with other hard links: {self.log}")
+                raise Refused(
+                    f"refusing a service log with other hard links: {self.log}"
+                )
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
