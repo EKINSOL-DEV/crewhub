@@ -42,6 +42,7 @@ from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
     CREWHUB_LEAD,
+    FREEZE_ONLY,
     OTHER_AGENT,
     OUTSIDER,
     PROJECT,
@@ -85,6 +86,7 @@ def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
     outgoing connection (the test's name is older than the network watch).
     The fixture checks the same at the module's end, after every row and the app's shutdown."""
     assert world.watch.found == []
+    assert [(what, got is world.client.app) for what, got in world.watch.checks] == FREEZE_ONLY
     assert proxy_keys() == []
     assert app_tasks(world.client) == []
     assert list(world.client.app.state.chl.settings.state_dir.iterdir()) == []
@@ -237,9 +239,8 @@ def _reject(w: World, who: Any, state: str | None) -> Any:
 )
 def _reopen(w: World, who: Any, state: str | None) -> Any:
     good = state == "not_rejected"
-    key = w.done()
+    key = w.done() if good else w.in_progress()
     if not good:  # a rejection is never an agent's to take back
-        key = w.in_progress()
         assert w.move(key, "done", resolution="rejected", reason="no").status_code == 200
     return w.move(key, "planned", who)
 

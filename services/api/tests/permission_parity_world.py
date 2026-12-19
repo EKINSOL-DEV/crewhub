@@ -145,6 +145,9 @@ class Watch:
     found: list[str] = field(default_factory=list)
     wrappers: set[Any] = field(default_factory=set)
     portals: int = 0  # the test client's portal threads started (one is allowed)
+    checks: list[tuple[str, Any]] = field(
+        default_factory=list
+    )  # check passes and their app (CL-876)
 
     def chain(self) -> list[tuple[str, str, int]]:
         """(file, function, line) of the frames outside the standard library, innermost first."""
@@ -522,6 +525,36 @@ def in_memory(watch: Watch) -> Iterator[None]:
         yield
 
 
+# CL-876, the start's route checks run once instead of twice: `create_app` runs their whole sequence
+# (`main.assert_route_checks`), and the lifespan runs it again on the final route lists, with the
+# plugins' routes in, right before they are frozen (`freeze_routes`). For the world's own app the
+# `create_app` pass is skipped and the freeze pass runs, so every check still runs once on the app the
+# rows use. Only around the world's start (`make_client`), undone before the client is yielded, and
+# one-shot: a second `create_app` in that window runs its pass. `watch.checks` records each pass with
+# its app, and `make_client` asserts the skip and the freeze pass on the world's app. The app is
+# unchanged; every other test that builds one runs both passes, among them
+# `test_route_kinds.py::test_todays_app_starts_and_freezes_every_routing_collection` (both passes on
+# today's app with its plugins) and `test_route_pattern_overlap.py`, which proves the `create_app` pass
+# refuses.
+FREEZE_ONLY = [("create_app: skipped", True), ("freeze_routes: ran", True)]
+
+
+def one_check_pass(watch: Watch, mp: pytest.MonkeyPatch) -> None:
+    from crewhub_loops.api import main
+
+    real_checks = main.assert_route_checks
+
+    def checks(app: FastAPI) -> None:
+        caller = sys._getframe(1).f_code.co_name
+        if caller == "create_app" and not watch.checks:
+            watch.checks.append(("create_app: skipped", app))
+            return
+        real_checks(app)
+        watch.checks.append((f"{caller}: ran", app))
+
+    mp.setattr(main, "assert_route_checks", checks)
+
+
 def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
     settings = Settings(
         state_dir=tmp,
@@ -531,8 +564,19 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
         plugin_secrets_key_file=tmp / "plugin-secrets.key",  # never made: `in_memory` gives the key
         watchdog_mode="off",
     )
-    app = create_app(settings)
-    with TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c:
+    with contextlib.ExitStack() as running:
+        # the start only: undone before the client is yielded
+        with pytest.MonkeyPatch.context() as mp:
+            if watch is not None:
+                one_check_pass(watch, mp)
+            app = create_app(settings)
+            c = running.enter_context(
+                TestClient(
+                    app, base_url="http://localhost", headers={"origin": settings.public_url}
+                )
+            )
+        if watch is not None:
+            assert [(what, got is app) for what, got in watch.checks] == FREEZE_ONLY, watch.checks
         with app.state.chl.db.write() as conn:  # an ordinary member agent of PROJECT
             conn.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
