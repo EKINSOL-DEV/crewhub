@@ -286,3 +286,30 @@ def _matches(
         if ticket["created_by"] == viewer or waiting:
             found.add("agent_done_question")
     return found
+
+
+ACCESS_RESTRICTION = "access_restriction"
+
+
+def owner_access_notices(
+    db: Database,
+    viewer: str,
+    owner_user_id: str | None,
+    events: Sequence[sqlite3.Row],
+) -> set[int]:
+    """CL-853 S3 (§2.4): the `seq`s of the `restriction.updated` events (a person marked restricted
+    or converted back) that THE OWNER hears of as a ticketless owner notice, like CL-772's: not the
+    owner's own, the type on and do-not-disturb off. Nothing is read unless the batch holds such
+    an event, so every other stream is answered exactly as before."""
+    if not owner_user_id:
+        return set()
+    found = {
+        int(e["seq"]) for e in events if e["type"] == "restriction.updated" and e["aid"] != viewer
+    }
+    if not found or not is_owner(db, viewer, owner_user_id):
+        return set()
+    with db.reading() as reader:  # the stream page holds the lock already (reentrant)
+        types, dnd = prefs_of(reader, viewer)
+    if dnd is not None or not types.get(ACCESS_RESTRICTION):
+        return set()
+    return found

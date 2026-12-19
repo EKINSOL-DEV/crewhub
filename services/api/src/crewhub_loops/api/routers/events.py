@@ -260,10 +260,15 @@ async def event_stream(
             if current.is_operator != principal.is_operator:
                 # the filter was built from the old flag: close, the client reconnects with the new
                 raise ApiError("unauthenticated", "Authentication changed")
+            if current.restricted != principal.restricted:
+                # CL-853 S3: the second lock behind the marking's kick (a restricted person
+                # reaches no stream: the boundary refuses the reconnect)
+                raise ApiError("unauthenticated", "Authentication changed")
 
         # Test seam (see AuthGuard): with `current_principal` overridden there are no credentials
         # to look at, so there is nothing to revalidate.
         overridden = current_principal in request.app.dependency_overrides
+        opened = limiter.generation(principal.id)  # CL-853 S3: a kick after this ends the stream
         return BoundedStream(
             stream_events(
                 state.db,
@@ -273,6 +278,7 @@ async def event_stream(
                 revalidate=None if overridden else revalidate,
                 scan_from=scan_from,
                 box=box,
+                ended=lambda: limiter.generation(principal.id) != opened,
             ),
             media_type="application/x-ndjson",
             headers=STREAM_HEADERS,

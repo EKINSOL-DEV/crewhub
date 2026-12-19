@@ -33,6 +33,7 @@ from crewhub_loops.domain.delivery_text import (
     WORKFLOW_SENTENCE as WORKFLOW_SENTENCE,  # noqa: PLC0414
 )
 from crewhub_loops.domain.delivery_text import with_workflow as _with_workflow  # noqa: F401
+from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
@@ -1680,6 +1681,16 @@ def claim_notification(
             # CL-772: the brake, `off`, the coordinator's own lane, or the stretch is over
             tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
             outcome = "lane_withdrawn"
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and not row["to_coordinator"]
+            and is_restricted(tx, str(row["recipient_id"]))
+        ):
+            # CL-853 S3 (§2.5): a queued notice to a person marked restricted since is dropped at
+            # send (read in this transaction, so a marking that commits first is seen)
+            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            outcome = "restricted_withdrawn"
         else:
             cur = tx.execute(
                 "UPDATE notifications SET claimed_at = ?, claim_id = ?,"
@@ -1704,6 +1715,8 @@ def claim_notification(
         raise ApiError("conflict", "Nudging is off for this project: notification withdrawn")
     if outcome == "lane_withdrawn":  # the same: after the commit
         raise ApiError("conflict", "The lane no longer waits, or lane wakes are off: withdrawn")
+    if outcome == "restricted_withdrawn":  # the same: after the commit
+        raise ApiError("conflict", "The recipient's access is restricted: notification withdrawn")
     raise ApiError("conflict", "Notification already claimed or sent")
 
 
