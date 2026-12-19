@@ -468,3 +468,13 @@ def test_what_a_discarded_built_in_registered_is_held_to_the_same_rule():
     prepared = prepare_with(OWNER, {OWNER}, module=module)
     assert prepared.unavailable == {OWNER: "register_failed"}
     assert "compose_nudge" not in prepared.registry.table.impls
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_or_an_exit_is_not_swallowed(stop: type[BaseException]):
+    def stops() -> object:
+        raise stop()
+
+    _, session = world({OWNER: {"compose_nudge": decision_impl("compose_nudge", stops)}})
+    with pytest.raises(stop):
+        run(session, "compose_nudge")

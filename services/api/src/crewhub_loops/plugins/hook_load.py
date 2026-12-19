@@ -528,9 +528,8 @@ def _discard(
     reviewed = loader_state.of(ctx).reviewed
     refuse_routes(reviewed, ctx)
     impls = ctx.hooks.close()
-    refuse_decision_hooks(
-        manifest, ctx, impls, decision_owner
-    )  # what it registered before it failed
+    # what it registered before it failed is held to the same rule
+    refuse_decision_hooks(manifest, ctx, impls, decision_owner)
     scratch = Registry(SPECS)
     refused: HookRegistrationError | None = None
     try:
