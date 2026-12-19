@@ -121,8 +121,9 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 #   before the resolver runs (`socket.gaierror`); an IP literal needs no lookup (the resolver gets it with
 #   `AI_NUMERICHOST`, which forbids one) and is judged where it is connected or sent to
 #   (`ConnectionRefusedError`). An app that catches the refusal still leaves its record.
-# - proxies: the environment's proxy variables (`PROXY_VARS`) are unset for the world's life, so no HTTP
-#   client sends a request to a local proxy that would carry it outside; they are restored after.
+# - proxies: every environment key whose name, in any case, ends in `_proxy` (`proxy_keys`: what urllib's
+#   `getproxies_environment`, and so httpx, reads, `no_proxy` included) is unset for the world's life, so
+#   no HTTP client sends a request to a local proxy that would carry it outside; all are restored after.
 # The test client needs no socket: it calls the app in the process.
 # Not watched: child processes (conftest guards those per module), an anonymous memory file, and a
 # network road that does not go through Python's `socket` module (a C extension's own socket, or an event
@@ -204,11 +205,9 @@ class Watch:
         )
 
 
-PROXY_VARS = tuple(
-    name
-    for base in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
-    for name in (base, base.upper())
-)
+def proxy_keys() -> list[str]:
+    """The environment's proxy keys, in any case (`Https_Proxy` too), as urllib reads them."""
+    return sorted(name for name in os.environ if name.lower().endswith("_proxy"))
 
 
 def loopback_ip(host: Any) -> bool:
@@ -394,7 +393,7 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(socket, "gethostbyname", w_gethostbyname)
     mp.setattr(socket, "gethostbyname_ex", w_gethostbyname_ex)
     mp.setattr(socket, "gethostbyaddr", w_gethostbyaddr)
-    for name in PROXY_VARS:
+    for name in proxy_keys():
         mp.delenv(name, raising=False)
 
 

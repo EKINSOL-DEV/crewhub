@@ -20,7 +20,6 @@ import functools
 import hashlib
 import inspect
 import itertools
-import os
 import re
 import textwrap
 from collections.abc import Callable, Iterator
@@ -47,7 +46,6 @@ from permission_parity_world import (
     OUTSIDER,
     PROJECT,
     PROJECT_LEAD,
-    PROXY_VARS,
     VAULT,
     WHO,
     Probe,
@@ -56,6 +54,7 @@ from permission_parity_world import (
     app_tasks,
     in_memory,
     make_client,
+    proxy_keys,
 )
 
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
@@ -86,7 +85,7 @@ def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
     outgoing connection (the test's name is older than the network watch).
     The fixture checks the same at the module's end, after every row and the app's shutdown."""
     assert world.watch.found == []
-    assert [name for name in PROXY_VARS if name in os.environ] == []
+    assert proxy_keys() == []
     assert app_tasks(world.client) == []
     assert list(world.client.app.state.chl.settings.state_dir.iterdir()) == []
 
