@@ -61,6 +61,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.plugins.sql_guard import authorized
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
@@ -75,7 +76,6 @@ _WRITE = re.compile(
     re.I,
 )
 
-
 # CL-768: what a plugin made for the older SDK meets when it calls a name that was removed (crewhub
 # runs on one computer). The sentence is fixed: no value of the plugin's own is in it.
 REMOVED_SENTENCE = "This plugin is made for an older crewhub: update it"
@@ -84,7 +84,7 @@ REMOVED_SENTENCE = "This plugin is made for an older crewhub: update it"
 def _in_own_tables(prefix: str, name: str) -> bool:
     """A table name (no schema dot) that begins with the plugin's own prefix `p_<id>_`: the rule of
     the plugin's writes."""
-    return "." not in name and name.startswith(prefix)
+    return "." not in name and name.lower().startswith(prefix.lower())
 
 
 @dataclass(frozen=True)
@@ -164,13 +164,44 @@ class OwnTables:
                 f"plugin {self._plugin_id}: a write holds INSERT, UPDATE or DELETE"
                 f" of a table named {self._prefix}... only"
             )
-        return self._tx.execute(sql, params)
+        with authorized(self._tx.conn, self._plugin_id, self._prefix, may_write=True):
+            return self._tx.execute(sql, params)
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-        return self._tx.query(sql, params)
+        with authorized(self._tx.conn, self._plugin_id, self._prefix, may_write=True):
+            return self._tx.query(sql, params)
 
     def query_one(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Row | None:
-        return self._tx.query_one(sql, params)
+        with authorized(self._tx.conn, self._plugin_id, self._prefix, may_write=True):
+            return self._tx.query_one(sql, params)
+
+
+class PluginReader:
+    """`ctx.read` (CL-877): reads anywhere and writes nothing, whatever the statement says (an
+    `UPDATE ... RETURNING` is refused). It takes the database lock around its one statement."""
+
+    def __init__(self, db: Database, plugin_id: str) -> None:
+        self._db = db
+        self._plugin_id = plugin_id
+        self._prefix = prefix_of(plugin_id)
+
+    def query(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[sqlite3.Row]:
+        with (
+            self._db.lock,
+            authorized(self._db.conn, self._plugin_id, self._prefix, may_write=False),
+        ):
+            return self._db.query(sql, params)
+
+    def query_one(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Row | None:
+        with (
+            self._db.lock,
+            authorized(self._db.conn, self._plugin_id, self._prefix, may_write=False),
+        ):
+            return self._db.query_one(sql, params)
 
 
 def _gate(ctx: "ContextBase") -> None:
@@ -295,7 +326,7 @@ class ContextBase:
 
     @property
     def read(self) -> Reader:
-        return self._db
+        return PluginReader(self._db, self.id)
 
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
