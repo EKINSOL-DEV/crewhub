@@ -461,7 +461,7 @@ def observe(tx: Tx) -> None:
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
-                    if os.environ.get(STRICT_ENV) == "1":
+                    if strict_on():
                         _strict_rows.append((table, op, obj, tx.site))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
@@ -479,6 +479,11 @@ def observe(tx: Tx) -> None:
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
         _fail(tx.conn, "observation")
+
+
+def strict_on() -> bool:
+    """Tests: strict mode (`1`, or `full` as check.sh sets it)."""
+    return os.environ.get(STRICT_ENV) in ("1", "full")
 
 
 def strict_take() -> list[tuple[str, str, str | None, str]]:

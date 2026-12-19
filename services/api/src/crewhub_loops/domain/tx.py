@@ -464,7 +464,7 @@ def write_tx(
     with db.write(outcome) as conn:
         tx = Tx(conn)
         tx.observer = db.event_observer
-        if os.environ.get(write_journal.STRICT_ENV) == "1":
+        if write_journal.strict_on():
             tx.site = _opener_id()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:
