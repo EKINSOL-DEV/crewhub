@@ -579,7 +579,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             "plugin %s: %s (%s)",
             plugin or "(the plugin folders)",
             reason,
-            # the two classes of CL-859 R1a say where it happened, not a new kind: the line is as before
+            # CL-859 R1a: the two new classes say where it happened: the line stays as before
             "PluginError"
             if isinstance(exc, CoreRefusal | PluginOwnFailure)
             else type(exc).__name__,
