@@ -668,6 +668,12 @@ LOADER_HELPERS = {
     f"{SERVER_PLUGINS}/sdk1_adapter.py",
     f"{SERVER_PLUGINS}/contributions.py",
 }
+# CL-859 W3d: the two files of the bundled built-in `watchdog-nudge` that name the hooks package:
+# `hookimpl` and the answer views, nothing else (`test_watchdog_nudge_package.py` pins the names).
+BUNDLED_BUILT_IN_FILES = {
+    "plugins/watchdog-nudge/plugin.py",
+    "plugins/watchdog-nudge/decide.py",
+}
 
 
 def _imports(source: bytes, package: list[str] | None, wanted: list[str]) -> bool:
@@ -814,7 +820,7 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     # `sdk1_adapter.py` writes down an SDK 1 plugin's undos. No
     # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
     # (it cannot re-export a `Dispatcher`).
-    assert callers == LOADER_HELPERS
+    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
