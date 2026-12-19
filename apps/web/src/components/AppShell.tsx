@@ -2,6 +2,8 @@
    back afterwards. Below 40rem the app is the phone shell (src/mobile), which has no sidebar. */
 import { Checklist } from "./tutorial/Checklist";
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { keys } from "../api/keys";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useT } from "../i18n";
@@ -28,6 +30,8 @@ import { TopbarSearch } from "./TopbarSearch";
 
 const NARROW = "(max-width: 899px)";
 const useNarrow = () => useMedia(NARROW);
+
+const RESTRICTED_RECHECK_MS = 60_000;
 
 const THEME_ICON: Record<string, IconName> = { system: "monitor", light: "sun", dark: "moon" };
 
@@ -74,6 +78,20 @@ export function AppShell() {
     window.addEventListener("chl:open-search", open);
     return () => window.removeEventListener("chl:open-search", open);
   }, []);
+  /* CL-853 S3: a restricted session has no stream and no poll, so who is signed in is read again every minute and when the
+     window gets the focus: a person converted back leaves the restricted page without a reload. */
+  const restricted = principal?.restricted === true;
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!restricted) return;
+    const again = () => void qc.invalidateQueries({ queryKey: keys.me });
+    const timer = setInterval(again, RESTRICTED_RECHECK_MS);
+    window.addEventListener("focus", again);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", again);
+    };
+  }, [restricted, qc]);
   if (status === "loading") return <div className="boot" role="status">{t("common.loading")}</div>;
   if (status === "error")
     return (
@@ -86,8 +104,8 @@ export function AppShell() {
       </div>
     );
   if (!principal) return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
-  /* CL-853 S3: a restricted person (an Intake requester) reaches only their own requests: the server refuses every other page, so
-     none is shown. Signing out is the one thing here. */
+  /* CL-853 S3: a restricted person reaches nothing but who they are and signing out (the server refuses every page), so no page is
+     shown. Signing out is the one thing here. */
   if (principal.restricted)
     return (
       <div className="boot" data-testid="restricted-page">

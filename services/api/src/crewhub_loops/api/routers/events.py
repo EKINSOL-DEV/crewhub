@@ -247,9 +247,10 @@ async def event_stream(
             headers={"Retry-After": "5"},
         )
     try:  # the slot is reserved BEFORE the seed query runs, and given back when anything fails
-        # CL-853 S3: the kick generation is taken FIRST, before any read: a marking that commits
+        # CL-853 S3: the kick generation is taken before the seed reads: a marking that commits
         # from here on kicks a newer generation and ends the stream; one that committed earlier
-        # is seen by the restriction read just before the stream is admitted (below)
+        # (also during the cursor read above) is seen by the restriction read just before the
+        # stream is admitted (below)
         opened = limiter.generation(principal.id)
         if resume is not None:
             start = resume

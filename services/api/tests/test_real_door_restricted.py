@@ -4,7 +4,6 @@ before any route runs; a marking and a conversion go through their previews; a r
 `real_door`: the real app with its plugins, real session cookies through the real login, nothing overridden. Rule 1 of
 the test rules: what a restricted person reaches is what they see, and a marking writes the access data."""
 
-import time
 from typing import Any
 
 import pytest
@@ -13,8 +12,10 @@ from starlette.requests import Request
 from crewhub_loops.api import security
 from crewhub_loops.api import stream as stream_module
 from crewhub_loops.api.declare import access_tables
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import events as events_router
 from crewhub_loops.domain import restriction
+from crewhub_loops.domain.deliveries import claim_notification
 from owner_id import OWNER_ID
 
 
@@ -165,18 +166,40 @@ def test_an_open_stream_ends_when_its_person_is_marked(
     real_door: Any, monkeypatch: pytest.MonkeyPatch, kick: bool
 ) -> None:
     """The stream ends at the marking's kick; a marking without a kick is caught by the revalidation, which compares
-    `restricted`. Either way within the request, not at the stream's age limit (five seconds here)."""
-    person = real_door.session(f"sk{int(kick)}", role="member")
+    `restricted`. The test records WHY the stream ended (the route's own `ended` and `revalidate`, watched), never the
+    clock: a broken kick or revalidation ends the stream only at its age limit (two seconds here), with no reason recorded."""
+    who = f"sk{int(kick)}"
+    person = real_door.session(who, role="member")
     revalidate = (
         60.0 if kick else 0.0
     )  # the kick needs no revalidation; without it, revalidate at every check
     monkeypatch.setattr(
-        stream_module, "TIMING", stream_module.Timing(max_age=5.0, revalidate=revalidate)
+        stream_module, "TIMING", stream_module.Timing(max_age=2.0, revalidate=revalidate)
     )
-    _marked_at_the_first_page(real_door, monkeypatch, f"sk{int(kick)}", kick=kick)
-    started = time.monotonic()
+    _marked_at_the_first_page(real_door, monkeypatch, who, kick=kick)
+    reasons: list[str] = []
+    real_stream = events_router.stream_events
+
+    def watched(*args: Any, ended: Any = None, revalidate: Any = None, **kwargs: Any) -> Any:
+        def kicked() -> bool:
+            if ended():
+                reasons.append("kicked")
+                return True
+            return False
+
+        def checked() -> None:
+            try:
+                revalidate()
+            except ApiError as refused:
+                reasons.append(f"revalidation: {refused.code}")
+                raise
+
+        return real_stream(*args, ended=kicked, revalidate=checked, **kwargs)
+
+    monkeypatch.setattr(events_router, "stream_events", watched)
     answer = person.get("/api/events/stream", params={"after": 0})
-    assert answer.status_code == 200 and time.monotonic() - started < 1.0
+    assert answer.status_code == 200
+    assert reasons == (["kicked"] if kick else ["revalidation: unauthenticated"])
 
 
 def test_a_marking_while_the_stream_is_set_up_refuses_the_stream(
@@ -198,9 +221,6 @@ def test_a_marking_while_the_stream_is_set_up_refuses_the_stream(
 
 
 def test_a_queued_notification_to_a_person_marked_since_is_dropped(real_door: Any) -> None:
-    from crewhub_loops.api.errors import ApiError
-    from crewhub_loops.domain.deliveries import claim_notification
-
     real_door.session("nell", role="member")
     with real_door.db.write() as conn:
         conn.execute(

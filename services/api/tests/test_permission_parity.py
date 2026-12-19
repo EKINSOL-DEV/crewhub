@@ -30,7 +30,6 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from starlette.requests import Request
-from starlette.routing import Match
 
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api import security
@@ -2902,6 +2901,36 @@ def boundary_scope(app: Any, method: str, template: str) -> dict[str, Any]:
     }
 
 
+def expected_boundary_status(method: str, template: str) -> int:
+    """What the boundary must answer a restricted person, written out here: 0 (let through) for the
+    pinned pairs only, 404 for a route that names an object in its path, 403 for every other."""
+    if (method, template) in RESTRICTED_ALLOWED:
+        return 0
+    return 404 if "{" in template else 403
+
+
+def boundary_walk(app: Any) -> dict[tuple[str, str], int]:
+    """EVERY mounted (method, template) pair of the built app, the plugins' included, through the real
+    `restricted_refusal` (what `AuthGuard` calls for a restricted principal): 0 when it lets the request
+    through, else the refusal's status. Nothing is skipped or assumed. Cached per app (`_WALKS`)."""
+    key = id(app)
+    if key not in _WALKS:
+        _WALKS[key] = {
+            (method, route.path): (
+                0
+                if (refusal := security.restricted_refusal(boundary_scope(app, method, route.path)))
+                is None
+                else refusal.status
+            )
+            for route in iter_api_routes(app)
+            for method in sorted(route.methods or ())
+        }
+    return _WALKS[key]
+
+
+_WALKS: dict[int, dict[tuple[str, str], int]] = {}
+
+
 DOOR_PRINCIPALS: dict[str, tuple[Principal, ...]] = {
     "reader": (WHO["reader"], VIEWER),
     "builder": (WHO["builder"],),
@@ -3039,19 +3068,9 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
     # an allowlist that differs from the pin
     if deps.restricted_routes() != RESTRICTED_ALLOWED:
         leaks["intake_person"].append(("*", "*", "the allowlist differs from the pin"))
-    # One pass: the boundary lets a request through only when its first FULL match is a listed
-    # route, so a request no listed route matches FULL is refused without the boundary's scan of
-    # the whole table; a request a listed route does match goes through the real boundary.
-    listed = security.restricted_routes()
-    gates = [r for r in iter_api_routes(app) if any((m, r.path) in listed for m in r.methods or ())]
-    for route in iter_api_routes(app):
-        for method in sorted(route.methods or ()):
-            scope = boundary_scope(app, method, route.path)
-            if not any(gate.matches(scope)[0] is Match.FULL for gate in gates):
-                continue  # no listed route takes it: the boundary refuses it
-            passed = security.restricted_refusal(scope) is None
-            if passed and (method, route.path) not in RESTRICTED_ALLOWED:
-                leaks["intake_person"].append((method, route.path, "boundary"))
+    for (method, path), status in boundary_walk(app).items():
+        if status != expected_boundary_status(method, path):
+            leaks["intake_person"].append((method, path, f"boundary: {status}"))
     return {kind: tuple(found) for kind, found in leaks.items()}
 
 
@@ -3106,6 +3125,11 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
         (m, r.path) for m, r, _ in app_roads(app)
     }  # in the door proof
     assert door_leaks(app) == {"reader": (), "builder": (), "intake_person": ()}
+    # CL-853 S3: the boundary walked every mounted route, a plugin's too, and answered each as written out
+    walked = boundary_walk(app)
+    assert any(path.startswith("/api/plugins/") for _, path in walked)
+    assert {pair for pair, status in walked.items() if status == 0} == RESTRICTED_ALLOWED
+    assert walked == {pair: expected_boundary_status(*pair) for pair in walked}
     # CL-853 S3: no catalogue road is on the restricted allowlist (it opens no action)
     assert not {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes()
 
@@ -3229,8 +3253,12 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
     widened = RESTRICTED_ALLOWED | {("POST", "/api/auth/password")}
     monkeypatch.setattr(deps, "restricted_routes", lambda: widened)
     monkeypatch.setattr(security, "restricted_routes", lambda: widened)
-    one_more = door_leaks.__wrapped__(app)["intake_person"]
-    assert ("POST", "/api/auth/password", "boundary") in one_more
+    _WALKS.clear()  # the walk is cached per app: this one is walked under the widened list
+    try:
+        one_more = door_leaks.__wrapped__(app)["intake_person"]
+    finally:
+        _WALKS.clear()  # and never kept for the tests after this one
+    assert ("POST", "/api/auth/password", "boundary: 0") in one_more
     assert not justified(
         "x.live", "intake_person", "credential_door", performed, open_restricted, planned
     )

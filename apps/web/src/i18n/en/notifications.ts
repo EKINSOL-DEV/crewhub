@@ -97,7 +97,7 @@ const notifications: Record<string, string> = {
   "notify.type.coordinator_blocked.hint": "The coordinator has been blocked on a dialog in its terminal for 10 minutes: no message reaches it until it is answered.",
   "notify.short.coordinator_blocked": "Waiting on its terminal for 10 min",
   "notify.type.access_restriction": "People restricted or converted back",
-  "notify.type.access_restriction.hint": "An admin marked a person restricted (they reach only their own requests) or converted them back to an ordinary person.",
+  "notify.type.access_restriction.hint": "An admin marked a person restricted (they can sign in but reach nothing else) or converted them back to an ordinary person.",
   "notify.short.access_restriction": "Access changed",
   "notify.access_restriction.set": "Marked restricted by an admin",
   "notify.access_restriction.cleared": "Converted back to an ordinary person by an admin",

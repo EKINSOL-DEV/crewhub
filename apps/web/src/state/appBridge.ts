@@ -19,8 +19,8 @@ type KindsCover = Exclude<NotifyType, (typeof KINDS)[number]> extends never ? tr
 const kindsCoverEveryNotifyType: KindsCover = true;
 void kindsCoverEveryNotifyType;
 /* CL-853 S3: kinds the desktop app's receiver does not take (apps/desktop/src-tauri/src/apprequest.rs `KINDS`): never sent there, so the
-   app never answers `bad-kind`; inside the app the notice shows in the page's own list (the bell), with no system notification. The app
-   learns the kind in its own change (a cargo build). */
+   app never answers `bad-kind`. Until the app learns the kind (its own change, a cargo build), the owner gets NO system notification for it
+   inside the desktop app: only the window title's unread count moves. In a browser it shows as any other. */
 const NOT_IN_APP: readonly NotifyType[] = ["access_restriction"];
 export const APP_CALLBACK = "__crewhubApp";
 const TAG = /^[A-Za-z0-9_-]{1,40}$/;
