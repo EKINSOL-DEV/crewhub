@@ -22,8 +22,8 @@ from dataclasses import dataclass
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.contracts.common import STATUSES
-from crewhub_loops.contracts.tickets import CreateTicketRequest, MoveTicketRequest, Resolution
+from crewhub_loops.contracts.common import STATUSES, Resolution
+from crewhub_loops.contracts.tickets import CreateTicketRequest, MoveTicketRequest
 from crewhub_loops.domain import board
 
 OMITTED = "omitted"  # the request leaves `resolution` out (`board.KEEP_RESOLUTION`)
