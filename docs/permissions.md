@@ -107,7 +107,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `release.publish` | - | Y | C | - | C | C | - | - | - | - | project | existing | Publish a release (an admin forces it; an agent: only the requested lead, while a publish request is open. The requested lead can differ from the designated lead) |
 | `release.tag` | - | Y | - | - | C | - | - | - | - | - | project | existing | Record a release tag (an admin at any time; the DESIGNATED lead agent only while a publish request is open (lead column: conditional)) |
 | `release.app_note` | - | Y | - | - | Y | - | - | - | - | - | project | existing | Record that the release note was posted in the project's own app (an admin or the designated lead agent) |
-| `deploy.manage` | - | C | - | - | - | - | - | - | - | - | project | existing | Start, cancel and force-release a deploy (the owner only (domain/deploys.py:172,434,489); an agent is refused before that by the routes' `require_human` (api/routers/deploys.py), "Humans only") |
+| `deploy.manage` | - | C | - | - | - | - | - | - | - | - | project | existing | Start, cancel and force-release a deploy (the owner only (domain/deploys.py:172,434,489)) |
 | `plugin.switch` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Switch a plugin on or off for a project (a human admin, with a revision check and an audit row) |
 | `project.create_archive` | - | Y | - | - | - | - | - | - | C | - | installation | existing | Create, archive and restore a project (a human admin or a verified delegation) |
 | `project.create_setup` | - | Y | - | - | - | - | - | - | - | - | installation | existing | Install the type's draft rules or start a project from a repo while creating it (a human admin (api/routers/projects.py:205-217)) |
