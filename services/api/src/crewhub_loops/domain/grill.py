@@ -21,8 +21,15 @@ from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments, waits
 from crewhub_loops.domain.agent_validation import redact_copied
-from crewhub_loops.domain.common import CheckTyped, Reader, judged_last, load_party
+from crewhub_loops.domain.common import (
+    CheckTyped,
+    Reader,
+    create_deliveries,
+    judged_last,
+    load_party,
+)
 from crewhub_loops.domain.projects import require_active_project
+from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.sanitize import sanitize_doc
@@ -60,7 +67,7 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
     (the agent is told once), not its visibility."""
     ticket = get_ticket(reader, ref)
     rows = reader.query(
-        "SELECT g.*, a.body_text AS answer, a.body_json AS answer_body,"
+        "SELECT g.*, a.body_text AS answer, a.body_json AS answer_body, a.id AS live_answer,"
         " w.display_name AS withdrawn_by_name FROM ticket_grill g"
         " LEFT JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
         " LEFT JOIN principals w ON w.id = g.withdrawn_by"
@@ -90,9 +97,11 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
     ]
     # the counts are of the questions that still count: a withdrawn one (CL-813) is never answered
     # or sent any more, so it neither holds the round's send back nor waits to be sent
-    live = [q for q in questions if q["withdrawn_at"] is None]
-    answered = sum(1 for q in live if q["answer_comment_id"] is not None)
-    unsent = sum(1 for q in live if q["answer_comment_id"] is not None and not q["sent"])
+    # (an unsent answer whose comment was soft-deleted is no answer: never counted, sent or
+    # republished; a SENT question stays answered whatever happens to its comment later)
+    live = [r for r in rows if r["withdrawn_at"] is None]
+    answered = sum(1 for r in live if r["sent_at"] is not None or r["live_answer"] is not None)
+    unsent = sum(1 for r in live if r["live_answer"] is not None and r["sent_at"] is None)
     return {
         "questions": questions,
         "total": len(live),
@@ -193,7 +202,12 @@ def post_questions(
                     1 if multiple else 0,
                 ),
             )
-        waits.park_on(tx, get_ticket(tx, str(ticket["id"])), actor_id, person)
+        if waits.park_on(tx, get_ticket(tx, str(ticket["id"])), actor_id, person):
+            tx.execute(  # CL-813: this round's ask created the wait (`_round_of_wait`)
+                "UPDATE ticket_grill SET wait_history_id = (SELECT MAX(id) FROM ticket_history"
+                " WHERE ticket_id = ? AND field = 'waiting_on') WHERE ticket_id = ? AND round = ?",
+                (ticket["id"], ticket["id"], round_no),
+            )
         return read(tx, ref)
 
 
@@ -277,7 +291,10 @@ def answer(
             raise ApiError(
                 "validation_error", "The answer is too long", {"field": "body", "max": ANSWER_MAX}
             )
-        if row["answer_comment_id"] is None:
+        if row["answer_comment_id"] is None or tx.query_one(
+            "SELECT 1 FROM comments WHERE id = ? AND deleted_at IS NOT NULL",
+            (row["answer_comment_id"],),
+        ):  # none yet, or a deleted one (never edited back to life): a new answer comment
             reply = comments.create_comment_in_tx(
                 tx,
                 ref,
@@ -384,7 +401,7 @@ def withdraw_round(
                 (now, actor_id, r["question_comment_id"]),
             )
         which = _positions([int(r["position"]) for r in open_rows])
-        asked_by = "" if asker_id == actor_id else f" (asked by @{asker_id})"
+        asked_by = "" if asker_id == actor_id else f" (asked by {asker_id})"
         lines = [
             f"{which}{asked_by} will not be answered or sent; the other rounds stay as they are."
         ]
@@ -397,24 +414,61 @@ def withdraw_round(
             )
             lines.append(f"{kept} {was} not sent.")
         body, text = _envelope(_text("\n".join(lines), bold=f"Round {round_no} withdrawn: "))
-        # routed as usual plus the @mentioned asker (one delivery each), but it is no reply: a
-        # person who withdraws a round while another one waits on them keeps that wait (`held`)
-        comments.create_comment_in_tx(
+        # routed as usual, but it is no reply: a person who withdraws a round while another one
+        # waits on them keeps that wait (`held`); the asker is told by a delivery of its own
+        note = comments.create_comment_in_tx(
             tx, ref, actor_id=actor_id, body=body, body_text=text, held=True
         )
+        _tell_asker(tx, get_ticket(tx, str(ticket["id"])), str(note["id"]), actor_id, asker_id)
         state = read(tx, ref)
         if state["total"] == state["answered"] and state["unsent"]:
-            # every question left is answered: send them now, as the last answer would have
-            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket))
+            # every question left is answered: send them now, as the last answer would have, but
+            # as no reply of the person (no Review ticket moves back, no other wait is touched)
+            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket), reply=False)
         else:
-            _clear_own_wait(tx, ticket, actor_id)
+            _clear_own_wait(tx, ticket, actor_id, round_no)
         return read(tx, ref)
+
+
+def _tell_asker(tx: Tx, ticket: sqlite3.Row, comment_id: str, actor_id: str, asker_id: str) -> None:
+    """One delivery of the withdraw note to the round's asker, by its exact id (never a parsed
+    `@mention`, which grants no comment standing either): only when someone else withdrew, the
+    asker still has standing on the ticket (its assignee, a member agent or the lead, an operator)
+    and receives deliveries, the ticket is not held, and routing did not reach it already."""
+    asker = load_party(tx, asker_id)
+    if (
+        asker_id == actor_id
+        or ticket["held_at"] is not None
+        or asker is None
+        or asker.kind != "agent"
+        or not asker.receives_deliveries
+        or not (
+            asker_id == ticket["assignee_id"]
+            or waits._is_member_agent(tx, asker_id, ticket)
+            or waits._is_operator(tx, asker_id)
+        )
+        or tx.query_one(
+            "SELECT 1 FROM deliveries WHERE comment_id = ? AND recipient_id = ?",
+            (comment_id, asker_id),
+        )
+    ):
+        return
+    event = tx.query_one(
+        "SELECT seq FROM events WHERE type = 'comment.created' AND ticket_id = ?"
+        " AND json_extract(payload, '$.commentId') = ?",
+        (ticket["id"], comment_id),
+    )
+    assert event is not None  # emitted by create_comment_in_tx in this transaction
+    create_deliveries(
+        tx, int(event["seq"]), str(ticket["id"]), [Route(asker_id, "comment")], comment_id
+    )
 
 
 def _answerer(tx: Tx, ticket: sqlite3.Row) -> str:
     """The person who gave the answers waiting to be sent (the author of the first of them)."""
     row = tx.query_one(
         "SELECT a.author_id FROM ticket_grill g JOIN comments a ON a.id = g.answer_comment_id"
+        " AND a.deleted_at IS NULL"
         " WHERE g.ticket_id = ? AND g.sent_at IS NULL AND g.withdrawn_at IS NULL"
         " ORDER BY g.position LIMIT 1",
         (ticket["id"],),
@@ -423,10 +477,31 @@ def _answerer(tx: Tx, ticket: sqlite3.Row) -> str:
     return str(row["author_id"])
 
 
-def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
-    """No open question is left: the wait on a person goes, but only the rounds' own wait (its
-    recorded asker asked a round of this ticket). A wait another asker put, or one with no asker
-    on record, is somebody else's and stays."""
+def _round_of_wait(tx: Tx, ticket: sqlite3.Row) -> int | None:
+    """The round whose ask created the ticket's current wait, while nobody changed it since: the
+    latest change of the wait is that ask's own history row, and its asker is still on record
+    (migration 046 clears the asker on any other write of the wait). None: somebody else's."""
+    latest = tx.query_one(
+        "SELECT MAX(id) AS id FROM ticket_history WHERE ticket_id = ? AND field = 'waiting_on'",
+        (ticket["id"],),
+    )
+    if latest is None or latest["id"] is None:
+        return None
+    row = tx.query_one(
+        "SELECT round, asker_id FROM ticket_grill WHERE ticket_id = ? AND wait_history_id = ?"
+        " LIMIT 1",
+        (ticket["id"], latest["id"]),
+    )
+    if row is None or row["asker_id"] != ticket["waiting_asker_id"]:
+        return None
+    return int(row["round"])
+
+
+def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str, round_no: int) -> None:
+    """No open question is left: the wait on a person goes, but only a wait that THIS round's ask
+    created (or the ask of a round that is withdrawn as well, so nothing of it is answered any
+    more), unchanged since, and only when `waits.may_withdraw` lets the caller take it back. Any
+    other wait is somebody else's and stays."""
     still_open = tx.query_one(
         "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
         " AND withdrawn_at IS NULL LIMIT 1",
@@ -435,18 +510,26 @@ def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     fresh = get_ticket(tx, str(ticket["id"]))
     if still_open is not None or not waits.is_person(tx, fresh["waiting_on_id"]):
         return
-    own = tx.query_one(
-        "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND asker_id = ? LIMIT 1",
-        (ticket["id"], fresh["waiting_asker_id"]),
-    )
-    if own is not None:
+    owner = _round_of_wait(tx, fresh)
+    if owner is None:
+        return
+    if owner != round_no and tx.query_one(
+        "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND round = ? AND sent_at IS NOT NULL",
+        (ticket["id"], owner),
+    ):
+        return  # the round that put it was (partly) sent: not a withdrawn round's wait
+    if waits.may_withdraw(tx, actor_id, fresh):
         waits.clear_withdrawn(tx, fresh, actor_id)
 
 
-def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, reply: bool = True) -> None:
+    """Send the unsent answers in one summary comment of the person `actor_id`. `reply=False` (a
+    withdraw sends what is left, CL-813): the summary is no reply of the person, so no Review
+    ticket moves back and no wait is cleared; the wait moves to the asker only when it is the
+    rounds' own (`_round_of_wait`) or there is none."""
     rows = tx.query(
         "SELECT g.*, a.body_text AS answer FROM ticket_grill g"
-        " JOIN comments a ON a.id = g.answer_comment_id"
+        " JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
         " WHERE g.ticket_id = ? AND g.sent_at IS NULL AND g.withdrawn_at IS NULL"
         " ORDER BY g.position",
         (ticket["id"],),
@@ -467,7 +550,7 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
         paragraphs += _text(redact_copied(str(r["answer"])))
     body, text = _envelope(paragraphs)
     summary = comments.create_comment_in_tx(
-        tx, str(ticket["id"]), actor_id=actor_id, body=body, body_text=text
+        tx, str(ticket["id"]), actor_id=actor_id, body=body, body_text=text, held=not reply
     )
     tx.execute(  # its lasting identity: a reader never sees it, whatever its text becomes
         "INSERT OR IGNORE INTO grill_summaries (comment_id, ticket_id) VALUES (?, ?)",
@@ -480,6 +563,10 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
             (now, r["question_comment_id"]),
         )
     fresh = get_ticket(tx, str(ticket["id"]))
+    if not reply:
+        if fresh["waiting_on_id"] is None or _round_of_wait(tx, fresh) is not None:
+            waits.set_wait(tx, fresh, actor_id, str(rows[0]["asker_id"]), False)
+        return
     # the person had the ball (their comment may have cleared the wait already): the agent has it
     if fresh["waiting_on_id"] in (None, actor_id):
         waits.set_wait(tx, fresh, actor_id, str(rows[0]["asker_id"]), False)
