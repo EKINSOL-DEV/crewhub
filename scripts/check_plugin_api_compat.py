@@ -9,7 +9,10 @@ THE BASELINE is committed in `docs/plugin-api/released/`, because CI checks out 
 - `bootstrap.json` alone, `{"bootstrap": true, "format": 1}`: no release has held docs/plugin-api/ yet; the check says so and passes;
 - the three files of the last release: `hook-api.json`, `plugin-manifest.schema.json`, `deprecations.json`.
 Anything else (no folder, an empty or partial one, an extra file, a file that is not strict JSON) is refused: deleting the baseline
-never reads as a first release. A release replaces it with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
+never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's released/, read from git (PLUGIN_API_BASE, which CI sets
+to the PR's base or the branch tip before a push; else the merge base with origin/develop); a base that cannot be read refuses.
+Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
+or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release. A release replaces it with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
 (fresh, under the patterns and the ledger) and compares them with this baseline BEFORE it replaces anything, in one swap.
 
 What the check refuses, comparing the current files (kept current by gen_plugin_docs.py) with the baseline:
@@ -32,7 +35,9 @@ cannot be read gives a fixed sentence. Every file is read strictly (no duplicate
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -171,44 +176,89 @@ def load_current(folder: Path) -> dict[str, Any]:
     return {name: read_json(folder / name, name) for name in FILES}
 
 
-def load_baseline(folder: Path) -> dict[str, Any] | None:
-    """The released files, complete and strict; None only for the explicit bootstrap marker. Anything else is refused."""
-    if folder.is_symlink() or not folder.is_dir():
-        raise Refused("released/: missing (before the first release it holds the bootstrap marker; deleting it is no first release)")
-    names = sorted(p.name for p in folder.iterdir())
+def _released(names: list[str], read: Callable[[str], Any], where: str) -> dict[str, Any] | None:
+    """A released/ folder's state from its entry names: the three files (complete, strict), or None for exactly the marker."""
     if names == [BOOTSTRAP]:
-        if read_json(folder / BOOTSTRAP, f"released/{BOOTSTRAP}") != BOOTSTRAP_DATA:
-            raise Refused(f"released/{BOOTSTRAP}: not exactly the bootstrap marker")
+        marker = read(BOOTSTRAP)
+        if json.dumps(marker, sort_keys=True) != json.dumps(BOOTSTRAP_DATA, sort_keys=True):  # by type too: 1 is not true
+            raise Refused(f"{where}{BOOTSTRAP}: not exactly the bootstrap marker")
         return None
     if names != sorted(FILES):
-        raise Refused("released/: holds neither the bootstrap marker alone nor exactly the three released files")
-    return {name: read_json(folder / name, f"released/{name}") for name in FILES}
+        raise Refused(f"{where}: holds neither the bootstrap marker alone nor exactly the three released files")
+    return {name: read(name) for name in FILES}
 
 
-def check(current: Path = CURRENT, top: Path = ROOT) -> tuple[int, list[str]]:
-    """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version."""
+def load_baseline(folder: Path) -> dict[str, Any] | None:
+    """The head's released/ folder: the released files, or None for the explicit bootstrap marker. Anything else is refused."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise Refused("released/: missing (before the first release it holds the bootstrap marker; deleting it is no first release)")
+    return _released(sorted(p.name for p in folder.iterdir()), lambda n: read_json(folder / n, f"released/{n}"), "released/")
+
+
+def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
+    """The BASE's released/ entries, read from git: the trusted previous release (None = the base has no released/ folder).
+    The base is PLUGIN_API_BASE (CI sets it to the PR's base, or the branch tip before a push) or else the merge base with
+    origin/develop. Anything that cannot be read refuses: the check never falls back to trusting the head."""
+    ref = ref or os.environ.get("PLUGIN_API_BASE") or _git("merge-base", "HEAD", "origin/develop").decode().strip()
+    commit = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
+    listing = _git("ls-tree", "-z", commit, "docs/plugin-api/released/").split(b"\0")
+    entries = {}
+    for line in filter(None, listing):
+        meta, _tab, path = line.partition(b"\t")
+        mode, kind, blob = meta.split(b" ")
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise Refused("the base's released/: holds a symlink or a folder")
+        entries[path.decode().rsplit("/", 1)[1]] = _git("cat-file", "blob", blob.decode())
+    return entries or None
+
+
+def _git(*args: str) -> bytes:
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, check=False, timeout=30)  # noqa: S603, S607 (fixed git reads)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    if done is None or done.returncode != 0:
+        raise Refused("the base commit cannot be read (fetch origin/develop, or set PLUGIN_API_BASE to a fetched commit)")
+    return done.stdout
+
+
+def check(current: Path = CURRENT, top: Path = ROOT, base: Callable[[], dict[str, bytes] | None] = base_entries) -> tuple[int, list[str]]:
+    """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
+
+    The trusted previous release is the BASE's released/ (`base`), never only the head's: once the base holds a release, the head
+    may not go back to the bootstrap marker, and the head's released/ may only be that release unchanged or exactly the head's
+    current files (a promotion in this branch), which are then compared with the base's release like any change."""
     found = links(current, top)
     if found:
         return 1, [f"plugin API compatibility: refused: {len(found)} symlinks in docs/plugin-api/ (none is followed)"]
     try:
-        baseline = load_baseline(current / "released")
+        entries = base()
+        trusted = None if entries is None else _released(
+            sorted(entries), lambda n: strict_loads(entries[n], f"the base's released/{n}"), "the base's released/"
+        )
+        head = load_baseline(current / "released")
         now = load_current(current)
         now_v = version(now["hook-api.json"]["version"], "hook-api.json")
-        if baseline is None:
+        if trusted is not None and head is None:
+            return 1, ["plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
+        if head is not None and head != trusted and head != now:
+            return 1, ["plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted", END]
+        if trusted is None:
             issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json")
             if issues:
                 return 1, [*issues, END]
-            return 0, ["plugin API compatibility: no release yet (the bootstrap marker in docs/plugin-api/released/): nothing to compare"]
-        breaks, note = compare(baseline, now)
+            state = "no release yet (the bootstrap marker)" if head is None else "the first release is promoted in this branch"
+            return 0, [f"plugin API compatibility: {state}; the base has no release to compare with"]
+        breaks, note = compare(trusted, now)
     except Refused as exc:
         return 1, [f"plugin API compatibility: refused: {exc}"]
-    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
         return 1, [f"plugin API compatibility: refused: a file does not have the expected shape ({type(exc).__name__})"]
     if breaks:
         return 1, [*breaks, END]
     if note:
         return 0, [f"plugin API compatibility: {note}"]
-    return 0, [f"plugin API compatibility: {_v(now_v)} keeps every promise of the released baseline"]
+    return 0, [f"plugin API compatibility: {_v(now_v)} keeps every promise of the base's release"]
 
 
 # -- the self-test: a fixture of its own (never the live files, whose deprecations could change what a case means) ----------------
@@ -343,8 +393,9 @@ def _self_test_files() -> list[str]:
         rel = cur / "released"
         _write(cur, fixture())
 
-        def expect(label: str, rc: int) -> None:
-            got, lines = check(cur, top)
+        def expect(label: str, rc: int, base: dict[str, Any] | None = None) -> None:
+            raw = None if base is None else {name: json.dumps(value).encode() for name, value in base.items()}
+            got, lines = check(cur, top, lambda: raw)
             if got != rc:
                 failures.append(f"self-test: {label}: expected exit {rc}, got {got}")
             if any("zz" in line.lower() for line in lines):
@@ -377,8 +428,26 @@ def _self_test_files() -> list[str]:
         expect("the baseline restored", 0)
         api = fixture()["hook-api.json"]
         (cur / "hook-api.json").write_text(json.dumps({**api, "specs": api["specs"][1:], "version": "2.2.0"}), encoding="utf-8")
-        expect("a hook removed against the baseline", 1)
+        expect("a hook removed against the base's release", 1, fixture())
         (cur / "hook-api.json").write_text(json.dumps(api), encoding="utf-8")
+        expect("the base's release, unchanged in the head", 0, fixture())
+        expect("the base holds only the bootstrap marker", 0, {BOOTSTRAP: BOOTSTRAP_DATA})
+        for name in FILES:
+            (rel / name).unlink()
+        _write(rel, {BOOTSTRAP: BOOTSTRAP_DATA})
+        expect("back to the bootstrap marker after the base's release", 1, fixture())
+        expect("the bootstrap marker while the base has no release", 0)
+        _write(rel, {BOOTSTRAP: {"bootstrap": 1, "format": 1}})
+        expect("a marker whose true is the number 1", 1)
+        (rel / BOOTSTRAP).unlink()
+        breaking = {**fixture(), "hook-api.json": {**api, "specs": api["specs"][1:], "version": "2.2.0"}}
+        _write(cur, breaking)
+        _write(rel, breaking)
+        expect("the base's release replaced by a breaking candidate", 1, fixture())
+        expect("a first release promoted in the branch (the base has none)", 0)
+        _write(rel, fixture())
+        expect("a released/ that is neither the base's release nor the current files", 1)
+        _write(cur, fixture())
         (cur / "extra").symlink_to(top)
         expect("a symlink anywhere in the folder", 1)
     return failures
