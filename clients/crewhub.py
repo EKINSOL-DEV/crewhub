@@ -2730,7 +2730,8 @@ def grill_lines(grill: dict[str, Any]) -> list[str]:
         note = "" if q.get("sent") or not q.get("answer") else " (not sent yet)"
         if q.get("withdrawnAt"):
             answer = answer if q.get("answer") else "-"
-            note = f" (WITHDRAWN by {q.get('withdrawnBy') or '?'} at {q['withdrawnAt']}; not sent)"
+            who = q.get("withdrawnByName") or q.get("withdrawnBy") or "?"
+            note = f" (WITHDRAWN by {who} at {q['withdrawnAt']}; not sent)"
         several = ", several" if q.get("multiple") else ""
         choices = f" [choices{several}: {' | '.join(q['options'])}]" if q.get("options") else ""
         advice = f" [recommended: {q['recommended']}]" if q.get("recommended") else ""
@@ -2796,8 +2797,7 @@ def cmd_ticket_ask(api: Api, args: argparse.Namespace) -> int:
 
 
 def cmd_ticket_grill_withdraw(api: Api, args: argparse.Namespace) -> int:
-    """`ticket grill-withdraw REF --round N` (CL-813): take ONE round of questions back. Its questions not sent yet lose their buttons and are never
-    answered or sent; the other rounds stay open, and so does the ticket's wait, unless no open question is left (then it waits on nobody)."""
+    """`ticket grill-withdraw REF --round N` (CL-813): take ONE round of questions back (the parser's description says what stays open)."""
     data = api.request("POST", f"/api/tickets/{quote_ref(args.ref)}/grill/rounds/{args.round}/withdraw", {})
     grill = data["grill"]
     left = grill["total"] - sum(1 for q in grill["questions"] if q.get("sent"))
@@ -14834,11 +14834,14 @@ def build_parser() -> argparse.ArgumentParser:
     withdraw = ticket.add_parser("withdraw", parents=[common], help="take a question back: the ticket waits on nobody")
     withdraw.add_argument("ref")
     withdraw.set_defaults(run=cmd_ticket_withdraw)
-    grill_withdraw = ticket.add_parser(
-        "grill-withdraw",
-        parents=[common],
-        help="take ONE round of questions back (`ticket ask`): its questions not sent yet lose their buttons and are never answered or sent. What stays open: every other round, and the ticket's wait, unless no open question is left (then it waits on nobody). The asker, the project lead, an operator or an admin",
+    grill_withdraw_text = (
+        "Take ONE round of questions back (`crewhub ticket ask`): its questions not sent yet lose their buttons, an answer to them is refused and they are never sent. "
+        "What stays open: every other round, as it is. When only answered questions are left, their answers are sent to the asker at once (as the last answer would). "
+        "The ticket's wait stays, unless no open question is left: then a wait on a person that a round of this ticket put is cleared (the ticket waits on nobody); "
+        "a wait on an agent, or one somebody else put, always stays. One comment in the thread names the withdrawn questions and tells the asker. "
+        "Who may: the agent that asked (while still a member of the project or the ticket's assignee), the project lead, an operator or an admin."
     )
+    grill_withdraw = ticket.add_parser("grill-withdraw", parents=[common], help="take ONE round of questions back; the other rounds stay open (see --help)", description=grill_withdraw_text)
     grill_withdraw.add_argument("ref")
     grill_withdraw.add_argument("--round", type=int, required=True, metavar="N", help="the round to withdraw (`crewhub ticket ask REF` shows the rounds)")
     grill_withdraw.set_defaults(run=cmd_ticket_grill_withdraw)
