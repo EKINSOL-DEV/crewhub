@@ -2,7 +2,9 @@
   "id": "git",
   "version": "0.1.0",
   "title": "Git",
-  "sdk": 1,
+  "sdk": 2,
+  "requires": { "hooks": ">=2.1.0 <3.0.0" },
+  "commands": ["host_task.ask"],
   "contributes": {
     "projectTabs": ["git"],
     "ticketCards": ["git"]
