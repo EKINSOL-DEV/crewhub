@@ -67,9 +67,13 @@ def test_a_test_without_the_fixture_is_recorded_before_the_error_even_with_a_rou
 def test_a_parameter_or_local_fixture_of_the_same_name_is_not_the_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    app = _app("bitbucket")
+    monkeypatch.setitem(
+        conftest._schemas, conftest._route_key(app), {"built": "warm worker"}
+    )  # a warm worker: the schema is there, the fixture did not run for this test
     _as(monkeypatch, bitbucket_only_schema="a value of a local fixture")
     with pytest.raises(RuntimeError, match="CL-875"):
-        conftest._cached_openapi(_app("bitbucket"))
+        conftest._cached_openapi(app)
     conftest._bitbucket_violations.clear()
 
 
