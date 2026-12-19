@@ -46,6 +46,14 @@ def _retry_locked[T](fn: Callable[[], T], attempts: int) -> T:
     raise AssertionError("unreachable")
 
 
+# the connections that have an authorizer window open (guarded by their own lock)
+_AUTHORIZED: set[int] = set()
+
+
+class AuthorizerBusyError(RuntimeError):
+    """`Database.authorizing` called while a window is open on the same connection."""
+
+
 class WriteDropped(Exception):  # noqa: N818 (a signal, not an error)
     """Raised by a commit guard of a read request: the write is rolled back and dropped, silently. A
     GET (or a background task it started) must still succeed while an identity is frozen."""
@@ -57,7 +65,6 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self._authorizer_open = False
         # CL-852 (S5): who is told of every event a write transaction emits, or None (nothing
         # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
         self.event_observer: Callable[..., None] | None = None
@@ -117,24 +124,34 @@ class Database:
 
     @property
     def authorizer_open(self) -> bool:
-        return self._authorizer_open
+        return id(self._shared_conn) in _AUTHORIZED
+
+    def lock_held(self) -> bool:
+        """Whether THIS thread holds the database lock (an RLock owner test, for a rule that must
+        never wait for another lock while it does)."""
+        return bool(self.lock._is_owned())  # type: ignore[attr-defined]  # noqa: SLF001
+
+    def owns(self, conn: sqlite3.Connection) -> bool:
+        return conn is self._shared_conn
 
     @contextmanager
     def authorizing(self, judge: Callable[..., int]) -> Iterator[None]:
-        """Hold the lock, set SQLite's authorizer to `judge` and clear it whatever happened. Only
-        one window at a time (the caller checks `authorizer_open` first and says it its own way);
-        a failed set leaves nothing marked."""
+        """Hold the lock, set SQLite's authorizer to `judge` and clear it whatever happened. One
+        window per CONNECTION: a second one (whichever object it comes through) is refused with
+        `AuthorizerBusyError` before anything is touched, so the outer rule is never replaced. The
+        clearing is tried even when the set itself raised."""
+        conn = self._shared_conn
         with self.lock:
-            self._authorizer_open = True
+            if id(conn) in _AUTHORIZED:
+                raise AuthorizerBusyError("a statement cannot be run inside a statement")
+            _AUTHORIZED.add(id(conn))
             try:
-                self._shared_conn.set_authorizer(judge)
-                try:
-                    yield
-                finally:
-                    with suppress(sqlite3.Error):  # (a closed connection has nothing to clear)
-                        self._shared_conn.set_authorizer(None)
+                conn.set_authorizer(judge)
+                yield
             finally:
-                self._authorizer_open = False
+                with suppress(sqlite3.Error):  # (a closed connection has nothing to clear)
+                    conn.set_authorizer(None)
+                _AUTHORIZED.discard(id(conn))
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()

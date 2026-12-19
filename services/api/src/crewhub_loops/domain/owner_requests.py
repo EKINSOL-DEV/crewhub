@@ -1062,12 +1062,13 @@ def read_for_login(db: Database, login: Principal, request_id: str) -> dict[str,
 def pending_for_owner(db: Database, user_id: str) -> list[dict[str, Any]]:
     """The cards that wait for the owner; never a request of a retired operation (CL-737), which
     the sweep still ends when it lapses."""
-    rows = db.query(
-        "SELECT * FROM owner_requests WHERE user_id = ? AND state = 'pending'"
-        " AND expires_at > ?"
-        " ORDER BY created_at",
-        (user_id, now_iso()),
-    )
+    with db.reading() as reader:  # the time is read INSIDE the lock, as before the move
+        rows = reader.query(
+            "SELECT * FROM owner_requests WHERE user_id = ? AND state = 'pending'"
+            " AND expires_at > ?"
+            " ORDER BY created_at",
+            (user_id, now_iso()),
+        )
     return [view(r) for r in rows if not _retired(r)]
 
 

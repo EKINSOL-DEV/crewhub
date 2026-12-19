@@ -8,7 +8,7 @@ is refused. It is a `Reader` (`domain/common.py`): a helper that reads takes it 
 
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, NoReturn
 
 
 class ReadWindowError(RuntimeError):
@@ -19,6 +19,15 @@ class ReadTx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.__conn: sqlite3.Connection | None = conn
         self.__owner = threading.get_ident()
+
+    def __copy__(self) -> "ReadTx":
+        raise TypeError("a read window is not copied: its end would not reach the copy")
+
+    def __deepcopy__(self, memo: object) -> "ReadTx":
+        raise TypeError("a read window is not copied: its end would not reach the copy")
+
+    def __reduce_ex__(self, protocol: object) -> NoReturn:
+        raise TypeError("a read window is not copied or pickled")
 
     def _end(self) -> None:
         self.__conn = None  # (the window is over: every method refuses from here on)

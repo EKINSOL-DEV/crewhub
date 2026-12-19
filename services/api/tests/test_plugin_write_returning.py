@@ -3,6 +3,7 @@
 window takes the database lock; a transaction belongs to its thread and its block; `execute` gives no raw cursor. In memory,
 no sleeps (a second thread is moved by events)."""
 
+import copy
 import sqlite3
 import threading
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from fastapi import APIRouter
 
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import AuthorizerBusyError, Database
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import sql_guard
 from crewhub_loops.plugins.context import OwnTables, PluginContext, PluginReader
@@ -250,3 +251,19 @@ def test_a_failed_window_leaves_no_nesting_mark_behind() -> None:
         with authorized(db, "mine", "p_mine_", may_write=True):
             pass
     assert not db.authorizer_open  # (the failed set left nothing marked)
+
+
+def test_a_second_window_on_the_same_connection_is_refused_whichever_object_it_comes_through() -> (
+    None
+):
+    db = Database(":memory:")
+    twin = copy.copy(db)  # shares the connection and the lock, not the object
+    with db.authorizing(lambda *_a: 0):
+        with pytest.raises(AuthorizerBusyError):
+            with twin.authorizing(lambda *_a: 0):
+                pass
+        with pytest.raises(PluginError, match="inside a statement"):
+            with authorized(twin, "mine", "p_mine_", may_write=True):
+                pass
+        assert db.authorizer_open  # the outer window is still marked, its rule not replaced
+    assert not db.authorizer_open and not twin.authorizer_open
