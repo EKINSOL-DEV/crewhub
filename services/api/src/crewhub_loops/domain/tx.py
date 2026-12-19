@@ -83,7 +83,9 @@ class Tx:
         # each scope its body opened, by scope id
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
-        self.site = ""  # strict test mode only: who opened this transaction (path::qualname)
+        # strict test mode only: (first seq, last seq, group key) per statement with journal rows
+        self.opener = ""  # strict test mode only: the product frame that opened this transaction
+        self.attrib: list[tuple[int, int, str]] = []
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -121,12 +123,18 @@ class Tx:
         included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
         ROLLBACK`) the write journal stops at once, so the next write on this connection is not
         recorded as part of this one."""
+        strict = self.write_journal_on and write_journal.strict_on()
+        before = write_journal.last_seq(self.conn) if strict else 0
         try:
             cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
                 write_journal.end(self)
+            elif strict:  # the rows this statement made (and its triggers) belong to its issuer
+                after = write_journal.last_seq(self.conn)
+                if after > before:
+                    self.attrib.append((before, after, _group_site(self.opener)))
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -428,24 +436,52 @@ def _attribution_of(payload: str | None) -> dict[str, Any]:
     }
 
 
-def _opener_id() -> str:
-    """Strict test mode only: who opened this write transaction, `path::qualified function name`
-    (never a line), the path from the package (or the tests) on, never a home folder. The first
-    frame outside this file, `contextlib` and the database module."""
-    frame = sys._getframe(1)  # noqa: SLF001 - a cheap walk of a few frames
-    while frame.f_back is not None and frame.f_code.co_filename.endswith(_SKIP_ENDS):
+_ISSUER_SKIP = (
+    os.path.join("domain", "tx.py"),
+    os.path.join("domain", "write_journal.py"),
+    os.path.join("db", "connection.py"),
+)
+
+
+def _product_frames(skip_contextlib: bool = False) -> list[str]:
+    """Strict test mode only: the frames of the PRODUCT (`crewhub_loops/`) on the stack, innermost
+    first, each as `path::qualified function name` (never a line; the path starts at the package,
+    never a home folder). This file, the journal and the database module are not counted."""
+    frames: list[str] = []
+    frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
+    while frame is not None:
+        name = frame.f_code.co_filename.replace(os.sep, "/")
+        if "/crewhub_loops/" in name and not name.endswith(_ISSUER_SKIP):
+            frames.append(f"{name.rsplit('/crewhub_loops/', 1)[1]}::{frame.f_code.co_qualname}")
         frame = frame.f_back
-    name = frame.f_code.co_filename.replace(os.sep, "/")
-    for marker in ("/crewhub_loops/", "/tests/"):
-        if marker in name:
-            name = marker[1:] + name.rsplit(marker, 1)[1]
-            break
-    else:
-        name = name.rsplit("/", 1)[-1]
-    return f"{name}::{frame.f_code.co_qualname}"
+    return frames
 
 
-_SKIP_ENDS = (os.path.join("domain", "tx.py"), os.path.join("db", "connection.py"), "contextlib.py")
+def _opener() -> str:
+    """Strict test mode only: who opened this write transaction when that is a product frame (the
+    first frame outside this file, the journal, the database module and `contextlib`), else `""`
+    (a test opened it)."""
+    frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
+    while frame is not None:
+        name = frame.f_code.co_filename.replace(os.sep, "/")
+        if not (name.endswith(_ISSUER_SKIP) or name.endswith("contextlib.py")):
+            if "/crewhub_loops/" in name:
+                return f"{name.rsplit('/crewhub_loops/', 1)[1]}::{frame.f_code.co_qualname}"
+            return ""
+        frame = frame.f_back
+    return ""
+
+
+def _group_site(opener: str) -> str:
+    """Strict test mode only: the group key of the statement being run: `opener > issuer`. The
+    issuer is the innermost product frame (the function that ran the statement); the opener is the
+    transaction's own opener when that is a product frame, else `test-entry:` and the OUTERMOST
+    product frame (the entry a test called). `""` when no product frame is on the stack (a test's
+    own raw SQL: counted, never a group)."""
+    frames = _product_frames()
+    if not frames:
+        return ""
+    return f"{opener or 'test-entry:' + frames[-1]} > {frames[0]}"
 
 
 @contextmanager
@@ -465,7 +501,7 @@ def write_tx(
         tx = Tx(conn)
         tx.observer = db.event_observer
         if write_journal.strict_on():
-            tx.site = _opener_id()
+            tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:
             yield tx

@@ -55,7 +55,9 @@ _logged: set[str] = set()  # tables already named in the log, this process (test
 STRICT_ENV = (
     "CHL_WRITE_JOURNAL_STRICT"  # tests only: an uncovered row is also kept for the test to judge
 )
-_strict_rows: list[tuple[str, str, str | None, str]] = []  # (table, operation, object, call site)
+_strict_rows: list[
+    tuple[str, str, str | None, str]
+] = []  # (table, operation, object, "opener > issuer")
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
 _dead: list[bool] = []  # a failure switched the journal off for this process
 _off_logged: list[bool] = []  # the off line is said once per process
@@ -448,21 +450,21 @@ def observe(tx: Tx) -> None:
     try:
         scopes = tx.write_scopes
         rows = tx.conn.execute(
-            "SELECT tbl, op, object_id, row_key, cols, val, scope_id FROM temp.write_journal"
+            "SELECT tbl, op, object_id, row_key, cols, val, scope_id, seq FROM temp.write_journal"
         ).fetchall()
         _active.discard(id(tx.conn))
         if not rows:
             return
         bad: Counter[tuple[str, str]] = Counter()
         with _lock:
-            for table, op, obj, key, cols, val, scope_id in rows:
+            for table, op, obj, key, cols, val, scope_id, seq in rows:
                 if _covered(scopes.get(scope_id), table, op, obj, key, cols, val):
                     _counts[(table, op, "covered")] += 1
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
                     if strict_on():
-                        _strict_rows.append((table, op, obj, tx.site))
+                        _strict_rows.append((table, op, obj, _issuer_of(tx, seq)))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
@@ -503,6 +505,25 @@ def revive() -> None:
     with _lock:
         _dead.clear()
         _off_logged.clear()
+
+
+def last_seq(conn: sqlite3.Connection) -> int:
+    """Strict test mode: the highest journal sequence number so far (0: none, or no journal)."""
+    try:
+        return int(
+            conn.execute("SELECT COALESCE(MAX(seq), 0) FROM temp.write_journal").fetchone()[0]
+        )
+    except sqlite3.Error:
+        return 0
+
+
+def _issuer_of(tx: Tx, seq: int) -> str:
+    """The product function that issued the statement that made journal row `seq` (`""`: none on
+    the stack, a test's own raw SQL)."""
+    for first, last, issuer in tx.attrib:
+        if first < seq <= last:
+            return issuer
+    return ""
 
 
 def strict_take() -> list[tuple[str, str, str | None, str]]:

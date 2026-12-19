@@ -7,6 +7,7 @@ install a test builds by hand), a migration directory other than the repo's, or 
 (`migrate(conn, before)`). `test_migration_chain.py` runs the real chain from scratch and checks that the template
 is exactly what it produces, so the copy can never drift from the files."""
 
+import collections
 import os
 import sqlite3
 import sys
@@ -1753,6 +1754,8 @@ def project_db() -> Any:
 _WJ_BASELINE = Path(__file__).resolve().parents[3] / "scripts" / "write-uncovered-baseline.txt"
 _wj_seen: set[str] = set()  # the baseline lines ("site table op") this process saw uncovered
 _wj_seen_by_workers: set[str] = set()
+_wj_raw: collections.Counter[str] = collections.Counter()  # test file -> rows with no product frame
+_wj_raw_by_workers: collections.Counter[str] = collections.Counter()
 
 
 def wj_baseline() -> dict[str, str]:
@@ -1778,6 +1781,16 @@ def pytest_configure(config: Any) -> None:
     from crewhub_loops.domain import write_journal as _wj
 
     _wj.force_strict(_wj_mode(config) in ("1", "full"))
+
+
+def wj_groups(rows: list[tuple[str, str, str | None, str]]) -> set[str]:
+    """The groups (`issuer table operation`) of the uncovered rows; a row with no product frame has none."""
+    return {f"{site} {table} {op}" for table, op, _obj, site in rows if site}
+
+
+def wj_unknown(rows: list[tuple[str, str, str | None, str]], baseline: dict[str, str]) -> list[str]:
+    """The groups of these rows that the baseline does not list: what makes a strict test fail."""
+    return sorted(wj_groups(rows) - baseline.keys())
 
 
 @pytest.fixture(autouse=True)
@@ -1816,11 +1829,12 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
                     + "\n"
                 )
         return
-    groups = {
-        f"{site} {table} {op}" for table, op, _obj, site in rows if not site.startswith("tests/")
-    }
+    groups = wj_groups(rows)
+    raw = sum(1 for _t, _o, _b, site in rows if not site)  # no product frame: a test's own raw SQL
+    if raw:
+        _wj_raw[request.node.nodeid.split("::")[0]] += raw
     _wj_seen.update(groups)
-    unknown = sorted(groups - wj_baseline().keys())
+    unknown = wj_unknown(rows, wj_baseline())
     if unknown:
         pytest.fail(
             "governed write(s) outside an authorized scope from a group the baseline does not list: "
@@ -1837,7 +1851,16 @@ def _wj_finish(session: Any) -> None:
         return
     if hasattr(config, "workeroutput"):
         config.workeroutput["wj_seen"] = sorted(_wj_seen)
+        config.workeroutput["wj_raw"] = dict(_wj_raw)
         return
+    if _wj_raw or _wj_raw_by_workers:
+        total = collections.Counter(_wj_raw) + collections.Counter(_wj_raw_by_workers)
+        sys.stderr.write(
+            f"\nwrite journal strict: {sum(total.values())} uncovered row(s) with no product frame "
+            f"(a test's own raw SQL, not judged) in {len(total)} test file(s): "
+            + ", ".join(f"{name} ({n})" for name, n in total.most_common())
+            + "\n"
+        )
     if _wj_mode(config) != "full":
         return
     stale = sorted(wj_baseline().keys() - _wj_seen - _wj_seen_by_workers)
@@ -1851,4 +1874,6 @@ def _wj_finish(session: Any) -> None:
 
 
 def _wj_nodedown(node: Any) -> None:
-    _wj_seen_by_workers.update(getattr(node, "workeroutput", {}).get("wj_seen", []))
+    out = getattr(node, "workeroutput", {})
+    _wj_seen_by_workers.update(out.get("wj_seen", []))
+    _wj_raw_by_workers.update(out.get("wj_raw", {}))

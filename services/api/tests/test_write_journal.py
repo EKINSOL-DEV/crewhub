@@ -695,22 +695,36 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
     assert found == []
 
 
-def test_strict_mode_keeps_an_uncovered_write_with_its_call_site_and_a_scoped_one_is_not_kept(
+def test_strict_mode_names_the_product_function_that_issued_an_uncovered_write_inside_a_test_tx(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """THE RULE: the group key is the product frame that issued the statement, whoever opened the
+    transaction. A product write inside a transaction a TEST opened is judged by its own function;
+    only a row with no product frame (the test's own raw SQL) is anonymous."""
     monkeypatch.setenv(wj.STRICT_ENV, "1")
+    from crewhub_loops.domain.tickets import create_ticket_in_tx
+
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
     tid = str(t["id"])
     wj.strict_take()
-    with write_tx(db, None) as tx:  # a governed write no scope covers
+    with write_tx(db, None) as tx:  # opened by this TEST
+        create_ticket_in_tx(tx, actor_id="nick", project="demo", title="product write")
+    rows = wj.strict_take()
+    assert rows, "a product write inside a test-opened tx must be kept"
+    entry = "test-entry:domain/tickets.py::create_ticket_in_tx"
+    assert {r[3] for r in rows} == {f"{entry} > domain/tickets.py::create_ticket_in_tx"}
+    wj.strict_take()
+    create_ticket(db, None, actor_id="nick", project="demo", title="product opens the tx")
+    assert {r[3] for r in wj.strict_take()} == {
+        "domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx"
+    }  # a product opener names itself; a new opener of the same issuer is a new group
+    assert {(r[0], r[1]) for r in rows} >= {("tickets", "insert")}
+    with write_tx(db, None) as tx:  # the test's own raw SQL: no product frame
         tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
     rows = wj.strict_take()
-    assert [(r[0], r[1], r[2]) for r in rows] == [("tickets", "update", tid)]
-    assert rows[0][3].startswith(
-        "tests/test_write_journal.py::"
-    )  # the opening line, never a home path
-    with write_tx(db, None) as tx:  # the same write inside its scope
+    assert [(r[0], r[1], r[2], r[3]) for r in rows] == [("tickets", "update", tid, "")]
+    with write_tx(db, None) as tx:  # the same raw write inside its scope
         with wj.authorize(tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", tid),)):
             tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (tid,))
     assert wj.strict_take() == []
