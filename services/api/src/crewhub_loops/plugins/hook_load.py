@@ -164,23 +164,49 @@ def collect(
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    taken = sorted(
-        {
-            str.__str__(key)  # the plain text, also of a `str`-enum member
-            for fn in impls
-            if isinstance(mark := getattr(fn, MARK, None), ImplMark)
-            and (key := spec_key(mark)) in DECISION_HOOKS
-        }
-    )
-    # however a function was marked: these hooks are not open to a plugin yet (CL-859 W1), except to
-    # the one genuine built-in the loader names `decision_owner` (W3b)
+    refuse_decision_hooks(manifest, ctx, impls, decision_owner)
+    return registration(ctx, loader_state.of(ctx).reviewed, rank, impls=impls)
+
+
+def _decision_key(fn: object) -> str | None:
+    """The decision hook a function is marked for (the name as the registry reads it), or None."""
+    mark = getattr(fn, MARK, None)
+    if isinstance(mark, ImplMark) and (key := spec_key(mark)) in DECISION_HOOKS:
+        return str.__str__(key)  # the plain text, also of a `str`-enum member
+    return None
+
+
+def refuse_decision_hooks(
+    manifest: PluginManifest, ctx: Sdk2Context, impls: Sequence[object], decision_owner: bool
+) -> None:
+    """The decision hooks are open to ONE genuine built-in (CL-859 W1, W3b). Everyone else: a
+    function marked for one is refused, however it is marked. The owner: at most ONE function per
+    decision hook. Nobody: a decision-marked function is never a timer or a route handler (it
+    would run outside `run_targeted`, past the project's features). Used on a registration and on
+    what a discarded built-in registered before it failed."""
+    taken = sorted({k for fn in impls if (k := _decision_key(fn)) is not None})
     if taken and not decision_owner:
         raise PluginError(
             f"plugin {manifest.id}: the hook {taken[0]} is not open to plugins yet",
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    return registration(ctx, loader_state.of(ctx).reviewed, rank, impls=impls)
+    marked = [k for fn in impls if (k := _decision_key(fn)) is not None]
+    if len(marked) != len(set(marked)):
+        raise PluginError(
+            f"plugin {manifest.id}: one implementation of each decision hook, not several",
+            reason="hooks_invalid",
+            plugin=manifest.id,
+        )
+    callbacks = [fn for _, fn in ctx.timers] + [
+        getattr(route, "endpoint", None) for route in ctx.router.routes
+    ]
+    if any(_decision_key(fn) is not None for fn in callbacks):
+        raise PluginError(
+            f"plugin {manifest.id}: a decision hook function is not a timer or a route handler",
+            reason="hooks_invalid",
+            plugin=manifest.id,
+        )
 
 
 def _recorded_refusal(control: WindowControl, manifest: PluginManifest) -> CoreRefusal | None:
@@ -344,6 +370,7 @@ def prepare(
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
     absent: Collection[str] = (),
+    decisions_open: bool = False,
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -375,6 +402,11 @@ def prepare(
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
     contexts = {m.id: make_context(m) for _, m in ordered}  # every router first
     unavailable: dict[str, str] = {}
+
+    def decision_owner(plugin_id: str) -> bool:
+        """The ONE exemption: the owner, genuine, and only when the removals could be read."""
+        return decisions_open and plugin_id in DECISION_OWNERS and plugin_id in isolated
+
     for folder, manifest in ordered:
         phase = "import_failed"  # the loader's word for the running step, never the plugin's
         try:
@@ -388,7 +420,7 @@ def prepare(
                     ranks[manifest.id],
                     # CL-859 W3b: the decision hooks are open to ONE feature, and only while it
                     # is a genuine bundled built-in (the loader's one verdict, R1a), never by id
-                    decision_owner=manifest.id in DECISION_OWNERS and manifest.id in isolated,
+                    decision_owner=decision_owner(manifest.id),
                 )
             regs.append(registered)  # only after the `sys.path` check: a discard never publishes
         except PluginOwnFailure:
@@ -397,7 +429,14 @@ def prepare(
             unavailable[manifest.id] = phase
             # never silent: the id and the loader's fixed word, nothing the plugin wrote
             log.error("plugins: bundled built-in %s discarded: %s", manifest.id, phase)
-            _discard(manifest, folder, contexts.pop(manifest.id), ranks[manifest.id], refuse_routes)
+            _discard(
+                manifest,
+                folder,
+                contexts.pop(manifest.id),
+                ranks[manifest.id],
+                refuse_routes,
+                decision_owner(manifest.id),
+            )
     if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
         graph = _graph(
             [m for m in manifests if m.id not in unavailable],
@@ -478,6 +517,7 @@ def _discard(
     ctx: Sdk2Context,
     rank: int,
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None],
+    decision_owner: bool,
 ) -> None:
     """Discard a bundled built-in that failed in its own import or `register(ctx)` (CL-859 R1a).
 
@@ -487,12 +527,16 @@ def _discard(
     released: the context's entry (and with it the router and its handlers), and the module."""
     reviewed = loader_state.of(ctx).reviewed
     refuse_routes(reviewed, ctx)
+    impls = ctx.hooks.close()
+    refuse_decision_hooks(
+        manifest, ctx, impls, decision_owner
+    )  # what it registered before it failed
     scratch = Registry(SPECS)
     refused: HookRegistrationError | None = None
     try:
         scratch.publish(
             [
-                registration(ctx, reviewed, rank, impls=ctx.hooks.close()),
+                registration(ctx, reviewed, rank, impls=impls),
                 Registration(AUTOMATIONS_ID, (_automations_observed,), 0),
             ]
         )

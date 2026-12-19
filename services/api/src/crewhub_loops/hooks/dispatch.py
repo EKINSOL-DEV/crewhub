@@ -23,6 +23,7 @@ dispatcher is called inside the thread that owns the transaction.
 import asyncio
 import inspect
 import logging
+import threading
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -39,7 +40,7 @@ from crewhub_loops.hooks.commands import (
 )
 from crewhub_loops.hooks.errors import HookError, classify
 from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
-from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS
+from crewhub_loops.hooks.nudge_views import ANSWER_TYPES, DECISION_HOOKS, DECISION_OWNERS
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
@@ -83,9 +84,10 @@ class Outcome:
 
 @dataclass(frozen=True)
 class Targeted:
-    """What `Session.run_targeted` answers. `ok` has the validated `value` (an instance of the
-    hook's result class); every other status has none and a fixed `reason` word (never a plugin's
-    text): the caller's own fail-closed path (a deny, a "nothing") is what runs."""
+    """What `Session.run_targeted` answers. `ok` has the `value`, CLASS-checked (exactly one of the
+    hook's answer classes, `ANSWER_TYPES`): its FIELDS are NOT validated, the caller validates them.
+    Every other status has no value and a fixed `reason` word (never a plugin's text): the caller's
+    own fail-closed path (a deny, a "nothing") is what runs."""
 
     status: Literal["ok", "missing", "failed", "malformed"]
     value: object = None
@@ -308,6 +310,28 @@ class Dispatcher:
                 pass
 
 
+_targeted_logged: set[tuple[str, str]] = (
+    set()
+)  # (hook, kind) of a `run_targeted` refusal, per process
+_targeted_lock = threading.Lock()
+
+
+def _log_targeted_once(hook: str, kind: str, exc: BaseException | None) -> None:
+    with _targeted_lock:
+        if (hook, kind) in _targeted_logged:
+            return
+        _targeted_logged.add((hook, kind))
+    try:
+        log.warning(
+            "hooks: run_targeted %s: refused: %s%s",
+            hook,
+            kind,
+            f" ({type(exc).__name__})" if exc else "",
+        )
+    except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+        pass
+
+
 _lost_logged: list[bool] = []  # a lost observation record is logged once per process
 
 
@@ -392,37 +416,44 @@ class Session:
             return self._noted(spec, "a call that could not be observed", exc)
 
     def run_targeted(
-        self, spec_name: str, feature_id: str, *, project_id: str | None = None, **kwargs: Any
+        self, spec_name: str, feature_id: str, /, *, project_id: str | None = None, **kwargs: Any
     ) -> Targeted:
         """CL-859 W3b: run ONE implementation of a decision hook, named by feature, and nothing
         else: the hook must be one of `DECISION_HOOKS`, the feature one of `DECISION_OWNERS`, and
         the table (the published registry: a discarded, removed or unavailable built-in is not in
         it, and the dependency graph is never read) must hold exactly one implementation of that
-        hook by that feature, enabled for the project when the hook is a project hook. The mode is
-        not read: this is how the watchdog's plugin is asked, in any mode. Every refusal is a
-        `Targeted` with a fixed reason, logged once per kind and process; nothing raises into the
-        caller."""
+        hook by that feature, enabled for the project when the hook is a project hook (an
+        installation hook takes no project). The session must be open (a closed one has stale
+        enablement). The mode is not read: this is how the watchdog's plugin is asked, in any
+        mode. Every refusal is a `Targeted` with a fixed reason, logged once per hook and kind
+        and process; nothing raises into the caller except KeyboardInterrupt and SystemExit."""
         d = self._d
         spec = d.registry.spec(spec_name)
         if spec is None or spec.name not in DECISION_HOOKS or feature_id not in DECISION_OWNERS:
-            return self._refused("not_open")
-        if set(kwargs) != set(spec.args):
-            return self._refused("bad_arguments")
+            return self._refused(spec_name, "not_open")
+        if not self.alive:
+            return self._refused(spec.name, "closed")
+        if set(kwargs) != set(spec.args) or (
+            spec.scope is Scope.INSTALLATION and project_id is not None
+        ):
+            return self._refused(spec.name, "bad_arguments")
         mine = [i for i in d.registry.table.impls.get(spec.name, ()) if i.feature_id == feature_id]
         if len(mine) != 1 or mine[0].wrapper:
-            return self._refused("absent")
+            return self._refused(spec.name, "absent")
         impl = mine[0]
         if spec.scope is Scope.PROJECT:
             if not project_id:
-                return self._refused("bad_arguments")
+                return self._refused(spec.name, "bad_arguments")
             try:
                 if not impl.core and impl.feature_id not in self.effective(project_id):
-                    return self._refused("not_enabled")
+                    return self._refused(spec.name, "not_enabled")
             except Exception:  # noqa: BLE001 - the features could not be read: closed
-                return self._refused("not_enabled")
+                return self._refused(spec.name, "not_enabled")
         try:
             result = self._run(spec, impl, kwargs)
-        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001 - also a cancelled task, as `_run_guarded`
+            if isinstance(exc, KeyboardInterrupt | SystemExit):
+                raise
             failure = Failure(
                 spec.name, impl.feature_id, project_id, classify(exc), type(exc).__name__
             )
@@ -430,15 +461,18 @@ class Session:
                 d.observation.failure(failure)
             except Exception:  # noqa: BLE001
                 self._noted(spec, "a failure that could not be recorded", exc)
-            return self._refused("malformed" if isinstance(exc, HookError) else "failed", exc)
-        if result is None:
-            return self._refused("malformed")
+            return self._refused(
+                spec.name, "malformed" if isinstance(exc, HookError) else "failed", exc
+            )
+        if type(result) not in ANSWER_TYPES[spec.name]:  # None, a bare base, a foreign subclass
+            return self._refused(spec.name, "malformed")
         return Targeted("ok", result)
 
-    def _refused(self, kind: str, exc: BaseException | None = None) -> Targeted:
-        """The one refusal: a fixed word, one log line per kind and process (the exception CLASS
-        only, never a plugin's text)."""
-        self._d.warn_once("run_targeted", f"refused: {kind}", exc, key=kind)
+    def _refused(self, hook: str, kind: str, exc: BaseException | None = None) -> Targeted:
+        """The one refusal: a fixed word, ONE log line per hook and kind in the whole process (the
+        exception CLASS only, never a plugin's text; a name the caller made up is not printed)."""
+        name = hook if hook in DECISION_HOOKS else "other"
+        _log_targeted_once(name, kind, exc)
         status = "failed" if kind == "failed" else "malformed" if kind == "malformed" else "missing"
         return Targeted(status, None, kind)  # type: ignore[arg-type]
 

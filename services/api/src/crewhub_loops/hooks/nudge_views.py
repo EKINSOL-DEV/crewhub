@@ -210,6 +210,17 @@ class Composition:
     groups: tuple[ComposedGroup, ...]
 
 
+# The EXACT classes a decision hook may answer (CL-859 W3b): a bare answer base or any other
+# subclass
+# of it is refused by `run_targeted`, because a caller reads "not a Deny" as "send".
+ANSWER_TYPES: dict[str, tuple[type, ...]] = {
+    "on_observation": (Intervene, Decline),
+    "on_planned_scan": (Eligibility,),
+    "delivery_check": (Allow, Deny),
+    "compose_nudge": (Composition,),
+}
+
+
 # ---- the published shape of the views (CL-859 W3a) ----------------------------------------------
 
 # Every class of this module that a plugin reads or builds, in the order they are published.

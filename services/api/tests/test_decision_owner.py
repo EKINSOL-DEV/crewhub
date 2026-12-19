@@ -4,6 +4,7 @@ bundled built-in, and only `Session.run_targeted` runs them. In memory, no app, 
 The threat model: honest mistakes (a copy, a half-changed package, a second id added by hand, a
 generic way to call plugin code appearing), not a hostile edit of core."""
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Iterator
@@ -15,16 +16,19 @@ from typing import Any
 import pytest
 
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry, hookimpl
+from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry, dispatch, hookimpl
 from crewhub_loops.hooks.dispatch import Targeted
 from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.nudge_views import (
+    ANSWER_TYPES,
     DECISION_HOOKS,
     DECISION_OWNERS,
     Allow,
     Composition,
     Decline,
+    DeliveryAnswer,
     Eligibility,
+    ObservationAnswer,
 )
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import bundled, hook_load
@@ -92,16 +96,46 @@ def test_collect_takes_a_decision_hook_only_for_the_owner_and_refuses_it_otherwi
         assert refused.value.reason == "hooks_invalid"
 
 
-def prepare_with(plugin_id: str, isolated: set[str]) -> object:
+def prepare_with(
+    plugin_id: str,
+    isolated: set[str],
+    *,
+    removals_read: bool = True,
+    module: ModuleType | None = None,
+) -> Any:
     manifest = manifest_of(plugin_id)
     return hook_load.prepare(
         manifests=[manifest],
         sdk1_contexts={},
         sdk2=[(Path("/nowhere"), manifest)],
-        load_module=lambda m, folder: module_marking("compose_nudge"),
+        load_module=lambda m, folder: module or module_marking("compose_nudge"),
         make_context=lambda m: bare(m),
         isolated=isolated,
+        decisions_open=removals_read,
     )
+
+
+def module_calling(register: Callable[[Any], None]) -> ModuleType:
+    module = ModuleType("m")
+    module.register = register  # type: ignore[attr-defined]
+    return module
+
+
+def marked(hook: str, name: str = "impl") -> Callable[..., object]:
+    @hookimpl(hook)
+    def impl(**_: object) -> object:
+        return None
+
+    impl.__name__ = name
+    impl.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [inspect.Parameter(a, inspect.Parameter.POSITIONAL_OR_KEYWORD) for a in SCOPE_ARGS[hook]]
+    )
+    return impl
+
+
+@pytest.fixture(autouse=True)
+def fresh_refusal_log() -> None:
+    dispatch._targeted_logged.clear()  # one line per hook and kind PER PROCESS: each test starts fresh
 
 
 def test_the_loader_passes_the_exemption_only_to_the_owner_that_is_genuine():
@@ -110,6 +144,9 @@ def test_the_loader_passes_the_exemption_only_to_the_owner_that_is_genuine():
     # the owner's id but not genuine (a copy, a changed byte, no bundled.json entry): refused as ever
     with pytest.raises(PluginError, match="not open to plugins yet"):
         prepare_with(OWNER, set())
+    # the removals could not be read: no built-in gets the decision hooks (fail closed, this exemption only)
+    with pytest.raises(PluginError, match="not open to plugins yet"):
+        prepare_with(OWNER, {OWNER}, removals_read=False)
     # a genuine built-in that is NOT an owner (release-report), and any other id: refused
     for plugin_id in ("release-report", "someone-else"):
         with pytest.raises(PluginError, match="not open to plugins yet"):
@@ -281,3 +318,153 @@ def test_a_refusal_logs_one_line_per_kind_and_never_a_plugins_text(
     assert all("run_targeted" in line for line in lines)
     assert not any("private text" in line or "someone-else" in line for line in lines)
     assert any("RuntimeError" in line for line in lines)  # the exception class only
+
+
+def test_an_unreadable_removal_table_is_told_from_an_empty_one():
+    from test_bundled_builtins import BrokenDb
+
+    assert bundled.read_removals(BrokenDb()) is None  # type: ignore[arg-type]
+    assert bundled.live_removals(BrokenDb()) == {}  # type: ignore[arg-type]  # R1a's start is unchanged
+
+
+@pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
+def test_only_the_exact_answer_classes_are_ok(hook: str):
+    assert set(ANSWER_TYPES) == DECISION_HOOKS
+    base = {"on_observation": ObservationAnswer, "delivery_check": DeliveryAnswer}.get(hook)
+    foreign: list[Callable[[], object]] = []
+    if base is not None:  # the two hooks whose result class is a base
+        foreign = [lambda: base(), lambda: type("Hold", (base,), {})()]
+    sub = type("Sub", (type(ANSWERS[hook]()),), {})  # a subclass of a real answer class
+    foreign.append(lambda: sub.__new__(sub))
+    for make in foreign:
+        _, session = world({OWNER: {hook: decision_impl(hook, make)}})
+        got = run(session, hook)
+        assert (got.status, got.reason) == ("malformed", "malformed"), hook
+
+
+def test_a_closed_session_is_refused_before_its_cached_enablement_is_read():
+    on = {"p1": {OWNER}}
+    _, session = world({OWNER: {"delivery_check": decision_impl("delivery_check")}}, on=on)
+    assert run(session, "delivery_check").status == "ok"  # enabled: cached
+    session.close()
+    on["p1"].clear()  # the feature is switched off
+    got = run(session, "delivery_check")
+    assert (got.status, got.reason) == ("missing", "closed")
+
+
+def test_the_exact_implementation_runs_and_a_second_one_of_the_owner_cannot_exist():
+    ran: list[str] = []
+
+    def spy(feature: str, hook: str) -> Callable[..., object]:
+        return decision_impl(hook, lambda: ran.append(feature) or ANSWERS[hook]())
+
+    _, session = world(
+        {
+            OWNER: {"compose_nudge": spy(OWNER, "compose_nudge")},
+            "someone-else": {"compose_nudge": spy("someone-else", "compose_nudge")},
+        }
+    )
+    assert run(session, "compose_nudge").status == "ok"
+    assert ran == [OWNER]  # the owner's, and not the other feature's
+    # two different functions of the owner for one decision hook are refused at registration
+    manifest = manifest_of(OWNER)
+
+    def register_two(ctx: Any) -> None:
+        ctx.hooks.register(marked("compose_nudge", "one"))
+        ctx.hooks.register(marked("compose_nudge", "two"))
+
+    with pytest.raises(PluginError, match="one implementation of each decision hook"):
+        hook_load.collect(
+            manifest, module_calling(register_two), bare(manifest), 0, decision_owner=True
+        )
+
+
+def test_a_non_decision_hook_of_the_owner_is_not_open_and_its_function_does_not_run():
+    ran: list[str] = []
+
+    @hookimpl("on_state_changed")
+    def changed(feature_id: str, enabled: bool) -> None:
+        ran.append("ran")
+
+    _, session = world({OWNER: {"on_state_changed": changed}})
+    got = session.run_targeted("on_state_changed", OWNER, feature_id="x", enabled=True)
+    assert (got.status, got.reason) == ("missing", "not_open")
+    assert ran == []
+
+
+def test_a_cancelled_task_and_a_raise_are_failed_and_counted():
+    for error in (asyncio.CancelledError(), RuntimeError("x")):
+
+        def boom(error: BaseException = error) -> object:
+            raise error
+
+        d, session = world({OWNER: {"compose_nudge": decision_impl("compose_nudge", boom)}})
+        got = run(session, "compose_nudge")
+        assert (got.status, got.reason) == ("failed", "failed")
+        assert d.observation.failure_count == 1
+        assert d.observation.failures[0].error == type(error).__name__
+
+
+def test_an_installation_hook_takes_no_project():
+    _, session = world({OWNER: {"compose_nudge": decision_impl("compose_nudge")}})
+    got = session.run_targeted("compose_nudge", OWNER, project_id="p1", input=object())
+    assert (got.status, got.reason) == ("missing", "bad_arguments")
+
+
+def test_the_refusal_line_is_once_per_hook_and_kind_in_the_whole_process(
+    caplog: pytest.LogCaptureFixture,
+):
+    sessions = [
+        world({OWNER: {"compose_nudge": decision_impl("compose_nudge", raising)}})[1]
+        for _ in range(2)
+    ]  # two dispatchers
+    with caplog.at_level(logging.WARNING, logger="crewhub_loops.hooks.dispatch"):
+        for session in sessions:
+            run(session, "compose_nudge")
+            run(session, "compose_nudge", "someone-else")
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2, lines  # failed + not_open, once each, however many dispatchers
+    assert any("compose_nudge" in line and "failed" in line for line in lines)
+    assert not any("someone-else" in line for line in lines)
+
+
+def test_feature_id_and_spec_name_are_positional_only():
+    _, session = world({OWNER: {"on_state_changed": marked("on_state_changed")}})
+    # `feature_id` is an argument of on_state_changed: it must not collide with ours
+    got = session.run_targeted("on_state_changed", OWNER, feature_id="x", enabled=True)
+    assert got.reason == "not_open"
+
+
+@pytest.mark.parametrize("owner", [True, False])
+def test_a_decision_function_is_never_a_timer_or_a_route_handler(owner: bool):
+    manifest = manifest_of(OWNER)
+
+    def as_timer(ctx: Any) -> None:
+        fn = marked("compose_nudge")
+        ctx.every(60, fn)
+
+    def as_route(ctx: Any) -> None:
+        fn = marked("compose_nudge")
+        ctx.router.get("/x")(fn)
+
+    for register in (as_timer, as_route):
+        with pytest.raises(PluginError, match="timer or a route handler") as refused:
+            hook_load.collect(
+                manifest, module_calling(register), bare(manifest), 0, decision_owner=owner
+            )
+        assert refused.value.reason == "hooks_invalid"
+
+
+def test_what_a_discarded_built_in_registered_is_held_to_the_same_rule():
+    def registers_then_fails(ctx: Any) -> None:
+        ctx.hooks.register(marked("compose_nudge"))
+        raise ValueError("its own failure")
+
+    module = module_calling(registers_then_fails)
+    # a genuine built-in that is NOT the owner: its own failure must not hide the refusal
+    with pytest.raises(PluginError, match="not open to plugins yet"):
+        prepare_with("release-report", {"release-report"}, module=module)
+    # the owner: an ordinary discard (unavailable), the start goes on
+    prepared = prepare_with(OWNER, {OWNER}, module=module)
+    assert prepared.unavailable == {OWNER: "register_failed"}
+    assert "compose_nudge" not in prepared.registry.table.impls
