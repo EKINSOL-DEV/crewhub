@@ -891,6 +891,15 @@ esac
         self.assertEqual(list(self.install.glob(".downloads.*")), [])
         self.assertFalse((self.install / ".install-lock").exists())
 
+    def test_service_never_builds_a_moving_branch(self):
+        for args in (("--service",), ("--service", "--ref", "develop")):
+            with self.subTest(args=args):
+                result = self.run_install(*args, TEST_OS="Darwin")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--service needs --commit", result.stderr)
+                self.assertFalse(self.install.exists())
+                self.assertFalse(self.calls.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

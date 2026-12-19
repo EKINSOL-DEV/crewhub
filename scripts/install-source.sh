@@ -55,6 +55,8 @@ case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) 
 if [ "$service" = yes ]; then
   [ "$os" = darwin ] || fail '--service currently supports macOS only'
   [ "$start" = yes ] || fail '--service cannot be combined with --no-start'
+  # A background service never builds a moving branch.
+  [ "$ref_given" = no ] || fail '--service needs --commit with a full SHA, not --ref'
 fi
 for tool in git curl tar; do command -v "$tool" >/dev/null || fail "install $tool first, then rerun this command"; done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || fail 'install sha256sum or shasum first'
@@ -68,6 +70,9 @@ while [ -n "$parent" ] && [ ! -d "$parent" ]; do parent=${parent%/*}; done
 tail=${install_dir#"$parent"}
 parent=$(cd -P "${parent:-/}" && pwd -P)
 install_dir=${parent%/}$tail
+if [ "$service" = yes ] && [ -z "$commit" ] && [ ! -d "$install_dir/source/.git" ]; then
+  fail '--service needs --commit with a full SHA for a new checkout (see docs/install-macos-service.md)'
+fi
 
 check_path() {
   [ ! -L "$1" ] || fail "refusing symbolic link: $1"
