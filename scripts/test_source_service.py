@@ -292,6 +292,18 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.s.log.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.s.log.read_text(), "retained")
 
+    def test_hard_linked_log_is_refused_before_its_mode_changes(self):
+        other = self.home / "other-file"
+        other.write_text("keep")
+        other.chmod(0o644)
+        self.s.logs.mkdir(mode=0o700)
+        os.link(other, self.s.log)
+        with self.assertRaisesRegex(runtime.Refused, "hard links"):
+            self.s.install()
+        self.assertEqual(other.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(other.read_text(), "keep")
+        self.assertFalse(any(c[0] == "bootstrap" for c in self.calls))
+
     def test_loaded_install_and_start_tighten_existing_logs_without_restart(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.s.install()
