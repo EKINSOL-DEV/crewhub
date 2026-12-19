@@ -141,7 +141,7 @@ def test_the_scanner_fails_closed_on_every_form_of_execution() -> None:
     )
     s = scan(a=src, b="def w(tx, sql):\n    tx.execute(sql)\n")
     f = s.funcs
-    assert f["a.py::kw"].writes == {"tickets"}
+    assert f["a.py::kw"].writes == {"tickets"} and not f["a.py::kw"].unresolved
     for name in ("kw_dyn", "other", "private", "trailing", "partial", "lead"):
         assert f[f"a.py::{name}"].unresolved == 1, name
     assert f["a.py::commented"].writes == {"tickets"} and not f["a.py::commented"].unresolved
@@ -151,6 +151,12 @@ def test_the_scanner_fails_closed_on_every_form_of_execution() -> None:
         f["b.py::w"].writes == {"tickets"} and not f["b.py::w"].unresolved
     )  # the alias is followed
     assert f["a.py::kw"].executions == 1 and f["a.py::ddl"].executions == 2
+    hidden = scan(
+        b="def w(tx, sql):\n    tx.execute(sql)\n",
+        a="from .b import w as ww\ndef one(tx):\n    ww(tx, 'UPDATE tickets SET a = 1')\n",
+        c="from .gone import w\ndef two(tx, x):\n    w(tx, x.build())\n",
+    )  # a call of the same name that no import ties to a function: the texts are not every caller's
+    assert hidden.funcs["b.py::w"].unresolved == 1
 
 
 def test_a_lambda_that_forwards_its_text_is_read_through_the_calls_and_fails_closed() -> None:
