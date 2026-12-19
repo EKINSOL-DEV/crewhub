@@ -621,6 +621,11 @@ REFUSED = {  # case: (plugin code, the reason word it stops the start with)
         "    def mine(slug: str, who=Depends(require_owner_or_login)):\n        return {}\n",
         "hooks_invalid",
     ),
+    "a write road the permission catalogue does not match (a newline inside the path)": (
+        "def register(ctx):\n    ctx.router.add_api_route('/projects/{slug}/a\\nb',"
+        " lambda slug: {}, methods=['POST'])\n",
+        "hooks_invalid",
+    ),
     "the database inside register, with data in it": (
         "def register(ctx):\n    ctx.project('crewhub-loops')\n",
         "hooks_invalid",

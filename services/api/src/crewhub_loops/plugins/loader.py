@@ -535,6 +535,8 @@ def _refuse_sdk2_routes(
         assert_routes_guarded,
         special_guard_problems,
     )
+    from crewhub_loops.auth.permission_catalogue import catalogue_problems
+    from crewhub_loops.auth.write_boundary import route_problems as write_boundary_problems
 
     prefix = f"/api/plugins/{manifest.id}"
     router, guard = loader_state.of(ctx).router, guards[manifest.id]
@@ -556,6 +558,10 @@ def _refuse_sdk2_routes(
         assert_plain_inclusions(scratch)
         assert_routes_guarded(scratch)
         assert_route_kinds_known(scratch)
+        scratch.state.plugin_routes = list(router.routes)  # the objects the loader will register
+        late = catalogue_problems(scratch)[0] + write_boundary_problems(scratch)[0]
+        if late:
+            raise RuntimeError("the permission catalogue or the write boundary: " + "; ".join(late))
         special = special_guard_problems(scratch)
         if special:
             raise RuntimeError(
