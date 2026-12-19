@@ -189,7 +189,18 @@ def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted
     from crewhub_loops.domain import write_journal as wj
 
     monkeypatch.setattr(wj, "_seen_issuers", {"domain/x.py::f"})
-    monkeypatch.setattr(finishing, "_wj_issuers_by_workers", {"domain/y.py::g"})
+    monkeypatch.setattr(finishing, "_wj_issuers_by_workers", set())
+    finishing.pytest_testnodedown(  # the registered hook: a worker's hand-over
+        SimpleNamespace(
+            workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": ["domain/y.py::g"]}
+        ),
+        None,
+    )
+    finishing._wj_workers.update(started=1, reported=1)
+    worker = _session()
+    worker.config.workeroutput = {}  # a worker's own end of session exports its set
+    finishing.pytest_sessionfinish(worker, 0)
+    assert worker.config.workeroutput["wj_issuers"] == ["domain/x.py::f"]
     target = tmp_path / "seen.json"
     assert _finish(finishing, _session(seen=str(target))) == 0
     document = json.loads(target.read_text())
