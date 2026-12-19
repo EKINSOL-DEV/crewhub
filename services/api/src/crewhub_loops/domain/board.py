@@ -7,11 +7,13 @@ gap to the next ticket is under 1e-6 the target column is renumbered in the same
 
 import sqlite3
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
+from crewhub_loops.auth.permission_transitions import actions_for_move
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import waits
@@ -26,7 +28,11 @@ from crewhub_loops.domain.common import (
     require_party,
 )
 from crewhub_loops.domain.features import DEPLOY, feature_enabled
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.labels import (
+    AWAITING_DEPLOY_ID,
+    AWAITING_DEPLOY_NAME,
+    clear_awaiting_deploy,
+)
 from crewhub_loops.domain.move_resolution import (  # the move's resolution rule (a leaf)
     KEEP_RESOLUTION,
     resolution_after_move,
@@ -55,6 +61,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.timeutil import now_iso, utcnow
 
 MIN_GAP = 1e-6
@@ -244,33 +251,64 @@ def move_ticket_in_tx(
     )
     # a person's move to Done is their "it's OK": the wait on them goes (CL-28)
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
-    with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
-        seq = _apply_move(
-            tx,
-            ticket,
-            actor_id,
-            status,
-            position,
-            now,
-            changed,
-            clears_wait,
-            renumbered,
-            route=route,
-            extra=extra,
-            resolution=(resolution, reason),
-        )
-    if changed:  # a reorder inside a column does not claim the ticket
-        if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
-            note_change(  # the claim is an assignment: the parent hears of it too
+    with _move_scope(
+        tx, ticket, status, (resolution, reason)
+    ):  # CL-853 S4: observe mode, no refusal
+        with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
+            seq = _apply_move(
                 tx,
+                ticket,
                 actor_id,
-                str(ticket["parent_id"]),
-                str(ticket["key"]),
-                "assigned",
-                None,
-                actor_id,
+                status,
+                position,
+                now,
+                changed,
+                clears_wait,
+                renumbered,
+                route=route,
+                extra=extra,
+                resolution=(resolution, reason),
             )
+        if changed:  # a reorder inside a column does not claim the ticket
+            if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
+                note_change(  # the claim is an assignment: the parent hears of it too
+                    tx,
+                    actor_id,
+                    str(ticket["parent_id"]),
+                    str(ticket["key"]),
+                    "assigned",
+                    None,
+                    actor_id,
+                )
     return get_ticket(tx, ticket_id), seq
+
+
+def _move_scope(
+    tx: Tx, ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+) -> AbstractContextManager[None]:
+    """CL-853 S4 (§2.7 item 1): the scope of one move. Its actions are what S1's table says the
+    move needs (none when the table has no row: observe mode never refuses); its footprint is the
+    ticket's own row with the NEW status, and, when the move leaves In progress, the removal of the
+    awaiting-deploy label of that ticket (never an insert: an explicit Ready change is another
+    action)."""
+    tid, old = str(ticket["id"]), str(ticket["status"])
+    try:
+        stored = (ticket["resolution"], ticket["resolution_reason"])
+        actions = actions_for_move(old, status, stored, result)
+    except (KeyError, ValueError):
+        actions = ()
+    footprint = [
+        Entry(
+            "tickets",
+            "update",
+            tid,
+            columns=frozenset({"bookkeeping", "move", "wait", "assign"}),
+            value=status,
+        )
+    ]
+    if old == "in_progress" and status != "in_progress":
+        footprint.append(Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID))
+    return authorize(tx, actions, tuple(footprint))
 
 
 def _apply_move(
