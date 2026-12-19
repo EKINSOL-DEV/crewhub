@@ -97,6 +97,7 @@ def pytest_runtest_setup(item: Any) -> None:
         )
     _live_paths_held[:] = live_paths_guard.arm(item.nodeid)
     release_env.begin()  # what was read outside a test is held for the session's end
+    _bitbucket_violations.clear()  # CL-875: judged by the teardown wrapper, after every finalizer
     _process_module[0] = getattr(
         getattr(item, "module", None), "__name__", None
     )  # before any fixture of the test (a module fixture too) is built; None for a stand-in item (test_live_paths_guard calls this hook by hand)
@@ -162,13 +163,17 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
         starts = _take_process_starts()
         if starts:
             error.add_note("\n".join(starts))
+        bitbucket = _take_bitbucket_violations()
+        if bitbucket:
+            error.add_note("\n".join(bitbucket))
         raise
     held, mine = list(_live_paths_held), live_paths_guard.disarm()
     _live_paths_held.clear()
     text = live_paths_guard.failure_text(item.nodeid, held, mine)
     reads = release_env.failure_text(item.nodeid, release_env.end())
     starts = _take_process_starts()
-    text = "\n".join(filter(None, [text, reads, *starts]))
+    bitbucket = _take_bitbucket_violations()
+    text = "\n".join(filter(None, [text, reads, *starts, *bitbucket]))
     if text:
         pytest.fail(text, pytrace=False)
     return result
@@ -518,8 +523,9 @@ _schemas: dict[frozenset[tuple[str, tuple[str, ...]]], dict[str, Any]] = {}
 # the session start. ONE identity for the guard and the cache: the route set's key (below). It is the bitbucket-only set when it is the default core route set
 # (`_core_key`, recorded at the session start from the no-plugin app) plus routes under `/api/plugins/bitbucket/` and nothing else, whatever other plugin is
 # installed without routes. A test that reaches that schema must have the fixture's own value (`_bitbucket_only_token`: a parameter or a local fixture of the same
-# name does not count), and the schema must be there. Otherwise the violation is RECORDED against the running test before the error is raised, and the test fails
-# at its teardown (`_bitbucket_only_asked`): a route handler that turns the error into a 500 cannot hide it. Never a silent build in a test's own time (CL-425).
+# name does not count), and the schema must be there. Otherwise the violation is RECORDED before the error is raised (cleared in `pytest_runtest_setup`), and
+# the teardown wrapper fails the test AFTER every finalizer, module and session ones included, as for a live-path touch: a route handler that turns the error into
+# a 500, in the test, a module fixture's setup or a finalizer, cannot hide it. Never a silent build in a test's own time (CL-425).
 BITBUCKET_ONLY = "bitbucket_only_schema"
 _BITBUCKET_ROUTES = "/api/plugins/bitbucket/"
 _bitbucket_only_token = object()
@@ -613,15 +619,11 @@ def bitbucket_only_schema() -> object:
     return _bitbucket_only_token
 
 
-@pytest.fixture(autouse=True)
-def _bitbucket_only_asked() -> "Iterator[None]":  # `Iterator` is imported further down this file
-    """CL-875: a violation `_cached_openapi` recorded while this test ran fails the test, even when a route handler turned the error into an answer."""
+def _take_bitbucket_violations() -> list[str]:
+    """CL-875: what `_cached_openapi` recorded since this test's setup, taken (the list is empty after)."""
+    found = list(dict.fromkeys(_bitbucket_violations))
     _bitbucket_violations.clear()
-    yield
-    if _bitbucket_violations:
-        found = _bitbucket_violations[0]
-        _bitbucket_violations.clear()
-        pytest.fail(found, pytrace=False)
+    return found
 
 
 # CL-328: FastAPI works out the dependency tree of a route (signature, parameters, sub-dependencies) at every app start: ~100 apps x ~700 routes, a third of the

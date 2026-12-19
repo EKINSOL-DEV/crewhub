@@ -86,3 +86,51 @@ def test_the_fixtures_own_value_and_the_built_schema_let_it_through(
     _as(monkeypatch, bitbucket_only_schema=conftest._bitbucket_only_token)
     assert conftest._cached_openapi(app) == {"built": "by the fixture"}
     assert conftest._bitbucket_violations == []
+
+
+def _teardown(item: SimpleNamespace, inner: BaseException | None = None) -> None:
+    """The conftest's teardown WRAPPER, driven by hand (as test_live_paths_guard.py does): it runs to its `yield`, then the stand-in rest of the teardown ends
+    normally or with `inner`."""
+    wrapper = conftest.pytest_runtest_teardown(item, None)
+    next(wrapper)
+    try:
+        if inner is None:
+            wrapper.send(None)
+        else:
+            wrapper.throw(inner)
+    except StopIteration:
+        return
+
+
+def _swallowed(app: Any) -> None:
+    """What a handler that answers 500 does with the error: nothing reaches the test."""
+    try:
+        conftest._cached_openapi(app)
+    except RuntimeError:
+        pass
+
+
+@pytest.mark.usefixtures("world")
+def test_the_teardown_wrapper_fails_a_swallowed_violation_after_every_finalizer(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conftest hooks on a stand-in item: the setup clears, a violation a handler swallowed is a Failed at the teardown that names the test; a teardown that raised
+    keeps its own exception with the violation as a note; a test with none passes. The real test is armed again at the end."""
+    stand_in = SimpleNamespace(nodeid="tests/fake.py::a_test", fixturenames=[], funcargs={})
+    monkeypatch.setattr(conftest, "_current_item", [stand_in])
+    try:
+        conftest.pytest_runtest_setup(stand_in)
+        _swallowed(_app("bitbucket"))
+        with pytest.raises(pytest.fail.Exception) as failed:
+            _teardown(stand_in)
+        assert "CL-875: tests/fake.py::a_test" in str(failed.value)
+        conftest.pytest_runtest_setup(stand_in)
+        _swallowed(_app("bitbucket", "quiet"))
+        broke = RuntimeError("a finalizer broke")
+        with pytest.raises(RuntimeError) as raised:
+            _teardown(stand_in, broke)
+        assert raised.value is broke and any("CL-875" in note for note in broke.__notes__)
+        conftest.pytest_runtest_setup(stand_in)
+        _teardown(stand_in)  # nothing recorded: no failure
+    finally:
+        conftest.pytest_runtest_setup(request.node)
