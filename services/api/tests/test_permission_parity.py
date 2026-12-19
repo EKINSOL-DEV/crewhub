@@ -890,6 +890,110 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
+# -- S4 (CL-850 follow-up): deploy.manage. The owner's press pins the branch's commit, read through the app's seam
+# `deploy_head.resolver(state)`: the world's fake answers a fixed sha, so no credential file is read and no request
+# leaves the process. Nothing claims or runs the deploy (no operator, no runner): each allowed press is cancelled.
+DEPLOY_SHA = "0123456789abcdef0123456789abcdef01234567"
+DEPLOY_SLUG, DEPLOY_KEY = "deployp", "DPLY"
+
+
+def fake_head(owner: str, name: str, branch: str) -> str:
+    """The commit of any branch: a fixed 40-hex sha (the seam's `HeadResolver`)."""
+    return DEPLOY_SHA
+
+
+def deploy_world(w: World) -> str:
+    """A project of its own, made once by the first press and cached on the world (no other row shares it): the deploy
+    feature on, a repo through the repos road set as the release target at the project's current revision, and one
+    unarchived In progress ticket marked ready for deploy; the fake sha installed at the seam. Returns that ticket's
+    key."""
+    from crewhub_loops.domain.deploy_head import SERVICE_KEY
+
+    ticket = f"{DEPLOY_KEY}-1"
+    if "deploy_world" in w.seeded:
+        return ticket
+    base = f"/api/projects/{DEPLOY_SLUG}"
+    steps = [
+        w.admin(
+            "POST",
+            "/api/projects",
+            json={
+                "slug": DEPLOY_SLUG,
+                "key": DEPLOY_KEY,
+                "name": DEPLOY_SLUG,
+                "leadId": PROJECT_LEAD,
+            },
+        ),
+        w.admin("PUT", f"{base}/features", json={"key": "deploy", "value": True, "revision": 0}),
+    ]
+    made = w.admin(
+        "POST",
+        f"{base}/repos",
+        json={"owner": "acme", "name": DEPLOY_SLUG, "defaultBranch": "main"},
+    )
+    steps.append(made)
+    revision = w.admin("GET", base).json()["project"]["revision"]
+    steps.append(
+        w.admin(
+            "PUT",
+            f"{base}/release-target",
+            json={"projectRevision": revision, "repoId": made.json()["repo"]["id"]},
+        )
+    )
+    created = w.admin(
+        "POST",
+        "/api/tickets",
+        json={"project": DEPLOY_SLUG, "title": "Ship", "status": "in_progress"},
+    )
+    steps.append(created)
+    assert created.json()["ticket"]["key"] == ticket, created.text
+    steps.append(
+        w.admin(
+            "POST",
+            f"/api/tickets/{ticket}/ready-for-deploy",
+            json={"version": created.json()["ticket"]["version"], "ready": True},
+        )
+    )
+    assert [s.status_code for s in steps] == [201, 200, 201, 200, 201, 200], [s.text for s in steps]
+    w.client.app.state.chl.services[SERVICE_KEY] = fake_head  # type: ignore[attr-defined]
+    w.seeded.add("deploy_world")
+    return ticket
+
+
+@probe(
+    "deploy.manage",
+    standing={"admin": "owner"},
+    roads=(("POST", "/api/projects/{slug}/deploys"),),
+)
+def _deploy(w: World, who: Any, state: str | None) -> Any:
+    """The press. A person passes the road's `require_human` and the domain's owner check refuses all but the owner
+    (`owner_only`); an agent kind is refused by `require_human` first (`Humans only`). An allowed press is a 201
+    holding the fake sha and the ready ticket; it is cancelled at once (a request nobody took ends), so the next
+    press does not meet `deploy_in_flight`. The cancel is sent before any assertion, so it cannot hide the first
+    failure."""
+    from crewhub_loops.domain import deploy_head
+
+    ticket = deploy_world(w)
+    assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
+    got = w.send(who, "POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    if got.status_code < 300:
+        deploy = got.json()["deploy"]
+        cancelled = w.admin(
+            "POST", f"/api/deploys/{deploy['id']}/cancel", json={"revision": deploy["revision"]}
+        )
+        wrote(
+            got,
+            lambda b: (
+                (b["deploy"]["sha"], [t["key"] for t in b["deploy"]["tickets"]])
+                == (DEPLOY_SHA, [ticket])
+            ),
+            status=201,
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["deploy"]["state"] == "cancelled", cancelled.text
+    return got
+
+
 # -- S3 (CL-850 follow-up): the admin key's delegation, all over HTTP. The crewhub lead's admin-scope key does an
 # owner-confirmed write the way a real lead does it (CL-240): the owner's chat line, the bound write naming it in the
 # `crewhub-request-message` header, the owner's click, the identical write again.
@@ -1890,6 +1994,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "card.ask": ("assignee", "project_lead", "asks_a_person"),
     "comment.delete": ("author",),
     "comment.edit_own": ("author",),
+    "deploy.manage": ("owner",),
     "milestone.admin": ("project_admin", "delegation"),
     "milestone.members": ("milestone_owner", "project_lead"),
     "project.admin_fields": ("delegation",),
@@ -1964,6 +2069,7 @@ CLAUSES_READ: dict[str, str] = {
     "card.ask": "30ea61db3e90",
     "comment.delete": "0dc102594982",
     "comment.edit_own": "36e93749111f",
+    "deploy.manage": "26a33ff6b1be",
     "milestone.admin": "5c5d1c0705e1",
     "milestone.members": "86b8d3f7835e",
     "project.admin_fields": "fdab41e6dfc7",
@@ -2378,6 +2484,10 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     },
     "project.reports": {
         ("POST", "/api/projects/{slug}/reports/{number}/comments"): "project.reports:comment-road",
+    },
+    "deploy.manage": {
+        ("POST", "/api/deploys/{ident}/cancel"): "deploy.manage:cancel-and-force-release",
+        ("POST", "/api/deploys/{ident}/force-release"): "deploy.manage:cancel-and-force-release",
     },
     "milestone.admin": {
         ("POST", "/api/milestones/{ref}/archive"): "milestone.admin:archive-move-restore-create",

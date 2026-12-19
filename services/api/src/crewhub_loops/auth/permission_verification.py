@@ -58,6 +58,11 @@ REASONS = {
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
+    "deploy.manage:cancel-and-force-release": (
+        "cancelling (the probe's own clean-up, as the owner) and force-releasing call the same "
+        "owner check from their own roads; force-release needs a held, silent deploy, which is "
+        "not built; only the press is probed"
+    ),
     "milestone.admin:archive-move-restore-create": (
         "archiving, moving, restoring and creating a milestone call the same project-admin check "
         "from their own roads; only renaming (PATCH) is probed"
@@ -227,15 +232,9 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("comment.edit_own", "builder", "credential_door", "door"),
     ("comment.edit_own", "reader", "credential_door", "door"),
     ("comment.edit_own", "service", "smoke_only", "smoke"),
-    ("deploy.manage", "admin", "unprobed", "no_probe"),
     ("deploy.manage", "admin_key", "smoke_only", "smoke"),
-    ("deploy.manage", "agent", "unprobed", "no_probe"),
     ("deploy.manage", "builder", "credential_door", "door"),
-    ("deploy.manage", "designated_lead", "unprobed", "no_probe"),
-    ("deploy.manage", "member", "unprobed", "no_probe"),
-    ("deploy.manage", "operator", "unprobed", "no_probe"),
     ("deploy.manage", "reader", "credential_door", "door"),
-    ("deploy.manage", "router", "unprobed", "no_probe"),
     ("deploy.manage", "service", "smoke_only", "smoke"),
     ("intake.admit", "admin", "planned_no_route", "planned"),
     ("intake.admit", "admin_key", "planned_no_route", "planned"),
