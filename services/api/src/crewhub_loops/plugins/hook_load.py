@@ -12,7 +12,7 @@ import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -41,7 +41,7 @@ from crewhub_loops.hooks.spec import Mode, hookimpl
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.contributions import registration
-from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.sdk1_adapter import undo_declarations
@@ -111,11 +111,16 @@ def collect(
     try:
         with loader_state.of(ctx).control.register():  # the loader's window
             returned = module.register(ctx)
-    except PluginError as exc:
-        exc.plugin = manifest.id  # whatever the plugin wrote, the folder being loaded is named
+    except CoreRefusal as exc:
+        exc.plugin = manifest.id  # core's own refusal of the registration: never isolated (CL-859)
         raise
+    except PluginError as exc:
+        # CL-859 R1a: the plugin's own `PluginError` (whatever its reason says) is a failure of its
+        # own `register(ctx)`: the same sentence, reason and plugin as before, now of a class that
+        # says where it happened
+        raise PluginOwnFailure(str(exc), reason=exc.reason, plugin=manifest.id) from exc
     except Exception as exc:  # noqa: BLE001
-        raise PluginError(
+        raise PluginOwnFailure(
             f"plugin {manifest.id}: register(ctx) failed ({type(exc).__name__}: {exc})",
             reason="register_failed",
             plugin=manifest.id,
@@ -271,6 +276,9 @@ class Prepared:
     graph: Graph
     ordered: list[tuple[Path, PluginManifest]]
     contexts: dict[str, Sdk2Context]
+    # CL-859 R1a: the bundled built-ins that failed in their own import or `register(ctx)` and were
+    # DISCARDED whole (id -> the loader's fixed reason word); empty for every other start
+    unavailable: dict[str, str] = field(default_factory=dict)
 
 
 def prepare(
@@ -281,6 +289,7 @@ def prepare(
     load_module: Callable[[PluginManifest, Path], ModuleType],
     make_context: Callable[[PluginManifest], Sdk2Context] = lambda m: _no_sdk2(),
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
+    isolated: Collection[str] = (),
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -288,7 +297,16 @@ def prepare(
     plugin together: its context (the loader builds its prefixed, guarded router), its module and
     `register(ctx)` inside the window, then every route check, then ONE strict publication of the
     whole registry. No migration, no open database and no mounted route happen here: the loader
-    does those after this returns, so a refusal leaves none of them behind."""
+    does those after this returns, so a refusal leaves none of them behind.
+
+    `isolated` (CL-859 R1a, §1.3): the ids of genuine bundled built-ins. ONLY for them, an exception
+    of the plugin's OWN import or `register(ctx)` (a `PluginOwnFailure`, a class the loader makes at
+    exactly those two places) does not stop the start: the whole attempt is discarded (its context,
+    router, timers, jobs and hook implementations; it joins no registry, route inventory or graph)
+    and the id is returned in `Prepared.unavailable` with the loader's own reason word. Every other
+    failure
+    (a core refusal from `ctx`, the manifest, the route checks, the publication) and every other
+    plugin stops the start as ever."""
     pending = check_pending(SPECS)  # the boot check: no hook declared and forgotten
     if pending:
         raise PluginError(
@@ -302,9 +320,23 @@ def prepare(
     regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
     contexts = {m.id: make_context(m) for _, m in ordered}  # every router first
+    unavailable: dict[str, str] = {}
     for folder, manifest in ordered:
-        module = load_module(manifest, folder)
-        regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+        phase = "import_failed"  # the loader's word for the running step, never the plugin's
+        try:
+            module = load_module(manifest, folder)
+            phase = "register_failed"
+            regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+        except PluginOwnFailure:
+            if manifest.id not in isolated:
+                raise
+            unavailable[manifest.id] = phase
+            del contexts[manifest.id]  # its router is never mounted, its routes never checked
+    if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
+        ordered = [(f, m) for f, m in ordered if m.id not in unavailable]
+        graph = _graph(
+            [m for m in manifests if m.id not in unavailable], sdk2_ids - set(unavailable)
+        )
     for _, manifest in ordered:  # every route check, before anything is published or migrated
         ctx = contexts[manifest.id]
         refuse_routes(loader_state.of(ctx).reviewed, ctx)
@@ -324,7 +356,7 @@ def prepare(
             reason="hooks_invalid",
             plugin=who or "",
         )
-    return Prepared(registry, graph, ordered, contexts)
+    return Prepared(registry, graph, ordered, contexts, unavailable)
 
 
 def _no_sdk2() -> Sdk2Context:

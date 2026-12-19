@@ -1,7 +1,6 @@
 """CL-859 R1a: the loader exempts exactly the two bundled built-ins from the reserved-id refusal and
-nothing else. In memory: files in a temp folder standing in for the program plugins folder, no app."""
+nothing else. In memory: temp files stand in for the program plugins folder, no app."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -27,15 +26,14 @@ def manifest_text(plugin_id: str) -> str:
 def make(root: Path, plugin_id: str) -> str:
     folder = root / plugin_id
     folder.mkdir(parents=True)
-    text = manifest_text(plugin_id)
-    (folder / "plugin.json").write_text(text)
+    (folder / "plugin.json").write_text(manifest_text(plugin_id))
     (folder / "plugin.py").write_text("")
-    return hashlib.sha256(text.encode()).hexdigest()
+    return str(bundled.package_sha256(folder))
 
 
 def inventory(root: Path, entries: dict[str, str]) -> None:
     plugins = [
-        {"id": i, "version": "0.1.0", "sdk": 2, "manifest_sha256": sha}
+        {"id": i, "version": "0.1.0", "sdk": 2, "package_sha256": sha}
         for i, sha in entries.items()
     ]
     (root / "bundled.json").write_text(json.dumps({"format": 1, "plugins": plugins}))
@@ -60,6 +58,12 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
     make(other, "release-report")
     with pytest.raises(PluginError, match="release-report"):
         discover_plugins(other)
+    # an old package with an unchanged manifest (only its code differs) is refused too
+    (program / "watchdog-nudge" / "plugin.py").write_text("# changed")
+    with pytest.raises(PluginError, match="watchdog-nudge"):
+        discover_plugins(program)
+    (program / "watchdog-nudge" / "plugin.py").write_text("")
+    assert [m.id for _, m in discover_plugins(program)] == ["release-report", "watchdog-nudge"]
     (program / "watchdog-nudge" / "plugin.json").write_text(manifest_text("watchdog-nudge") + " ")
     with pytest.raises(PluginError, match="watchdog-nudge"):
         discover_plugins(program)

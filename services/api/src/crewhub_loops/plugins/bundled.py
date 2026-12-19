@@ -10,22 +10,38 @@ closed list, not a pattern:
 - the folder is a real folder named like the id, directly inside the program's own `plugins/`
   directory, resolved from the installed package and NEVER from `CHL_PLUGINS_DIR` (an operator or
   a test can point that anywhere);
-- the manifest is SDK 2 and equals the reviewed inventory entry of `bundled.json` (the version and
-  the SHA-256 of the exact bytes of `plugin.json`), which ships next to the folders.
+- the manifest is SDK 2 and the package equals the reviewed inventory entry of `bundled.json`: the
+  version and a SHA-256 over EVERY file of the package (its executable content, not only
+  `plugin.json`), which ships next to the folders. An old package with an unchanged manifest is
+  refused.
 
 Anything short of that is judged as before: a refusal. An unreadable or malformed `bundled.json`
 exempts nothing (fail closed). The threat model is honest mistakes, not hostile code."""
 
 import hashlib
 import json
+import logging
+from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.db.connection import Database
+from crewhub_loops.plugins.errors import PluginError
+
+log = logging.getLogger(__name__)
 
 BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge"})
+# The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
+# broken release and stops the start). Empty until the packages ship: R2 sets it to
+# `BUNDLED_BUILT_INS` in the PR that adds them, so nothing is demanded of a program that does not
+# carry them yet.
+ENFORCED_BUNDLED: frozenset[str] = frozenset()
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
+MAX_PACKAGE_FILES = 200
+MAX_PACKAGE_BYTES = 4 * 1024 * 1024
 
 
 def program_plugins_dir() -> Path:
@@ -62,8 +78,37 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+def package_sha256(folder: Path) -> str | None:
+    """The SHA-256 of a package's whole content: for every regular file under the folder, in path
+    order, its relative path and the hash of its bytes (`__pycache__` and `.pyc` files left out:
+    they are made by running). None when the package holds a symlink or anything that is not a plain
+    file or folder, is over the size limits, or cannot be read: such a package is never genuine."""
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        paths = sorted(folder.rglob("*"))
+        count = 0
+        for path in paths:
+            rel = path.relative_to(folder)
+            if "__pycache__" in rel.parts or path.suffix == ".pyc":
+                continue
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                return None
+            if path.is_dir():
+                continue
+            data = path.read_bytes()
+            count += 1
+            total += len(data)
+            if count > MAX_PACKAGE_FILES or total > MAX_PACKAGE_BYTES:
+                return None
+            digest.update(rel.as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
-    """True only for a genuine bundled built-in (see the module text). Reads `plugin.json` once
+    """True only for a genuine bundled built-in (see the module text). Reads the whole package once
     more to hash it."""
     if manifest.id not in BUNDLED_BUILT_INS or manifest.sdk != 2:
         return False
@@ -75,8 +120,101 @@ def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     entry = inventory(root).get(manifest.id)
     if entry is None or entry.get("version") != manifest.version or entry.get("sdk") != 2:
         return False
+    digest = package_sha256(folder)
+    return digest is not None and entry.get("package_sha256") == digest
+
+
+@dataclass(frozen=True)
+class Removal:
+    """A LIVE removal record (§1.5): an admin removed this built-in on purpose."""
+
+    plugin_id: str
+    removed_by: str
+    removed_at: str
+    reason: str
+    revision: int
+
+
+def live_removals(db: Database) -> dict[str, Removal]:
+    """The live records of `bundled_removals`, by plugin id. FAILS CLOSED: a table that cannot be
+    read removes nothing (a present package then loads, an absent one is fatal); a read failure
+    never removes a built-in. Read BEFORE the package checks (the migrations ran before the plugins
+    load)."""
     try:
-        digest = hashlib.sha256((folder / "plugin.json").read_bytes()).hexdigest()
-    except OSError:
-        return False
-    return entry.get("manifest_sha256") == digest
+        rows = db.query(
+            "SELECT plugin_id, removed_by, removed_at, reason, revision FROM bundled_removals"
+            " WHERE restored_at IS NULL"
+        )
+    except Exception:  # noqa: BLE001 - whatever the database says, nothing is removed
+        log.warning("plugins: the bundled removal records could not be read; none is removed")
+        return {}
+    return {
+        str(r["plugin_id"]): Removal(
+            str(r["plugin_id"]),
+            str(r["removed_by"]),
+            str(r["removed_at"]),
+            str(r["reason"]),
+            int(r["revision"]),
+        )
+        for r in rows
+        if r["plugin_id"] in BUNDLED_BUILT_INS
+    }
+
+
+def require_present(
+    found_ids: Collection[str],
+    removed: Collection[str],
+    enforced: Collection[str] = ENFORCED_BUNDLED,
+) -> None:
+    """L5 (§1.3) with the owner's exception (§1.5): an ENFORCED bundled built-in that was not found,
+    with NO live removal record, is a broken release: stop the start naming it. A record makes
+    absence a clean start. (A package that is present but broken already stopped the start in
+    `discover_plugins`.)"""
+    for plugin_id in sorted(enforced):
+        if plugin_id not in found_ids and plugin_id not in removed:
+            raise PluginError(
+                f"plugin {plugin_id}: this program ships it, and it is not there: a broken release",
+                reason="bundled_missing",
+                plugin=plugin_id,
+            )
+
+
+@dataclass(frozen=True)
+class BuiltinState:
+    """One line of the health `builtins` list: `ok`, `removed` (an admin did it: who, when, why) or
+    `unavailable` (it failed in its own import or `register(ctx)`; `reason` is the loader's fixed
+    word)."""
+
+    id: str
+    state: str
+    reason: str = ""
+    removed_by: str = ""
+    removed_at: str = ""
+
+    def as_body(self) -> dict[str, str]:
+        body = {"id": self.id, "state": self.state}
+        for key, value in (
+            ("reason", self.reason),
+            ("removedBy", self.removed_by),
+            ("removedAt", self.removed_at),
+        ):
+            if value:
+                body[key] = value
+        return body
+
+
+def builtin_states(
+    genuine: Collection[str], removed: dict[str, Removal], unavailable: dict[str, str]
+) -> list[BuiltinState]:
+    """The state of each bundled built-in this program carries or an admin removed, in id order. A
+    built-in that is not shipped and not removed has no line (nothing to say)."""
+    states: list[BuiltinState] = []
+    for plugin_id in sorted(BUNDLED_BUILT_INS):
+        if plugin_id in removed:
+            r = removed[plugin_id]
+            states.append(BuiltinState(plugin_id, "removed", r.reason, r.removed_by, r.removed_at))
+        elif plugin_id in unavailable:
+            states.append(BuiltinState(plugin_id, "unavailable", unavailable[plugin_id]))
+        elif plugin_id in genuine:
+            states.append(BuiltinState(plugin_id, "ok"))
+    return states

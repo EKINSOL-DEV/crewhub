@@ -63,7 +63,7 @@ from crewhub_loops.domain.projects import get_project, get_project_by_id, requir
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins import loader_state
-from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.errors import CoreRefusal, PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
@@ -305,7 +305,7 @@ def _gate(ctx: "ContextBase") -> None:
     loader's table, never an attribute of the context."""
     state = loader_state.of(ctx)
     if state.shut_until_opened and state.control.state is not Window.OPEN:
-        raise PluginError(
+        raise CoreRefusal(
             f"plugin {state.plugin_id}: the database is not open yet: use it in a route or"
             " a timer, not while register(ctx) runs",
             reason="hooks_invalid",

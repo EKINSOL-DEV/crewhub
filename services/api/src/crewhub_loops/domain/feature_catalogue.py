@@ -49,7 +49,8 @@ from crewhub_loops.domain.feature_inventory import (
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
-from crewhub_loops.plugins.loader import PluginRegistry
+from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
+from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from crewhub_loops.semver import normalise, satisfies
 
 # the templates as the routers mount them: where each system's own write lives (information). The
@@ -146,6 +147,22 @@ def _may_switch_scheduled(reader: Reader, view: ProjectView, project_id: str) ->
     return view.principal.is_admin and _active(reader, project_id)
 
 
+def _plugins(registry: PluginRegistry) -> list[Installed]:
+    """The installed plugins that are PLUGINS: CL-859 R1a, the two bundled built-ins are the
+    existing built-in entries (one switch, one card), never a second entry of the plugin list."""
+    return [i for i in registry.list() if i.manifest.id not in BUNDLED_BUILT_INS]
+
+
+def _sdks(registry: PluginRegistry) -> dict[str, int]:
+    """CL-859 R1a: the SDK of each bundled built-in that is loaded: its built-in entry says `sdk: 2`
+    and nothing else about it changes."""
+    return {
+        i.manifest.id: i.manifest.sdk
+        for i in registry.list()
+        if i.manifest.id in BUNDLED_BUILT_INS
+    }
+
+
 def _available(registry: PluginRegistry) -> Mapping[str, str]:
     return available_versions(
         {i.manifest.id: normalise(i.manifest.version) for i in registry.list()}
@@ -158,6 +175,7 @@ def _feature_entry(
     route: str,
     available: Mapping[str, str],
     can_change: bool | None = None,
+    sdks: Mapping[str, int] | None = None,
 ) -> CatalogueEntry:
     """A project on/off feature is a switch of a built-in feature; every other entry of the
     features system (a number or an option, and every installation control) is a setting."""
@@ -176,7 +194,9 @@ def _feature_entry(
         revision=state.revision,
         updated_at=state.updated_at,
         updated_by=state.updated_by,
-        meta=built_in_meta(entry_id, available) if is_switch else None,
+        meta=(
+            built_in_meta(entry_id, available, (sdks or {}).get(entry_id)) if is_switch else None
+        ),
         write_route=route,
         can_change=can_change if is_switch else None,
     )
@@ -196,7 +216,7 @@ def _project_switches(
     the installed plugins. What each says (value, revision, actor, time) comes from the ONE store
     read; label, default, meta, route and who may switch come from the inventory, the registry and
     the predicates. A switch with no state was never set: its default, revision 0, no actor."""
-    states = store.read(reader, project_id, {i.manifest.id for i in registry.list()})
+    states = store.read(reader, project_id, {i.manifest.id for i in _plugins(registry)})
     available = _available(registry)
     out: list[CatalogueEntry] = []
     may = _may_switch_feature(reader, view, project_id)
@@ -211,7 +231,11 @@ def _project_switches(
             None if s is None else s.updated_at,
             None if s is None else s.updated_by,
         )
-        out.append(_feature_entry(shown, "project", _PROJECT_FEATURE_ROUTE, available, may))
+        out.append(
+            _feature_entry(
+                shown, "project", _PROJECT_FEATURE_ROUTE, available, may, _sdks(registry)
+            )
+        )
     for entry_id, system, label, route, may_switch in (
         (
             AUTOMATIONS_ID,
@@ -240,7 +264,7 @@ def _project_switches(
             )
         )
     may_plugin = _may_switch_plugin(reader, view, project_id)
-    for item in registry.list():
+    for item in _plugins(registry):
         s = states.get(item.manifest.id)
         out.append(
             CatalogueEntry(
@@ -353,7 +377,7 @@ def _installation_plugins(reader: Reader, registry: PluginRegistry) -> list[Cata
             revision=None,
             meta=manifest_meta(item.manifest, available),
         )
-        for item in registry.list()
+        for item in _plugins(registry)
     ]
 
 
