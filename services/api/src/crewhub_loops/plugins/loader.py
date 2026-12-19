@@ -239,6 +239,23 @@ def _refuse_overlap(ids: list[str]) -> None:
                 )
 
 
+def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
+    """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A plugin whose table
+    prefix overlaps the prefix of a RECORDED id other than its own would own those kept tables
+    (`demo` and a kept `p_demo_other_notes`): refuse the start, before anything is migrated, naming
+    both. A plugin re-added under its own id keeps its tables."""
+    for a in ids:
+        for r in recorded:
+            pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
+            if a != r and (pr.startswith(pa) or pa.startswith(pr)):
+                raise PluginError(
+                    f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
+                    f" a plugin that was installed here before and keeps its tables: rename {a}",
+                    reason="prefix_overlap",
+                    plugin=a,
+                )
+
+
 def _refuse_reserved(ids: list[str]) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
     plugin's: two entries of one scope would share it. Stop the start, naming the plugin."""
@@ -419,6 +436,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     stopped_at = ""
     try:
         found = discover_plugins(directory)
+        refuse_recorded_overlap(
+            [m.id for _, m in found],
+            [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
+        )
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
                 stopped_at = folder.name

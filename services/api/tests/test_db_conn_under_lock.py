@@ -54,8 +54,13 @@ NO_OTHER_THREAD = {
     (
         "plugins/context.py",
         "_window",
-        "if not self._tx.conn.in_transaction:",
+        "if self._dead or not self._tx.conn.in_transaction:",
     ): "reads one flag and runs no statement",
+    (
+        "plugins/context.py",
+        "_window",
+        "if not self._tx.conn.in_transaction:",
+    ): "reads one flag, holding the lock of the window",
     ("domain/export.py", "read_texts", "migrate(scratch.conn)"): "a scratch database of its own",
     (
         "seed/config_loader.py",

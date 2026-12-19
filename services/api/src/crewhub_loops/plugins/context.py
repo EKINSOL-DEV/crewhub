@@ -211,19 +211,32 @@ class OwnTables:
         self._prefix = prefix_of(plugin_id)
         self._lock = lock
         self._owner = threading.get_ident()
+        self._dead = False  # set the moment SQLite ends the transaction itself
 
-    def _window(self) -> AbstractContextManager[None]:
+    @contextmanager
+    def _window(self) -> Iterator[None]:
         if threading.get_ident() != self._owner or self._tx.ended:
             raise PluginError(
                 f"plugin {self._plugin_id}: a write transaction is used inside its own"
                 " `with` block and by the thread that opened it only"
             )
-        if not self._tx.conn.in_transaction:  # SQLite ended it itself (`INSERT OR ROLLBACK`)
+        # SQLite can end the transaction itself (`INSERT OR ROLLBACK`). It is marked dead at that
+        # moment (below), not read from the connection later: a second `ctx.write()` opened by the
+        # plugin inside this block puts the connection back in a transaction, and this handle must
+        # stay refused.
+        if self._dead or not self._tx.conn.in_transaction:
+            self._dead = True
             raise PluginError(
                 f"plugin {self._plugin_id}: this write transaction was ended by SQLite (a"
                 " ROLLBACK): nothing more can be written in it"
             )
-        return authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True)
+        with authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True):
+            try:
+                yield
+            finally:
+                # this statement may have ended it (the window's lock is still held)
+                if not self._tx.conn.in_transaction:
+                    self._dead = True
 
     def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)
