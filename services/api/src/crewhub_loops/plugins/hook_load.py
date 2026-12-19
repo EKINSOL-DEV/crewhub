@@ -331,6 +331,8 @@ def prepare(
             if manifest.id not in isolated:
                 raise
             unavailable[manifest.id] = phase
+            # never silent: the id and the loader's fixed word, nothing the plugin wrote
+            log.error("plugins: bundled built-in %s discarded: %s", manifest.id, phase)
             del contexts[manifest.id]  # its router is never mounted, its routes never checked
     if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
         ordered = [(f, m) for f, m in ordered if m.id not in unavailable]

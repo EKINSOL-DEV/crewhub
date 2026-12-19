@@ -19,6 +19,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import (
+    BuiltinOut,
     PluginOut,
     PluginSecretRequest,
     PluginsResponse,
@@ -76,6 +77,19 @@ def _out(
     )
 
 
+def _builtins(registry: PluginRegistry) -> list[BuiltinOut]:
+    return [
+        BuiltinOut(
+            id=b.id,
+            state=b.state,  # type: ignore[arg-type]
+            reason=b.reason,
+            removed_by=b.removed_by,
+            removed_at=b.removed_at,
+        )
+        for b in registry.builtins
+    ]
+
+
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
@@ -86,6 +100,7 @@ def list_plugins(
     if project is None:
         return PluginsResponse(
             plugins=[_out(state, i) for i in _plugins(registry)],
+            builtins=_builtins(registry),
             secrets_key=_store(state).key_state(),
         )
     project_id = str(get_project(state.db, project)["id"])
@@ -93,7 +108,9 @@ def list_plugins(
     for item in _plugins(registry):
         enabled, revision = plugin_service.state_of(state.db, project_id, item.manifest.id)
         out.append(_out(state, item, enabled, revision))
-    return PluginsResponse(plugins=out, secrets_key=_store(state).key_state())
+    return PluginsResponse(
+        plugins=out, builtins=_builtins(registry), secrets_key=_store(state).key_state()
+    )
 
 
 @router.put("/projects/{slug}/plugins/{plugin_id}")

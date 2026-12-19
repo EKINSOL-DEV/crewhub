@@ -8,11 +8,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.plugins import bundled
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins
 from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for
+from test_plugins import ADMIN
 
 MIGRATION = Path(bundled.__file__).parents[1] / "db" / "migrations" / "118_bundled_removals.sql"
 
@@ -114,3 +116,33 @@ def test_a_removed_package_is_not_read_and_a_bundled_plugin_failing_in_register_
         assert (
             registry.get("release-report") is None
         )  # discarded whole: it is not installed, mounted or ranked
+
+
+def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, caplog):
+    """The log says it (an ERROR line with the id and the loader's fixed word, nothing the plugin
+    wrote) and GET /api/plugins lists it as unavailable with that word."""
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    (program / "release-report" / "plugin.py").write_text(
+        "def register(ctx):\n    raise ValueError('SECRET-PLUGIN-TEXT')\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(program / "release-report"))})
+    app = app_for(tmp_path, program)
+    with caplog.at_level("ERROR"), TestClient(app, base_url="http://localhost") as client:
+        app.dependency_overrides[current_principal] = lambda: ADMIN
+        response = client.get("/api/plugins")
+        listed = response.json()
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert errors == ["plugins: bundled built-in release-report discarded: register_failed"]
+    assert response.status_code == 200, listed
+    assert listed["builtins"] == [
+        {
+            "id": "release-report",
+            "state": "unavailable",
+            "reason": "register_failed",
+            "removedBy": "",
+            "removedAt": "",
+        }
+    ]
+    assert "SECRET-PLUGIN-TEXT" not in str(listed)
