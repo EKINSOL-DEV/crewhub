@@ -52,7 +52,6 @@ REASONS = {
         "not a verification"
     ),
     "no_probe": "no probe for this row yet (part A2)",
-    "delegation": "the admin key needs an owner-confirmed delegation (not built)",
 }
 
 # The alternate paths of an action that no probe covers yet (name -> why). They block enforcement

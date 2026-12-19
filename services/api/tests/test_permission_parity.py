@@ -919,10 +919,18 @@ def delegated(w: World, method: str, url: str, **kw: Any) -> Any:
     3. the owner's click: `POST /api/delegations/{id}/confirm`;
     4. the identical write again: its answer is returned, for the row to judge;
     5. when it was allowed, the same write once more: 409 `delegation_used` (a delegation is used once).
-    Any other answer at steps 1, 2, 3 or 5 fails the row."""
+    Any other answer at steps 1, 2, 3 or 5 fails the row.
+
+    Not proved here: the key itself (the world's principals carry no key fingerprint, so `require_lead`'s check of a
+    live admin-scope key row is skipped; the door tests cover keys), and the binding to the payload (a confirmed
+    message refusing a changed body, 403 `delegation_invalid`): the cell does not need it and it would cost a
+    request per row."""
     head = {"crewhub-request-message": owner_message(w)}
     other = w.send(WHO["admin_key"], method, url, headers=head, **kw)
     assert (other.status_code, error_code(other)) == (403, "owner_only"), other.text
+    assert other.json()["error"]["message"].startswith(
+        "Only the owner or crewhub lead may do this"
+    ), other.text
     first = w.send(CREWHUB_LEAD, method, url, headers=head, **kw)
     assert (first.status_code, error_code(first)) == (409, "confirmation_required"), first.text
     ident = first.json()["error"]["detail"]["delegationId"]
@@ -947,8 +955,8 @@ def sent_by(w: World, who: Any, confirmed: bool, method: str, url: str, **kw: An
 
 
 # -- S1 and S2 (CL-850 follow-up): the six project-admin actions. A person is sent as is; an agent kind holds a
-# project_admin right, granted by the owner on its own road (`project_admin_right`). Their admin key waits for a
-# delegation (S3). Each request works on a target of its own.
+# project_admin right, granted by the owner on its own road (`project_admin_right`); the admin key is sent as the
+# crewhub lead's, through `sent_by` and `delegated` (S3). Each request works on a target of its own.
 AGENT_KINDS = ("agent", "designated_lead", "operator", "router")
 RIGHT_OR_DELEGATION = {**dict.fromkeys(AGENT_KINDS, "project_admin"), "admin_key": "delegation"}
 
@@ -1663,7 +1671,7 @@ def observed_letter(favourable: list[str], unfavourable: str, meta: Meta) -> str
     return "?"
 
 
-# The six project-admin actions (their admin-key cells wait for a delegation, S3).
+# The six project-admin actions (their admin-key rows go through `delegated`, S3).
 PROJECT_ADMIN_ACTIONS = (
     "milestone.admin",
     "project.admin_fields",
@@ -1866,6 +1874,10 @@ def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind(
                 assert letter(action_id, kind) in "Y-", (action_id, kind)
             if letter(action_id, kind) in "CO":
                 assert standing_of(action_id, kind), (action_id, kind)
+            # `sent_by` honours a delegation for an admin-scope key only: the standing is theirs alone
+            assert ("delegation" in standing_of(action_id, kind)) == (
+                kind == "admin_key" and action_id in DELEGATED_ACTIONS
+            ), (action_id, kind)
 
 
 # The clauses a conditional row's catalogue note names, written out independently of the probes (the PR 47 and PR 51
@@ -2260,7 +2272,6 @@ def test_every_must_cover_action_is_probed_or_listed_with_a_reason() -> None:
 
 
 # The doubted caller kinds: for these actions each of these kinds must be probed, or listed here with a reason.
-DELEGATION_WHY = "delegation"
 MUST_COVER_KINDS: dict[str, tuple[str, ...]] = {
     "ticket.mark_ready": ("designated_lead", "operator"),
     "ticket.unarchive": ("designated_lead", "operator"),
@@ -2279,7 +2290,7 @@ MUST_COVER_KINDS: dict[str, tuple[str, ...]] = {
     "project.create_archive": ("admin_key",),
 }
 KIND_LISTED: dict[tuple[str, str], str] = {
-    ("project.links", "admin_key"): DELEGATION_WHY,
+    ("project.links", "admin_key"): "smoke",  # its letter is -: one refused request (CENTRAL_CELLS)
 }
 
 
@@ -2562,8 +2573,6 @@ def why_unprobed(action_id: str, kind: str) -> str:
         return MUST_COVER_LISTED[action_id]
     if action_id not in PROBES:
         return "no_probe"
-    if kind == "admin_key":
-        return "delegation"
     return "no_probe"  # this kind is not sent on this row (a credential another test covers, or no road)
 
 
