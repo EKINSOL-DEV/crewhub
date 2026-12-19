@@ -170,7 +170,7 @@ class OwnTables:
         return self._tx.query_one(sql, params)
 
 
-class PluginContext:
+class ContextBase:
     def __init__(
         self,
         manifest: PluginManifest,
@@ -189,12 +189,23 @@ class PluginContext:
         self._transport = transport
         self.manifest = manifest
         self.router = router
-        self._db = db
+        self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
-        self.undo: list[Callable[[], None]] = []
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
         self.in_register = False  # set by the loader while `register(ctx)` runs (CL-768)
         self._warned: set[str] = set()
+
+    def _gate(self) -> None:
+        """Called before EVERY use of the database. A context that must keep the database shut at
+        some moment (an SDK 2 plugin while its `register` runs, CL-858 S3) refuses here, in one
+        place, for every name present and future. This one never refuses."""
+
+    @property
+    def _db(self) -> Database:
+        """The database, the ONLY way a context reaches it (a test reads the source for any other
+        use of `_database`)."""
+        self._gate()
+        return self._database
 
     def _removed(self, name: str) -> NoReturn:
         """A name the SDK removed in CL-768, called by a plugin made for the older SDK: ONE warning
@@ -278,18 +289,6 @@ class PluginContext:
             return None
         return ThisMachine(id=host, twg_installed=self.twg_installed(host))
 
-    def usable_machine(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine")
-
-    def usable_machine_from(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine_from")
-
-    def usable_machines(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machines")
-
     def first_repo(self, project_id: str) -> RepoRef | None:
         """The project's first live repository: the release target first, then by position; None
         when it has none. CL-713."""
@@ -314,10 +313,6 @@ class PluginContext:
         if row is None:
             return None
         return User(role=row["role"], disabled=row["disabled"], display_name=row["display_name"])
-
-    def machine_label(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: there is one computer, `this_machine()`."""
-        self._removed("ctx.machine_label")
 
     def enabled_projects(self, limit: int) -> list[EnabledProject]:
         """The live projects THIS plugin is switched on for, by project id, at most `limit`.
@@ -393,5 +388,40 @@ class PluginContext:
             raise PluginError(f"plugin {self.id}: at most {EVERY_MAX_PER_PLUGIN} timers")
         self.timers.append((seconds, fn))
 
+
+class PluginContext(ContextBase):
+    """The SDK 1 context: everything `ContextBase` gives, plus `ctx.on_unload` and the names CL-768
+    removed (a refusal in words, for a plugin made for the older SDK). Its behaviour is exactly what
+    `PluginContext` was before it was split."""
+
+    def __init__(
+        self,
+        manifest: PluginManifest,
+        db: Database,
+        bus: Bus,
+        router: APIRouter,
+        secret: Callable[[str], str | None],
+        transport: httpx.BaseTransport | None = None,
+        feature_states: FeatureStateStore | None = None,
+    ) -> None:
+        super().__init__(manifest, db, bus, router, secret, transport, feature_states)
+        self.undo: list[Callable[[], None]] = []
+
     def on_unload(self, undo: Callable[[], None]) -> None:
         self.undo.append(undo)
+
+    def usable_machine(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machine")
+
+    def usable_machine_from(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machine_from")
+
+    def usable_machines(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machines")
+
+    def machine_label(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: there is one computer, `this_machine()`."""
+        self._removed("ctx.machine_label")

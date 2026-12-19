@@ -2,6 +2,7 @@
 SDK 1 plugin loads as it did. Five tests; the plugin folders are built here or are the repository's
 own three. Nothing here calls a hook: every hook is in observe mode."""
 
+import ast
 import json
 import types
 from pathlib import Path
@@ -142,30 +143,47 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
-        seen = [
-            (d["feature"], d["kind"], d["name"]) for d in registry.describe_installed()["declared"]
-        ]
+        installed = registry.describe_installed()
+        seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
+        assert installed["declared"] == []  # none of the three registers an undo
         jobs = [
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
     assert seen == [
-        ("bitbucket", "route", "GET /projects/{slug}/machine"),
-        ("bitbucket", "route", "GET /projects/{slug}/pull-requests"),
-        ("bitbucket", "route", "GET /projects/{slug}/repo"),
-        ("bitbucket", "route", "POST /projects/{slug}/refresh"),
-        ("bitbucket", "route", "PUT /projects/{slug}/repo"),
-        ("git", "route", "GET /projects/{slug}/commits"),
-        ("git", "route", "GET /projects/{slug}/issues"),
-        ("git", "route", "GET /projects/{slug}/overview"),
-        ("git", "route", "GET /projects/{slug}/pull-requests"),
-        ("git", "route", "GET /projects/{slug}/tickets/{ref}/git"),
-        ("git", "route", "POST /projects/{slug}/refresh"),
-        ("git", "route", "POST /projects/{slug}/tickets/{ref}/git/search"),
-        ("hello", "route", "GET /projects/{slug}/greeting"),
-        ("hello", "route", "POST /tickets/{ref}/say-hello"),
-        ("hello", "route", "PUT /projects/{slug}/greeting"),
+        ("bitbucket", "GET", "/projects/{slug}/machine"),
+        ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
+        ("bitbucket", "GET", "/projects/{slug}/repo"),
+        ("bitbucket", "POST", "/projects/{slug}/refresh"),
+        ("bitbucket", "PUT", "/projects/{slug}/repo"),
+        ("git", "GET", "/projects/{slug}/commits"),
+        ("git", "GET", "/projects/{slug}/issues"),
+        ("git", "GET", "/projects/{slug}/overview"),
+        ("git", "GET", "/projects/{slug}/pull-requests"),
+        ("git", "GET", "/projects/{slug}/tickets/{ref}/git"),
+        ("git", "POST", "/projects/{slug}/refresh"),
+        ("git", "POST", "/projects/{slug}/tickets/{ref}/git/search"),
+        ("hello", "GET", "/projects/{slug}/greeting"),
+        ("hello", "POST", "/tickets/{ref}/say-hello"),
+        ("hello", "PUT", "/projects/{slug}/greeting"),
     ]
+
+
+def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
+    """CL-858 (S2): every database touch of a plugin context goes through `_db`, whose `_gate` is
+    the one place a context can keep the database shut (an SDK 2 plugin while it registers). So a
+    name added later is gated too. The source is read: `_database` is named in `__init__` (the
+    assignment) and in `_db` (the gate) and nowhere else; a method that reads it directly fails."""
+    path = ROOT / "services/api/src/crewhub_loops/plugins/context.py"
+    tree = ast.parse(path.read_text())
+    users = {
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Attribute) and node.attr == "_database"
+    }
+    assert users == {"__init__", "_db"}
 
 
 def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(
@@ -224,7 +242,9 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
         ]
         assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
             ("old", "on_unload", "undo 1"),
-            ("old", "route", "GET /projects/{slug}/notes"),
+        ]
+        assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
+            ("old", "GET", "/projects/{slug}/notes"),
         ]
         assert services["plugins"].timers  # the SDK 1 timer started as always
 
