@@ -35,7 +35,9 @@ already credited to a forwarder).
 The write journal's own road (`domain/write_journal.py`, `db/connection.py` and the plumbing names of
 `domain/tx.py`) is not a site: the journal names the CALLER of those. Open, named: the scan covers the API
 package only (a plugin's Python and a sibling package are guarded at run time); a generator expression
-counts for the function that holds it.
+counts for the function that holds it; a function defined twice under one name (a conditional `def`) is
+one unit; a write that reaches a governed table only through a foreign-key cascade is not followed (only
+triggers are); `SQL_RECEIVERS` of the first round is gone: any receiver counts.
 """
 
 from __future__ import annotations
