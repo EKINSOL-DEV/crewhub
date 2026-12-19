@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 SYSTEMCTL = ("/usr/bin/systemctl", "/bin/systemctl")
 LAUNCHCTL = "/bin/launchctl"  # macOS (CL-536 slice 7): the same three jobs are launchd agents `dev.crewhub.<job>[.<lab suffix>]`; `launchctl print` is read into the same properties systemd reports
@@ -188,13 +189,24 @@ KEY_WAIT_S = 95.0  # match service_cmd.startup_wait_s on macOS, including the po
 
 
 def _watcher(command: list[str]) -> str | None:
-    """Recognise only the three launchd watcher commands, including already installed plists."""
+    """CL-843: the three launchd watchers, recognised only by their WHOLE argument list as the installed plists write it
+    (`infra/service/launchd/dev.crewhub.{host,postman,lane}-watch.plist`), below the install folder this launcher runs from
+    (`XD/bin/service_jobs.py`, the same `@XD@` the plist names). Any other command, a manual run with an extra option or a
+    watcher of another install, starts at once, as before."""
     if sys.platform != "darwin":
         return None
-    if len(command) >= 3 and command[-3].endswith("/clients/crewhub.py") and command[-2:] == ["host", "watch"]:
-        return "host-watch"
-    for name in ("postman-watch", "lane-watch"):
-        if command[-1].endswith("/scripts/" + name):
+    xd = Path(__file__).parent.parent
+    if not xd.is_absolute():
+        return None
+    current = f"{xd}/current"
+    python = f"{current}/.venv/bin/python"
+    shapes = {
+        "host-watch": [python, "-B", f"{current}/clients/crewhub.py", "host", "watch"],
+        "postman-watch": [python, "-B", f"{current}/scripts/postman-watch"],
+        "lane-watch": [python, "-I", "-B", f"{current}/scripts/lane-watch"],
+    }
+    for name, shape in shapes.items():
+        if command == shape:
             return name
     return None
 
@@ -218,9 +230,59 @@ def _lane_key_ready() -> bool:
     return False
 
 
-def _waiting_for(watcher: str, deadline: float) -> str | None:
+LANE_CONFIRM = "the service to confirm the lane watcher key"
+LANE_AGENT = "lane-watch"  # the lane plist's CREWHUB_AGENT, pinned here: the check never takes the agent from the environment
+# CL-843 (review r2): the read the lane key is presented with. lane-watch is a probe key that reads only its three
+# `/api/lane-watch` routes (`lane_watch_read.py` ACCESS); `/api/auth/me` is refused to it (403).
+LANE_CHECK_PATH = "/api/lane-watch/state"
+# CL-843 (review r1, r2): the gaps between two live checks of the lane key. The API paces only INVALID keys, in one limit for
+# all of them (20 a minute, then refused for 60 s; a valid key is never refused by it: `auth/deps.py`). A rejected key is
+# presented at most seven times in one 95 s wait (at 0, 2, 6, 14, 30, 62 and 94 s): this launcher adds few failures to that
+# shared count, while every other launcher, and every other caller with a wrong key, still counts too.
+LIVE_KEY_GAPS = (2.0, 4.0, 8.0, 16.0, 32.0)
+
+
+def _release_client() -> Any:
+    """The active release's own client module (`XD/current/clients/crewhub.py`), the code lane-watch itself sends its key with."""
+    clients = str(Path(__file__).resolve().parent.parent / "current" / "clients")
+    if clients not in sys.path:
+        sys.path.insert(0, clients)
+    import crewhub  # noqa: PLC0415 - the release's client, loaded only for the lane watcher's start
+
+    return crewhub
+
+
+def _lane_key_live(deadline: float) -> bool:
+    """CL-843 (review r1, r2): the key in the lane watcher's key file is a key the service has registered NOW, checked at the
+    moment of use: one `GET /api/lane-watch/state` with that file, through the release's client (the code and the connection
+    lane-watch itself uses a moment later), to the API that answers now. No marker file can go stale: a key revoked or
+    replaced, a key file restored from an older install, or an API restarted since an earlier check is judged on this request.
+
+    What the answer proves: 401 is not confirmed (an unknown, revoked or replaced key), and so is every answer but the two
+    below (a disabled agent's 403 `agent_disabled`, the limiter's 429, a server error, no answer). 200, or 403 `forbidden`
+    from the route itself, is a live registered key: the route answers 200 to an operator, a lead and lane-watch with a host
+    label, and 403 `forbidden` to lane-watch BEFORE its first batch binds that label (`lane_reads.scope_of`), to any other
+    agent and to another probe key. So this does NOT prove that the key is lane-watch's own. The gap, kept on purpose (the
+    threat is an honest mistake, and the file is written only by provisioning, 0400): another agent's VALID key inside
+    lane-watch's key file starts the watcher; its first write is then refused (`PUT /api/lane-watch/observations` takes only
+    the lane-watch key: `routers/lane_watch.py`, held at boot by `api/security.py` assert_lane_watch_write) and it exits 3, as
+    before this check existed. The key is never printed."""
+    budget = deadline - time.monotonic()
+    if budget <= 0:
+        return False
+    try:
+        client = _release_client()
+        api = client.Api(LANE_AGENT, labelled=False, wait_for_socket=False)
+        api.request("GET", LANE_CHECK_PATH, timeout=min(2.0, budget))
+    except Exception as exc:  # noqa: BLE001 - a missing client, a refused key file, a refusal or a lost connection
+        status = getattr(exc, "status", None)
+        return status == 403 and str(exc).split(":", 1)[0] == "forbidden"
+    return True
+
+
+def _waiting_for(watcher: str, deadline: float, live_due: bool = True) -> str | None:
     """Return a fixed, path-free reason while provisioning or a restart is in progress. `deadline`: the monotonic end
-    of the wait, the socket probe's cap."""
+    of the wait, the probes' cap. `live_due`: the lane key's live check may be made now (`LIVE_KEY_GAPS`)."""
     path = Path(os.environ.get("CREWHUB_SOCKET", ""))
     if not path.is_absolute() or not path.name:
         return "the service socket"
@@ -248,6 +310,8 @@ def _waiting_for(watcher: str, deadline: float) -> str | None:
             probe.connect(os.fspath(path))
     except OSError:
         return "the service socket"
+    if watcher == "lane-watch" and not (live_due and _lane_key_live(deadline)):
+        return LANE_CONFIRM  # the last check, right before the start: the key is judged by the API that answers now
     return None
 
 
@@ -255,11 +319,16 @@ def _wait_for_keys(watcher: str, stopped: Callable[[], int]) -> int:
     deadline = time.monotonic() + KEY_WAIT_S
     announced = False
     missing = "the service"
+    gaps = iter(LIVE_KEY_GAPS)
+    live_at = 0.0  # when the lane key's next live check may be made
     while not stopped():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        reason = _waiting_for(watcher, deadline)
+        live_due = time.monotonic() >= live_at
+        reason = _waiting_for(watcher, deadline, live_due)
+        if reason == LANE_CONFIRM and live_due:  # the key was presented and not confirmed: wait longer before the next try
+            live_at = time.monotonic() + next(gaps, LIVE_KEY_GAPS[-1])
         if reason is not None:
             missing = reason  # the latest reason, also when this probe ended past the deadline
         remaining = deadline - time.monotonic()
