@@ -26,8 +26,8 @@ ContributionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,24}$")]
 SecretName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,40}$")]
 Host = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
 HostTaskName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")]
-# CL-858: a command an SDK 2 plugin may ask the core for (`comment.create`); the closed table of names
-# is the hook registry's, which checks every name when the registry is published
+# CL-858: a command an SDK 2 plugin may ask the core for (`comment.create`); the closed table of
+# names is the hook registry's, which checks every name when the registry is published
 CommandName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z_]{1,23}\.[a-z][a-z_]{1,23}$")]
 # CL-848: SemVer with an optional prerelease (`1.3.0-beta.2`), and a range of it (`>=1.0.0 <2.0.0`)
 SemVer = Annotated[str, StringConstraints(pattern=VERSION_PATTERN)]
