@@ -17,5 +17,6 @@ def test_fresh_install_claims_nothing_until_setup_is_done() -> None:
     # a fresh install: the postman agent exists, setup has not run
     assert postman_state.state(db)["state"] == "unknown"
     # setup done (the lead step is no longer pending): a postman without a lane IS the notice
-    db.conn.execute("UPDATE onboarding_steps SET state = 'done' WHERE step = 'lead'")
+    with db.write() as w:
+        w.execute("UPDATE onboarding_steps SET state = 'done' WHERE step = 'lead'")
     assert postman_state.state(db)["state"] == "no_lane"

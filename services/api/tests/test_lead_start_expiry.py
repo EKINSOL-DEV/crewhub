@@ -61,7 +61,7 @@ def _request(
 
 
 def _row(db: Database) -> Any:
-    return db.conn.execute("SELECT * FROM lead_start_requests WHERE id = 'lsr_1'").fetchone()
+    return db.query_one("SELECT * FROM lead_start_requests WHERE id = 'lsr_1'")
 
 
 def _handed(db: Database) -> list[str]:

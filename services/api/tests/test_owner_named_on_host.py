@@ -69,10 +69,8 @@ def _run(db: Database, user_id: str, *words: str) -> tuple[int, list[str], list[
 
 
 def _written(db: Database) -> tuple[list[tuple[str, str]], int]:
-    meta = [
-        (r["key"], r["value"]) for r in db.conn.execute("SELECT key, value FROM meta ORDER BY key")
-    ]
-    audits = db.conn.execute("SELECT COUNT(*) AS n FROM audit_entries").fetchone()["n"]
+    meta = [(r["key"], r["value"]) for r in db.query("SELECT key, value FROM meta ORDER BY key")]
+    audits = db.query_one("SELECT COUNT(*) AS n FROM audit_entries")["n"]
     return meta, audits
 
 
@@ -105,7 +103,7 @@ def test_an_enabled_admin_with_their_password_becomes_the_owner_one_key_one_audi
         sorted(set(meta_after) - set(meta_before)) == [(owner.OWNER_NAMED, "ada")]
         and audits_after == audits_before + 1
     )
-    row = none_db.conn.execute("SELECT * FROM audit_entries ORDER BY id DESC LIMIT 1").fetchone()
+    row = none_db.query_one("SELECT * FROM audit_entries ORDER BY id DESC LIMIT 1")
     assert (row["actor_id"], row["action"], row["target_id"]) == ("ada", "owner.named", "ada")
     assert json.loads(row["evidence"]) == {"before": "none", "proof": "password", "via": "host"}
     assert _state(none_db) == "present"
@@ -230,9 +228,9 @@ def test_the_password_reaches_no_output_log_audit_or_meta(
     everything = (
         caplog.text
         + "\n".join(shown)
-        + json.dumps([dict(r) for r in none_db.conn.execute("SELECT * FROM audit_entries")])
+        + json.dumps([dict(r) for r in none_db.query("SELECT * FROM audit_entries")])
     )
-    everything += json.dumps([dict(r) for r in none_db.conn.execute("SELECT key, value FROM meta")])
+    everything += json.dumps([dict(r) for r in none_db.query("SELECT key, value FROM meta")])
     assert SECRET not in everything
 
 

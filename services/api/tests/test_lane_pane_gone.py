@@ -22,7 +22,8 @@ def world(
 ) -> Database:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     with db.write() as conn:
         for pid, kind in (
@@ -190,10 +191,10 @@ def test_a_pane_the_host_reports_gone_is_cleared_and_a_failed_listing_clears_not
     sweep(
         db, 60, {"keep": "w1E:p2", "old": "w1E:p6", "oldabroad": "w1E:p10", "oldmoved": "w1E:p11"}
     )
-    db.conn.execute(
-        "UPDATE lane_observations SET status = 'gone', state_class = 'gone' WHERE name LIKE 'old%'"
-    )
-    db.conn.commit()
+    with db.write() as w:
+        w.execute(
+            "UPDATE lane_observations SET status = 'gone', state_class = 'gone' WHERE name LIKE 'old%'"
+        )
     sweep(db, 70, {"keep": "w1E:p2"}, ok=False)  # a failed listing: nothing
     sweep(db, 75, {"keep": "w1E:p2"}, full=False)  # a partial batch: nothing
     assert (pane(db, "old"), pane(db, "oldabroad"), pane(db, "oldmoved")) == (

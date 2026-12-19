@@ -29,7 +29,8 @@ HEALTHY = "Working on AS-9.\nDone: tests pass.\n" + BOX
 def world() -> Database:
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     with db.write() as conn:
         for pid, kind in ((OWNER_ID, "user"), ("catalog-lead", "agent"), ("team-probe", "agent")):

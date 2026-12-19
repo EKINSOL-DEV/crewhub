@@ -223,12 +223,6 @@ class Database:
             row = self._shared_conn.execute(f"PRAGMA {name}").fetchone()
         return row[0]
 
-    @property
-    def conn(self) -> sqlite3.Connection:
-        """CL-878: kept for the move only (the tests); `_shared_conn` is the one name, and no module
-        outside `db/` may use either. Removed in the last slice."""
-        return self._shared_conn
-
     @contextmanager
     def reading(self) -> Iterator[ReadTx]:
         """Hold the lock for a block of reads and give a `ReadTx` for them: no connection, no

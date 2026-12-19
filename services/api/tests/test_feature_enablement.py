@@ -48,11 +48,12 @@ def switch_plugin(db: Any, project_id: str, plugin_id: str, enabled: bool, by: s
 
 def drift(db: Any, project_id: str, plugin_id: str) -> None:
     """The table says the opposite of the old tables (a writer the triggers missed)."""
-    db.conn.execute(
-        "UPDATE project_feature_state SET enabled = 1 - enabled, updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = ?"
-        " AND feature_id = ?",
-        (project_id, plugin_id),
-    )
+    with db.write() as w:
+        w.execute(
+            "UPDATE project_feature_state SET enabled = 1 - enabled, updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = ?"
+            " AND feature_id = ?",
+            (project_id, plugin_id),
+        )
 
 
 def old_enabled_projects(db: Any, plugin_id: str, limit: Any) -> list[tuple[str, str]]:
@@ -139,10 +140,11 @@ def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -
     drift(project_db, "pr_2", "hello")  # the mirror drifts AFTER the store knew it clean
     assert new(store, 10) == old_enabled_projects(project_db, "hello", 10)  # the old rows answer
     assert store.unclean() == ["pr_2"]
-    project_db.conn.execute(  # repaired while the store still holds it as not clean
-        "UPDATE project_feature_state SET enabled = 1 - enabled,"
-        " updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = 'pr_2' AND feature_id = 'hello'"
-    )
+    with project_db.write() as w:
+        w.execute(  # repaired while the store still holds it as not clean
+            "UPDATE project_feature_state SET enabled = 1 - enabled,"
+            " updated_by = CASE updated_by WHEN 'ada' THEN 'leader' ELSE 'ada' END WHERE project_id = 'pr_2' AND feature_id = 'hello'"
+        )
     assert new(store, 10) == old_enabled_projects(project_db, "hello", 10)
 
 
@@ -193,10 +195,11 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
     assert state.feature_states.unclean() == ["pr_1"]
     switch_plugin(project_db, "pr_1", "hello", False)
     state.feature_states.verify(project_db, "pr_1")
-    project_db.conn.execute(  # OFF in the old table, the mirror turned ON by a stray writer
-        "UPDATE project_feature_state SET enabled = 1 WHERE project_id = 'pr_1'"
-        " AND feature_id = 'hello'"
-    )
+    with project_db.write() as w:
+        w.execute(  # OFF in the old table, the mirror turned ON by a stray writer
+            "UPDATE project_feature_state SET enabled = 1 WHERE project_id = 'pr_1'"
+            " AND feature_id = 'hello'"
+        )
     assert not on()  # never opens a route the old switch keeps shut
 
     def broken(*_: Any, **__: Any) -> None:

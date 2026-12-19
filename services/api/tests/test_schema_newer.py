@@ -23,7 +23,8 @@ def newer_database() -> tuple[Database, int, int]:
     """A database migrated by the REAL runner, then marked as made by a newer version."""
     db = Database(":memory:")
     known = migrated(db)
-    db.conn.execute(f"PRAGMA user_version = {known + 2}")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute(f"PRAGMA user_version = {known + 2}")
     return db, known, known + 2
 
 
@@ -37,7 +38,7 @@ def test_the_real_runner_refuses_a_newer_database_and_the_allowance_is_exactly_o
     sentence = str(refused.value)
     assert f"schema {have}" in sentence and f"knows schema {known}" in sentence
     assert "Nothing was changed" in sentence and "\n" not in sentence
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == have  # untouched
+    assert db.query_one("PRAGMA user_version")[0] == have  # untouched
     for not_one in ("true", "0", "", "1 "):  # only the exact string counts
         monkeypatch.setenv(ALLOW_NEWER_ENV, not_one)
         with pytest.raises(SchemaNewer):
@@ -150,9 +151,10 @@ def test_the_marked_empty_database_and_the_dry_run_respect_a_newer_schema(
     monkeypatch.delenv(ALLOW_NEWER_ENV, raising=False)
     # an EMPTY in-memory database marked newer is not given the template copy: the real guard runs
     marked = Database(":memory:")
-    marked.conn.execute(
-        f"PRAGMA user_version = {len(discover()) + 1}"
-    )  # one past this release (it was a fixed 99: 099 made it the head)
+    with marked.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute(
+            f"PRAGMA user_version = {len(discover()) + 1}"
+        )  # one past this release (it was a fixed 99: 099 made it the head)
     with pytest.raises(SchemaNewer):
         migrated(marked)
     # `crewhub-seed --import-missing --dry-run` reads read-only and says the same sentence (exit 3)

@@ -337,7 +337,7 @@ def test_an_unclassified_write_registered_after_create_app_is_refused_at_the_fin
     with pytest.raises(
         sqlite3.ProgrammingError
     ):  # and the lifespan's cleanup ran: its database is closed
-        app.state.chl.db.conn.execute("SELECT 1")
+        app.state.chl.db.query("SELECT 1")
 
 
 def test_the_kind_check_and_the_boot_checks_read_the_same_paths() -> None:

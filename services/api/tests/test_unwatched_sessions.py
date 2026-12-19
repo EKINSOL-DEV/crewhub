@@ -41,7 +41,8 @@ def world(extra: tuple[tuple[str, str, str, int, int], ...] = ()) -> Database:
     """Agents (id, session, role, disabled, external) and three projects, on an in-memory database made by the real migrations."""
     db = Database(":memory:")
     migrated(db)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     agents = (
         (

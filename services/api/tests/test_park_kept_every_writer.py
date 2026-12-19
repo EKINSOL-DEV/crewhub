@@ -80,7 +80,7 @@ def parked_ticket(db: Database, *, by: str = "nick", assignee: str | None = "a1"
 def history(db: Database, ticket_id: str, field: str) -> list[tuple[str, object, object]]:
     return [
         (actor, None if old is None else json.loads(old), None if new is None else json.loads(new))
-        for actor, old, new in db.conn.execute(
+        for actor, old, new in db.query(
             "SELECT actor_id, old, new FROM ticket_history WHERE ticket_id = ? AND field = ? ORDER BY id",
             (ticket_id, field),
         )
@@ -88,10 +88,10 @@ def history(db: Database, ticket_id: str, field: str) -> list[tuple[str, object,
 
 
 def columns(db: Database, ticket_id: str) -> dict[str, object]:
-    row = db.conn.execute(
+    row = db.query_one(
         "SELECT assignee_id, parked_until, parked_by, parked_kept_at, parked_kept_for FROM tickets WHERE id = ?",
         (ticket_id,),
-    ).fetchone()
+    )
     return dict(zip(("assignee", "until", "by", "kept_at", "kept_for"), row, strict=True))
 
 
@@ -120,7 +120,7 @@ def draft_release(db: Database) -> tuple[Any, str]:
             "id"
         ]
     )
-    version = db.conn.execute("SELECT version FROM tickets WHERE id = ?", (done,)).fetchone()[0]
+    version = db.query_one("SELECT version FROM tickets WHERE id = ?", (done,))[0]
     made = releases.create_release(
         db,
         None,
@@ -215,7 +215,7 @@ def test_handed_to_its_parker_the_park_is_cleared_and_no_kept_note() -> None:
 def test_a_hold_kept_by_hand_then_handed_on_names_the_latest_assignee() -> None:
     db, project = world()
     ticket = parked_ticket(db)
-    version = db.conn.execute("SELECT version FROM tickets WHERE id = ?", (ticket,)).fetchone()[0]
+    version = db.query_one("SELECT version FROM tickets WHERE id = ?", (ticket,))[0]
     update_ticket(
         db, None, ticket, actor_id="nick", version=int(version), changes={"assignee_id": "a2"}
     )
@@ -233,7 +233,7 @@ def test_the_same_assignee_again_is_no_change_of_hands() -> None:
     db, _project = world()
     made, carrier = draft_release(db)  # the release's requested lead is the project's lead
     park(db, carrier, by="nick", assignee="lead2")  # the carrier was given to lead2 by hand
-    version = db.conn.execute("SELECT version FROM tickets WHERE id = ?", (carrier,)).fetchone()[0]
+    version = db.query_one("SELECT version FROM tickets WHERE id = ?", (carrier,))[0]
     set_release_lead(db, made, "lead2")
     assert history(db, carrier, "assignee")[-1] == ("nick", "lead2", "lead2")  # as main writes it
     assert history(db, carrier, "park_kept") == []
@@ -245,5 +245,5 @@ def test_the_same_assignee_again_is_no_change_of_hands() -> None:
         "kept_for": None,
     }
     assert columns(db, carrier)["until"] is not None  # the park stands
-    bumped = db.conn.execute("SELECT version FROM tickets WHERE id = ?", (carrier,)).fetchone()[0]
+    bumped = db.query_one("SELECT version FROM tickets WHERE id = ?", (carrier,))[0]
     assert bumped == version + 1  # the write itself stays (one bump), as on main

@@ -368,12 +368,14 @@ def test_history_and_comments_leave_out_a_persons_answers_by_one_rule(world: Wor
     ).json()["comment"]["id"]
     c.patch(f"/api/comments/{late}", json={"bodyMarkdown": "late-secret, heading removed"})
     sql: list[str] = []
-    world.db.conn.set_trace_callback(sql.append)
+    with world.db.exclusive("test: trace every statement of one call") as raw:
+        raw.set_trace_callback(sql.append)
     from crewhub_loops.domain import comments as comments_service
 
     inside_id = world.db.query_one("SELECT id FROM tickets WHERE key = ?", (world.inside,))["id"]
     hidden = comments_service.reader_hidden_ids(world.db, inside_id)
-    world.db.conn.set_trace_callback(None)
+    with world.db.exclusive("test: stop the trace") as raw:
+        raw.set_trace_callback(None)
     assert late in hidden and summary in hidden and mine in hidden
     assert not any("ticket_history" in q or "substr(" in q for q in sql), (
         sql

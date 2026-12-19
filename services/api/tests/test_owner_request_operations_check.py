@@ -49,7 +49,8 @@ def test_the_three_operation_lists_are_equal_or_the_check_names_the_one_that_dif
         "the owner-request operations differ: ADAPTERS (domain/owner_requests.py) lacks project.checkout"
     )
 
-    db.conn.execute("DELETE FROM owner_request_operations WHERE id = ?", (gone,))
+    with db.write() as w:
+        w.execute("DELETE FROM owner_request_operations WHERE id = ?", (gone,))
     with pytest.raises(owner_requests.OperationsDiffer) as refused:
         on_conn(db, owner_requests.check_operations)
     assert str(refused.value) == (
@@ -60,9 +61,11 @@ def test_the_three_operation_lists_are_equal_or_the_check_names_the_one_that_dif
 def test_a_rollback_onto_a_newer_database_starts_but_a_missing_row_still_stops_it(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    known = int(db.conn.execute("PRAGMA user_version").fetchone()[0])
-    db.conn.execute("INSERT INTO owner_request_operations (id) VALUES ('future.op')")
-    db.conn.execute(f"PRAGMA user_version = {known + 1}")  # a newer version added it
+    known = int(db.query_one("PRAGMA user_version")[0])
+    with db.write() as w:
+        w.execute("INSERT INTO owner_request_operations (id) VALUES ('future.op')")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute(f"PRAGMA user_version = {known + 1}")  # a newer version added it
 
     monkeypatch.delenv(ALLOW_NEWER_ENV, raising=False)  # (a) no allowance: the three must be equal
     assert on_conn(db, owner_requests.operations_at_start) == (
@@ -74,7 +77,8 @@ def test_a_rollback_onto_a_newer_database_starts_but_a_missing_row_still_stops_i
     monkeypatch.setenv(ALLOW_NEWER_ENV, "1")  # (b) the rollback allowance, a newer database
     assert on_conn(db, owner_requests.operations_at_start) == (None, ["future.op"])
 
-    db.conn.execute("DELETE FROM owner_request_operations WHERE id = 'agent.remove'")
+    with db.write() as w:
+        w.execute("DELETE FROM owner_request_operations WHERE id = 'agent.remove'")
     assert on_conn(db, owner_requests.operations_at_start) == (  # (c) and the table LACKS a name
         "the owner-request operations differ: the table owner_request_operations lacks agent.remove",
         ["future.op"],

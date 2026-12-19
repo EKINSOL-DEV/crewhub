@@ -130,10 +130,7 @@ def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes
         )
     assert migrated(db) >= 60
     assert db.query_one("SELECT placement FROM agent_lanes")["placement"] == "split"
-    rows = {
-        r["id"]: r["answer"]
-        for r in db.conn.execute("SELECT id, answer FROM lead_start_requests").fetchall()
-    }
+    rows = {r["id"]: r["answer"] for r in db.query("SELECT id, answer FROM lead_start_requests")}
     assert rows == {"ls_1": "ok", "ls_2": None}
     with db.write() as conn:
         conn.execute(

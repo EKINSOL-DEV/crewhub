@@ -37,9 +37,7 @@ def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def _meta(db: Database) -> list[tuple[str, str]]:
-    return [
-        (r["key"], r["value"]) for r in db.conn.execute("SELECT key, value FROM meta ORDER BY key")
-    ]
+    return [(r["key"], r["value"]) for r in db.query("SELECT key, value FROM meta ORDER BY key")]
 
 
 def test_a_service_install_closed_by_system_with_no_owner_says_it_once_and_writes_only_the_word(

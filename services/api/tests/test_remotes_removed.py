@@ -279,34 +279,41 @@ def db() -> Database:
 def test_the_start_check_ignores_only_the_retired_names(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    table = {str(r[0]) for r in db.conn.execute("SELECT id FROM owner_request_operations")}
+    table = {str(r[0]) for r in db.query("SELECT id FROM owner_request_operations")}
     assert set(RETIRED_OPERATIONS) <= table, "the two rows stay (no migration)"
     on_conn(db, engine.check_operations)  # the table holds them, the code does not: the API starts
 
-    db.conn.execute("INSERT INTO owner_request_operations (id) VALUES ('other.op')")
+    with db.write() as w:
+        w.execute("INSERT INTO owner_request_operations (id) VALUES ('other.op')")
     with pytest.raises(engine.OperationsDiffer) as refused:  # a THIRD unknown name still stops it
         on_conn(db, engine.check_operations)
     assert str(refused.value) == (
         "the owner-request operations differ: the table owner_request_operations has too many: other.op"
     )
-    db.conn.execute("DELETE FROM owner_request_operations WHERE id = 'other.op'")
+    with db.write() as w:
+        w.execute("DELETE FROM owner_request_operations WHERE id = 'other.op'")
 
-    db.conn.execute("PRAGMA foreign_keys = OFF")  # the test removes a row the table's FK would keep
-    db.conn.execute("DELETE FROM owner_request_operations WHERE id = 'lane.set'")
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")  # the test removes a row the table's FK would keep
+    with db.write() as w:
+        w.execute("DELETE FROM owner_request_operations WHERE id = 'lane.set'")
     with pytest.raises(engine.OperationsDiffer) as refused:  # a missing name still stops it
         on_conn(db, engine.check_operations)
     assert str(refused.value) == (
         "the owner-request operations differ: the table owner_request_operations lacks lane.set"
     )
-    db.conn.execute("INSERT INTO owner_request_operations (id) VALUES ('lane.set')")
+    with db.write() as w:
+        w.execute("INSERT INTO owner_request_operations (id) VALUES ('lane.set')")
 
     for name in RETIRED_OPERATIONS:  # after the later clean-up: the table without them starts too
-        db.conn.execute("DELETE FROM owner_request_operations WHERE id = ?", (name,))
+        with db.write() as w:
+            w.execute("DELETE FROM owner_request_operations WHERE id = ?", (name,))
     on_conn(db, engine.check_operations)
 
     # both code lists offer a retired name again, while the table still holds its row: refused, and the sentence names the code
     for name in RETIRED_OPERATIONS:
-        db.conn.execute("INSERT INTO owner_request_operations (id) VALUES (?)", (name,))
+        with db.write() as w:
+            w.execute("INSERT INTO owner_request_operations (id) VALUES (?)", (name,))
     wider = Literal[(*get_args(Operation), "remote.add")]  # type: ignore[valid-type]
     monkeypatch.setattr(engine, "Operation", wider)
     monkeypatch.setitem(engine.ADAPTERS, "remote.add", engine.ADAPTERS["lane.set"])

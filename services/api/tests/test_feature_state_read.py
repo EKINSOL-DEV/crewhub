@@ -38,9 +38,8 @@ def test_a_drifted_table_never_reaches_the_screen(
     clean = _shown(catalogue.project_catalogue(project_db, registry, "pr_1", None, store))
     assert store.unclean() == []
     # the table says something else than the old tables (a writer the triggers missed)
-    project_db.conn.execute(
-        "UPDATE project_feature_state SET enabled = 0 WHERE feature_id = 'releases'"
-    )
+    with project_db.write() as w:
+        w.execute("UPDATE project_feature_state SET enabled = 0 WHERE feature_id = 'releases'")
     caplog.set_level(logging.ERROR)
     store = FeatureStateStore()
     drifted = _shown(catalogue.project_catalogue(project_db, registry, "pr_1", None, store))
@@ -48,10 +47,10 @@ def test_a_drifted_table_never_reaches_the_screen(
     assert store.unclean() == ["pr_1"]
     assert "releases:enabled" in caplog.text  # the loud line names the feature and the field
     # the lazy first read of a project checks the triggers too: one missing, the project is not clean
-    project_db.conn.execute(
-        "UPDATE project_feature_state SET enabled = 1 WHERE feature_id = 'releases'"
-    )
-    project_db.conn.execute("DROP TRIGGER project_feature_state_scheduled_move")
+    with project_db.write() as w:
+        w.execute("UPDATE project_feature_state SET enabled = 1 WHERE feature_id = 'releases'")
+    with project_db.write() as w:
+        w.execute("DROP TRIGGER project_feature_state_scheduled_move")
     lazy = FeatureStateStore()
     assert _shown(catalogue.project_catalogue(project_db, registry, "pr_1", None, lazy)) == clean
     assert lazy.unclean() == ["pr_1"]
@@ -76,18 +75,20 @@ def test_a_reserved_plugin_row_does_not_hide_a_stale_built_in_row(project_db: An
     """A legacy plugin row named `releases`, no built-in `releases` row, and a stale enabled
     `releases` row in the table: the screen shows the old tables (off), the project is not clean."""
     registry = _world(project_db)
-    project_db.conn.execute(
-        "INSERT INTO project_plugins (project_id, plugin_id, enabled, revision, updated_at,"
-        " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
-    )
-    project_db.conn.execute("DELETE FROM project_feature_state WHERE feature_id = 'releases'")
-    project_db.conn.execute(
-        "DELETE FROM project_features WHERE key = 'releases' AND project_id = 'pr_1'"
-    )
-    project_db.conn.execute(
-        "INSERT INTO project_feature_state (project_id, feature_id, enabled, revision, updated_at,"
-        " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
-    )
+    with project_db.write() as w:
+        w.execute(
+            "INSERT INTO project_plugins (project_id, plugin_id, enabled, revision, updated_at,"
+            " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
+        )
+    with project_db.write() as w:
+        w.execute("DELETE FROM project_feature_state WHERE feature_id = 'releases'")
+    with project_db.write() as w:
+        w.execute("DELETE FROM project_features WHERE key = 'releases' AND project_id = 'pr_1'")
+    with project_db.write() as w:
+        w.execute(
+            "INSERT INTO project_feature_state (project_id, feature_id, enabled, revision, updated_at,"
+            " updated_by) VALUES ('pr_1', 'releases', 1, 1, 't', 'ada')"
+        )
     store = FeatureStateStore()
     rows = {e.id: e for e in catalogue.project_catalogue(project_db, registry, "pr_1", None, store)}
     assert rows["releases"].value is False and rows["releases"].revision == 0

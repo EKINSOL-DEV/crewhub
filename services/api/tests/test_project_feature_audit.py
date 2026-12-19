@@ -25,7 +25,7 @@ def test_a_persons_switch_of_a_project_feature_is_audited_like_an_installation_f
                 r["transition"],
                 r["outcome"],
             )
-            for r in project_db.conn.execute(
+            for r in project_db.query(
                 "SELECT * FROM audit_entries WHERE action = 'feature.project.set' ORDER BY id"
             )
         ]
