@@ -3,6 +3,7 @@
 Writes go through `Database.write()`: `BEGIN IMMEDIATE` … `COMMIT`, rolled back as a whole on error.
 """
 
+import asyncio
 import sqlite3
 import threading
 import time
@@ -54,6 +55,35 @@ class AuthorizerBusyError(RuntimeError):
     """`Database.authorizing` called while a window is open on the same connection."""
 
 
+def _block_owner() -> object:
+    """CL-885: who holds a write block on this thread: its asyncio task, or None outside a loop."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+NESTED_SENTENCE = (
+    "a write block is opened inside another write block of the same database on this thread:"
+    " finish the first block before the second begins"
+)
+AWAIT_SENTENCE = (
+    "a write block of another task on this thread is still open (held across an await):"
+    " no write may wait inside a write block"
+)
+
+
+class NestedWriteBlockError(RuntimeError):
+    """CL-885: `Database.write()` opened while a write block of the SAME Database is open on this
+    thread, refused before `BEGIN`. `other_task`: the open block belongs to another asyncio task
+    (it was held across an await), not to the caller. A plugin gets the 409 of `ctx`; a core
+    caller has made a programming error (a 500 with this sentence), never a silent commit."""
+
+    def __init__(self, *, other_task: bool) -> None:
+        super().__init__(AWAIT_SENTENCE if other_task else NESTED_SENTENCE)
+        self.other_task = other_task
+
+
 class WriteDropped(Exception):  # noqa: N818 (a signal, not an error)
     """Raised by a commit guard of a read request: the write is rolled back and dropped, silently. A
     GET (or a background task it started) must still succeed while an identity is frozen."""
@@ -65,6 +95,10 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        # CL-885: a write block of THIS Database is open (read and set only under `lock`, so it
+        # is this thread's), and who opened it (`_block_owner`)
+        self._write_open = False
+        self._write_owner: object = None
         # CL-852 (S5): who is told of every event a write transaction emits, or None (nothing
         # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
         self.event_observer: Callable[..., None] | None = None
@@ -173,36 +207,44 @@ class Database:
         `outcome`, when given, gets `dropped = True` if a read request's commit guard dropped the
         write: the caller must then run none of its after-commit effects."""
         with self.lock:
-            # busy_timeout does the waiting; at most 2 retries on top of it.
-            _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
+            # CL-885: refused before BEGIN, whatever `in_transaction` says (SQLite may have rolled
+            # the open block back already: a BEGIN would then commit the inner write on its own)
+            if self._write_open:
+                raise NestedWriteBlockError(other_task=self._write_owner is not _block_owner())
+            self._write_open, self._write_owner = True, _block_owner()
             try:
-                pending = delegated_in_flight.get()
-                state = None if pending is None else pending.begin(self._shared_conn)
-                yield self._shared_conn
-                if pending is not None:
-                    pending.finish(
-                        self._shared_conn, state
-                    )  # CL-643: raises: the transaction rolls back
-                guard = commit_guard.get()
-                if guard is not None:
-                    guard(self._shared_conn)  # raises: the whole transaction rolls back below
-                self._shared_conn.execute("COMMIT")
-            except WriteDropped:
-                if self._shared_conn.in_transaction:
-                    with suppress(sqlite3.Error):
-                        self._shared_conn.execute("ROLLBACK")
-                if outcome is not None:
-                    outcome["dropped"] = True
-            except BaseException as exc:
-                if self._shared_conn.in_transaction:
-                    with suppress(sqlite3.Error):  # never mask the original error
-                        self._shared_conn.execute("ROLLBACK")
-                if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
-                    from crewhub_loops.api.errors import ApiError
+                # busy_timeout does the waiting; at most 2 retries on top of it.
+                _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
+                try:
+                    pending = delegated_in_flight.get()
+                    state = None if pending is None else pending.begin(self._shared_conn)
+                    yield self._shared_conn
+                    if pending is not None:
+                        pending.finish(
+                            self._shared_conn, state
+                        )  # CL-643: raises: the transaction rolls back
+                    guard = commit_guard.get()
+                    if guard is not None:
+                        guard(self._shared_conn)  # raises: the whole transaction rolls back below
+                    self._shared_conn.execute("COMMIT")
+                except WriteDropped:
+                    if self._shared_conn.in_transaction:
+                        with suppress(sqlite3.Error):
+                            self._shared_conn.execute("ROLLBACK")
+                    if outcome is not None:
+                        outcome["dropped"] = True
+                except BaseException as exc:
+                    if self._shared_conn.in_transaction:
+                        with suppress(sqlite3.Error):  # never mask the original error
+                            self._shared_conn.execute("ROLLBACK")
+                    if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
+                        from crewhub_loops.api.errors import ApiError
 
-                    raise ApiError(
-                        "agent_renamed",
-                        "This agent was renamed: give the work to its successor",
-                        status=409,
-                    ) from exc
-                raise
+                        raise ApiError(
+                            "agent_renamed",
+                            "This agent was renamed: give the work to its successor",
+                            status=409,
+                        ) from exc
+                    raise
+            finally:
+                self._write_open, self._write_owner = False, None
