@@ -480,10 +480,10 @@ def observe(tx: Tx) -> None:
         if not rows:
             return
         bad: Counter[tuple[str, str]] = Counter()
+        strict = strict_on()  # once per transaction: the production path pays nothing per row
         with _lock:
             for table, op, obj, key, cols, val, scope_id, seq in rows:
                 covered = _covered(scopes.get(scope_id), table, op, obj, key, cols, val)
-                strict = strict_on()
                 site = _issuer_of(tx, seq) if strict else ""
                 if strict and tx.db_id not in _sandboxed:
                     issuer = site.partition(" > ")[2]  # `opener > issuer`; "" or unattributed: none

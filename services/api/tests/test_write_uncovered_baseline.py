@@ -130,9 +130,11 @@ def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_on
     assert len(wj._strict_log) > before  # every other database reaches the session judge
 
 
-def _session(mode: str = "full", seen: str = "", **option: Any) -> Any:
+def _session(mode: str = "full", seen: str = "", args: Any = None, **option: Any) -> Any:
+    whole = [str(Path(__file__).resolve().parent)]  # the whole test root
     return SimpleNamespace(
         config=SimpleNamespace(
+            args=whole if args is None else args,
             getini=lambda name: seen if name == "write_sites_seen" else mode,
             option=SimpleNamespace(
                 **{
@@ -212,6 +214,73 @@ def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted
     assert _finish(finishing, _session(seen=str(tmp_path))) == 1  # a path that cannot be written
 
 
+def _document(path: Path) -> Any:
+    import json
+
+    return json.loads(path.read_text())
+
+
+def test_a_run_that_failed_for_any_reason_never_publishes_complete(
+    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`complete` is true only when the exit status is still 0 after every guard AND the journal
+    checks found nothing: each failing shape is checked against the file itself."""
+    target = tmp_path / "seen.json"
+    stale_line = _session(seen=str(target))
+    finishing._wj_seen.discard(next(iter(finishing._wj_seen)))
+    assert _finish(finishing, stale_line) == 1 and _document(target)["complete"] is False
+    finishing._wj_seen.update(wj_baseline())  # everything reached again
+    narrowed = [
+        _session(seen=str(target), keyword="x"),
+        _session(seen=str(target), args=[str(tmp_path / "test_one.py")]),  # a file selection
+        _session(seen=str(target), args=[str(Path(__file__).resolve()) + "::test_x"]),  # a node
+    ]
+    for session in narrowed:
+        assert _finish(finishing, session) == 1
+        assert _document(target)["complete"] is False
+    failing = _session(seen=str(target))
+    failing.exitstatus = 1  # an ordinary test failed
+    finishing.pytest_sessionfinish(failing, 1)
+    assert _document(target)["complete"] is False
+    monkeypatch.setattr(finishing.live_paths_guard, "drain", lambda: ["a live path"])
+    guarded = _session(seen=str(target))  # a guard that speaks after the journal's own check
+    assert _finish(finishing, guarded) == 1 and _document(target)["complete"] is False
+    monkeypatch.setattr(finishing.live_paths_guard, "drain", lambda: [])
+    finishing.pytest_testnodedown(SimpleNamespace(workeroutput={}), RuntimeError("down"))
+    assert _finish(finishing, _session(seen=str(target))) == 1
+    assert _document(target)["complete"] is False
+    finishing._wj_worker_errors.clear()
+    assert _finish(finishing, _session(seen=str(target))) == 0  # and a whole, clean run is complete
+    assert _document(target)["complete"] is True
+
+
+def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leaves_none(
+    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "seen.json"
+    target.write_text('{"complete": true}')
+    session = _session(seen=str(target))
+    finishing.pytest_configure(session.config)
+    assert not target.exists()  # an earlier run's file is never read as this run's
+    monkeypatch.setattr(
+        finishing.os, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "no space"))
+    )
+    assert _finish(finishing, _session(seen=str(target))) == 1
+    assert list(tmp_path.iterdir()) == []  # no half file, no stray temporary
+
+
+def test_check_sh_quotes_the_seen_path_inside_its_bash_command() -> None:
+    line = [
+        row
+        for row in (Path(__file__).resolve().parents[3] / "scripts" / "check.sh")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if "write_sites_seen" in row
+    ]
+    assert len(line) == 1 and 'write_sites_seen=$TMPDIR/write-sites-seen.json\\"' in line[0]
+    assert '-o \\"write_sites_seen=' in line[0]  # quoted for the inner shell: a path with a space
+
+
 def test_a_stale_baseline_line_fails_the_run(finishing: Any) -> None:
     finishing._wj_seen.discard(next(iter(finishing._wj_seen)))
     assert _finish(finishing, _session()) == 1
@@ -249,7 +318,14 @@ def test_a_worker_with_no_journal_report_fails_a_full_run_and_a_report_passes(
     finishing.pytest_configure_node(SimpleNamespace())
     finishing.pytest_testnodedown(
         SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen)}), None
-    )
+    )  # no wj_issuers: a missing key is not an empty list
+    assert _finish(finishing, _session()) == 1
+    finishing._wj_workers.update(started=0, reported=0)
+    finishing.pytest_configure_node(SimpleNamespace())
+    finishing.pytest_testnodedown(
+        SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": []}),
+        None,
+    )  # a legitimate empty list
     assert _finish(finishing, _session()) == 0
 
 
