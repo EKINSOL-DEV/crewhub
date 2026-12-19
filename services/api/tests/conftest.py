@@ -2031,19 +2031,26 @@ def _wj_publish(session: Any) -> None:
     own = list(_wj_pending["own"])
     _wj_pending.clear()
     complete = int(session.exitstatus) == 0 and not failures
-    problems = _wj_write_seen_file(session.config, own, complete=complete)
+    problems = _wj_write_seen_file(
+        session.config, own, complete=complete, collected=int(getattr(session, "testscollected", 0))
+    )
     if problems:
         sys.stderr.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *problems]) + "\n")
         session.exitstatus = 1
 
 
-def _wj_write_seen_file(config: Any, own: list[str], *, complete: bool) -> list[str]:
+def _wj_write_seen_file(
+    config: Any, own: list[str], *, complete: bool, collected: int = 0
+) -> list[str]:
     """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
     functions the run saw issue a journalled write to a governed table (covered by a scope or
     not), and prints how many. The path comes from pytest's configuration
     (`-o write_sites_seen=<file>`, check.sh), never from the environment; unset: nothing is written.
-    `complete` says whether the run itself passed every other check (a partial or failed run must
-    not be read as the whole picture). Returns the failures (a path that cannot be written)."""
+    `complete` is true only when the exit status is 0 after every session guard AND the journal
+    checks found nothing; the journal checks cover the narrowings they know (-k, -m, --deselect,
+    --ignore, --ignore-glob, a file or node selection, a worker that sent no report), so a reader
+    that needs more (a skipped test, `--collect-only`) judges `collected` and `args` itself.
+    Returns the failures (a path that cannot be written)."""
     path = str(config.getini("write_sites_seen") or "")
     issuers = sorted(set(own) | _wj_issuers_by_workers)
     modules = {site.partition("::")[0] for site in issuers}
@@ -2058,6 +2065,8 @@ def _wj_write_seen_file(config: Any, own: list[str], *, complete: bool) -> list[
         "complete": complete,
         "workers_started": _wj_workers["started"],
         "workers_reported": _wj_workers["reported"],
+        "collected": collected,
+        "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
         "issuers": issuers,
     }
     try:
@@ -2079,7 +2088,8 @@ def _wj_write_seen_file(config: Any, own: list[str], *, complete: bool) -> list[
                 pass
             raise
     except OSError as error:
-        return [f"the write-sites file {path} cannot be written: {error.strerror or error}"]
+        name = os.path.basename(path)  # the check's output never carries a path of this host
+        return [f"the write-sites file {name} cannot be written: {error.strerror or error}"]
     return []
 
 

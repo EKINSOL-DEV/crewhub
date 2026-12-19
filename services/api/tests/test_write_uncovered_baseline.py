@@ -250,12 +250,19 @@ def test_a_run_that_failed_for_any_reason_never_publishes_complete(
     assert _finish(finishing, _session(seen=str(target))) == 1
     assert _document(target)["complete"] is False
     finishing._wj_worker_errors.clear()
-    assert _finish(finishing, _session(seen=str(target))) == 0  # and a whole, clean run is complete
-    assert _document(target)["complete"] is True
+    session = _session(seen=str(target))
+    session.testscollected = 5902
+    assert _finish(finishing, session) == 0  # and a whole, clean run is complete
+    document = _document(target)
+    assert document["complete"] is True and document["collected"] == 5902
+    assert document["args"] == ["tests"]  # names only, never a path of this host
 
 
 def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leaves_none(
-    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    finishing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     target = tmp_path / "seen.json"
     target.write_text('{"complete": true}')
@@ -267,6 +274,8 @@ def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leave
     )
     assert _finish(finishing, _session(seen=str(target))) == 1
     assert list(tmp_path.iterdir()) == []  # no half file, no stray temporary
+    seen = capsys.readouterr().err
+    assert "seen.json" in seen and str(tmp_path) not in seen  # the file name, never its path
 
 
 def test_check_sh_quotes_the_seen_path_inside_its_bash_command() -> None:
