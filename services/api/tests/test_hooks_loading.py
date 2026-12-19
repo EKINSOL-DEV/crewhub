@@ -27,7 +27,7 @@ from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import hook_load, loader_state, migrations
+from crewhub_loops.plugins import hook_load, loader, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
@@ -1012,3 +1012,32 @@ def test_plugin_source_may_not_name_ctx_internals_or_the_loaders_table(tmp_path:
     with pytest.raises(PluginError) as refused:
         _load_module(manifest, folder)
     assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "peeker")
+
+
+def test_an_sdk1_plugin_loads_with_one_deprecation_line_naming_only_its_id(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loader, "_SDK1_WARNED", set())  # once per process: this test is its own
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "old", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_t (x TEXT);")
+    plugin(plugins, "new", SDK2_PLUGIN, sql="CREATE TABLE p_new_t (x TEXT);")
+    db = Database(":memory:")
+    migrated(db)
+    state = AppState(
+        settings=Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=plugins,
+            watchdog_mode="off",
+        ),
+        db=db,
+        bus=Bus(),
+    )
+    with caplog.at_level("WARNING", logger="crewhub_loops.plugins.loader"):
+        registry = setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+        loader._warn_sdk1_deprecated("old")  # a second time: the same line is not said again
+    said = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(said) == 1 and said[0].startswith("plugin old: sdk 1 is deprecated")
+    assert [i.manifest.id for i in registry.list()] == ["new", "old"]  # both still load
