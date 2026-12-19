@@ -164,6 +164,7 @@ REVIEWED = {
     (CONNECTION, "Database", "reading"): "HANDS OUT a ReadTx (no connection) for one block, under the lock",
     (CONNECTION, "Database", "exclusive"): "HANDS OUT the raw handle for one block, under the lock: the named door",
     (CONNECTION, "Database", "authorizer_open"): "only the id() of the object: no statement",
+    (CONNECTION, "Database", "lock_held"): "asks the lock's owner only: hands nothing out",
     (CONNECTION, "Database", "owns"): "an identity comparison: no statement",
     (CONNECTION, "Database", "authorizing"): "an alias taken just before `with self.lock:`; its uses are inside",
     (CONNECTION, "Database", "query"): "a read under the lock",
@@ -238,40 +239,43 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
 }  # fmt: skip
 
 
-_HOLDERS = {"exclusive", "write", "reading", "authorizing"}  # the lock-holding doors of Database
+_DOORS = {
+    NAME,
+    "exclusive",
+    "write",
+    "reading",
+    "authorizing",
+    "lock",
+}  # the connection and every lock door
+
+
+def _is_door(x: ast.AST) -> bool:
+    """A name or attribute of a door, or the string of one (`getattr(self, "exclusive")`)."""
+    return (isinstance(x, ast.Attribute) and x.attr in _DOORS) or (
+        isinstance(x, ast.Constant) and isinstance(x.value, str) and x.value in _DOORS
+    )
 
 
 def _names_bound_from_it(fn: ast.AST) -> set[str]:
-    """The names a method binds from the connection, to a fixed point: `c = self._shared_conn`,
-    `w = ReadTx(self._shared_conn)`, `alias = c`, `cursor = c.cursor()`, and the `as` name of a
-    lock-holding door (`with self.exclusive(...) as conn`). A statement that uses one is as pinned
-    as one that names the connection."""
+    """The names a method binds from a door, to a fixed point: `c = self._shared_conn`, `w = ReadTx(...)`,
+    `alias = c`, `cursor = c.cursor()`, `access = self.exclusive(...)` (stored first), and the `as` name
+    of a `with` whose manager is a door or such a name. A statement that uses one is as pinned as one
+    that names the connection."""
     names: set[str] = set()
-    for n in ast.walk(fn):
-        if isinstance(n, ast.With | ast.AsyncWith):
-            for item in n.items:
-                door = item.context_expr
-                if (
-                    isinstance(door, ast.Call)
-                    and isinstance(door.func, ast.Attribute)
-                    and door.func.attr in _HOLDERS
-                    and isinstance(door.func.value, ast.Name)
-                    and door.func.value.id == "self"
-                    and isinstance(item.optional_vars, ast.Name)
-                ):
-                    names.add(item.optional_vars.id)
 
     def carries(v: ast.AST) -> bool:
-        return any(
-            (isinstance(x, ast.Attribute) and x.attr == NAME)
-            or (isinstance(x, ast.Name) and x.id in names)
-            for x in ast.walk(v)
-        )
+        return any(_is_door(x) or (isinstance(x, ast.Name) and x.id in names) for x in ast.walk(v))
 
     grown = True
     while grown:
         grown = False
         for n in ast.walk(fn):
+            if isinstance(n, ast.With | ast.AsyncWith):
+                for item in n.items:
+                    v = item.optional_vars
+                    if isinstance(v, ast.Name) and v.id not in names and carries(item.context_expr):
+                        names.add(v.id)
+                        grown = True
             if (
                 isinstance(n, ast.Assign | ast.AnnAssign)
                 and n.value is not None
@@ -282,6 +286,28 @@ def _names_bound_from_it(fn: ast.AST) -> set[str]:
                         names.add(t.id)
                         grown = True
     return names
+
+
+def touching(text: str, rel: str) -> set[tuple[str, str, str]]:
+    """Every (file, class, method) of one module of `db/` that touches the connection or ANY lock
+    door (`lock`, `exclusive`, `write`, `reading`, `authorizing`), whatever the receiver: a new
+    method that does is not reviewed, so it fails until it is."""
+    found: set[tuple[str, str, str]] = set()
+
+    def visit(node: ast.AST, cls: str, fn: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                visit(child, child.name, "")
+            elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and not fn:
+                if any(_is_door(x) for x in ast.walk(child)):
+                    found.add((rel, cls, child.name))
+            else:
+                if _is_door(child) or (isinstance(child, ast.Name) and child.id == NAME):
+                    found.add((rel, cls, fn))
+                visit(child, cls, fn)
+
+    visit(ast.parse(text), "", "")
+    return found
 
 
 def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, str, int, str]]]:
@@ -351,6 +377,11 @@ def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, 
                 go(child, c, m, bk, s, nm)
 
     go(ast.parse(text), "", "", 0, None, frozenset())
+    problems += [
+        f"{k[0]}: {k[1] or '-'}.{k[2] or '-'} touches the connection or a lock door, not reviewed"
+        for k in sorted(touching(text, rel))
+        if k not in REVIEWED
+    ]
     return problems, sites
 
 
@@ -378,6 +409,15 @@ def test_inside_db_only_reviewed_methods_name_the_shared_connection_as_pinned() 
     assert not problems, problems
     assert sites == _pinned()  # a moved, changed, grown or stale statement fails
     assert {(CONNECTION, c, m) for c, m in PINNED} <= set(REVIEWED)
+    # the set of methods that touch the connection or a lock door EQUALS the reviewed list
+    base = API / "src" / "crewhub_loops"
+    touched = set().union(
+        *(
+            touching(p.read_text(encoding="utf-8"), p.relative_to(base).as_posix())
+            for p in (base / "db").rglob("*.py")
+        )
+    )
+    assert touched == set(REVIEWED)
 
 
 def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_reviewed_method() -> (
@@ -416,6 +456,7 @@ def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_revie
         "a closure defined in the lock": "with self.lock:\n    def later():\n        return self._shared_conn.execute(sql, params).fetchall()\nreturn later()",
         "a cursor made in exclusive() and read after it": "with self.exclusive('tuple query') as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
         "a cursor made in write() and read after it": "with self.write() as conn:\n    cursor = conn.execute(sql, params)\nreturn cursor.fetchall()",
+        "a manager stored first": "access = self.exclusive('tuple query')\nwith access as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
         "another lock": "with other.lock:\n    return self._shared_conn.execute(sql, params).fetchall()",
     }  # fmt: skip
     for what, body in inside.items():
@@ -479,6 +520,18 @@ def test_the_guard_of_the_lock_refuses_a_moved_or_changed_pinned_statement_and_a
         real
         + "\n    def peek(self):\n        with self.lock:\n            return self._shared_conn.cursor()\n"
     )
+
+
+def test_the_guard_of_the_lock_refuses_a_new_method_that_touches_a_door() -> None:
+    real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
+    # a NEW method with the escape through doors only (the manager stored first, or not)
+    for door in ("access = self.exclusive('t')", "access = self.write()"):
+        assert _refused(
+            real
+            + f"\n    def query_tuples(self, sql):\n        {door}\n        with access as conn:\n"
+            "            cursor = conn.cursor()\n            cursor.execute(sql)\n        return cursor.fetchall()\n"
+        ), door
+    assert _refused(real + "\n    def lockless(self):\n        return self.lock\n")
     assert _refused(real, "db/sub/x.py")
     assert _refused(real.replace("class Database:", "class Other:"))
     assert _refused(real + "\n\ndef f(db):\n    return db._shared_conn\n")
