@@ -25,7 +25,8 @@ from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.richtext.profiles import TICKET
 from crewhub_loops.richtext.sanitize import _json_bytes
@@ -341,7 +342,12 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     _person(db)
     key, _ = _open_ticket(db, 5)
     folder = Path(__file__).resolve().parents[3] / "plugins" / "hello"
-    ctx = PluginContext(read_manifest(folder), db, Bus(), APIRouter(), lambda _name: None)
+    ctx = Sdk2Context(read_manifest(folder), db, Bus(), APIRouter(), lambda _name: None)
+    with loader_state.of(
+        ctx
+    ).control.register():  # a test plays the loader: registered, then opened
+        pass
+    loader_state.of(ctx).control.open()
     row = ctx.comment(
         key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
     )

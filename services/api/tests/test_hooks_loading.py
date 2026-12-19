@@ -28,6 +28,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.loader import (
     _load_module,
+    _migrate,
     discover_plugins,
     read_manifest,
     unload_plugins,
@@ -36,6 +37,7 @@ from crewhub_loops.plugins.source_scan import internal_references
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from test_report_system import _world
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -183,18 +185,34 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
     """The registry snapshot: what the real loader recorded of the repository's own three plugins
-    (their routes, timer and undos), read from the app's `services`. The plugin files are not
-    edited; this is what the adapter reads of them."""
+    (their routes, timer, undos and capabilities), read from the app's `services`. hello is on SDK 2
+    (it may add a comment, nothing else); git and bitbucket are still SDK 1 and hold none."""
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
         installed = registry.describe_installed()
         seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
         assert installed["declared"] == []  # none of the three registers an undo
+        assert installed["capabilities"] == [  # S4: hello's one command, from its manifest
+            {"feature": "hello", "commands": ["comment.create"], "host_tasks": []}
+        ]
         jobs = [
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
+        # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order is no longer the
+        # sorted one. That is harmless because every route lives under its own plugin's prefix: each
+        # mounted route is one the registry says that plugin owns, and none is mounted twice
+        mounted = sorted(
+            (str(r.path).split("/")[3], m, str(r.path))
+            for r in app.state.plugin_routes
+            for m in r.methods
+        )
+        owned = sorted(
+            (r["feature"], r["method"], f"/api/plugins/{r['feature']}{r['path']}")
+            for r in installed["routes"]
+        )
+        assert mounted == owned
     assert seen == [
         ("bitbucket", "GET", "/projects/{slug}/machine"),
         ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
@@ -212,6 +230,49 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
         ("hello", "POST", "/tickets/{ref}/say-hello"),
         ("hello", "PUT", "/projects/{slug}/greeting"),
     ]
+
+
+def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
+    """CL-858 (S4): data that can break. A plugin that has run as SDK 1 has its tables, rows and a
+    `plugin_schema` row; the start of the same plugin as SDK 2 runs the same migration step and must
+    change none of it: the rows are intact, the version and checksum unchanged, nothing applied.
+    Every real plugin folder that has moved to SDK 2 is held to it (S5 and S6 add theirs)."""
+    db = _world()
+    project_id = str(db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"])  # type: ignore[index]
+    seeds = {  # one row in each plugin's own table
+        "hello": (
+            "INSERT INTO p_hello_greetings (project_id, text, updated_at, updated_by)"
+            " VALUES (?, 'Hi there', '2026-01-01T00:00:00Z', 'lead')",
+            "SELECT project_id, text, updated_at, updated_by FROM p_hello_greetings",
+        ),
+    }
+    moved = [(f, m) for f, m in discover_plugins(ROOT / "plugins") if m.sdk == 2]
+    assert [f.name for f, _m in moved] == sorted(seeds)  # a plugin that moves is added to `seeds`
+    for folder, manifest in moved:
+        applied = migrations.apply(db, manifest.id, folder)  # what its SDK 1 days left behind
+        insert, select = seeds[manifest.id]
+        with db.write() as conn:
+            conn.execute(insert, (project_id,))
+        rows = [tuple(r) for r in db.query(select)]
+        schema = tuple(
+            db.query_one(
+                "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
+            )
+            or ()  # type: ignore[arg-type]
+        )
+        installed, before = _migrate(SimpleNamespace(db=db), manifest, folder)  # type: ignore[arg-type]
+        assert (before, installed.version_applied) == (applied, applied)  # 0 applied now
+        assert [tuple(r) for r in db.query(select)] == rows and len(rows) == 1
+        assert (
+            tuple(
+                db.query_one(
+                    "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?",
+                    (manifest.id,),
+                )
+                or ()  # type: ignore[arg-type]
+            )
+            == schema
+        )
 
 
 def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
