@@ -11,14 +11,17 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, PluginManifest
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
@@ -33,6 +36,7 @@ from crewhub_loops.plugins.loader import (
     _migrate,
     discover_plugins,
     read_manifest,
+    setup_plugins,
     unload_plugins,
 )
 from crewhub_loops.plugins.source_scan import internal_references
@@ -40,6 +44,7 @@ from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 from test_report_system import _world
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -188,63 +193,75 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
     """The registry snapshot: what the real loader recorded of the repository's own three plugins
     (their routes, timer, undos and capabilities), read from the app's `services`. All three are on
-    SDK 2: hello (one comment), bitbucket and git (their host tasks)."""
-    app = app_for(tmp_path, ROOT / "plugins")
-    with TestClient(app):
-        registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
-        installed = registry.describe_installed()
-        seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
-        assert installed["declared"] == []  # none of the three registers an undo
-        assert installed[
-            "capabilities"
-        ] == [  # what the three SDK 2 manifests declare, nothing else
-            {
-                "feature": "bitbucket",
-                "commands": ["host_task.ask"],
-                "host_tasks": ["twg.bitbucket.prs"],
-            },
-            {
-                "feature": "git",
-                "commands": ["host_task.ask"],
-                "host_tasks": [
-                    "git.gh.commits",
-                    "git.gh.issues",
-                    "git.gh.prs",
-                    "git.gh.rate",
-                    "git.gh.search",
-                ],
-            },
-            {"feature": "hello", "commands": ["comment.create"], "host_tasks": []},
-        ]
-        jobs = [
-            (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
-        ]
-        assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
-        assert [i for i in installed["impls"] if i["feature"] == "git"] == []  # git adds no hook
-        # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order CAN differ
-        # from the sorted one (from S5 on it does). That is harmless because every route lives under
-        # its own plugin's prefix: each route ACTUALLY mounted on the app is one the registry says
-        # that plugin owns, and none is mounted twice or left out
-        ids = set(app.state.chl.services["plugins"].installed)
-        mounted = sorted(
-            (r.path.split("/")[3], m, r.path)
-            for r in iter_api_routes(app)
-            if r.path.startswith("/api/plugins/") and r.path.split("/")[3] in ids
-            for m in r.methods or ()
-        )
-        owned = sorted(
-            (r["feature"], r["method"], f"/api/plugins/{r['feature']}{r['path']}")
-            for r in installed["routes"]
-        )
-        assert mounted == owned
-        # the one thing a user sees change: the catalogue answer of each moved plugin
-        for moved in ("bitbucket", "git", "hello"):
-            meta = manifest_meta(read_manifest(ROOT / "plugins" / moved), {})
-            assert meta.compatibility.model_dump() == {
-                "sdk": 2,
-                "hooks": ">=2.1.0 <3.0.0",
-                "compatible": True,
-            }, moved
+    SDK 2: hello (one comment), bitbucket and git (their host tasks). The loader runs alone on a
+    migrated in-memory database (no app, no lifespan: the seeds and the route checks of a started
+    app are not what is snapshotted, and cost most of the test's time)."""
+    db = Database(":memory:")
+    migrated(db)
+    state = AppState(
+        settings=Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=ROOT / "plugins",
+            watchdog_mode="off",
+        ),
+        db=db,
+        bus=Bus(),
+    )
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    setup_plugins(app, state)
+    registry = state.services[hook_load.HOOKS_SERVICE_KEY].registry
+    installed = registry.describe_installed()
+    seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
+    assert installed["declared"] == []  # none of the three registers an undo
+    assert installed["capabilities"] == [  # what the three SDK 2 manifests declare, nothing else
+        {
+            "feature": "bitbucket",
+            "commands": ["host_task.ask"],
+            "host_tasks": ["twg.bitbucket.prs"],
+        },
+        {
+            "feature": "git",
+            "commands": ["host_task.ask"],
+            "host_tasks": [
+                "git.gh.commits",
+                "git.gh.issues",
+                "git.gh.prs",
+                "git.gh.rate",
+                "git.gh.search",
+            ],
+        },
+        {"feature": "hello", "commands": ["comment.create"], "host_tasks": []},
+    ]
+    jobs = [(j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]]
+    assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
+    assert [i for i in installed["impls"] if i["feature"] == "git"] == []  # git adds no hook
+    # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order CAN differ
+    # from the sorted one (from S5 on it does). That is harmless because every route lives under
+    # its own plugin's prefix: each route ACTUALLY mounted on the app is one the registry says
+    # that plugin owns, and none is mounted twice or left out
+    ids = set(state.services["plugins"].installed)
+    mounted = sorted(
+        (r.path.split("/")[3], m, r.path)
+        for r in iter_api_routes(app)
+        if r.path.startswith("/api/plugins/") and r.path.split("/")[3] in ids
+        for m in r.methods or ()
+    )
+    owned = sorted(
+        (r["feature"], r["method"], f"/api/plugins/{r['feature']}{r['path']}")
+        for r in installed["routes"]
+    )
+    assert mounted == owned
+    # the one thing a user sees change: the catalogue answer of each moved plugin
+    for moved in ("bitbucket", "git", "hello"):
+        meta = manifest_meta(read_manifest(ROOT / "plugins" / moved), {})
+        assert meta.compatibility.model_dump() == {
+            "sdk": 2,
+            "hooks": ">=2.1.0 <3.0.0",
+            "compatible": True,
+        }, moved
     assert seen == [
         ("bitbucket", "GET", "/projects/{slug}/machine"),
         ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
