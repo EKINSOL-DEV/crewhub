@@ -27,6 +27,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
+from crewhub_loops.domain import nudge_policy
 from crewhub_loops.domain.features import WATCHDOG_NUDGE
 from crewhub_loops.domain.progress import (
     key_pattern,
@@ -771,7 +772,6 @@ def restart_hold(reader: Reader, now: datetime) -> str | None:
 # -- send_blocked (§1.4) -------------------------------------------------------------------------
 
 OPEN_DELIVERY_STATES = ("pending", "claimed", "uncertain")
-TICKET_COOLDOWN = timedelta(minutes=30)
 
 
 def open_delivery_tickets(reader: Reader, ids: Iterable[str]) -> set[str]:
@@ -821,23 +821,19 @@ def send_block_reasons(
     joins_group: bool = False,
     group_full: bool = False,
 ) -> tuple[str, ...]:
-    """Why a nudge must wait; empty = free to send. Detection and the visible state never wait.
-
-    `joins_group`: the lead already has a nudge in this tick (CL-76), and this ticket rides in that
-    same message. The two caps count messages, so it adds none; the ticket's own rules still
-    hold."""
-    reasons: list[str] = []
-    if open_delivery:
-        reasons.append("open_delivery")
-    if group_full:
-        reasons.append("group_full")
-    if last_stall_nudge_at is not None and now - last_stall_nudge_at < TICKET_COOLDOWN:
-        reasons.append("ticket_cooldown")
-    if not joins_group and agent_nudges_last_hour >= cfg.agent_cap_per_hour:
-        reasons.append("agent_cap")
-    if not joins_group and tick_nudges >= cfg.tick_cap:
-        reasons.append("tick_cap")
-    return tuple(reasons)
+    """Why a nudge must wait; empty = free to send (the rules are `nudge_policy`'s, pure; this
+    only hands them the caps of the configuration)."""
+    return nudge_policy.send_block_reasons(
+        open_delivery=open_delivery,
+        last_stall_nudge_at=last_stall_nudge_at,
+        agent_nudges_last_hour=agent_nudges_last_hour,
+        tick_nudges=tick_nudges,
+        now=now,
+        agent_cap_per_hour=cfg.agent_cap_per_hour,
+        tick_cap=cfg.tick_cap,
+        joins_group=joins_group,
+        group_full=group_full,
+    )
 
 
 # -- the decision table (§2.3) -------------------------------------------------------------------
@@ -880,12 +876,14 @@ NONE = Decision()
 
 
 def _may_nudge(f: Facts) -> bool:
-    if f.cfg.mode != "nudge" or f.send_blocked or f.nudges >= f.cfg.max_nudges:
-        return False
-    if f.nudges == 0:
-        return True
-    return f.last_nudge_at is None or f.now - f.last_nudge_at >= timedelta(
-        minutes=f.cfg.renudge_min
+    return nudge_policy.may_nudge(
+        mode=f.cfg.mode,
+        send_blocked=f.send_blocked,
+        nudges=f.nudges,
+        max_nudges=f.cfg.max_nudges,
+        now=f.now,
+        last_nudge_at=f.last_nudge_at,
+        renudge_min=f.cfg.renudge_min,
     )
 
 
@@ -917,20 +915,20 @@ def decide(f: Facts) -> Decision:
             if unattended and quiet:
                 return Decision("onset_stalled", nudge=_may_nudge(f))
         return NONE
-    if f.state == "stalled" and f.cfg.mode == "nudge":
-        if (
-            f.nudges < f.cfg.max_nudges
-        ):  # 8; never into an approval dialog (Q3): blocked = attention
-            return Decision("nudge") if f.verdict.kind == "unattended" and _may_nudge(f) else NONE
-        if (  # 9
-            f.nudges >= f.cfg.max_nudges
-            and f.nudge_delivery_state == "forwarded"
-            and f.nudge_delivery_updated_at is not None
-            and f.now - f.nudge_delivery_updated_at
-            >= timedelta(minutes=f.cfg.escalate_after_nudge_min)
-            and not f.escalated
-        ):
-            return Decision("escalate")
+    if f.state == "stalled" and f.cfg.mode == "nudge":  # 8 and 9: `nudge_policy`'s (pure)
+        step = nudge_policy.stalled_step(
+            unattended=f.verdict.kind == "unattended",  # never into an approval dialog (Q3)
+            may=_may_nudge(f),
+            nudges=f.nudges,
+            max_nudges=f.cfg.max_nudges,
+            now=f.now,
+            delivery_state=f.nudge_delivery_state,
+            delivery_updated_at=f.nudge_delivery_updated_at,
+            escalate_after_min=f.cfg.escalate_after_nudge_min,
+            escalated=f.escalated,
+        )
+        if step != "none":
+            return Decision(step)
     return NONE  # 10
 
 
@@ -1000,14 +998,31 @@ def _opt(value: object) -> datetime | None:
     return None if value is None else parse_iso(str(value))
 
 
+def _switched_on(value: object) -> bool:
+    """The one reading of a stored switch: only the JSON `true` is on (default off)."""
+    return json.loads(str(value)) is True
+
+
+def intervenes(reader: Reader, project_id: str) -> bool:
+    """Whether the watchdog may tell a lead anything about this project's tickets: the project
+    switched the `watchdog_nudge` feature on (no row = off). The ONE place that reads the switch for
+    one project; a later slice moves the reading to the feature-state table here, nowhere else."""
+    row = reader.query_one(
+        "SELECT value FROM project_features WHERE key = ? AND project_id = ?",
+        (WATCHDOG_NUDGE, project_id),
+    )
+    return row is not None and _switched_on(row["value"])
+
+
 def nudge_projects(reader: Reader) -> set[str]:
-    """Projects that switched the `watchdog_nudge` feature on (default off: no row = off)."""
+    """Projects that switched the `watchdog_nudge` feature on (default off: no row = off): one
+    tick's snapshot of `intervenes` for every project."""
     return {
         str(r["project_id"])
         for r in reader.query(
             "SELECT project_id, value FROM project_features WHERE key = ?", (WATCHDOG_NUDGE,)
         )
-        if json.loads(str(r["value"])) is True
+        if _switched_on(r["value"])
     }
 
 
