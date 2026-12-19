@@ -15,6 +15,7 @@ from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
+from crewhub_loops.api.security import iter_api_routes
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, PluginManifest
 from crewhub_loops.domain.feature_catalogue import manifest_meta
@@ -200,19 +201,36 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
-        # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order is no longer the
-        # sorted one. That is harmless because every route lives under its own plugin's prefix: each
-        # mounted route is one the registry says that plugin owns, and none is mounted twice
+        # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order CAN differ
+        # from the sorted one (from S5 on it does). That is harmless because every route lives under
+        # its own plugin's prefix: each route ACTUALLY mounted on the app is one the registry says
+        # that plugin owns, and none is mounted twice or left out
+        ids = set(app.state.chl.services["plugins"].installed)
         mounted = sorted(
-            (str(r.path).split("/")[3], m, str(r.path))
-            for r in app.state.plugin_routes
-            for m in r.methods
+            (r.path.split("/")[3], m, r.path)
+            for r in iter_api_routes(app)
+            if r.path.startswith("/api/plugins/") and r.path.split("/")[3] in ids
+            for m in r.methods or ()
         )
         owned = sorted(
             (r["feature"], r["method"], f"/api/plugins/{r['feature']}{r['path']}")
             for r in installed["routes"]
         )
         assert mounted == owned
+        # the one thing a user sees change: the catalogue answer for hello (sdk 2, the range, compatible)
+        meta = manifest_meta(read_manifest(ROOT / "plugins" / "hello"), {})
+        assert meta.compatibility.model_dump() == {
+            "sdk": 2,
+            "hooks": ">=2.1.0 <3.0.0",
+            "compatible": True,
+        }
+        # the one thing a user sees change: the catalogue answer for hello (sdk 2, the range, compatible)
+        meta = manifest_meta(read_manifest(ROOT / "plugins" / "hello"), {})
+        assert meta.compatibility.model_dump() == {
+            "sdk": 2,
+            "hooks": ">=2.1.0 <3.0.0",
+            "compatible": True,
+        }
     assert seen == [
         ("bitbucket", "GET", "/projects/{slug}/machine"),
         ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
@@ -233,10 +251,11 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
 
 
 def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
-    """CL-858 (S4): data that can break. A plugin that has run as SDK 1 has its tables, rows and a
-    `plugin_schema` row; the start of the same plugin as SDK 2 runs the same migration step and must
-    change none of it: the rows are intact, the version and checksum unchanged, nothing applied.
-    Every real plugin folder that has moved to SDK 2 is held to it (S5 and S6 add theirs)."""
+    """CL-858 (S4): data that can break. It holds the migration step both SDKs share (`_migrate`) to
+    "applies nothing and keeps every row, the version and the checksum" for each real plugin that
+    has moved to SDK 2 (S5 and S6 add theirs). It cannot tell SDK 1 from SDK 2: the proof of the
+    MOVE itself, the SDK 2 order of register, publish, migrate, open on data that is already there,
+    is the deploy proof's two loads (start as SDK 1, then as SDK 2, on the same data)."""
     db = _world()
     project_id = str(db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"])  # type: ignore[index]
     seeds = {  # one row in each plugin's own table
