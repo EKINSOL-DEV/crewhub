@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import sysconfig
 import threading
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -171,10 +172,16 @@ class Watch:
 
 
 def in_memory_sqlite(database: Any, uri: bool) -> bool:
+    """`:memory:`, or a `file:` URI opened with `uri=True` whose query's `mode` is exactly `memory`."""
     name = str(database)
     if name == ":memory:":
         return True
-    return uri and name.startswith("file:") and "mode=memory" in name.partition("?")[2]
+    parts = urllib.parse.urlsplit(name)
+    return (
+        uri
+        and parts.scheme == "file"
+        and urllib.parse.parse_qs(parts.query).get("mode") == ["memory"]
+    )
 
 
 def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
