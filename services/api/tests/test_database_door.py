@@ -115,9 +115,23 @@ UNLOCKED = {
 
 
 def unlocked_uses(text: str) -> list[str]:
-    """The functions that name `_shared_conn` outside a `with self.lock:` block (one entry per site).
-    A function defined inside a lock block runs later, so its body starts outside the lock."""
+    """The functions that name `_shared_conn` outside a `with self.lock:` block (one entry per site),
+    and a name made from it (`c = self._shared_conn`) used outside such a block. A function defined
+    inside a lock block runs later, so its body starts outside the lock."""
     out: list[str] = []
+
+    def names_made_from_it(fn: ast.AST) -> set[str]:
+        made: set[str] = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None:
+                v = (
+                    n.value
+                )  # the connection itself, or an object built from it (not a result of it)
+                parts = [v, *v.args] if isinstance(v, ast.Call) else [v]
+                if any(isinstance(x, ast.Attribute) and x.attr == NAME for x in parts):
+                    targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                    made |= {t.id for t in targets if isinstance(t, ast.Name)}
+        return made
 
     def is_lock(item: ast.withitem) -> bool:
         e = item.context_expr
@@ -128,20 +142,27 @@ def unlocked_uses(text: str) -> list[str]:
             and e.value.id == "self"
         )
 
-    def walk(node: ast.AST, fn: str, locked: bool) -> None:
+    def walk(node: ast.AST, fn: str, locked: bool, made: frozenset[str] = frozenset()) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                walk(child, child.name, False)
+                walk(child, child.name, False, frozenset(names_made_from_it(child)))
             elif isinstance(child, ast.With | ast.AsyncWith):
                 held = locked or any(is_lock(i) for i in child.items)
                 for item in child.items:  # the lock expression itself is outside what it guards
-                    walk(item, fn, locked)
+                    walk(item, fn, locked, made)
                 for stmt in child.body:
-                    walk(ast.Module(body=[stmt], type_ignores=[]), fn, held)
+                    walk(ast.Module(body=[stmt], type_ignores=[]), fn, held, made)
             else:
                 if (isinstance(child, ast.Attribute) and child.attr == NAME) and not locked:
                     out.append(fn)
-                walk(child, fn, locked)
+                elif (
+                    isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Load)
+                    and child.id in made
+                    and not locked
+                ):
+                    out.append(fn)  # a name made from the connection, used outside the lock
+                walk(child, fn, locked, made)
 
     walk(ast.parse(text), "<module>", False)
     return out
@@ -156,6 +177,16 @@ def test_the_guard_of_the_lock_sees_a_use_outside_it_and_a_stale_entry() -> None
         "            def g():\n                return self._shared_conn\n"
     )
     assert unlocked_uses(later) == ["g"]  # a function defined in the block runs outside it
+    kept = (
+        "class D:\n    def f(self):\n        with self.lock:\n            c = self._shared_conn\n"
+        "        return c.execute('x')\n"
+    )
+    assert unlocked_uses(kept) == ["f"]  # a name made inside the lock and used after the block
+    used_inside = (
+        "class D:\n    def f(self):\n        with self.lock:\n            c = self._shared_conn\n"
+        "            return c.execute('x')\n"
+    )
+    assert unlocked_uses(used_inside) == []
 
 
 def test_every_use_of_the_shared_connection_in_db_sits_inside_the_lock_or_is_reviewed() -> None:
