@@ -49,6 +49,11 @@ codex and opencode ignore it.
 `crewhub ticket ask REF --question "..." [--option ...] [--on PERSON]` posts a round of questions and the ticket waits on the person asked. Default: the ticket's creator when that is a person. On a ticket an **agent**
 created there is no such default: pass **`--on <person>`** (the server says exactly that when it is missing). `--on` must be an enabled person.
 
+`crewhub ticket grill-withdraw REF --round N` (CL-813) takes ONE round back: its questions not sent yet lose their buttons, an answer to them is
+refused and they are never sent; one comment says which round was withdrawn. The other rounds stay open, and so does the ticket's wait, unless no
+open question is left (then it waits on nobody). The one who asked (while still a member of the project or the ticket's assignee), the project lead, an operator or an
+admin may do it. Replace a round by asking again and withdrawing the old one.
+
 ## The crewhub lead: leads and projects
 
 ```sh
