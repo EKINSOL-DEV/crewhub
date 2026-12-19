@@ -157,10 +157,10 @@ def _fill(db: Database) -> None:
             " VALUES ('la1', 1, 'h', 's', 'n', 'p', 'a', 1, 'blocked', 'c', 'open', 'boss', 'none', '{}', ?)",
             (TS,),
         )
-    conn.execute(
-        "INSERT INTO deliveries (id, event_seq, recipient_id, reason, lane_alert_id, created_at, updated_at) VALUES ('dl1', ?, 'boss', 'lane', 'la1', ?, ?)",
-        (seq, TS, TS),
-    )
+        conn.execute(
+            "INSERT INTO deliveries (id, event_seq, recipient_id, reason, lane_alert_id, created_at, updated_at) VALUES ('dl1', ?, 'boss', 'lane', 'la1', ?, ?)",
+            (seq, TS, TS),
+        )
 
 
 def test_every_viewer_class_sees_exactly_these_events_in_the_feed_and_in_the_stream() -> None:

@@ -155,7 +155,7 @@ def test_the_guard_sees_every_spelling_and_leaves_only_the_own_handles_alone() -
 
 
 # Inside `db/` ONLY these methods of `Database` may name `_shared_conn` at all, each as
-# `self._shared_conn` and under `with self.lock:`, except the pinned unlocked statements below.
+# `self._shared_conn`, and EVERY statement of them that names it is pinned below (text and lock).
 CONNECTION = "db/connection.py"
 REVIEWED = {
     (CONNECTION, "Database", "__init__"): "builds it: no other thread has the object yet",
@@ -170,32 +170,109 @@ REVIEWED = {
     (CONNECTION, "Database", "query_one"): "a read under the lock",
     (CONNECTION, "Database", "write"): "HANDS OUT the raw handle for one transaction, under the lock",
 }  # fmt: skip
-# the statements of the reviewed methods that are NOT under the lock, pinned by their text (each
-# one matches exactly one site; a changed, grown or stale entry fails)
-UNLOCKED = {
-    (CONNECTION, "Database", "__init__"): [
-        "self._shared_conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000)",
-        "self._shared_conn.row_factory = sqlite3.Row",
-        "self._shared_conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')",
-        "self._shared_conn.execute('PRAGMA foreign_keys = ON')",
-        "check_opened(self._shared_conn)",
-        "self._shared_conn.close()",
-        "_retry_locked(lambda: self._shared_conn.execute('PRAGMA journal_mode = WAL'), 20)",
-        "self._shared_conn.execute('PRAGMA synchronous = NORMAL')",
+# EVERY statement of a reviewed method that names the connection or a name bound from it (what
+# `db_violations` lists), pinned by its exact text and by whether it sits under `with self.lock:`.
+# A statement that is moved, changed, added or removed fails, so a handle cannot get out of a
+# reviewed method (a cursor fetched after the lock, an alias used after it) unseen. Each entry
+# matches exactly one site of `db/connection.py`.
+PINNED = {  # (class, method) -> [(under `with self.lock`, statement text)]
+    ("Database", "__init__"): [
+        (False, 'self._shared_conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000)'),
+        (False, 'self._shared_conn.row_factory = sqlite3.Row'),
+        (False, "self._shared_conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')"),
+        (False, "self._shared_conn.execute('PRAGMA foreign_keys = ON')"),
+        (False, 'check_opened(self._shared_conn)'),
+        (False, 'self._shared_conn.close()'),
+        (False, "_retry_locked(lambda: self._shared_conn.execute('PRAGMA journal_mode = WAL'), 20)"),
+        (False, "self._shared_conn.execute('PRAGMA synchronous = NORMAL')"),
     ],
-    (CONNECTION, "Database", "authorizer_open"): ["return id(self._shared_conn) in _AUTHORIZED"],
-    (CONNECTION, "Database", "owns"): ["return conn is self._shared_conn"],
-    (CONNECTION, "Database", "authorizing"): ["conn = self._shared_conn"],
+    ("Database", "close"): [
+        (True, 'self._shared_conn.close()'),
+    ],
+    ("Database", "pragma"): [
+        (True, "row = self._shared_conn.execute(f'PRAGMA {name}').fetchone()"),
+    ],
+    ("Database", "reading"): [
+        (True, 'window = ReadTx(self._shared_conn)'),
+        (True, 'yield window'),
+        (True, 'window._end()'),
+    ],
+    ("Database", "exclusive"): [
+        (True, 'yield self._shared_conn'),
+    ],
+    ("Database", "authorizer_open"): [
+        (False, 'return id(self._shared_conn) in _AUTHORIZED'),
+    ],
+    ("Database", "owns"): [
+        (False, 'return conn is self._shared_conn'),
+    ],
+    ("Database", "authorizing"): [
+        (False, 'conn = self._shared_conn'),
+        (True, 'id(conn) in _AUTHORIZED'),
+        (True, '_AUTHORIZED.add(id(conn))'),
+        (True, 'conn.set_authorizer(judge)'),
+        (True, 'conn.set_authorizer(None)'),
+        (True, '_AUTHORIZED.discard(id(conn))'),
+    ],
+    ("Database", "query"): [
+        (True, 'return self._shared_conn.execute(sql, params).fetchall()'),
+    ],
+    ("Database", "query_one"): [
+        (True, 'row: sqlite3.Row | None = self._shared_conn.execute(sql, params).fetchone()'),
+    ],
+    ("Database", "write"): [
+        (True, "_retry_locked(lambda: self._shared_conn.execute('BEGIN IMMEDIATE'), 3)"),
+        (True, 'state = None if pending is None else pending.begin(self._shared_conn)'),
+        (True, 'yield self._shared_conn'),
+        (True, 'pending.finish(self._shared_conn, state)'),
+        (True, 'guard(self._shared_conn)'),
+        (True, "self._shared_conn.execute('COMMIT')"),
+        (True, 'self._shared_conn.in_transaction'),
+        (True, "self._shared_conn.execute('ROLLBACK')"),
+        (True, 'self._shared_conn.in_transaction'),
+        (True, "self._shared_conn.execute('ROLLBACK')"),
+    ],
 }  # fmt: skip
 
 
-def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, str, str]]]:
-    """(the problems, the unlocked statements) of one module of `db/`: `_shared_conn` named by a
-    plain name or a string, or on anything but `self`, or by a method that is not reviewed (another
-    class, a module function, a module of a nested folder), or outside `with self.lock:` (a nested
-    function runs later, so it starts outside the lock)."""
+def _names_bound_from_it(fn: ast.AST) -> set[str]:
+    """The names a method binds from the connection (`c = self._shared_conn`, `w = ReadTx(self._shared_conn)`,
+    and `alias = c`, to a fixed point): a statement that uses one is as pinned as one that names it."""
+    names: set[str] = set()
+
+    def carries(v: ast.AST) -> bool:
+        parts = [v, *v.args] if isinstance(v, ast.Call) else [v]
+        return any(
+            (isinstance(x, ast.Attribute) and x.attr == NAME)
+            or (isinstance(x, ast.Name) and x.id in names)
+            for x in parts
+        )
+
+    grown = True
+    while grown:
+        grown = False
+        for n in ast.walk(fn):
+            if (
+                isinstance(n, ast.Assign | ast.AnnAssign)
+                and n.value is not None
+                and carries(n.value)
+            ):
+                for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                    if isinstance(t, ast.Name) and t.id not in names:
+                        names.add(t.id)
+                        grown = True
+    return names
+
+
+def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, str, bool, str]]]:
+    """(the problems, the statements) of one module of `db/`. A problem: `_shared_conn` as a plain
+    name or a string, or on anything but `self`, or in a method that is not reviewed (another class,
+    a module function, a module of a nested folder). The statements: EVERY statement of a reviewed
+    method that names the connection or a name bound from it, as (file, class, method, under
+    `with self.lock`, its text). A function nested in a lock starts outside it."""
     problems: list[str] = []
-    unlocked: list[tuple[str, str, str, str]] = []
+    sites: list[tuple[str, str, str, bool, str]] = []
+    seen: set[int] = set()
 
     def is_lock(item: ast.withitem) -> bool:
         e = item.context_expr
@@ -206,100 +283,142 @@ def db_violations(text: str, rel: str) -> tuple[list[str], list[tuple[str, str, 
             and e.value.id == "self"
         )
 
-    def go(node: ast.AST, cls: str, method: str, locked: bool, stmt: ast.AST | None) -> None:
+    def go(
+        node: ast.AST,
+        cls: str,
+        method: str,
+        locked: bool,
+        stmt: ast.AST | None,
+        names: frozenset[str],
+    ) -> None:
         for child in ast.iter_child_nodes(node):
-            c, m, lk = cls, method, locked
+            c, m, lk, nm = cls, method, locked, names
             s = child if isinstance(child, ast.stmt) else stmt
             if isinstance(child, ast.ClassDef):
-                c, m, lk = child.name, "", False
+                c, m, lk, nm = child.name, "", False, frozenset()
             elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
                 if isinstance(node, ast.ClassDef):
                     m = child.name  # a method
+                    nm = frozenset(_names_bound_from_it(child))
                 lk = False  # any function body starts outside the lock
-            if (
-                (isinstance(child, ast.Attribute) and child.attr == NAME)
-                or (isinstance(child, ast.Name) and child.id == NAME)
-                or (isinstance(child, ast.Constant) and child.value == NAME)
-            ):
-                where, key = f"{rel}:{child.lineno}", (rel, c, m)
+            direct = (isinstance(child, ast.Attribute) and child.attr == NAME) or (
+                isinstance(child, ast.Name) and child.id == NAME
+            )
+            named = direct or (isinstance(child, ast.Constant) and child.value == NAME)
+            key = (rel, c, m)
+            if named:
+                where = f"{rel}:{child.lineno}"
                 if not isinstance(child, ast.Attribute):
                     problems.append(f"{where}: {NAME} as a name or a string")
                 elif not (isinstance(child.value, ast.Name) and child.value.id == "self"):
                     problems.append(f"{where}: {NAME} of something but self")
                 elif key not in REVIEWED:
                     problems.append(f"{where}: {NAME} in {c or '-'}.{m or '-'}, not reviewed")
-                elif not lk:
-                    unlocked.append((*key, _site_text(s)))
+            alias = isinstance(child, ast.Name) and child.id in nm
+            if (direct or alias) and s is not None and id(s) not in seen and key in REVIEWED:
+                seen.add(id(s))
+                sites.append((*key, lk, _site_text(s)))
             if isinstance(child, ast.With | ast.AsyncWith) and any(is_lock(i) for i in child.items):
                 for item in child.items:
-                    go(item, c, m, lk, s)
+                    go(item, c, m, lk, s, nm)
                 for st in child.body:
-                    go(ast.Module(body=[st], type_ignores=[]), c, m, True, st)
+                    go(ast.Module(body=[st], type_ignores=[]), c, m, True, st, nm)
             else:
-                go(child, c, m, lk, s)
+                go(child, c, m, lk, s, nm)
 
-    go(ast.parse(text), "", "", False, None)
-    return problems, unlocked
+    go(ast.parse(text), "", "", False, None, frozenset())
+    return problems, sites
 
 
-def _pinned() -> set[tuple[str, str, str, str]]:
-    return {(*key, text) for key, texts in UNLOCKED.items() for text in texts}
+def _pinned() -> list[tuple[str, str, str, bool, str]]:
+    return sorted(
+        (CONNECTION, cls, method, locked, text)
+        for (cls, method), items in PINNED.items()
+        for locked, text in items
+    )
 
 
 def _refused(text: str, rel: str = CONNECTION) -> bool:
-    problems, unlocked = db_violations(text, rel)
-    return bool(problems) or any(site not in _pinned() for site in unlocked)
+    problems, sites = db_violations(text, rel)
+    return bool(problems) or sorted(sites) != _pinned()
 
 
-def test_inside_db_only_reviewed_methods_name_the_shared_connection_under_the_lock() -> None:
+def test_inside_db_only_reviewed_methods_name_the_shared_connection_as_pinned() -> None:
     problems: list[str] = []
-    unlocked: list[tuple[str, str, str, str]] = []
+    sites: list[tuple[str, str, str, bool, str]] = []
     base = API / "src" / "crewhub_loops"
     for p in sorted((base / "db").rglob("*.py")):  # a nested folder of db/ is read too
         got = db_violations(p.read_text(encoding="utf-8"), p.relative_to(base).as_posix())
         problems += got[0]
-        unlocked += got[1]
+        sites += got[1]
     assert not problems, problems
-    assert sorted(unlocked) == sorted(_pinned())  # a changed, grown or stale statement fails
-    assert set(UNLOCKED) <= set(REVIEWED)
+    assert sorted(sites) == _pinned()  # a moved, changed, grown or stale statement fails
+    assert {(CONNECTION, c, m) for c, m in PINNED} <= set(REVIEWED)
 
 
-def test_the_guard_of_the_lock_refuses_the_ways_a_handle_can_get_out() -> None:
-    def method(name: str, body: str, cls: str = "Database") -> str:
+def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_reviewed_method() -> (
+    None
+):
+    """Each fixture is the body of the real `query()` (a reviewed method) with a way out: only that
+    method is read (the whole file is the next test), and it must show exactly what is pinned."""
+    one = [(c, m, lk, t) for (_f, c, m, lk, t) in _pinned() if m == "query"]
+    assert (
+        len(one) == 1
+    )  # the real one: `return self._shared_conn.execute(...).fetchall()` under the lock
+
+    def in_query(body: str) -> str:
         lines = "".join(f"        {line}\n" for line in body.splitlines())
-        return f"class {cls}:\n    def {name}(self, other):\n{lines}"
+        return f"class Database:\n    def query(self, sql, params=()):\n{lines}"
 
-    escapes = {  # none of these methods is a reviewed one
-        "a cursor returned after the lock": "with self.lock:\n    cursor = self._shared_conn.cursor()\nreturn cursor.execute('x')",
-        "a chained alias": "with self.lock:\n    c = self._shared_conn\n    alias = c\nreturn alias.execute('x')",
-        "a closure": "with self.lock:\n    c = self._shared_conn\n    def later():\n        return c.execute('x')\nreturn later()",
+    def refused_in_query(text: str) -> bool:
+        problems, sites = db_violations(text, CONNECTION)
+        return bool(problems) or [(c, m, lk, t) for (_f, c, m, lk, t) in sorted(sites)] != one
+
+    good = "with self.lock:\n    return self._shared_conn.execute(sql, params).fetchall()"
+    assert not refused_in_query(in_query(good))
+    inside = {  # each INSIDE `query()`, a reviewed method
+        "a cursor read after the lock": "with self.lock:\n    cursor = self._shared_conn.execute(sql, params)\nreturn cursor.fetchall()",
+        "a direct alias used after the lock": "with self.lock:\n    c = self._shared_conn\nreturn c.execute(sql, params).fetchall()",
+        "a chained alias": "with self.lock:\n    c = self._shared_conn\n    alias = c\nreturn alias.execute(sql, params).fetchall()",
+        "a closure": "with self.lock:\n    c = self._shared_conn\n    def later():\n        return c.execute(sql, params).fetchall()\nreturn later()",
         "a keyword argument": "with self.lock:\n    return Tx(conn=self._shared_conn)",
-        "a lambda": "return lambda: self._shared_conn.execute('x')",
+        "a lambda": "return lambda: self._shared_conn.execute(sql, params).fetchall()",
         "a bound method": "with self.lock:\n    return self._shared_conn.execute",
+        "another object's connection under this lock": "with self.lock:\n    return other._shared_conn.execute(sql, params).fetchall()",
+        "getattr with the string": "with self.lock:\n    return getattr(self, '_shared_conn').execute(sql, params).fetchall()",
+        "vars with the string": "with self.lock:\n    return vars(self)['_shared_conn'].execute(sql, params).fetchall()",
+        "a bare name": "return _shared_conn.execute(sql, params).fetchall()",
+        "no lock": "return self._shared_conn.execute(sql, params).fetchall()",
+        "a closure defined in the lock": "with self.lock:\n    def later():\n        return self._shared_conn.execute(sql, params).fetchall()\nreturn later()",
+        "another lock": "with other.lock:\n    return self._shared_conn.execute(sql, params).fetchall()",
     }  # fmt: skip
-    for what, body in escapes.items():
-        assert _refused(method("sneaky", body)), what
-    inside = "with self.lock:\n    return self._shared_conn.execute('x')"
-    assert not _refused(method("query", inside))  # a reviewed method under the lock is fine
-    for what, body in {
-        "another object's connection under this lock": "with self.lock:\n    return other._shared_conn.execute('x')",
-        "getattr with the string": "with self.lock:\n    return getattr(self, '_shared_conn')",
-        "vars with the string": "with self.lock:\n    return vars(self)['_shared_conn']",
-        "a bare name": "return _shared_conn",
-        "no lock": "return self._shared_conn.execute('x')",
-        "a closure in the lock": "with self.lock:\n    def later():\n        return self._shared_conn",
-        "another lock": "with other.lock:\n    return self._shared_conn.execute('x')",
-    }.items():  # fmt: skip
-        assert _refused(method("query", body)), what
-    assert _refused(method("query", inside), "db/sub/x.py")  # a nested folder of db/
-    assert _refused(method("query", inside, "Other"))  # another class
-    assert _refused("def f(db):\n    return db._shared_conn\n")  # a module function
-    # a pinned statement of a reviewed method, changed, is not the reviewed one any more
-    assert not _refused(method("owns", "return conn is self._shared_conn"))
-    assert _refused(method("owns", "return self._shared_conn.execute('x')"))
+    for what, body in inside.items():
+        assert refused_in_query(in_query(body)), what
+
+
+def test_the_guard_of_the_lock_refuses_a_moved_or_changed_pinned_statement_and_a_new_home() -> None:
+    real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
+
+    def mutated(old: str, new: str) -> str:
+        assert real.count(old) == 1, old
+        return real.replace(old, new)
+
+    # the cleanup of `authorizing()` moved outside the lock
+    cleanup = "                _AUTHORIZED.discard(id(conn))\n"
     assert _refused(
-        method("owns", "return conn is self._shared_conn or self._shared_conn.execute('x')")
+        mutated(cleanup, "                pass\n        _AUTHORIZED.discard(id(conn))\n")
     )
+    # a pinned unlocked statement changed, a new method, a nested folder, another class, a module function
+    assert _refused(
+        mutated("return conn is self._shared_conn", "return self._shared_conn.execute('x')")
+    )
+    assert _refused(
+        real
+        + "\n    def peek(self):\n        with self.lock:\n            return self._shared_conn.cursor()\n"
+    )
+    assert _refused(real, "db/sub/x.py")
+    assert _refused(real.replace("class Database:", "class Other:"))
+    assert _refused(real + "\n\ndef f(db):\n    return db._shared_conn\n")
 
 
 def test_no_module_outside_the_database_package_names_the_shared_connection() -> None:
