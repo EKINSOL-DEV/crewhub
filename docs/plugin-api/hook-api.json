@@ -546,6 +546,32 @@
     },
     {
       "args": [
+        "facts"
+      ],
+      "doc": "The words and the recipient of an intervention; core validates them.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "compose_nudge",
+      "result": "Composition",
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
+    },
+    {
+      "args": [
+        "facts"
+      ],
+      "doc": "A queued nudge or notice is about to be sent, settled or shown: allow or deny.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "delivery_check",
+      "result": "DeliveryAnswer",
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
+    },
+    {
+      "args": [
         "event_type",
         "ticket_id"
       ],
@@ -557,6 +583,32 @@
       "reverse": false,
       "scope": "project",
       "status": "called"
+    },
+    {
+      "args": [
+        "facts"
+      ],
+      "doc": "An observed watchdog decision for one ticket: intervene (nudge, escalate) or not.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "on_observation",
+      "result": "ObservationAnswer",
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
+    },
+    {
+      "args": [
+        "batch"
+      ],
+      "doc": "The candidates of one Planned pass, installation wide: which of them are eligible.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "on_planned_scan",
+      "result": "Eligible",
+      "reverse": false,
+      "scope": "installation",
+      "status": "declared_only"
     },
     {
       "args": [
@@ -584,5 +636,5 @@
       "status": "called"
     }
   ],
-  "version": "2.1.0"
+  "version": "2.2.0"
 }

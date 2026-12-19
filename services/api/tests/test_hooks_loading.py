@@ -5,6 +5,7 @@ own three. Nothing here calls a hook but `on_unload` (at the stop): every other 
 import ast
 import json
 import re
+import shutil
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -1050,3 +1051,30 @@ def test_every_start_says_once_for_each_sdk1_plugin_and_for_no_sdk2_one(
             line.format("old-b"),
         ]
         assert [i.manifest.id for i in registry.list()] == ["new", "old-a", "old-b"]  # all load
+
+
+def test_a_plugin_cannot_register_a_watchdog_decision_hook_however_it_marks_the_function(
+    tmp_path: Path,
+) -> None:
+    """CL-859 W1: the four decision hooks are declared, not open: `collect` refuses a function marked
+    for one of them (the marker is importable by a plugin today, so it is the mark that counts),
+    while `on_state_changed`, declared only since 2.1, still takes a registration."""
+    plugins = tmp_path / "plugins"
+    code = (
+        "from crewhub_loops.hooks import hookimpl\n\n"
+        "def register(ctx):\n"
+        "    @hookimpl({hook!r})\n"
+        "    def impl():\n"
+        "        return None\n\n"
+        "    ctx.hooks.register(impl)\n"
+    )
+    for name in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge"):
+        folder = plugin(plugins, "hello", code.format(hook=name))
+        manifest = discover_plugins(plugins)[0][1]
+        with pytest.raises(PluginError, match="not open to plugins yet") as refused:
+            hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "hello")
+        shutil.rmtree(folder)
+    folder = plugin(plugins, "hello", code.format(hook="on_state_changed"))
+    manifest = discover_plugins(plugins)[0][1]
+    assert hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
