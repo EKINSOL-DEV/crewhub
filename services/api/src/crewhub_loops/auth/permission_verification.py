@@ -55,23 +55,36 @@ REASONS = {
     "grant_world": (
         "a project_admin right (a grant, with and without) is not built in the world yet (part A2)"
     ),
-    "grant_world_key": (
-        "a project_admin right (a grant, with and without) is not built in the world yet "
-        "(part A2); the admin key needs a delegation as well"
-    ),
     "lead_rights": (
         "the agent is refused by the project_admin right check (domain/rights.py:99-101) before "
         "the lead-change rule: no proof of that rule"
     ),
     "delegation": "the admin key needs an owner-confirmed delegation (not built)",
-    "checklist": "a real checklist line needs an automation: no success to assert",
-    "report_age": "a report old enough to archive is not built: no success to assert",
 }
 
 # The alternate paths of an action that no probe covers yet (name -> why). They block enforcement
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
+    "milestone.admin:archive-move-restore-create": (
+        "archiving, moving, restoring and creating a milestone call the same project-admin check "
+        "from their own roads; only renaming (PATCH) is probed"
+    ),
+    "project.labels:create-and-delete": (
+        "creating and deleting a project label call the same check from their own roads; "
+        "only renaming is probed"
+    ),
+    "project.labels:global-labels": (
+        "a global label (no project) needs a global project_admin right: its own standing, "
+        "not probed"
+    ),
+    "project.repos:create-road": (
+        "adding a repo calls the same check from its own road; only changing a repo is probed"
+    ),
+    "project.repo_admin:unretire-and-release-target": (
+        "unretiring a repo and setting the release target share the retire road's admin check "
+        "(require_admin_or_lead) on their own roads; only retiring is probed"
+    ),
     "project.create_setup:start-from-repo": (
         "starting a project from a repo (startFrom) has its own admin check; "
         "only installing the type's draft rules is probed"
@@ -322,12 +335,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("intake.submit", "reader", "planned_no_route", "planned"),
     ("intake.submit", "router", "planned_no_route", "planned"),
     ("intake.submit", "service", "planned_no_route", "planned"),
-    ("milestone.admin", "admin", "unprobed", "grant_world"),
-    ("milestone.admin", "admin_key", "unprobed", "grant_world"),
+    ("milestone.admin", "admin_key", "unprobed", "delegation"),
     ("milestone.admin", "agent", "unprobed", "grant_world"),
     ("milestone.admin", "builder", "credential_door", "door"),
     ("milestone.admin", "designated_lead", "unprobed", "grant_world"),
-    ("milestone.admin", "member", "unprobed", "grant_world"),
     ("milestone.admin", "operator", "unprobed", "grant_world"),
     ("milestone.admin", "reader", "credential_door", "door"),
     ("milestone.admin", "router", "unprobed", "grant_world"),
@@ -353,12 +364,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("plugin.switch", "builder", "credential_door", "door"),
     ("plugin.switch", "reader", "credential_door", "door"),
     ("plugin.switch", "service", "smoke_only", "smoke"),
-    ("project.admin_fields", "admin", "unprobed", "grant_world"),
-    ("project.admin_fields", "admin_key", "unprobed", "grant_world"),
+    ("project.admin_fields", "admin_key", "unprobed", "delegation"),
     ("project.admin_fields", "agent", "unprobed", "grant_world"),
     ("project.admin_fields", "builder", "credential_door", "door"),
     ("project.admin_fields", "designated_lead", "unprobed", "grant_world"),
-    ("project.admin_fields", "member", "unprobed", "grant_world"),
     ("project.admin_fields", "operator", "unprobed", "grant_world"),
     ("project.admin_fields", "reader", "credential_door", "door"),
     ("project.admin_fields", "router", "unprobed", "grant_world"),
@@ -367,12 +376,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("project.automations", "builder", "credential_door", "door"),
     ("project.automations", "reader", "credential_door", "door"),
     ("project.automations", "service", "smoke_only", "smoke"),
-    ("project.configure", "admin", "unprobed", "grant_world"),
-    ("project.configure", "admin_key", "unprobed", "grant_world"),
+    ("project.configure", "admin_key", "unprobed", "delegation"),
     ("project.configure", "agent", "unprobed", "grant_world"),
     ("project.configure", "builder", "credential_door", "door"),
     ("project.configure", "designated_lead", "unprobed", "grant_world"),
-    ("project.configure", "member", "unprobed", "grant_world"),
     ("project.configure", "operator", "unprobed", "grant_world"),
     ("project.configure", "reader", "credential_door", "door"),
     ("project.configure", "router", "unprobed", "grant_world"),
@@ -397,12 +404,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("project.image", "builder", "credential_door", "door"),
     ("project.image", "reader", "credential_door", "door"),
     ("project.image", "service", "smoke_only", "smoke"),
-    ("project.labels", "admin", "unprobed", "grant_world"),
-    ("project.labels", "admin_key", "unprobed", "grant_world"),
+    ("project.labels", "admin_key", "unprobed", "delegation"),
     ("project.labels", "agent", "unprobed", "grant_world"),
     ("project.labels", "builder", "credential_door", "door"),
     ("project.labels", "designated_lead", "unprobed", "grant_world"),
-    ("project.labels", "member", "unprobed", "grant_world"),
     ("project.labels", "operator", "unprobed", "grant_world"),
     ("project.labels", "reader", "credential_door", "door"),
     ("project.labels", "router", "unprobed", "grant_world"),
@@ -426,15 +431,13 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("project.members_remove", "builder", "credential_door", "door"),
     ("project.members_remove", "reader", "credential_door", "door"),
     ("project.members_remove", "service", "smoke_only", "smoke"),
-    ("project.repo_admin", "admin", "unprobed", "grant_world_key"),
-    ("project.repo_admin", "admin_key", "unprobed", "grant_world_key"),
-    ("project.repo_admin", "agent", "unprobed", "grant_world_key"),
+    ("project.repo_admin", "admin_key", "unprobed", "delegation"),
+    ("project.repo_admin", "agent", "unprobed", "grant_world"),
     ("project.repo_admin", "builder", "credential_door", "door"),
-    ("project.repo_admin", "designated_lead", "unprobed", "grant_world_key"),
-    ("project.repo_admin", "member", "unprobed", "grant_world_key"),
-    ("project.repo_admin", "operator", "unprobed", "grant_world_key"),
+    ("project.repo_admin", "designated_lead", "unprobed", "grant_world"),
+    ("project.repo_admin", "operator", "unprobed", "grant_world"),
     ("project.repo_admin", "reader", "credential_door", "door"),
-    ("project.repo_admin", "router", "unprobed", "grant_world_key"),
+    ("project.repo_admin", "router", "unprobed", "grant_world"),
     ("project.repo_admin", "service", "smoke_only", "smoke"),
     ("project.report_comment_edit", "admin_key", "smoke_only", "smoke"),
     ("project.report_comment_edit", "builder", "credential_door", "door"),
@@ -444,7 +447,6 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("project.reports", "builder", "credential_door", "door"),
     ("project.reports", "reader", "credential_door", "door"),
     ("project.reports", "service", "smoke_only", "smoke"),
-    ("project.reports_bulk", "admin", "unprobed", "report_age"),
     ("project.reports_bulk", "admin_key", "smoke_only", "smoke"),
     ("project.reports_bulk", "builder", "credential_door", "door"),
     ("project.reports_bulk", "reader", "credential_door", "door"),
@@ -457,12 +459,10 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("project.reports_export", "builder", "credential_door", "door"),
     ("project.reports_export", "reader", "credential_door", "door"),
     ("project.reports_export", "service", "smoke_only", "smoke"),
-    ("project.repos", "admin", "unprobed", "grant_world"),
-    ("project.repos", "admin_key", "unprobed", "grant_world"),
+    ("project.repos", "admin_key", "unprobed", "delegation"),
     ("project.repos", "agent", "unprobed", "grant_world"),
     ("project.repos", "builder", "credential_door", "door"),
     ("project.repos", "designated_lead", "unprobed", "grant_world"),
-    ("project.repos", "member", "unprobed", "grant_world"),
     ("project.repos", "operator", "unprobed", "grant_world"),
     ("project.repos", "reader", "credential_door", "door"),
     ("project.repos", "router", "unprobed", "grant_world"),
@@ -531,10 +531,8 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.assign", "builder", "credential_door", "door"),
     ("ticket.assign", "reader", "credential_door", "door"),
     ("ticket.assign", "service", "smoke_only", "smoke"),
-    ("ticket.checklist", "admin", "unprobed", "checklist"),
     ("ticket.checklist", "admin_key", "smoke_only", "smoke"),
     ("ticket.checklist", "builder", "credential_door", "door"),
-    ("ticket.checklist", "member", "unprobed", "checklist"),
     ("ticket.checklist", "reader", "credential_door", "door"),
     ("ticket.checklist", "service", "smoke_only", "smoke"),
     ("ticket.close", "admin_key", "smoke_only", "smoke"),

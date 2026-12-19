@@ -48,11 +48,13 @@ plugin.switch designated_lead | 403 forbidden | Humans only
 plugin.switch member | 403 forbidden | Admin only
 plugin.switch operator | 403 forbidden | Humans only
 plugin.switch router | 403 forbidden | Humans only
+project.admin_fields member | 403 forbidden | Admin only
 project.automations agent | 403 forbidden | Admin only
 project.automations designated_lead | 403 forbidden | Admin only
 project.automations member | 403 forbidden | Admin only
 project.automations operator | 403 forbidden | Admin only
 project.automations router | 403 forbidden | Admin only
+project.configure member | 403 forbidden | Admin only
 project.create_archive agent | 403 forbidden | Admin only
 project.create_archive designated_lead | 403 forbidden | Admin only
 project.create_archive member | 403 forbidden | Admin only
@@ -79,6 +81,7 @@ project.image designated_lead | 403 forbidden | Admin only
 project.image member | 403 forbidden | Admin only
 project.image operator | 403 forbidden | Admin only
 project.image router | 403 forbidden | Admin only
+project.labels member | 403 forbidden | Admin only
 project.lead admin_key | 403 owner_only | Only the owner or crewhub lead may do this
 project.lead member | 403 forbidden | Admin only
 project.links admin | 403 owner_only | Only the signed-in owner may do this
@@ -97,6 +100,7 @@ project.members_remove designated_lead | 403 forbidden | Admin only
 project.members_remove member | 403 forbidden | Admin only
 project.members_remove operator | 403 forbidden | Admin only
 project.members_remove router | 403 forbidden | Admin only
+project.repo_admin member | 403 forbidden | Admin only
 project.report_comment_edit admin | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit agent | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit designated_lead | 403 forbidden | Only the author can edit a comment
@@ -115,6 +119,7 @@ project.reports_change operator | 403 forbidden | Only the author or an admin ca
 project.reports_change router | 403 forbidden | Only the author or an admin can change a report
 project.reports_export agent | 404 not_found | Project not found
 project.reports_export router | 404 not_found | Project not found
+project.repos member | 403 forbidden | Admin only
 project.rules agent | 403 forbidden | Admin only
 project.rules designated_lead | 403 forbidden | Admin only
 project.rules member | 403 forbidden | Admin only
