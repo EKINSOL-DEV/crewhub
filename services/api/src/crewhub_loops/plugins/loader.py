@@ -36,7 +36,7 @@ from crewhub_loops.contracts.plugins import (
 from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import hook_load, loader_state, migrations
+from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -54,8 +54,7 @@ log = logging.getLogger(__name__)
 def plugins_dir(settings: Settings) -> Path:
     if settings.plugins_dir != Path():
         return settings.plugins_dir
-    image = Path("/app/plugins")
-    return image if image.is_dir() else Path(__file__).resolve().parents[5] / "plugins"
+    return bundled.program_plugins_dir()
 
 
 @dataclass
@@ -221,7 +220,7 @@ def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
         seen[manifest.id] = folder
         found.append((folder, manifest))
     _refuse_overlap([m.id for _, m in found])
-    _refuse_reserved([m.id for _, m in found])
+    _refuse_reserved(found)
     return found
 
 
@@ -257,10 +256,15 @@ def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
                 )
 
 
-def _refuse_reserved(ids: list[str]) -> None:
+def _refuse_reserved(found: list[tuple[Path, PluginManifest]]) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
-    plugin's: two entries of one scope would share it. Stop the start, naming the plugin."""
-    taken = refuse_reserved_ids(ids)
+    plugin's: two entries of one scope would share it. Stop the start, naming the plugin.
+    CL-859 R1a: the one exemption is a genuine bundled built-in (`plugins/bundled.py`: the closed
+    list of two names, the program's own folder, the reviewed inventory); everything else is
+    judged as ever."""
+    taken = refuse_reserved_ids(
+        [m.id for folder, m in found if not bundled.is_bundled(folder, m)]
+    )
     if taken is not None:
         raise PluginError(
             f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
