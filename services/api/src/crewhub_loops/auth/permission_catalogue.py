@@ -306,6 +306,15 @@ ACTIONS: tuple[Action, ...] = (
         "that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass",
     ),
     _a(
+        "card.withdraw",
+        "comment",
+        "Withdraw one Grill round",
+        "-YCYY----",
+        note="the agent that asked the round while still a member of the project or the ticket's "
+        "assignee, the project's lead, an operator or an admin person; not the assignee for a "
+        "round it did not ask, not the person asked (domain/waits.py may_withdraw_round, CL-813)",
+    ),
+    _a(
         "card.answer",
         "comment",
         "Answer or send a Grill card",
@@ -787,6 +796,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_T}/progress"): ("ticket.progress",),
     ("POST", f"{_T}/grill/send"): ("card.answer",),
     ("POST", f"{_T}/grill/{{position}}/answer"): ("card.answer",),
+    ("POST", f"{_T}/grill/rounds/{{round_no}}/withdraw"): ("card.withdraw",),
     # milestones
     ("POST", f"{_P}/milestones"): ("milestone.admin",),
     ("PATCH", _M): ("milestone.admin",),

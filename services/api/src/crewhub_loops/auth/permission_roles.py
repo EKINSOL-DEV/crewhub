@@ -102,6 +102,7 @@ LEAD_AGENT = _role(
     "lead_agent",
     "A designated lead agent: asks cards, proposes automations, keeps the lead-only actions",
     "card.ask",
+    "card.withdraw",
     "ticket.progress",
     "automation.propose",
     "ticket.unarchive",
