@@ -98,6 +98,7 @@ def pytest_runtest_setup(item: Any) -> None:
         )
     _live_paths_held[:] = live_paths_guard.arm(item.nodeid)
     release_env.begin()  # what was read outside a test is held for the session's end
+    _bitbucket_violations.clear()  # CL-875: judged by the teardown wrapper, after every finalizer
     _process_module[0] = getattr(
         getattr(item, "module", None), "__name__", None
     )  # before any fixture of the test (a module fixture too) is built; None for a stand-in item (test_live_paths_guard calls this hook by hand)
@@ -127,6 +128,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     """CL-635 (C): the whole run of one test (setup with its module fixtures, call, teardown) is wrapped: no plugins for an app of a module that does not use one, and the setting is put
     back when the test is over, whatever happened. A wrapper of the protocol (not of the setup hook) so that a test that calls a hook by hand with a stand-in item cannot leave it set."""
     module = getattr(getattr(item, "module", None), "__name__", None)
+    _current_item[0] = item  # CL-875: `_cached_openapi` asks which test is running
     no_plugins.arm(module)
     caller_env.plant_sentinels(
         module
@@ -134,6 +136,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     try:
         return (yield)
     finally:
+        _current_item[0] = None
         try:
             caller_env.take_out_sentinels()
         finally:  # CL-633 (review): the plugin switch is put back whatever the sentinels' cleanup does
@@ -161,13 +164,17 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
         starts = _take_process_starts()
         if starts:
             error.add_note("\n".join(starts))
+        bitbucket = _take_bitbucket_violations()
+        if bitbucket:
+            error.add_note("\n".join(bitbucket))
         raise
     held, mine = list(_live_paths_held), live_paths_guard.disarm()
     _live_paths_held.clear()
     text = live_paths_guard.failure_text(item.nodeid, held, mine)
     reads = release_env.failure_text(item.nodeid, release_env.end())
     starts = _take_process_starts()
-    text = "\n".join(filter(None, [text, reads, *starts]))
+    bitbucket = _take_bitbucket_violations()
+    text = "\n".join(filter(None, [text, reads, *starts, *bitbucket]))
     if text:
         pytest.fail(text, pytrace=False)
     return result
@@ -514,12 +521,52 @@ from crewhub_loops.api.security import iter_api_routes  # noqa: E402
 
 _real_openapi = FastAPI.openapi
 _schemas: dict[frozenset[tuple[str, tuple[str, ...]]], dict[str, Any]] = {}
+# CL-875: the bitbucket-only route set is built by the session fixture `bitbucket_only_schema`, in the worker of a module that asks for it, not on every worker at
+# the session start. ONE identity for the guard and the cache: the route set's key (below). It is the bitbucket-only set when it is the default core route set
+# (`_core_key`, recorded at the session start from the no-plugin app) plus routes under `/api/plugins/bitbucket/` and nothing else, whatever other plugin is
+# installed without routes. A test that reaches that schema must have the fixture's own value (`_bitbucket_only_token`: a parameter or a local fixture of the same
+# name does not count), and the schema must be there. Otherwise the violation is RECORDED before the error is raised (cleared in `pytest_runtest_setup`), and
+# the teardown wrapper fails the test AFTER every finalizer, module and session ones included, as for a live-path touch: a route handler that turns the error into
+# a 500, in the test, a module fixture's setup or a finalizer, cannot hide it. Never a silent build in a test's own time (CL-425).
+BITBUCKET_ONLY = "bitbucket_only_schema"
+_BITBUCKET_ROUTES = "/api/plugins/bitbucket/"
+_bitbucket_only_token = object()
+_bitbucket_violations: list[str] = []
+_building_bitbucket_only = [False]
+_core_key: list[frozenset[tuple[str, tuple[str, ...]]]] = []
+# the test being run (`pytest_runtest_protocol`), None outside one
+_current_item: list[Any] = [None]
+
+
+def _route_key(app: FastAPI) -> frozenset[tuple[str, tuple[str, ...]]]:
+    return frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(app))
+
+
+def _is_bitbucket_only(key: frozenset[tuple[str, tuple[str, ...]]]) -> bool:
+    if not _core_key or not _core_key[0] <= key:
+        return False
+    extra = key - _core_key[0]
+    return bool(extra) and all(path.startswith(_BITBUCKET_ROUTES) for path, _ in extra)
 
 
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
+    key = _route_key(self)
+    if _is_bitbucket_only(key) and not _building_bitbucket_only[0]:
+        item = _current_item[0]
+        asked = (
+            item is not None
+            and getattr(item, "funcargs", {}).get(BITBUCKET_ONLY) is _bitbucket_only_token
+        )
+        if not asked or key not in _schemas:
+            message = (
+                f"CL-875: {getattr(item, 'nodeid', 'outside a test')} reaches the schema of the bitbucket-only route set without the `{BITBUCKET_ONLY}` fixture having run for it: "
+                f'give its module `pytestmark = pytest.mark.usefixtures("{BITBUCKET_ONLY}")` (conftest builds it once per worker, in the setup)'
+            )
+            if item is not None:
+                _bitbucket_violations.append(message)
+            raise RuntimeError(message)
     if self.openapi_schema is not None:
         return self.openapi_schema
-    key = frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(self))
     if key not in _schemas:
         _schemas[key] = _real_openapi(self)
     self.openapi_schema = _schemas[key]
@@ -527,6 +574,58 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
 
 
 FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
+
+
+def _warm_route_set(
+    state: Path, plugins_dir: Path | None
+) -> frozenset[tuple[str, tuple[str, ...]]]:
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key."""
+    from fastapi.testclient import TestClient
+
+    from crewhub_loops.api.main import create_app
+    from crewhub_loops.settings import Settings
+
+    repo = Path(__file__).resolve().parents[3]
+    settings = Settings(
+        state_dir=state,
+        db_path=Path(":memory:"),
+        uploads_dir=state / "uploads",
+        config_dir=repo / "config",
+        watchdog_mode="off",
+        owner_user_id=OWNER_ID,
+        **({} if plugins_dir is None else {"plugins_dir": plugins_dir}),
+    )
+    with TestClient(create_app(settings), base_url="http://localhost") as client:
+        client.app.openapi()  # type: ignore[attr-defined]
+        return _route_key(client.app)  # type: ignore[arg-type]
+
+
+@pytest.fixture(scope="session")
+def bitbucket_only_schema() -> object:
+    """CL-875: the schema of an app whose only plugin is bitbucket, built once per worker in the setup of the first test that asks (by name or the module's `usefixtures`),
+    so no test carries the build in its own time (CL-425). A test that reaches that schema without asking is an error (`_cached_openapi`)."""
+    import tempfile
+
+    repo = Path(__file__).resolve().parents[3]
+    _building_bitbucket_only[0] = True
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(repo / "plugins" / "bitbucket", root / "plugins" / "bitbucket")
+            key = _warm_route_set(root / "state", root / "plugins")
+    finally:
+        _building_bitbucket_only[0] = False
+    assert _is_bitbucket_only(key) and key in _schemas, (
+        "CL-875: the fixture's app is not the bitbucket-only route set the guard knows"
+    )
+    return _bitbucket_only_token
+
+
+def _take_bitbucket_violations() -> list[str]:
+    """CL-875: what `_cached_openapi` recorded since this test's setup, taken (the list is empty after)."""
+    found = list(dict.fromkeys(_bitbucket_violations))
+    _bitbucket_violations.clear()
+    return found
 
 
 # CL-328: FastAPI works out the dependency tree of a route (signature, parameters, sub-dependencies) at every app start: ~100 apps x ~700 routes, a third of the
@@ -662,32 +761,14 @@ def pytest_sessionstart(session: Any) -> None:
     global _never_made
     _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
 
-    from fastapi.testclient import TestClient
-
-    from crewhub_loops.api.main import create_app
-    from crewhub_loops.settings import Settings
-
-    repo = Path(__file__).resolve().parents[3]
+    # CL-875: the bitbucket-only route set is no longer built here, on every worker: only a worker that runs a module asking for `bitbucket_only_schema` builds it
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
-        shutil.copytree(repo / "plugins" / "bitbucket", root / "bitbucket-only" / "bitbucket")
-        for name, extra in (
-            ("default", {}),
-            ("no-plugins", {"plugins_dir": root / "no-plugins"}),
-            ("bitbucket-only", {"plugins_dir": root / "bitbucket-only"}),
-        ):
-            settings = Settings(
-                state_dir=root / name,
-                db_path=Path(":memory:"),
-                uploads_dir=root / name / "uploads",
-                config_dir=repo / "config",
-                watchdog_mode="off",
-                owner_user_id=OWNER_ID,
-                **extra,
-            )
-            with TestClient(create_app(settings), base_url="http://localhost") as client:
-                client.app.openapi()  # type: ignore[attr-defined]
+        _warm_route_set(root / "default", None)
+        _core_key[:] = [
+            _warm_route_set(root / "no-plugins-state", root / "no-plugins")
+        ]  # CL-875: the core route set the bitbucket-only identity is measured against
 
     # The objects every test shares (the modules, the route sets and schemas built above) are moved out of the collector's reach, and the collector does not run
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the

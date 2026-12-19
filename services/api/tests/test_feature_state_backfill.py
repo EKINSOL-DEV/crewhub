@@ -10,9 +10,10 @@
   row's identity) succeeds as before and the mirror equals the old reader right after EACH
   operation; a plugin row with a built-in ID never touches the built-in's row; a trigger error is
   not swallowed; none of the twelve triggers is missing.
-In memory: the database at 112 is built once at collection (the named exception of the migration
+In memory: the database at 112 is built once per worker, in the setup of the module's first test (CL-875; the named exception of the migration
 tests, as in test_migration_107.py)."""
 
+import functools
 import re
 import sqlite3
 from collections.abc import Callable
@@ -52,7 +53,16 @@ def _at(version: int) -> sqlite3.Connection:
     return conn
 
 
-_AT_112 = _at(112)
+@functools.cache
+def _at_112() -> sqlite3.Connection:
+    return _at(112)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _databases() -> None:
+    """CL-875: the databases above are built in the setup of this module's first test, in the worker that runs the module (no longer at import, on every worker), so no
+    test carries the build in its own time (CL-425). Cached per worker process; a test only reads them or copies them with `backup`, never hands them to an app."""
+    _at_112()
 
 
 class _Db:
@@ -85,7 +95,7 @@ _EMPTY = f"pr_{len(_VALUES) + 2}"
 
 def _world() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _AT_112.backup(conn)
+    _at_112().backup(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN")

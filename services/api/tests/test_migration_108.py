@@ -6,9 +6,10 @@ trigger are the same TEXT FOR TEXT, every foreign key of every other table is th
 after. The fixture covers every state, a non-NULL value in every one of the 23 columns, and one row in each of the six tables that point at
 deliveries(id); those rows are equal after. An unknown reason is refused, a tutorial delivery is still dropped by the trigger, and a row
 whose reason the table does not know makes the WHOLE batch roll back. Three failures injected into 108's own statements under the real
-runner (a lost row, a row put back at another rowid, the trigger made BEFORE the copy back) each roll the whole batch back. In memory: the database at 107 is built ONCE when this module is collected (the real files, about
+runner (a lost row, a row put back at another rowid, the trigger made BEFORE the copy back) each roll the whole batch back. In memory: the database at 107 is built ONCE per worker, in the setup of the module's first test (CL-875) (the real files, about
 70 ms; the named exception of the migration tests, as in test_migration_073.py), and each test takes a copy."""
 
+import functools
 import sqlite3
 from collections.abc import Callable
 from typing import Any, get_args
@@ -57,7 +58,16 @@ def _at(version: int) -> sqlite3.Connection:
     return conn
 
 
-_AT_107 = _at(107)
+@functools.cache
+def _at_107() -> sqlite3.Connection:
+    return _at(107)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _databases() -> None:
+    """CL-875: the databases above are built in the setup of this module's first test, in the worker that runs the module (no longer at import, on every worker), so no
+    test carries the build in its own time (CL-425). Cached per worker process; a test only reads them or copies them with `backup`, never hands them to an app."""
+    _at_107()
 
 
 def _pointer(reason: str, lane: str) -> dict[str, Any]:
@@ -109,7 +119,7 @@ def _deliver(
 
 def _world() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _AT_107.backup(conn)
+    _at_107().backup(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN")
