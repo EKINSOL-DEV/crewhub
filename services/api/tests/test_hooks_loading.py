@@ -197,17 +197,17 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
         if isinstance(node, ast.Attribute) and node.attr == "_database"
     }
     assert users == {("context.py", "__init__"), ("context.py", "_db")}
-    # CL-858 (S3): the registration window and the opening of the database are the loader's: no
+    # CL-858 (S3): the registration window and the opening of the database are the loader's (and
+    # the context that defines them): no
     # other module of the server, and no plugin folder, names them
     window = {
         str(path.relative_to(ROOT))
         for base in ("services/api/src", "plugins")
         for path in (ROOT / base).rglob("*.py")
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute) and node.attr in {"_register_window", "_open_database"}
+        if "_register_window" in (text := path.read_text()) or "_open_database" in text
     }
     src = "services/api/src/crewhub_loops/plugins/"
-    assert window == {src + n for n in ("hook_load.py", "loader.py")}
+    assert window == {src + n for n in ("context.py", "hook_load.py", "loader.py")}
     manifest = PluginManifest.model_validate(
         {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 1}
     )
