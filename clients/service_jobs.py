@@ -188,13 +188,24 @@ KEY_WAIT_S = 95.0  # match service_cmd.startup_wait_s on macOS, including the po
 
 
 def _watcher(command: list[str]) -> str | None:
-    """Recognise only the three launchd watcher commands, including already installed plists."""
+    """CL-843: the three launchd watchers, recognised only by their WHOLE argument list as the installed plists write it
+    (`infra/service/launchd/dev.crewhub.{host,postman,lane}-watch.plist`), below the install folder this launcher runs from
+    (`XD/bin/service_jobs.py`, the same `@XD@` the plist names). Any other command, a manual run with an extra option or a
+    watcher of another install, starts at once, as before."""
     if sys.platform != "darwin":
         return None
-    if len(command) >= 3 and command[-3].endswith("/clients/crewhub.py") and command[-2:] == ["host", "watch"]:
-        return "host-watch"
-    for name in ("postman-watch", "lane-watch"):
-        if command[-1].endswith("/scripts/" + name):
+    xd = Path(__file__).parent.parent
+    if not xd.is_absolute():
+        return None
+    current = f"{xd}/current"
+    python = f"{current}/.venv/bin/python"
+    shapes = {
+        "host-watch": [python, "-B", f"{current}/clients/crewhub.py", "host", "watch"],
+        "postman-watch": [python, "-B", f"{current}/scripts/postman-watch"],
+        "lane-watch": [python, "-I", "-B", f"{current}/scripts/lane-watch"],
+    }
+    for name, shape in shapes.items():
+        if command == shape:
             return name
     return None
 

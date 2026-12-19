@@ -12,9 +12,11 @@ from unittest.mock import Mock
 import pytest
 import service_jobs
 
-HOST = ["/python", "-B", "/current/clients/crewhub.py", "host", "watch"]
-POSTMAN = ["/python", "-B", "/current/scripts/postman-watch"]
-LANE = ["/python", "-I", "-B", "/current/scripts/lane-watch"]
+XD = "/install"  # the launcher runs as XD/bin/service_jobs.py; the plists name XD/current/...
+PYTHON = f"{XD}/current/.venv/bin/python"
+HOST = [PYTHON, "-B", f"{XD}/current/clients/crewhub.py", "host", "watch"]
+POSTMAN = [PYTHON, "-B", f"{XD}/current/scripts/postman-watch"]
+LANE = [PYTHON, "-I", "-B", f"{XD}/current/scripts/lane-watch"]
 SOCKET = "/local/run/api.sock"
 READY = "/local/run/keys-ready"
 KEY = "/private/agent-lane-watch.key"
@@ -47,6 +49,7 @@ def mac(monkeypatch):
         state.tick()
 
     monkeypatch.setattr(service_jobs, "Path", FakePath)
+    monkeypatch.setattr(service_jobs, "__file__", f"{XD}/bin/service_jobs.py")
     monkeypatch.setattr(
         service_jobs, "sys", SimpleNamespace(platform="darwin", path=[], stderr=state.log)
     )
@@ -126,9 +129,12 @@ def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
 @pytest.mark.parametrize(
     "command",
     [
-        ["/python", "-B", "/current/scripts/team-probe.py"],
+        [PYTHON, "-B", f"{XD}/current/scripts/team-probe.py"],
         ["/bin/crewhub-backup"],
         POSTMAN,
+        [*LANE, "--once"],  # a manual run with an extra option
+        ["/usr/bin/python3", "-I", "-B", f"{XD}/current/scripts/lane-watch"],  # another interpreter
+        [p.replace(XD, "/other") for p in HOST],  # a watcher of another install
     ],
 )
 def test_scheduled_jobs_and_ready_watchers_start_without_waiting(mac, command):
