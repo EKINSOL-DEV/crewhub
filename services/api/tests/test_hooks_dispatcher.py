@@ -668,6 +668,10 @@ LOADER_HELPERS = {
     f"{SERVER_PLUGINS}/sdk1_adapter.py",
     f"{SERVER_PLUGINS}/contributions.py",
 }
+# CL-859 W3e-2a (the coordinator's word): the shadow's setup is the ONE file outside the loader that
+# opens a session, and only to ask a built-in through `run_targeted` on a READER (see
+# `test_the_shadow_setup_asks_only_through_run_targeted_on_a_reader`).
+SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
 # CL-859 W3d: the two files of the bundled built-in `watchdog-nudge` that name the hooks package:
 # `hookimpl` and the answer views, nothing else (`test_watchdog_nudge_package.py` pins the names).
 BUNDLED_BUILT_IN_FILES = {
@@ -820,11 +824,11 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     # `sdk1_adapter.py` writes down an SDK 1 plugin's undos. No
     # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
     # (it cannot re-export a `Dispatcher`).
-    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES
+    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP}
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
-    assert keyed <= LOADER_HELPERS
+    assert keyed <= LOADER_HELPERS | {SHADOW_SETUP}
     # and nothing in the three files opens a session or calls a hook: no request path dispatches
     for file in ("hook_load.py", "sdk1_adapter.py", "contributions.py", "loader.py"):
         assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file
@@ -836,3 +840,58 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
         if getattr(v, "__module__", "").startswith("crewhub_loops.hooks")
     ]
     assert leaked == []  # a hook object the loader holds is one another module could import
+
+
+def test_the_shadow_setup_asks_only_through_run_targeted_on_a_reader() -> None:
+    """The one non-loader file that dispatches (the coordinator's word): of every dispatcher method
+    it calls exactly `session` (once, to build the unit of work) and `run_targeted`; its unit of
+    work is a `ReaderContext`, and a session of that refuses to write."""
+    from types import SimpleNamespace
+
+    from crewhub_loops.domain.feature_enablement import ReaderContext
+    from crewhub_loops.hooks.commands import CommandRefused
+    from crewhub_loops.hooks.specs import SPECS
+    from crewhub_loops.watchdog import shadow_setup
+
+    # derived, never listed by hand: a method added to either class counts by itself
+    dispatcher_methods = {
+        name
+        for cls in (Dispatcher, Session)
+        for name in dir(cls)
+        if not name.startswith("_") and callable(getattr(cls, name))
+    }
+    assert {"session", "run_targeted", "write", "commands", "call"} <= dispatcher_methods
+    from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
+
+    assert shadow_setup.SERVICE_KEY == HOOKS_SERVICE_KEY  # it names the key by value
+    path = SRC / "watchdog" / "shadow_setup.py"
+    tree = ast.parse(path.read_bytes())
+    called = sorted(
+        n.func.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in dispatcher_methods
+    )
+    assert called == ["run_targeted", "session"]
+    # every spelling of a name: a bare name, an attribute (`tx.write_tx`), an imported name or
+    # its alias, and a module imported whole (`import ...domain.tx`)
+    names: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name):
+            names.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            names.add(n.attr)
+        elif isinstance(n, ast.ImportFrom):
+            names |= {a.name for a in n.names} | {a.asname for a in n.names if a.asname}
+            names |= set((n.module or "").split("."))
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                names |= set(a.name.split(".")) | ({a.asname} if a.asname else set())
+    assert "ReaderContext" in names
+    assert not names & {"TxContext", "write_tx", "Tx", "tx", "hook_commands"}
+    state = SimpleNamespace(db=None, feature_states=None)
+    session = shadow_setup.reader_session(Dispatcher(Registry(SPECS)), state, object())
+    assert isinstance(session._ctx, ReaderContext)
+    with pytest.raises(CommandRefused):
+        session.write()

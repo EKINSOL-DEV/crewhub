@@ -74,6 +74,7 @@ from crewhub_loops.sharing_port import SharingPort
 from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
+from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seed_ticket_templates(state)
         repair_lanes_without_account(state)
         uploads = setup_uploads(state)  # directory, janitor; the decode worker starts on demand
-        watchdog = Watchdog(state.db, state.bus, settings)  # the stall watchdog (CL-27)
+        shadow = make_shadow(state, settings)  # CL-859 W3e-2: None while the switch is off
+        state.services["watchdog_shadow"] = shadow
+        watchdog = Watchdog(state.db, state.bus, settings, shadow)  # the stall watchdog (CL-27)
         state.services["watchdog"] = watchdog
         watchdog.start()
         # CL-315: the would-refuse record's own worker and file, owned by the lifespan
@@ -328,6 +331,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recorder.stop()
             observer.stop()
             reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
+            # CL-859 W3e-2: the shadow ends first (a bounded join): the line below carries it
+            end_shadow(shadow, state)
             await lifecycle.close()  # the timers stop, then the plugins' undos (CL-273)
             watchdog.close()
             uploads.close()  # stops the janitor and kills the decode worker

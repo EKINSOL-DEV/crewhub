@@ -16,6 +16,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
+from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
@@ -27,15 +28,22 @@ from crewhub_loops.domain import (
     scheduled_tasks,
 )
 from crewhub_loops.domain import watchdog as domain
+from crewhub_loops.domain.watchdog_shadow import Shadow
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import utcnow
+from crewhub_loops.watchdog import shadow_setup
 
 log = logging.getLogger(__name__)
 
 
 class Watchdog:
-    def __init__(self, db: Database, bus: Bus, settings: Settings) -> None:
+    def __init__(
+        self, db: Database, bus: Bus, settings: Settings, shadow: Shadow | None = None
+    ) -> None:
         self._db = db
+        self._shadow = (
+            shadow  # CL-859 W3e-2: None (the default and the switch off) = nothing is collected
+        )
         self._bus = bus
         self.cfg = domain.WatchdogConfig.from_settings(settings)
         self._settings = settings  # the owner id is read per call, never copied (CL-327)
@@ -88,6 +96,7 @@ class Watchdog:
             return
         except Exception:
             self._intent = True
+        sink: list[Any] | None = None if self._shadow is None else []
         try:
             result = domain.tick(
                 self._db,
@@ -96,7 +105,12 @@ class Watchdog:
                 cfg=self.cfg,
                 first_tick=self._first,
                 force_reset=self._intent,
+                sink=sink,
             )
+            if (
+                self._shadow is not None and sink
+            ):  # committed: now, and only now, the shadow may ask
+                self._shadow.submit(shadow_setup.items_of(sink, self.cfg))
             if self._first and result.outcome != "clock_reset":
                 log.info("watchdog: short restart, continuity kept")
             self._first = False  # only a committed tick has applied the reset (restart or not)

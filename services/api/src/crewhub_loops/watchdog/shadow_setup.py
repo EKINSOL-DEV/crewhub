@@ -1,0 +1,182 @@
+"""CL-859 W3e-2a: where the shadow of `watchdog-nudge` is made and ended (the lifespan calls these
+two, nowhere else).
+
+`make_shadow` reads the kill switch ONCE: `Settings.watchdog_shadow` is `off` by default and then
+nothing is built, started or collected (the tick gets no sink). With it on, the built-in is asked
+through `Session.run_targeted` on a read-only unit of work (the effective features of the project,
+read on the worker's own read), never through a hook that executes."""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import time
+from datetime import datetime
+from typing import Any, Final
+
+from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.watchdog import ShadowRaw, WatchdogConfig
+from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
+from crewhub_loops.hooks import nudge_views as v
+from crewhub_loops.hooks.dispatch import Dispatcher, Session
+from crewhub_loops.settings import Settings
+from crewhub_loops.timeutil import to_iso
+
+log = logging.getLogger(__name__)
+# where the loader keeps the dispatcher (`hook_load.HOOKS_SERVICE_KEY`; a test pins they agree)
+SERVICE_KEY = "hooks"
+SESSION_MAX_AGE_S = (
+    2.0  # one session answers the items of a list; enablement is read again after this
+)
+
+
+def reader_session(dispatcher: Dispatcher, state: Any, graph: Any) -> Session:
+    """The shadow's unit of work: a READER (`ReaderContext`: it reads the effective features and
+    has no transaction, no savepoint and no write scope), so a session of it refuses every
+    command and every write. The guard in `test_hooks_dispatcher.py` pins this."""
+    return dispatcher.session(ReaderContext(state.db, state.feature_states, graph))
+
+
+def make_shadow(state: Any, settings: Settings) -> Shadow | None:
+    """The started shadow, or None: the switch is off, the dispatcher or its graph is not there."""
+    if settings.watchdog_shadow != "on":
+        return None
+    dispatcher = state.services.get(SERVICE_KEY)
+    graph = getattr(dispatcher, "enablement_graph", None)
+    if not isinstance(dispatcher, Dispatcher) or graph is None:
+        log.warning("watchdog shadow: off, the hooks are not loaded")
+        return None
+    held: dict[str, Any] = {"session": None, "at": 0.0}
+
+    def session() -> Session:
+        now = time.monotonic()
+        if held["session"] is None or now - held["at"] > SESSION_MAX_AGE_S:
+            held["session"] = reader_session(dispatcher, state, graph)
+            held["at"] = now
+        return held["session"]  # type: ignore[no-any-return]
+
+    def evaluate(item: Item) -> Any:
+        return session().run_targeted(item.hook, FEATURE, project_id=item.project_id, **item.facts)
+
+    shadow = Shadow(state.db, evaluate)
+    shadow.start()
+    return shadow
+
+
+def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
+    """Stop it (a bounded join) and put its end state where the shutdown line reads it. Never
+    raises."""
+    if shadow is None:
+        return None
+    try:
+        report = shadow.stop()
+    except Exception:  # noqa: BLE001 - the shutdown goes on
+        log.warning("watchdog shadow: the stop failed")
+        return None
+    dispatcher = state.services.get(SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        dispatcher.shadow_report = (
+            "hung" if report.worker_alive else "stopped",
+            report.skipped,
+            1 if report.tainted else 0,
+        )
+    return report
+
+
+HOOK_OBSERVATION = "on_observation"
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else to_iso(value)
+
+
+# THE normaliser's list, and the only one: the fields of an answer that are NOT compared. A field
+# is on it ONLY when core does not have
+# that field or names it differently: never because the two values differ. Machine-readable
+# (class, field, why); the owner's window
+# card prints these names literally. Every other difference between the two answers is a `differ`,
+# a test pins that.
+IGNORED_FIELDS: Final[tuple[tuple[str, str, str], ...]] = (
+    (
+        "Decline",
+        "reason",
+        "core's decision table answers a bare no: it has no reason word to compare with",
+    ),
+)
+
+
+def normalise(answer: object) -> object:
+    """The built-in's answer with the fields of `IGNORED_FIELDS` set to their blank, nothing else
+    touched."""
+    for cls, field, _why in IGNORED_FIELDS:
+        if type(answer).__name__ == cls and dataclasses.is_dataclass(answer):
+            return dataclasses.replace(answer, **{field: ""})  # type: ignore[type-var]
+    return answer
+
+
+def to_item(raw: ShadowRaw, cfg: WatchdogConfig) -> Item:
+    """The question `on_observation` is asked for one ticket, and core's own answer.
+
+    The built-in is asked what it would do given what core CLAIMED (`observed` = core's action),
+    and core's answer is the intervention core made (a nudge, an escalation, or the nudge that
+    shares an onset) or a decline. `onset_attention` is its own case: core opens the attention
+    state and, in mode nudge, tells the coordinator whatever `may_nudge` says, so the answer to
+    compare is a decline; the notice's words are `compose_nudge`'s case (W3e-2c)."""
+    f, g, action = raw.facts, raw.gate, raw.decision.action
+    last = g["last_stall_nudge_at"]
+    gate = v.SendGate(
+        open_delivery=g["open_delivery"],
+        last_stall_nudge_at=None if last is None else to_iso(last),
+        agent_nudges_last_hour=g["agent_nudges_last_hour"],
+        tick_nudges=g["tick_nudges"],
+        agent_cap_per_hour=cfg.agent_cap_per_hour,
+        tick_cap=cfg.tick_cap,
+        joins_group=g["joins_group"],
+        group_full=g["group_full"],
+    )
+    view = v.ObservationFacts(
+        ticket_key=raw.ticket_key,
+        now=to_iso(f.now),
+        observed=action,
+        mode=f.cfg.mode,
+        state=f.state,
+        verdict=f.verdict.kind,
+        last_activity=to_iso(f.last_activity),
+        unattended_since=_iso(f.unattended_since),
+        detected_at=_iso(f.detected_at),
+        nudges=f.nudges,
+        last_nudge_at=_iso(f.last_nudge_at),
+        nudge_delivery_state=f.nudge_delivery_state,
+        nudge_delivery_updated_at=_iso(f.nudge_delivery_updated_at),
+        escalated=f.escalated,
+        gate=gate,
+        max_nudges=f.cfg.max_nudges,
+        renudge_min=f.cfg.renudge_min,
+        escalate_after_nudge_min=f.cfg.escalate_after_nudge_min,
+    )
+    core: object
+    if action == "onset_stalled":
+        core = v.Intervene(kind="nudge") if raw.decision.nudge else v.Decline(reason="")
+    elif action in ("nudge", "escalate"):
+        core = v.Intervene(kind=action)
+    else:
+        core = v.Decline(reason="")
+    return Item(
+        hook=HOOK_OBSERVATION,
+        kind=action,
+        facts={"facts": view},
+        core=core,
+        project_id=raw.project_id,
+        norm=normalise,
+    )
+
+
+def items_of(sink: list[ShadowRaw], cfg: WatchdogConfig) -> list[Item]:
+    """The tick's raw list as the shadow's items; one that cannot be built is dropped."""
+    out: list[Item] = []
+    for raw in sink:
+        try:
+            out.append(to_item(raw, cfg))
+        except Exception:  # noqa: BLE001, S112 - the shadow is never worth a tick
+            continue
+    return out

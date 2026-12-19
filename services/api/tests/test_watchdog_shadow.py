@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from crewhub_loops.domain import watchdog_shadow as ws
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import Allow, Deny
 from crewhub_loops.settings import Settings
+from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
@@ -685,15 +687,115 @@ def test_the_kill_switch_is_off_by_default_and_read_as_a_setting():
     assert Settings(watchdog_shadow="on").watchdog_shadow == "on"
 
 
-def test_nothing_in_src_uses_the_shadow_yet():
-    """Dormant: no other module of src names the shadow or its writers (W3e-2 wires the call sites)."""
+def test_only_the_wiring_modules_name_the_shadow():
+    """Where the shadow is named in src (W3e-2a): the runner (the hand-off) and the setup the
+    lifespan calls; the tick only appends plain values to a list and names neither."""
     own = {"watchdog_shadow.py", "shadow_evidence.py"}
-    named = [
+    wired = {"runner.py", "shadow_setup.py"}
+    named = {
         path.name
         for path in SRC.rglob("*.py")
         if path.name not in own
         and re.search(
             r"^\s*(from|import) .*(watchdog_shadow|shadow_evidence)", path.read_text(), re.M
         )
+    }
+    assert named <= wired, named
+
+
+# -- W3e-2a: the observation call site, the normaliser and the shutdown line ---------------------
+
+NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+STAMP = "2026-12-19T11:00:00Z"
+
+
+def seeded(tmp_path: Path, name: str) -> Database:
+    """A migrated database with one In-progress ticket and an open stalled episode on it."""
+    db = Database(tmp_path / f"{name}.db")
+    migrated(db)
+    with write_tx(db, None) as tx:
+        tx.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at)"
+            " VALUES ('lead', 'agent', 'lead', ?)",
+            (STAMP,),
+        )
+        tx.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
+            (STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
+            " created_by, created_at, updated_at, status_changed_at)"
+            " VALUES ('t_1', 'CL-1', 'pr_1', 1, 'T', 'task', 'in_progress', 'lead', 'lead', ?, ?, ?)",
+            (STAMP, STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO ticket_watch (ticket_id, state, detected_at, updated_at)"
+            " VALUES ('t_1', 'stalled', ?, ?)",
+            (STAMP, STAMP),
+        )
+    return db
+
+
+def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
+    names = [
+        r["name"]
+        for r in db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        if not r["name"].startswith("sqlite_")
     ]
-    assert named == []
+    out = {n: [tuple(r) for r in db.query(f'SELECT * FROM "{n}"')] for n in names}  # noqa: S608
+    # the two columns that hold the wall clock of the run itself: the event's stamp and the
+    # time a run took (two runs cannot share them)
+    for table, column in (("events", "ts"), ("watchdog_runs", "finished_at")):
+        names_ = [r["name"] for r in db.query(f"PRAGMA table_info({table})")]  # noqa: S608
+        at = names_.index(column)
+        out[table] = [r[:at] + r[at + 1 :] for r in out[table]]
+    return out
+
+
+def test_a_tick_with_the_shadow_collecting_writes_exactly_what_a_tick_without_it_writes(
+    tmp_path: Path,
+):
+    from crewhub_loops.domain import watchdog
+
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    sink: list[Any] = []
+    plain, shadowed = seeded(tmp_path, "a"), seeded(tmp_path, "b")
+    for db, into in ((plain, None), (shadowed, sink)):
+        watchdog.tick(db, None, now=NOW, cfg=cfg, first_tick=False, sink=into)
+    assert sink, "the stalled episode was asked about"
+    items = shadow_setup.items_of(sink, cfg)
+    assert [(i.hook, i.project_id) for i in items] == [("on_observation", "pr_1")] * len(sink)
+    assert dump(plain) == dump(shadowed)  # every table, every column
+
+
+def test_the_normaliser_drops_only_the_listed_fields_and_everything_else_still_differs():
+    from crewhub_loops.hooks import nudge_views as v
+    from crewhub_loops.watchdog.shadow_setup import IGNORED_FIELDS, normalise
+
+    assert [(c, f) for c, f, _ in IGNORED_FIELDS] == [("Decline", "reason")]
+    assert all(why for _, _, why in IGNORED_FIELDS)  # each carries the reason it cannot match
+    core = v.Decline(reason="")
+    assert ws.compare(core, ok(v.Decline(reason="mode")), normalise)[0] == "equal"
+    nudge, escalate = v.Intervene(kind="nudge"), v.Intervene(kind="escalate")
+    assert ws.compare(nudge, ok(escalate), normalise)[0] == "differ"
+    assert ws.compare(nudge, ok(v.Decline(reason="")), normalise)[0] == "differ"
+    assert ws.compare(core, ok(nudge), normalise)[0] == "differ"
+
+
+def test_the_shutdown_line_ends_with_the_three_shadow_fields_and_the_old_seven_do_not_move():
+    from crewhub_loops.hooks.dispatch import Dispatcher
+    from crewhub_loops.hooks.registry import Registry
+    from crewhub_loops.hooks.specs import SPECS
+
+    d = Dispatcher(Registry(SPECS))
+    old = d.report_line()
+    assert old.endswith("; shadow: off; shadow_skipped: 0; shadow_tainted: 0")
+    seven = old.removesuffix("; shadow: off; shadow_skipped: 0; shadow_tainted: 0")
+    assert seven == (
+        "hooks observation: calls: none; pairs: none; mismatches: none; undeclared: 0; failures: 0;"
+        " errors: 0; dropped: 0"
+    )
+    d.shadow_report = ("hung", 4, 1)
+    assert d.report_line() == seven + "; shadow: hung; shadow_skipped: 4; shadow_tainted: 1"

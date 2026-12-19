@@ -1057,6 +1057,7 @@ def tick(
     first_tick: bool = False,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     """One pass in one `write_tx` (§2.2). A failed tick rolls back whole; `record_error` writes
     its row afterwards. Never calls herdr.
@@ -1070,7 +1071,12 @@ def tick(
     sent while `restart_hold` says so (the grace window, and until a snapshot received after the
     restart is there); a resolution still is applied. The window and the start are in the
     database, not in the caller: a restart cannot renew them. `grace` holds this one tick
-    whatever the database says."""
+    whatever the database says.
+
+    `sink` (CL-859 W3e-2): the shadow's list. When given, the tick only APPENDS to it what the
+    shadow will ask the built-in later (the question and core's own answer); it reads and changes
+    nothing else, and an item that cannot be built is dropped. Whoever passes it hands it over
+    after the commit; a rolled-back tick's list is thrown away."""
     began = time.perf_counter()
     _persist_reset_intent(db, now=now, cfg=cfg, first_tick=first_tick, force_reset=force_reset)
     with write_tx(db, bus) as tx:
@@ -1081,12 +1087,42 @@ def tick(
             first_tick=first_tick,
             force_reset=force_reset,
             grace=grace,
+            sink=sink,
         )
         took = timedelta(seconds=time.perf_counter() - began)
         _record_run(
             tx, result, finished_at=now + took
         )  # the real duration: finished_at > started_at
     return result
+
+
+@dataclass(frozen=True)
+class ShadowRaw:
+    """What the tick hands the shadow for one ticket, as plain frozen values (CL-859 W3e-2a): the
+    facts the decision was made from, core's decision, and the send gate as it stood. The shadow
+    turns it into its question after the commit (`watchdog/shadow_setup.py`); this module knows
+    nothing of the hooks."""
+
+    ticket_key: str
+    project_id: str
+    facts: Facts
+    decision: Decision
+    gate: dict[str, Any]
+
+
+def _shadow_observation(
+    sink: list[Any], t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
+) -> None:
+    """Append what `on_observation` would be asked for this ticket. Only a decision that tells (or
+    resolves, or opens a notice) is asked: a ticket nothing happened to (no action, no open state)
+    has the built-in decline by construction, and asking for every candidate would cost every tick
+    for nothing. Never raises: the shadow is never worth a tick."""
+    if decision.action == "none" and facts.state is None:
+        return
+    try:
+        sink.append(ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)))
+    except Exception:  # noqa: BLE001, S110
+        pass
 
 
 def reset_detected(
@@ -1130,6 +1166,7 @@ def _tick(
     first_tick: bool,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     base_cfg = cfg
     result = TickResult(started_at=now)
@@ -1248,44 +1285,40 @@ def _tick(
         delivery = (
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
-        blocked = bool(
-            send_block_reasons(
-                open_delivery=ticket_id in with_delivery,
-                last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
-                agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
-                + sum(1 for k in nudge_groups if k[0] == lead),
-                tick_nudges=result.nudged + len(nudge_groups),
-                now=now,
-                cfg=cfg,
-                joins_group=(lead, str(t["project_id"])) in nudge_groups,
-                group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
-                + len(str(t["key"]))
-                + 1
-                > KEYS_BUDGET
-                and (str(lead), str(t["project_id"])) in nudge_groups,
-            )
+        gate: dict[str, Any] = dict(
+            open_delivery=ticket_id in with_delivery,
+            last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
+            agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
+            + sum(1 for k in nudge_groups if k[0] == lead),
+            tick_nudges=result.nudged + len(nudge_groups),
+            joins_group=(lead, str(t["project_id"])) in nudge_groups,
+            group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
+            + len(str(t["key"]))
+            + 1
+            > KEYS_BUDGET
+            and (str(lead), str(t["project_id"])) in nudge_groups,
         )
-        decision = decide(
-            Facts(
-                now=now,
-                cfg=cfg,
-                verdict=v,
-                last_activity=activity[ticket_id],
-                state=state,
-                excluded=why,
-                reassigned=reassigned,
-                unattended_since=since,
-                detected_at=_opt(None if w is None else w["detected_at"]),
-                nudges=0 if w is None else int(w["nudges"]),
-                last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
-                nudge_delivery_state=None if delivery is None else str(delivery["state"]),
-                nudge_delivery_updated_at=None
-                if delivery is None
-                else _opt(delivery["updated_at"]),
-                escalated=w is not None and w["escalated_at"] is not None,
-                send_blocked=blocked,
-            )
+        blocked = bool(send_block_reasons(now=now, cfg=cfg, **gate))
+        facts = Facts(
+            now=now,
+            cfg=cfg,
+            verdict=v,
+            last_activity=activity[ticket_id],
+            state=state,
+            excluded=why,
+            reassigned=reassigned,
+            unattended_since=since,
+            detected_at=_opt(None if w is None else w["detected_at"]),
+            nudges=0 if w is None else int(w["nudges"]),
+            last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
+            nudge_delivery_state=None if delivery is None else str(delivery["state"]),
+            nudge_delivery_updated_at=None if delivery is None else _opt(delivery["updated_at"]),
+            escalated=w is not None and w["escalated_at"] is not None,
+            send_blocked=blocked,
         )
+        decision = decide(facts)
+        if sink is not None:
+            _shadow_observation(sink, t, facts, decision, gate)
         if grace and decision.action != "resume":
             # W9: the picture may predate the restart. Continuity is kept and a resolution is
             # applied, but nothing opens and nothing is sent while the restart holds it.

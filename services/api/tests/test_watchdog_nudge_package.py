@@ -928,8 +928,9 @@ def test_every_shipping_road_carries_the_plugins_folder_whole_and_writes_no_byte
     assert {"**/__pycache__", "**/*.pyc", "**/.ruff_cache", "**/.DS_Store"} <= set(ignored)
 
 
-def test_no_path_in_src_calls_run_targeted_yet():
-    """Dormant (CL-859 W3d): the watchdog keeps using core's own rules until the shadow slice. A
+def test_only_the_shadow_setup_calls_run_targeted():
+    """CL-859 W3d, W3e-2a: the watchdog keeps using core's own rules; the ONE caller is the shadow's
+    setup (a comparison, never a decision; the guard in `test_hooks_dispatcher.py` pins its use). A
     CALL of `run_targeted` (or a reference to it as a value) anywhere in src; its definition and
     words in comments do not count. Only a file whose text holds the name is parsed: a call or a
     reference needs the name in the text (a name composed at run time, e.g. by getattr, is a
@@ -944,7 +945,7 @@ def test_no_path_in_src_calls_run_targeted_yet():
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
-    assert used == []
+    assert used == ["watchdog/shadow_setup.py"]
 
 
 # ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------

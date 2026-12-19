@@ -117,6 +117,11 @@ class Dispatcher:
         self.observation = Observation() if observation is None else observation
         self._modes: dict[str, Mode] = {}
         self._warned: set[tuple[str, str]] = set()
+        # CL-859 W3e-2: the loader's enablement graph (what a reader unit of work needs to read the
+        # effective features), and the shadow's end-of-run state for the shutdown line:
+        # (`off` | `stopped` | `hung`, items skipped, tainted 0 or 1). Both set by their owners.
+        self.enablement_graph: object | None = None
+        self.shadow_report: tuple[str, int, int] = ("off", 0, 0)
 
     def mode(self, spec: str) -> Mode:
         return self._modes.get(spec, Mode.OBSERVE)
@@ -237,7 +242,10 @@ class Dispatcher:
                 value = ",".join(f"{k}={v}" for k, v in value.items()) or "none"
             return f"{name}: {value}"
 
-        return "hooks observation: " + "; ".join(part(k, v) for k, v in r.items())
+        state, skipped, tainted = self.shadow_report
+        shadow = f"shadow: {state}; shadow_skipped: {int(skipped)}; shadow_tainted: {int(tainted)}"
+        # the seven old fields keep their names, order and meaning; the shadow's three come last
+        return "hooks observation: " + "; ".join([*(part(k, v) for k, v in r.items()), shadow])
 
     def observing(self, ctx: Context) -> "Session":
         """The session an observer keeps for one unit of work (its events share one enablement)."""

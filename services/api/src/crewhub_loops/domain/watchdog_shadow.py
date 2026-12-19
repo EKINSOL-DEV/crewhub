@@ -94,6 +94,10 @@ class Item:
     kind: str
     facts: Mapping[str, Any]
     core: object
+    project_id: str | None = None  # a project hook is asked for ONE project (its enablement)
+    # applied to the built-in's answer before the comparison: a word that has no counterpart in
+    # core's answer (a `Decline.reason`) is dropped here, never ignored by the comparison itself
+    norm: Callable[[object], object] | None = None
 
 
 VIEWS = "crewhub_loops.hooks."  # the only dataclasses a snapshot accepts: the hooks' own views
@@ -174,7 +178,9 @@ def digest(core: object, plugin: object) -> str:
     return h.hexdigest()
 
 
-def compare(core: object, answer: Any) -> tuple[Outcome, str]:
+def compare(
+    core: object, answer: Any, norm: Callable[[object], object] | None = None
+) -> tuple[Outcome, str]:
     """(outcome, digest) of one question. Never raises."""
     status = getattr(answer, "status", None)
     if status == "missing":
@@ -182,8 +188,9 @@ def compare(core: object, answer: Any) -> tuple[Outcome, str]:
     if status != "ok":
         return "error", ""
     try:
-        same = canonical(core) == canonical(answer.value)
-        return ("equal" if same else "differ"), digest(core, answer.value)
+        value = answer.value if norm is None else norm(answer.value)
+        same = canonical(core) == canonical(value)
+        return ("equal" if same else "differ"), digest(core, value)
     except Exception:  # noqa: BLE001 - an answer that cannot be compared is an error, never a difference
         return "error", ""
 
@@ -406,7 +413,7 @@ class Shadow:
             t0 = self._clock()
             try:
                 answer = self._evaluate(item)
-                outcome, dig = compare(item.core, answer)
+                outcome, dig = compare(item.core, answer, item.norm)
             except Exception:  # noqa: BLE001 - a built-in that raises is an `error`, never an exception here
                 outcome, dig = "error", ""
             slow = self._clock() - t0 > self._slow_s
