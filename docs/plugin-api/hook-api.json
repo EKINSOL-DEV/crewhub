@@ -502,7 +502,7 @@
   "not_hooks": [
     {
       "name": "route",
-      "why": "a route is a FastAPI route of the plugin's guarded router, called by the web framework, never by the dispatcher; the routes a plugin mounts are listed under `routes`"
+      "why": "a route is a FastAPI route of the plugin's guarded router, called by the web framework, never by the dispatcher; an installation lists the routes its plugins mount in its own report"
     }
   ],
   "specs": [
@@ -511,7 +511,7 @@
         "event_type",
         "ticket_id"
       ],
-      "doc": "An event of the project of the call was committed (a durable worker, step 14).",
+      "doc": "An event of the project of the call was committed. Not executed yet: the server observes it.",
       "firstresult": false,
       "kind": "deferred",
       "name": "after_event",
