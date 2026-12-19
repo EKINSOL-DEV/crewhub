@@ -45,6 +45,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -77,6 +78,20 @@ OTHER_VERBS = frozenset({"ATTACH", "DETACH", "VACUUM", "REINDEX", "ANALYZE"})
 # Modules whose conduit methods are called from code this scan does not read (a plugin's own).
 EXTERNAL_CALLERS = ("plugins/",)
 MAX_TEXTS = 64
+# The ONLY two places an execution method may be named without being called (a test pins that there are
+# exactly two): `AgentKeys.identity_frozen` hands `self.db.query_one` to `frozen_actor`, which runs only its
+# two literal SELECT texts (pinned); `Tx._sql` picks `executemany` or `execute` and calls the pick (the
+# transaction plumbing: the statement it runs is the caller's, read at the caller).
+NAMED_REFERENCES = frozenset(
+    {
+        ("auth/agents.py::AgentKeys.identity_frozen", "query_one"),
+        ("domain/tx.py::Tx._sql", "executemany"),
+        ("domain/tx.py::Tx._sql", "execute"),
+    }
+)
+MUTATORS = frozenset(
+    {"append", "extend", "insert", "add", "update", "remove", "pop", "popitem", "clear", "setdefault", "sort", "reverse", "discard", "__setitem__"}
+)
 COMMENTS = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
 OWN_STOP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 Entry = tuple[str, ast.AST, bool]
@@ -91,7 +106,6 @@ class Fn:
     nodes: list[ast.AST] = field(default_factory=list)  # more than one when the name is defined twice
     cls: str = ""  # qualified name of the class this unit is a method of
     parent: Fn | None = None
-    plumbing: bool = False
     writes: set[str] = field(default_factory=set)  # tables (a `temp.` table is not one)
     problems: list[str] = field(default_factory=list)  # why it is UNRESOLVED
     executions: int = 0  # execution calls in its body: a generic entry pins the number
@@ -179,13 +193,9 @@ def _constants(body: list[ast.stmt]) -> dict[str, ast.AST]:
 
 
 class Scanner:
-    def __init__(
-        self,
-        plumbing_files: tuple[str, ...] = (),
-        plumbing_units: frozenset[tuple[str, str]] = frozenset(),
-    ) -> None:
-        self.plumbing_files = plumbing_files
-        self.plumbing_units = plumbing_units
+    def __init__(self) -> None:
+        self.trees: dict[str, ast.AST] = {}
+        self.ambiguous: dict[str, set[str]] = {}
         self.funcs: dict[str, Fn] = {}
         self.consts: dict[str, dict[str, ast.AST]] = {}
         self.class_consts: dict[tuple[str, str], dict[str, ast.AST]] = {}
@@ -206,18 +216,33 @@ class Scanner:
         tree = ast.parse(source)
         self._modules.add(module.removesuffix(".py"))
         self.consts[module] = _constants(tree.body)
+        self.trees[module] = tree
         imports: dict[str, tuple[str, str | None]] = {}
+        ambiguous: set[str] = set()
+
+        def bind(name: str, binding: tuple[str, str | None]) -> None:
+            if name in imports and imports[name] != binding:
+                ambiguous.add(name)  # one name, two imports (a function-level import of another thing)
+            imports[name] = binding
+
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
-                if node.level or (node.module or "").startswith("crewhub_loops"):
-                    base = _module_path("." * node.level + (node.module or ""), module)
-                    for a in node.names:
-                        imports[a.asname or a.name] = (base, a.name)
+                base = (
+                    _module_path("." * node.level + (node.module or ""), module)
+                    if node.level or (node.module or "").startswith("crewhub_loops")
+                    else None
+                )
+                for a in node.names:
+                    bind(a.asname or a.name, (base, a.name) if base is not None else ("?", a.name))
             elif isinstance(node, ast.Import):
                 for a in node.names:
+                    name = a.asname or a.name.split(".")[0]
                     if a.name.startswith("crewhub_loops") and a.asname:
-                        imports[a.asname] = (_module_path(a.name, module), None)
+                        bind(name, (_module_path(a.name, module), None))
+                    else:
+                        bind(name, ("?", a.name))
         self.imports[module] = imports
+        self.ambiguous[module] = ambiguous
         root = self._register(Fn(module, "<module>", [tree]))
         self._visit(root, tree, "")
 
@@ -226,9 +251,6 @@ class Scanner:
         if have is not None:  # defined twice (a conditional def, several lambdas): one unit
             have.nodes.extend(unit.nodes)
             return have
-        unit.plumbing = unit.module in self.plumbing_files or (
-            (unit.module, unit.name) in self.plumbing_units
-        )
         self.funcs[unit.ident] = unit
         return unit
 
@@ -277,12 +299,28 @@ class Scanner:
 
     # -- tying calls to functions ---------------------------------------------------------------
 
-    def _imported(self, module: str, name: str) -> tuple[str, str | None] | None:
-        return self.imports.get(module, {}).get(name)
+    def _shadowed(self, unit: Fn | None, name: str) -> bool:
+        """`name` is a parameter or a local of `unit` or of a function around it."""
+        while unit is not None:
+            if name in self._params(unit) or name in self._locals(unit):
+                return True
+            unit = unit.parent
+        return False
 
-    def _module_alias(self, module: str, name: str) -> str | None:
+    def _imported(
+        self, module: str, name: str, unit: Fn | None = None
+    ) -> tuple[str, str | None] | None:
+        """What an import bound `name` to in `module`. None when the name is bound by two different
+        imports of the module (a function-level import of another thing) or is shadowed by a parameter or
+        a local of the unit asking: then it is not followed (the caller fails closed)."""
+        if name in self.ambiguous.get(module, ()) or self._shadowed(unit, name):
+            return None
+        found = self.imports.get(module, {}).get(name)
+        return None if found is None or found[0] == "?" else found
+
+    def _module_alias(self, module: str, name: str, unit: Fn | None = None) -> str | None:
         """The module (a path without `.py`) that `name` stands for in `module`, or None."""
-        found = self._imported(module, name)
+        found = self._imported(module, name, unit)
         if found is None:
             return None
         base, orig = found
@@ -304,7 +342,7 @@ class Scanner:
                 parent = parent.parent
             if f"{module}::{f.id}" in self.funcs:
                 return f"{module}::{f.id}"
-            found = self._imported(module, f.id)
+            found = self._imported(module, f.id, unit)
             if found is not None and found[1] is not None:
                 target = f"{found[0]}.py::{found[1]}"
                 return target if target in self.funcs else None
@@ -314,13 +352,13 @@ class Scanner:
             if base in ("self", "cls") and unit.cls:
                 cand = f"{module}::{unit.cls}.{f.attr}"
                 return cand if cand in self.funcs else None
-            sub = self._module_alias(module, base)
+            sub = self._module_alias(module, base, unit)
             if sub is not None:
                 cand = f"{sub}.py::{f.attr}"
                 return cand if cand in self.funcs else None
             if f"{module}::{base}.{f.attr}" in self.funcs:  # `Class.method(...)` in the same module
                 return f"{module}::{base}.{f.attr}"
-            found = self._imported(module, base)
+            found = self._imported(module, base, unit)
             if found is not None and found[1] is not None:
                 cand = f"{found[0]}.py::{found[1]}.{f.attr}"
                 return cand if cand in self.funcs else None
@@ -396,6 +434,37 @@ class Scanner:
         self._local_cache[key] = out
         return out
 
+    def _mutated(self, roots: list[ast.AST], name: str, attr: bool = False) -> bool:
+        """A collection called `name` is changed somewhere in `roots` (a method that mutates it, an item
+        set or deleted, `+=`): it is then no literal."""
+
+        def is_name(n: ast.AST) -> bool:
+            if attr:
+                return isinstance(n, ast.Attribute) and n.attr == name
+            return isinstance(n, ast.Name) and n.id == name
+
+        for root in roots:
+            for n in ast.walk(root):
+                if (
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr in MUTATORS
+                    and is_name(n.func.value)
+                ):
+                    return True
+                if isinstance(n, ast.AugAssign) and is_name(n.target):
+                    return True
+                targets = (
+                    n.targets
+                    if isinstance(n, ast.Assign | ast.Delete)
+                    else [n.target]
+                    if isinstance(n, ast.AugAssign | ast.AnnAssign)
+                    else []
+                )
+                if any(isinstance(t, ast.Subscript) and is_name(t.value) for t in targets):
+                    return True
+        return False
+
     def _literal_items(
         self, unit: Fn, node: ast.AST, seen: dict[str, list[Entry]]
     ) -> list[ast.AST] | None:
@@ -406,10 +475,14 @@ class Scanner:
         if isinstance(node, ast.Name):
             entries = seen.get(node.id)
             if entries is not None and len(entries) == 1 and entries[0][0] == "set":
+                if self._mutated(unit.nodes, node.id):
+                    return None
                 return self._literal_items(unit, entries[0][1], {})
             if not entries and node.id not in self._params(unit):
                 found = self.consts.get(unit.module, {}).get(node.id)
-                return self._literal_items(unit, found, {}) if found is not None else None
+                if found is None or self._mutated([self.trees[unit.module]], node.id):
+                    return None
+                return self._literal_items(unit, found, {})
         return None
 
     def _params(self, unit: Fn) -> set[str]:
@@ -419,6 +492,10 @@ class Scanner:
         return out
 
     def _text(self, unit: Fn, node: ast.AST, depth: int = 0) -> list[str] | None:
+        """The possible texts of an expression; an empty set of texts is no reading (None)."""
+        return self._text_inner(unit, node, depth) or None
+
+    def _text_inner(self, unit: Fn, node: ast.AST, depth: int = 0) -> list[str] | None:
         """The possible texts of an expression, None when it cannot be read. A piece that cannot be
         read inside a longer text is `{}`."""
         if depth > 8:
@@ -449,7 +526,7 @@ class Scanner:
             left = self._text(unit, node.left, depth + 1)
             if left is None:
                 return None
-            return [re.sub(r"%[-+ #0-9.]*[sdrifx]", "{}", x) for x in left]
+            return [re.sub(r"%(?:\([^)]*\))?[-+ #0-9.]*[sdrifx]", "{}", x) for x in left]
         if isinstance(node, ast.IfExp):
             a = self._text(unit, node.body, depth + 1)
             b = self._text(unit, node.orelse, depth + 1)
@@ -476,7 +553,7 @@ class Scanner:
             found = self.consts.get(unit.module, {}).get(node.id)
             if found is not None:
                 return self._text(unit, found, depth + 1)
-            imp = self._imported(unit.module, node.id)
+            imp = self._imported(unit.module, node.id, unit)
             if imp is not None and imp[1] is not None:
                 other = self.consts.get(f"{imp[0]}.py", {}).get(imp[1])
                 home = self.funcs.get(f"{imp[0]}.py::<module>")
@@ -485,8 +562,8 @@ class Scanner:
             if node.id in self._params(unit):
                 return self.param_texts(unit, node.id, depth + 1)
             return None
-        if any(k == "opaque" for k, _, _ in entries):
-            return None
+        if any(k == "opaque" for k, _, _ in entries) or node.id in self._params(unit):
+            return None  # a parameter that is assigned again in the function has no one text
         sets = [v for k, v, _ in entries if k == "set"]
         if not sets:
             return None
@@ -521,11 +598,16 @@ class Scanner:
     def _holder(self, unit: Fn, node: ast.AST) -> ast.AST | None:
         """The literal dict, tuple or list a name or attribute stands for (a module or class constant)."""
         if isinstance(node, ast.Name):
-            if self._locals(unit).get(node.id):
+            if self._locals(unit).get(node.id) or self._mutated([self.trees[unit.module]], node.id):
                 return None
             return self.consts.get(unit.module, {}).get(node.id)
         if isinstance(node, ast.Attribute):
-            return self._attr_const(unit, node)
+            found = self._attr_const(unit, node)
+            if isinstance(found, ast.Dict | ast.List | ast.Tuple | ast.Set) and self._mutated(
+                list(self.trees.values()), node.attr, attr=True
+            ):
+                return None
+            return found
         return None
 
     def _attr_const(self, unit: Fn, node: ast.Attribute) -> ast.AST | None:
@@ -536,7 +618,7 @@ class Scanner:
             return self.class_consts.get((module, unit.cls), {}).get(node.attr)
         if (module, base) in self.class_consts:
             return self.class_consts[(module, base)].get(node.attr)
-        sub = self._module_alias(module, base)
+        sub = self._module_alias(module, base, unit)
         if sub is not None:
             return self.consts.get(f"{sub}.py", {}).get(node.attr)
         return None
@@ -559,10 +641,11 @@ class Scanner:
             if f.attr == "get" and node.args:
                 holder = self._holder(unit, f.value)
                 if isinstance(holder, ast.Dict):
-                    return self._union(unit, holder.values, depth)
+                    default = node.args[1:2]  # only an explicit default joins the set
+                    return self._union(unit, [*holder.values, *default], depth)
         rec = self.rec_of.get(id(node))
         target = self.funcs.get(rec.target) if rec is not None and rec.target else None
-        if target is not None and not target.plumbing and len(target.nodes) == 1:
+        if target is not None and len(target.nodes) == 1:
             returns = [n for n in own(target.nodes[0]) if isinstance(n, ast.Return) and n.value]
             if returns:
                 return self._union(target, [r.value for r in returns if r.value], depth)
@@ -651,6 +734,10 @@ class Scanner:
             self._forwarded(unit)
         for unit in self.funcs.values():
             self._second_net(unit)
+        for unit in self.funcs.values():
+            lambdas = sum(isinstance(n, ast.Lambda) for n in unit.nodes)
+            if lambdas > 1 and unit.writes:
+                self._fail(unit, unit.nodes[0], f"{lambdas} lambdas with one name write: one issuer, no telling them apart")
 
     def _direct(self, unit: Fn) -> None:
         for root in unit.nodes:
@@ -664,6 +751,28 @@ class Scanner:
                     ):
                         unit.takes_tx = True
             for node in own(root):
+                if isinstance(node, ast.Attribute) and node.attr in CALL_NAMES:
+                    above = self.parent_of.get(id(node))
+                    held = isinstance(node.value, ast.Name) and (
+                        self._module_alias(unit.module, node.value.id, unit) is not None
+                    )
+                    if (
+                        not held
+                        and not (isinstance(above, ast.Call) and above.func is node)
+                        and not self._url_query(unit, node)
+                        and (unit.ident, node.attr) not in NAMED_REFERENCES
+                    ):
+                        unit.executions += 1
+                        self._fail(unit, node, "an execution method that is not a direct call")
+                if (
+                    isinstance(node, ast.Call)
+                    and _name_of(node.func) == "getattr"
+                    and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in CALL_NAMES
+                ):
+                    unit.executions += 1
+                    self._fail(unit, node, "an execution method taken by name")
                 if not isinstance(node, ast.Call):
                     continue
                 f = node.func
@@ -675,10 +784,28 @@ class Scanner:
                 if name not in CALL_NAMES:
                     continue
                 if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
-                    if self._module_alias(unit.module, f.value.id) is not None:
+                    if self._module_alias(unit.module, f.value.id, unit) is not None:
                         continue  # a function of an imported module, not a database handle
                 unit.executions += 1
                 self._statement(unit, root, node)
+
+    def _url_query(self, unit: Fn, node: ast.Attribute) -> bool:
+        """`parts.query` where `parts` is bound in this function to `urlsplit(...)`, `urlparse(...)` or `parse_https(...)` (the package's own wrapper that returns a split URL):
+        the query string of a URL, not the database method."""
+        if node.attr != "query" or not isinstance(node.value, ast.Name):
+            return False
+        entries = self._locals(unit).get(node.value.id)
+        return bool(entries) and all(
+            k == "set"
+            and isinstance(v, ast.Call)
+            and _name_of(v.func) in ("urlsplit", "urlparse", "parse_https")
+            for k, v, _ in entries
+        )
+
+    @staticmethod
+    def _first_arg(call: ast.Call) -> ast.AST | None:
+        """The first positional argument: the SQL a callable parameter is called with."""
+        return call.args[0] if call.args and not isinstance(call.args[0], ast.Starred) else None
 
     @staticmethod
     def _sql_arg(call: ast.Call) -> ast.AST | None:
@@ -711,33 +838,63 @@ class Scanner:
     def _fail(unit: Fn, call: ast.AST, why: str) -> None:
         unit.problems.append(f"line {getattr(call, 'lineno', 0)}: {why}")
 
+    @staticmethod
+    def _statements(text: str) -> list[str]:
+        """The statements of a text (an `executescript` holds several), split where SQLite says one ends."""
+        out: list[str] = []
+        acc = ""
+        for piece in re.split(r"(;)", text):
+            acc += piece
+            if piece == ";" and sqlite3.complete_statement(acc):
+                out.append(acc)
+                acc = ""
+        if acc.strip():
+            out.append(acc)
+        return [x.strip() for x in out if x.strip().strip(";").strip()]
+
     def _classify(self, unit: Fn, call: ast.AST, texts: list[str]) -> None:
         for raw in texts:
-            text = COMMENTS.sub(" ", raw).strip()
-            head = re.match(r"(\w+)", text)
-            verb = head.group(1).upper() if head else ""
-            if text.startswith("{}") or not verb:
-                self._fail(unit, call, "its text starts with something that cannot be read")
-                continue
-            matches = list(WRITE_SQL.finditer(text))
-            if verb in WRITE_VERBS or (verb == "WITH" and matches):
-                if not matches:
-                    self._fail(unit, call, "a write whose table cannot be read")
-                for m in matches:
-                    schema, table = (m.group(1) or "").lower(), m.group(2).lower()
-                    if table == "{}" or text[m.end() : m.end() + 2] == "{}":
-                        self._fail(unit, call, "the table of a write is a placeholder")
-                    elif table in NOT_TABLES or schema == "temp":
-                        continue
-                    else:
-                        unit.writes.add(table)
-            elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
-                continue
-            elif verb in DDL_VERBS:
-                if "{}" in text and not re.search(r"\btemp\b", text, re.I):
-                    self._fail(unit, call, "DDL with a placeholder outside temp")
-            else:
-                self._fail(unit, call, f"a statement that starts with {verb!r}")
+            for text in self._statements(COMMENTS.sub(" ", raw)):
+                self._classify_one(unit, call, text)
+
+    def _classify_one(self, unit: Fn, call: ast.AST, text: str) -> None:
+        head = re.match(r"(\w+)", text)
+        verb = head.group(1).upper() if head else ""
+        if text.startswith("{}") or not verb:
+            self._fail(unit, call, "its text starts with something that cannot be read")
+            return
+        matches = list(WRITE_SQL.finditer(text))
+        if verb == "WITH":
+            outer = text
+            while True:  # the CTE bodies go; what stays holds the terminal verb
+                inner = re.sub(r"\([^()]*\)", " ", outer)
+                if inner == outer:
+                    break
+                outer = inner
+            if not re.search(r"\b(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|VALUES)\b", outer, re.I):
+                self._fail(unit, call, "a WITH whose final statement cannot be read")
+                return
+        if verb in WRITE_VERBS or (verb == "WITH" and matches):
+            if not matches:
+                self._fail(unit, call, "a write whose table cannot be read")
+            for m in matches:
+                schema, table = (m.group(1) or "").lower(), m.group(2).lower()
+                if table == "{}" or text[m.end() : m.end() + 2] == "{}":
+                    self._fail(unit, call, "the table of a write is a placeholder")
+                elif table in NOT_TABLES or schema == "temp":
+                    continue
+                else:
+                    unit.writes.add(table)
+        elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
+            return
+        elif verb in DDL_VERBS:
+            temp_target = re.match(
+                r"CREATE\s+TEMP(?:ORARY)?\s|DROP\s+\w+\s+(?:IF\s+EXISTS\s+)?temp\.", text, re.I
+            )
+            if "{}" in text and not temp_target:
+                self._fail(unit, call, "DDL with a placeholder whose target is not temp")
+        else:
+            self._fail(unit, call, f"a statement that starts with {verb!r}")
 
     def _forwarded(self, unit: Fn) -> None:
         if not unit.forwards:
@@ -769,6 +926,9 @@ class Scanner:
         any of them goes anywhere else."""
         if unit.parent is None:
             return None
+        firsts = {params_of(n)[0] for n in unit.nodes if params_of(n)}
+        if not {p for _c, p in unit.forwards} <= firsts:
+            return None  # the statement is not the lambda's first parameter: the callers' first argument is not it
         out: list[str] = []
         for node in unit.nodes:
             t = self._one_lambda(unit.parent, node)
@@ -796,7 +956,7 @@ class Scanner:
                     continue
                 above = self.parent_of.get(id(n))
                 if isinstance(above, ast.Call) and above.func is n:
-                    arg = self._sql_arg(above)
+                    arg = self._first_arg(above)
                     t = self._text(holder, arg) if arg is not None else None
                 elif isinstance(above, ast.Call):
                     slot = self._slot(above, n)
@@ -830,14 +990,22 @@ class Scanner:
         give a readable text, and the parameter must not go anywhere else."""
         if depth > 4:
             return None
+        every = sum(
+            1
+            for root in holder.nodes
+            for n in ast.walk(root)
+            if isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)
+        )
         out: list[str] = []
+        seen = 0
         for root in holder.nodes:
             for n in own(root):
                 if not (isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)):
                     continue
+                seen += 1
                 above = self.parent_of.get(id(n))
                 if isinstance(above, ast.Call) and above.func is n:
-                    arg = self._sql_arg(above)
+                    arg = self._first_arg(above)
                     t = self._text(holder, arg) if arg is not None else None
                     if t is not None and arg is not None:
                         for c in ast.walk(arg):
@@ -850,6 +1018,8 @@ class Scanner:
                 if t is None:
                     return None
                 out.extend(t)
+        if seen != every:
+            return None  # the callable is also used in a nested scope: not followed
         return out or None
 
     def _second_net(self, unit: Fn) -> None:
@@ -892,12 +1062,8 @@ def package_sources(src: Path) -> dict[str, str]:
     return dict(sorted(out.items()))
 
 
-def scan(
-    src: Path,
-    plumbing_files: tuple[str, ...] = (),
-    plumbing_units: frozenset[tuple[str, str]] = frozenset(),
-) -> Scanner:
-    scanner = Scanner(plumbing_files, plumbing_units)
+def scan(src: Path) -> Scanner:
+    scanner = Scanner()
     for module, text in package_sources(src).items():
         scanner.add_module(module, text)
     scanner.analyse()

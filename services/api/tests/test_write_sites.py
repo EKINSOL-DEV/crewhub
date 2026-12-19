@@ -234,6 +234,199 @@ def test_the_five_lambda_forwarders_of_the_program_receive_these_literal_texts_a
         assert not fn.writes and all(t.startswith("SELECT") for t in fn.received), ident
 
 
+def _bad(s: ws.Scanner, ident: str) -> bool:
+    return s.funcs[ident].unresolved > 0
+
+
+def test_plumbing_is_exempt_per_function_never_per_file(tmp_path: Path) -> None:
+    """A governed write or an unreadable statement in a file the journal skips as an issuer is still judged
+    (rule 1): the seen file can never name it, so it is NEW, and an unreadable one is UNRESOLVED."""
+    s = ws.Scanner()
+    s.add_module("domain/write_journal.py", "def sneak(c):\n    c.execute('DELETE FROM tickets')\n")
+    s.add_module("db/connection.py", "def sneak2(c, x):\n    c.execute(x.build())\n")
+    s.analyse()
+    found = judge(s, doc([]), tmp_path)
+    assert any(p.startswith("NEW domain/write_journal.py::sneak") for p in found)
+    assert any(p.startswith("UNRESOLVED db/connection.py::sneak2") for p in found)
+
+
+def test_dict_get_adds_its_default_and_an_empty_set_is_no_reading() -> None:
+    s = scan(
+        a=(
+            "D = {'a': 'DELETE FROM notes'}\n"
+            "def one(tx, k):\n    tx.execute(D.get(k, 'DELETE FROM tickets'))\n"
+            "def two(tx, k):\n    tx.execute(D.get(k, make()))\n"
+            "E = {}\n"
+            "def three(tx, k):\n    tx.execute(E[k])\n"
+        )
+    )
+    assert s.funcs["a.py::one"].writes == {"notes", "tickets"}
+    assert _bad(s, "a.py::two") and _bad(s, "a.py::three")
+
+
+def test_a_parameter_assigned_again_has_no_one_text() -> None:
+    s = scan(
+        a=(
+            "def run(tx, sql):\n    if sql is None:\n        sql = 'SELECT 1'\n    tx.execute(sql)\n"
+            "def caller(tx):\n    run(tx, 'DELETE FROM tickets')\n"
+        )
+    )
+    assert _bad(s, "a.py::run")
+
+
+def test_a_collection_that_is_changed_is_no_literal() -> None:
+    s = scan(
+        a=(
+            "def plain(tx):\n    for t in ['notes', 'tags']:\n        tx.execute(f'DELETE FROM {t}')\n"
+            "def appended(tx, c):\n    ts = ['notes']\n    if c:\n        ts.append('tickets')\n"
+            "    for t in ts:\n        tx.execute(f'DELETE FROM {t}')\n"
+            "def extended(tx):\n    ts = ['notes']\n    ts.extend(['tickets'])\n"
+            "    for t in ts:\n        tx.execute(f'DELETE FROM {t}')\n"
+            "def itemset(tx):\n    ts = ['notes']\n    ts[0] = 'tickets'\n"
+            "    for t in ts:\n        tx.execute(f'DELETE FROM {t}')\n"
+            "def augmented(tx):\n    ts = ['notes']\n    ts += ['tickets']\n"
+            "    for t in ts:\n        tx.execute(f'DELETE FROM {t}')\n"
+            "MOD = {'a': 'DELETE FROM notes'}\nMOD['b'] = 'DELETE FROM tickets'\n"
+            "def module_dict(tx, k):\n    tx.execute(MOD[k])\n"
+        )
+    )
+    assert s.funcs["a.py::plain"].writes == {"notes", "tags"} and not _bad(s, "a.py::plain")
+    for name in ("appended", "extended", "itemset", "augmented", "module_dict"):
+        assert _bad(s, f"a.py::{name}"), name
+
+
+def test_an_execution_method_that_is_not_called_directly_is_unresolved() -> None:
+    s = scan(
+        a=(
+            "def alias(tx):\n    run = tx.execute\n    run(make())\n"
+            "def either(tx, many):\n    (tx.executemany if many else tx.execute)('DELETE FROM tickets', ())\n"
+            "def by_name(tx):\n    getattr(tx, 'query_one')(make())\n"
+            "def handed(tx):\n    helper(tx.query_one)\n"
+            "def url(u):\n    parts = urlsplit(u)\n    return parts.query\n"
+            "def not_url(u):\n    return u.query\n"
+        )
+    )
+    for name in ("alias", "either", "by_name", "handed", "not_url"):
+        assert _bad(s, f"a.py::{name}"), name
+    assert not _bad(s, "a.py::url")  # a named rule: the query string of a split URL (test + bite)
+
+
+def test_the_named_references_are_exactly_two_places_and_the_program_keeps_them() -> None:
+    assert {ident for ident, _attr in ws.NAMED_REFERENCES} == {
+        "auth/agents.py::AgentKeys.identity_frozen",
+        "domain/tx.py::Tx._sql",
+    }
+    src = Path(crewhub_loops.__file__).parent
+    s = ws.Scanner()
+    for module in ("auth/agents.py", "domain/tx.py"):
+        s.add_module(module, (src / module).read_text(encoding="utf-8"))
+    s.analyse()
+    assert not s.funcs["auth/agents.py::AgentKeys.identity_frozen"].unresolved
+    assert not s.funcs["domain/tx.py::Tx._sql"].unresolved
+    text = (src / "auth/agents.py").read_text(encoding="utf-8")
+    assert text.count("frozen_actor(self.db.query_one, principal_id, request_message)") == 1
+    tx_text = (src / "domain/tx.py").read_text(encoding="utf-8")
+    assert tx_text.count("(self.conn.executemany if many else self.conn.execute)(sql, params)") == 1
+
+
+def test_frozen_actor_runs_only_its_two_literal_selects_with_the_callable_it_is_given() -> None:
+    from crewhub_loops.auth.agents import frozen_actor
+
+    seen: list[str] = []
+
+    def query_one(sql: str, params: tuple[object, ...]) -> Any:
+        seen.append(sql)
+        return {"value": '{"ids": ["x"]}', "agent_id": "x"}
+
+    assert frozen_actor(query_one, "other", "msg-1") is True
+    assert seen == [
+        "SELECT value FROM meta WHERE key = ?",
+        "SELECT t.agent_id FROM dm_messages m JOIN dm_threads t ON t.id = m.thread_id"
+        " WHERE m.id = ?",
+    ]
+    assert all(t.startswith("SELECT") for t in seen)
+
+
+def test_every_statement_of_a_script_is_classified() -> None:
+    s = scan(
+        a=(
+            "def script(c):\n    c.executescript('BEGIN; DELETE FROM tickets; COMMIT;')\n"
+            "def half(c, x):\n    c.executescript(f'BEGIN; {x}; COMMIT;')\n"
+            "def trigger(c):\n    c.executescript('CREATE TRIGGER t AFTER INSERT ON n BEGIN SELECT 1; END; DELETE FROM ticket_labels;')\n"
+        )
+    )
+    assert s.funcs["a.py::script"].writes == {"tickets"}
+    assert _bad(s, "a.py::half")
+    assert s.funcs["a.py::trigger"].writes == {"ticket_labels"}
+
+
+def test_several_lambdas_of_one_name_that_write_are_unresolved() -> None:
+    two = scan(
+        a="H = {'a': lambda tx: tx.execute('DELETE FROM tickets'), 'b': lambda tx: tx.execute('DELETE FROM ticket_labels')}\n"
+    )
+    assert _bad(two, "a.py::<lambda>")
+    reads = scan(
+        a="R = {'a': lambda tx: tx.execute('SELECT 1'), 'b': lambda tx: tx.execute('SELECT 2')}\n"
+    )
+    assert not _bad(reads, "a.py::<lambda>")
+    one = scan(a="ONE = {'a': lambda tx: tx.execute('DELETE FROM tickets')}\n")
+    assert not _bad(one, "a.py::<lambda>") and one.funcs["a.py::<lambda>"].writes == {"tickets"}
+
+
+def test_a_parameter_or_a_local_import_that_shadows_a_module_name_is_followed_or_unresolved() -> (
+    None
+):
+    s = scan(
+        a=("from . import db\nSQL = 'DELETE FROM tickets'\ndef purge(db):\n    db.execute(SQL)\n"),
+        db="def execute(x):\n    pass\n",
+    )
+    assert s.funcs["a.py::purge"].writes == {"tickets"} and s.funcs["a.py::purge"].executions == 1
+    t = scan(
+        a=(
+            "def first(tx):\n    from . import ticket_sql as q\n    tx.execute(q.DEL)\n"
+            "def second(tx):\n    from . import other_sql as q\n    tx.execute(q.DEL)\n"
+        ),
+        ticket_sql="DEL = 'DELETE FROM tickets'\n",
+        other_sql="DEL = 'DELETE FROM notes'\n",
+    )
+    assert _bad(t, "a.py::first") and _bad(t, "a.py::second")
+
+
+def test_a_callable_used_in_a_nested_scope_or_with_its_text_not_first_is_unresolved() -> None:
+    nested = scan(
+        a=(
+            "def count(fetch, x):\n    fetch('SELECT 1')\n    def extra():\n        fetch(x)\n    extra()\n"
+            "def run(tx):\n    count(lambda sql: tx.execute(sql), make())\n"
+        )
+    )
+    assert _bad(nested, "a.py::run.<locals>.<lambda>")
+    second = scan(
+        a=(
+            "def count(fetch):\n    return fetch('SELECT 1', 'DELETE FROM tickets')\n"
+            "def run(tx):\n    count(lambda label, text: tx.execute(text))\n"
+        )
+    )
+    assert _bad(second, "a.py::run.<locals>.<lambda>")
+
+
+def test_named_percent_with_without_a_verb_and_temp_ddl_with_another_target_are_unresolved() -> (
+    None
+):
+    s = scan(
+        a=(
+            "def named(c):\n    c.execute('DELETE FROM ticket_%(kind)s' % {'kind': 'labels'})\n"
+            "def no_verb(c):\n    c.execute('WITH keep AS (SELECT 1) {}'.format(stmt='DELETE FROM tickets'))\n"
+            "def with_ok(c):\n    c.execute('WITH keep AS (SELECT 1) DELETE FROM tickets')\n"
+            "def ddl_other(c, n):\n    c.execute(f'CREATE TABLE {n} AS SELECT * FROM temp.stage')\n"
+            "def ddl_temp(c, n):\n    c.execute(f'CREATE TEMP TABLE {n} (a)')\n    c.execute(f'DROP TABLE IF EXISTS temp.{n}')\n"
+        )
+    )
+    for name in ("named", "no_verb", "ddl_other"):
+        assert _bad(s, f"a.py::{name}"), name
+    assert not _bad(s, "a.py::with_ok") and s.funcs["a.py::with_ok"].writes == {"tickets"}
+    assert not _bad(s, "a.py::ddl_temp")
+
+
 def test_a_temp_table_is_the_journals_own_and_a_main_table_is_not() -> None:
     s = scan(
         a="def f(c):\n    c.execute('DELETE FROM temp.write_journal')\n    c.execute('DELETE FROM main.tickets')\n"
@@ -378,7 +571,7 @@ def test_the_pinned_lists_of_the_repository_parse_and_every_generic_test_exists(
     generic, bad_generic = cws.parse_generic(cws.read_lines(cws.GENERIC))
     assert bad == [] and bad_generic == []
     assert baseline == {}  # the first baseline of sites no test run reaches is empty
-    assert len(generic) == 7
+    assert len(generic) == 8
     for g in generic:
         assert cws.test_exists(Path(__file__).resolve().parents[1], g.test), g.test
 

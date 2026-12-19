@@ -133,8 +133,6 @@ def governed_sites(
 ) -> dict[str, set[str]]:
     sites: dict[str, set[str]] = {}
     for ident, fn in scanner.funcs.items():
-        if fn.plumbing:
-            continue
         reached = set(fn.writes)
         for table in fn.writes:
             reached |= closure.get(table, set())
@@ -271,7 +269,7 @@ def judge(
             f"the run saw {issuer} write a governed table, the scanner lists it as no site"
         )
     unresolved = {
-        i for i, fn in scanner.funcs.items() if fn.unresolved and not fn.plumbing and i not in listed
+        i for i, fn in scanner.funcs.items() if fn.unresolved and i not in listed
     }
     for item in sorted(unresolved - base_unresolved):
         problems.append(f"UNRESOLVED {item}: a statement whose table the scanner cannot name")
@@ -318,15 +316,9 @@ def main(argv: list[str]) -> int:
     problems += bad_baseline + bad_generic
     assert BASELINE.name == "write-not-exercised-baseline.txt" and GENERIC.name == "write-generic-executors.txt"
     try:
-        from crewhub_loops.domain import tx as tx_mod  # noqa: PLC0415
-
         conn, _core, _owner = build_schema()
         governed = frozenset(cat.GOVERNED)
-        scanner = ws.scan(
-            ROOT / "services" / "api" / "src" / "crewhub_loops",
-            tuple(tx_mod._PLUMBING_FILES),
-            frozenset((tx_mod._TX_FILE, n) for n in tx_mod._TX_PLUMBING),
-        )
+        scanner = ws.scan(ROOT / "services" / "api" / "src" / "crewhub_loops")
     except (OSError, SyntaxError, ValueError) as error:
         print(f"write sites: the source cannot be read: {type(error).__name__}")
         return 1
