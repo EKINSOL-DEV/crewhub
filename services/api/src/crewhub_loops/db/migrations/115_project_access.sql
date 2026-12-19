@@ -1,8 +1,29 @@
--- CL-853 S2: the stored project access, per project and per revision. ADD-ONLY: two new tables with their indexes and triggers; no old table or
--- column is touched. NOTHING WRITES these tables at this slice: the installation is UNSEEDED (no revision anywhere), and the boundary and today's
--- guards alone decide. The seed (S4) writes revision 1; later slices write the other plan kinds.
+-- CL-853 S2: the stored project access, per project and per revision. ADD-ONLY: three new tables with their indexes and triggers; no old table
+-- or column is touched. NOTHING WRITES these tables at this slice: the installation is UNSEEDED, and the boundary and today's guards alone decide.
 --
--- APPEND-ONLY, BY THE KEYS. Both tables are WITHOUT ROWID with an explicit primary key, so no hidden rowid can be reused or aliased. Every key
+-- SEEDED IS A FACT: the one row of `project_access_seed`, written by the seed (S5, owner session, once) in the transaction that writes revision 1
+-- of every project that exists then, and written also when no project exists (the seed refuses nothing on an empty installation: the row alone
+-- is the fact, so a new project after it gets its revision 1). While the row is absent, a BEFORE INSERT trigger refuses EVERY revision, so a
+-- writer that forgot `require_seeded` cannot seed the installation by accident; a `seed` revision belongs to the seed's own operation only.
+--
+-- `plan_kind`, closed (the tables are append-only, so a CHECK can only be widened by a rebuild): which writer writes which kind (§2.4, §2.9,
+-- §2.12, §2.13):
+--   seed         the seed: revision 1 of every project that exists at the seed (S5)
+--   new_project  a project created after the seed: its revision 1, in its creating transaction (S5)
+--   new_person   an ordinary person created after the seed: Q1's mapping, a revision per project (S5)
+--   demotion     an admin demoted to member after the seed: the person mapping, a revision per project (S5)
+--   save         an admin's save of role assignments (S5)
+--   restore      a restore of revision N, re-validated (S5)
+--   compat       the legacy recomputation of an agent's rows when a supporting fact changes (S5)
+--   lead_triage  the Lead triage sync (§2.12, S5)
+--   marking      marking a person restricted (S3)
+--   conversion   converting a restricted person back (S3)
+--   definition   a role-definition or status-rule save (§2.13, S7 and S8)
+-- `source` (project_roles): `standard` (Q1's person mapping: seed, new_project, new_person, demotion, save), `admin` (an admin's save), `legacy`
+-- (an agent's facts: seed, new_project, compat), `conversion` (a conversion), `auto` (the Lead triage sync). `event` (restriction_events,
+-- migration 116): `set` (marking, created restricted) and `cleared` (conversion). No writer of the plan needs another value.
+--
+-- APPEND-ONLY, BY THE KEYS. All three tables are WITHOUT ROWID with an explicit primary key, so no hidden rowid can be reused or aliased. Every key
 -- (the primary key, and project_roles' unique live key) has its own BEFORE INSERT trigger that refuses an insert under a key that exists:
 -- `INSERT OR REPLACE` would otherwise DELETE the row it collides with (without firing the delete trigger) and write the new one in its place.
 -- UPDATE and DELETE are refused, except that a role row is ended once (`to_rev` set) and never revived.
@@ -11,12 +32,34 @@
 -- and no new key points at `principals`, so the unused-agent removal and the archived-lead probe (which compare the exact set of pointing rows)
 -- are unchanged. The domain checks that the principal exists at each write.
 
+-- The seed's fact: at most one row, never changed or removed (see the header).
+CREATE TABLE project_access_seed (
+    id           INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    operation_id TEXT NOT NULL CHECK (length(operation_id) BETWEEN 1 AND 64 AND operation_id NOT GLOB '*[^A-Za-z0-9_-]*'),
+    seeded_by    TEXT NOT NULL CHECK (length(seeded_by) BETWEEN 1 AND 64),
+    seeded_at    TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER trg_project_access_seed_ins BEFORE INSERT ON project_access_seed
+WHEN EXISTS (SELECT 1 FROM project_access_seed)
+BEGIN
+    SELECT RAISE(ABORT, 'access_seeded_already');
+END;
+CREATE TRIGGER trg_project_access_seed_upd BEFORE UPDATE ON project_access_seed
+BEGIN
+    SELECT RAISE(ABORT, 'access_seed_fixed');
+END;
+CREATE TRIGGER trg_project_access_seed_del BEFORE DELETE ON project_access_seed
+BEGIN
+    SELECT RAISE(ABORT, 'access_seed_fixed');
+END;
+
 CREATE TABLE project_access_revisions (
     project_id   TEXT NOT NULL REFERENCES projects(id),
     revision     INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 1),
     operation_id TEXT NOT NULL CHECK (length(operation_id) BETWEEN 1 AND 64 AND operation_id NOT GLOB '*[^A-Za-z0-9_-]*'),
     plan_kind    TEXT NOT NULL
-                 CHECK (plan_kind IN ('seed', 'save', 'restore', 'conversion', 'marking', 'compat', 'lead_triage', 'definition')),
+                 CHECK (plan_kind IN ('seed', 'new_project', 'new_person', 'demotion', 'save', 'restore', 'compat', 'lead_triage',
+                                      'marking', 'conversion', 'definition')),
     saved_by     TEXT NOT NULL CHECK (length(saved_by) BETWEEN 1 AND 64),
     saved_at     TEXT NOT NULL,
     note         TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 280),
@@ -36,6 +79,13 @@ CREATE TRIGGER trg_project_access_revisions_next BEFORE INSERT ON project_access
 WHEN NEW.revision IS NOT (SELECT coalesce(max(revision), 0) + 1 FROM project_access_revisions WHERE project_id = NEW.project_id)
 BEGIN
     SELECT RAISE(ABORT, 'access_revision_not_next');
+END;
+-- no revision before the seed's fact, and a `seed` revision only in the seed's own operation (and nothing but `seed` in it)
+CREATE TRIGGER trg_project_access_revisions_seeded BEFORE INSERT ON project_access_revisions
+WHEN NOT EXISTS (SELECT 1 FROM project_access_seed)
+  OR ((NEW.plan_kind = 'seed') IS NOT (NEW.operation_id = (SELECT operation_id FROM project_access_seed)))
+BEGIN
+    SELECT RAISE(ABORT, 'access_not_seeded');
 END;
 CREATE TRIGGER trg_project_access_revisions_upd BEFORE UPDATE ON project_access_revisions
 BEGIN

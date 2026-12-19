@@ -1,15 +1,21 @@
 """CL-853 S2: the stored project access and its three states, READ ONLY at this slice.
 
-The installation is in one of three states (§2.9), derived from the stored rows, never cached:
+The installation is in one of three states (§2.9), derived from a stored FACT, never cached:
 
-* `unseeded`: no access revision exists anywhere. NOBODY writes a revision or a role row; the
-  boundary and today's guards alone decide. This is the state of every installation at S2.
-* `seeded`: the seed (S4) wrote revision 1 everywhere; revisions are written, enforcement is off.
+* `unseeded`: the seed's row (`project_access_seed`) does not exist. NOBODY writes a revision or a
+  role row (the database refuses every revision); the boundary and today's guards alone decide.
+  This is the state of every installation at S2.
+* `seeded`: the seed (S5) wrote its row, and revision 1 of every project that existed then (none
+  on an empty installation); revisions are written, enforcement is off.
 * `active`: seeded, and the `roles_enforced` installation switch (S6's migration) is on.
 
-Nothing in this module writes. `require_seeded` is the one check a later writer of revisions or
-role rows calls first, so a write in the UNSEEDED state fails closed. The tables are those of
-migrations 115 and 116; their triggers keep them append-only by every key.
+Nothing in this module writes. A later writer asks ONE of two questions first, so the choice is
+made here and not by each writer:
+* `require_seeded`: a writer that must REFUSE while unseeded (an admin save, a restore);
+* `writes_access_rows`: a writer that SILENTLY WRITES NOTHING while unseeded (a membership change,
+  a conversion, a new project or person, a demotion: §2.4, §2.9).
+`is_restricted` is THE one place for "the person's newest restriction event is `set`". The tables
+are those of migrations 115 and 116; their triggers keep them append-only by every key.
 """
 
 from __future__ import annotations
@@ -45,10 +51,10 @@ class RoleRow:
 
 
 def access_state(reader: Reader) -> State:
-    """The installation's state. No revision anywhere is `unseeded`, whatever the switch says
+    """The installation's state. Without the seed's row it is `unseeded`, whatever the switch says
     (enforcement without rows would refuse everything: S6's press refuses that itself). A switch
     value that is not exactly JSON `true` is off."""
-    if reader.query_one("SELECT 1 FROM project_access_revisions LIMIT 1") is None:
+    if reader.query_one("SELECT 1 FROM project_access_seed") is None:
         return "unseeded"
     row = reader.query_one("SELECT value FROM global_features WHERE key = ?", (ENFORCED_KEY,))
     try:
@@ -59,14 +65,32 @@ def access_state(reader: Reader) -> State:
 
 
 def require_seeded(reader: Reader) -> State:
-    """The first check of every writer of revisions or role rows (none before S4): refused while
-    the installation is unseeded."""
+    """The first check of a writer that must REFUSE while unseeded (an admin save, a restore; none
+    before S5): refused while the installation is unseeded."""
     state = access_state(reader)
     if state == "unseeded":
         raise ApiError(
             "conflict", "Project access is not seeded yet: nothing is written", {"state": state}
         )
     return state
+
+
+def writes_access_rows(reader: Reader) -> bool:
+    """The first check of a writer that SILENTLY WRITES NOTHING while unseeded (a membership
+    change, a conversion, a new project or person, a demotion): False while unseeded, and the
+    writer then writes no revision and no role row (the database would refuse them anyway)."""
+    return access_state(reader) != "unseeded"
+
+
+def is_restricted(reader: Reader, principal_id: str) -> bool:
+    """THE one place for "restricted": the person's newest restriction event is `set`. One seek on
+    `idx_restriction_events_principal`, uncached (S3 reads it on every request). With no event the
+    person is not restricted."""
+    row = reader.query_one(
+        "SELECT event FROM restriction_events WHERE principal_id = ? ORDER BY seq DESC LIMIT 1",
+        (principal_id,),
+    )
+    return row is not None and row["event"] == "set"
 
 
 def revisions(reader: Reader, project_id: str) -> list[Revision]:
