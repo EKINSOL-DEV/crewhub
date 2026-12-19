@@ -294,3 +294,30 @@ def test_a_withdraw_never_sends_a_deleted_answer_and_its_send_is_no_reply(
     as_(client, PERSON)
     ticket = client.get(f"/api/tickets/{review}").json()["ticket"]
     assert ticket["status"] == "review" and ticket["waitingOn"]["id"] == OWNER_ID
+
+
+def test_a_withdraw_send_moves_a_wait_only_for_one_who_may_take_it_back(client: TestClient) -> None:
+    """A member agent that lost the assignment withdraws its round: the answers left are sent, but the wait another asker put
+    on the person stays, because `may_withdraw` refuses that member for it."""
+    news = Principal(
+        id="news-lead", kind="agent", display_name="news-lead", via="key", agent_role="lead"
+    )
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_projects (agent_id, project_id, added_by, added_at)"
+            " SELECT 'news-lead', id, ?, '2026-01-01T00:00:00.000Z' FROM projects"
+            " WHERE slug = 'acme-press'",
+            (OWNER_ID,),
+        )
+    key = _press_ticket(client, assignee="news-lead")
+    _ask(client, key, PRESS_LEAD, ["The lead's?"])  # the ticket now waits on the owner
+    mine = _ask(client, key, news, ["The member's?"])
+    _patch(client, key, PERSON, {"assigneeId": None})  # still a member, no longer the assignee
+    as_(client, MEMBER)
+    answered = client.post(f"/api/tickets/{key}/grill/1/answer", json={"text": "Member's view."})
+    assert answered.status_code == 200 and answered.json()["grill"]["unsent"] == 1
+    as_(client, news)
+    sent = client.post(f"/api/tickets/{key}/grill/rounds/{mine}/withdraw")
+    assert sent.status_code == 200 and sent.json()["grill"]["unsent"] == 0, sent.text
+    assert len(_summaries(client, key)) == 1
+    assert _waiting_on(client, key) == OWNER_ID
