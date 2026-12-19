@@ -465,9 +465,18 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
                 reason="hooks_invalid",
                 plugin=manifest.id,
             )
-    module_name = loader_state.module_name(manifest.id)
+    bundled_one = manifest.id in bundled.BUNDLED_BUILT_INS
+    module_name = (
+        loader_state.builtin_package(manifest.id)
+        if bundled_one
+        else loader_state.module_name(manifest.id)
+    )
     spec = importlib.util.spec_from_file_location(
-        module_name, path, loader=_loader(manifest, folder, path, module_name)
+        module_name,
+        path,
+        loader=_loader(manifest, folder, path, module_name),
+        # a genuine built-in is its OWN package (its folder is its search path, never `sys.path`)
+        submodule_search_locations=[str(folder)] if bundled_one else None,
     )
     if spec is None or spec.loader is None:
         raise PluginError(

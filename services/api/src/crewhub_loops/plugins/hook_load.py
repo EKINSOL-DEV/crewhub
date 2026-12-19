@@ -443,6 +443,9 @@ def _discard(
         )
     loader_state.forget(ctx)
     release_modules(folder)
+    package = loader_state.builtin_package(manifest.id)
+    for name in [n for n in sys.modules if n == package or n.startswith(package + ".")]:
+        sys.modules.pop(name, None)  # by name too: nothing of the discarded package stays
 
 
 def _no_sdk2() -> Sdk2Context:

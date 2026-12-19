@@ -15,6 +15,12 @@ closed list, not a pattern:
   `plugin.json`), which ships next to the folders. An old package with an unchanged manifest is
   refused.
 
+A genuine built-in is imported as its OWN package, `crewhub_builtin_<id with underscores>`: its
+folder is its search path and is NEVER put on `sys.path`, so a sibling module is reached only by a
+relative import (`from . import helper`). An absolute `import helper` in a built-in fails loudly (its
+own failure), and can never be served another plugin's top-level `helper`. Nothing of it stays in
+`sys.modules` after a discard.
+
 Anything short of that is judged as before: a refusal. An unreadable or malformed `bundled.json`
 exempts nothing (fail closed). The threat model is honest mistakes, not hostile code."""
 

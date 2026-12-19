@@ -53,5 +53,11 @@ def module_name(plugin_id: str) -> str:
     return f"crewhub_plugin_{plugin_id.replace('-', '_')}"
 
 
+def builtin_package(plugin_id: str) -> str:
+    """The unique package name a genuine bundled built-in is imported as (CL-859 R1a): its folder is
+    never on `sys.path`, so its siblings are reachable only as relative imports inside it."""
+    return f"crewhub_builtin_{plugin_id.replace('-', '_')}"
+
+
 def of(ctx: object) -> State:
     return _TABLE[ctx]

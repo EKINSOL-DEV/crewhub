@@ -149,19 +149,21 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
 
 
+def _forget_package() -> None:
+    for name in [n for n in sys.modules if n.startswith("crewhub_builtin_")]:
+        sys.modules.pop(name, None)
+
+
 def _bundled_with_helper(tmp_path, monkeypatch, name: str, top: str, body: str):
-    """A genuine bundled package whose plugin.py can import a sibling `<name>.py`."""
+    """A genuine bundled package whose plugin.py reaches a sibling `<name>.py` only by a relative
+    import (its folder is never on `sys.path`)."""
     program = tmp_path / "program"
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
     make(program, "release-report")
     folder = program / "release-report"
     (folder / f"{name}.py").write_text("VALUE = 'new'\n")
-    (folder / "plugin.py").write_text(
-        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
-        f"{top}def register(ctx):\n    {body}\n"
-    )
+    (folder / "plugin.py").write_text(f"{top}def register(ctx):\n    {body}\n")
     inventory(program, {"release-report": str(bundled.package_sha256(folder))})
-    monkeypatch.syspath_prepend(str(folder))
     return app_for(tmp_path, program)
 
 
@@ -270,13 +272,13 @@ def test_a_package_holding_a_cache_file_is_not_genuine(tmp_path, monkeypatch):
 
 
 def test_a_sibling_module_runs_from_source_and_writes_no_bytecode(tmp_path, monkeypatch):
-    app = _bundled_with_helper(tmp_path, monkeypatch, "helper", "import helper\n", "pass")
+    app = _bundled_with_helper(tmp_path, monkeypatch, "helper", "from . import helper\n", "pass")
     try:
         with TestClient(app):
-            assert sys.modules["helper"].VALUE == "new"
+            assert sys.modules["crewhub_builtin_release_report.helper"].VALUE == "new"
             assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
-        sys.modules.pop("helper", None)
+        _forget_package()
 
 
 def test_an_absent_builtin_gives_no_depth_to_what_requires_it():
@@ -304,13 +306,13 @@ def test_an_absent_builtin_gives_no_depth_to_what_requires_it():
 def test_a_module_imported_inside_register_runs_from_source_and_writes_no_bytecode(
     tmp_path, monkeypatch
 ):
-    app = _bundled_with_helper(tmp_path, monkeypatch, "late", "", "import late")
+    app = _bundled_with_helper(tmp_path, monkeypatch, "late", "", "from . import late")
     try:
         with TestClient(app):
-            assert sys.modules["late"].VALUE == "new"
+            assert sys.modules["crewhub_builtin_release_report.late"].VALUE == "new"
             assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
-        sys.modules.pop("late", None)
+        _forget_package()
 
 
 def test_the_hook_collectors_refusal_after_close_stops_the_start(tmp_path, monkeypatch):
@@ -351,13 +353,15 @@ def test_a_helper_imported_lazily_after_the_start_runs_from_source(tmp_path, mon
     app = _bundled_with_helper(tmp_path, monkeypatch, "lazyhelp", "", "pass")
     try:
         with TestClient(app, base_url="http://localhost"):
-            assert "lazyhelp" not in sys.modules  # not imported at the start
+            assert (
+                "crewhub_builtin_release_report.lazyhelp" not in sys.modules
+            )  # not imported at the start
             import importlib
 
-            assert importlib.import_module("lazyhelp").VALUE == "new"
+            assert importlib.import_module("crewhub_builtin_release_report.lazyhelp").VALUE == "new"
             assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
-        sys.modules.pop("lazyhelp", None)
+        _forget_package()
 
 
 def test_a_discarded_builtin_releases_every_module_of_its_package(tmp_path, monkeypatch):
@@ -401,3 +405,38 @@ def test_a_discard_also_drops_the_child_from_a_namespace_parent(tmp_path, monkey
     assert second.WHO == "two"
     release_modules(two)
     sys.modules.pop("helpers", None)
+
+
+def test_a_builtin_gets_its_own_helper_not_another_plugins_and_leaves_sys_path_alone(
+    tmp_path, monkeypatch
+):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "helper.py").write_text("VALUE = 'ordinary plugin'\n")
+    monkeypatch.syspath_prepend(str(other))
+    import helper as ordinary  # an ordinary plugin's top-level helper, imported first
+
+    assert ordinary.VALUE == "ordinary plugin"
+    before = list(sys.path)
+    app = _bundled_with_helper(tmp_path, monkeypatch, "helper", "from . import helper\n", "pass")
+    try:
+        with TestClient(app):
+            assert sys.modules["crewhub_builtin_release_report.helper"].VALUE == "new"
+            assert sys.modules["helper"] is ordinary  # untouched
+            assert sys.path == before  # the built-in's folder was never put on sys.path
+    finally:
+        _forget_package()
+        sys.modules.pop("helper", None)
+
+
+def test_after_a_discard_the_package_prefix_is_gone_and_sys_path_is_unchanged(
+    tmp_path, monkeypatch
+):
+    before = list(sys.path)
+    app = _bundled_with_helper(
+        tmp_path, monkeypatch, "helper", "from . import helper\n", "raise ValueError('own')"
+    )
+    with TestClient(app):
+        assert not [n for n in sys.modules if n.startswith("crewhub_builtin_release_report")]
+        assert sys.path == before
+        assert [b.state for b in app.state.chl.services["plugins"].builtins] == ["unavailable"]
