@@ -20,6 +20,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain import watchdog_shadow as ws
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.hooks.nudge_views import Allow, Deny
 from crewhub_loops.settings import Settings
 from world_db import migrated
 
@@ -44,7 +45,7 @@ class Say:
     ids: tuple[str, ...] = ()
 
 
-def item(kind: str = "nudge", core: object = Say("a"), hook: str = "compose_nudge") -> ws.Item:
+def item(kind: str = "nudge", core: object = Allow(), hook: str = "compose_nudge") -> ws.Item:
     return ws.Item(hook=hook, kind=kind, facts={}, core=core)
 
 
@@ -245,7 +246,7 @@ def counts(db: Database) -> dict[tuple[str, str], int]:
 def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Database):
     script = {
         "same": lambda i: ok(i.core),
-        "diff": lambda i: ok(Say("other")),
+        "diff": lambda i: ok(Deny(reason="other")),
         "gone": lambda i: SimpleNamespace(status="missing", value=None),
         "boom": lambda i: (_ for _ in ()).throw(RuntimeError("no")),
     }
@@ -400,18 +401,33 @@ def test_the_worker_ends_on_the_stop_even_with_a_full_queue_and_no_sentinel(db: 
 
 
 def test_what_waits_to_be_written_stays_bounded_whatever_is_dropped(db: Database):
+    day = [0]
     hang = Blocked()
-    shadow = started(db, hang, queue_max=1)
+    shadow = started(db, hang, queue_max=1, today=lambda: f"d{day[0]:04d}")
     shadow.submit([item("first")])
     assert hang.entered.wait(2)
     shadow.submit([item("second")])  # the queue is full from here on
-    for n in range(300):
-        assert not shadow.submit([item(f"k{n}"), item(f"k{n}")])
-    assert len(shadow._lost) <= ws.KEYS_MAX + 1 and sum(shadow._lost.values()) == 600
-    assert len(shadow._taints) == 1  # one (reason, day), not one per drop
+    for _ in range(300):  # one hook, one kind, and a NEW DAY every time
+        day[0] += 1
+        assert not shadow.submit([item("same")])
+    assert len(shadow._lost) <= ws.PENDING_MAX + 1 and sum(shadow._lost.values()) == 300
+    assert len(shadow._taints) <= ws.TAINTS_MAX
+    assert not shadow._healthy  # for good: this boot can never be marked clean
+    assert ("other", "other") == next(k[:2] for k in shadow._lost if k[0] == "other")
     for n in range(200):
         shadow._say(item(f"w{n}"), "differ")
     assert len(shadow._said) <= ws.SAID_MAX
+    hang.release.set()
+    shadow.stop(2.0)
+
+
+def test_a_tick_list_is_cut_at_its_bound(db: Database):
+    hang = Blocked()
+    shadow = started(db, hang)
+    assert shadow.submit([item("first")])
+    assert hang.entered.wait(2)
+    assert shadow.submit([item(f"k{n}") for n in range(ws.ITEMS_MAX + 7)])
+    assert len(shadow._pending[0]) == ws.ITEMS_MAX and sum(shadow._lost.values()) == 7
     hang.release.set()
     shadow.stop(2.0)
 
@@ -439,21 +455,23 @@ def test_a_shadow_is_single_use_and_a_surviving_worker_cannot_meet_a_later_one(d
     assert boots == [(1, 1), (2, 0)]
 
 
-def test_a_comparison_is_dated_by_the_day_it_was_made_not_the_day_it_was_written(db: Database):
+def test_a_comparison_is_dated_by_the_day_it_starts_not_the_day_it_was_submitted(db: Database):
     day = ["2026-12-19"]
     hang = Blocked()
-    shadow = started(db, hang, today=lambda: day[0], queue_max=1)
+    shadow = started(db, hang, today=lambda: day[0], queue_max=2)
     shadow.submit([item("a")])  # asked on the 19th
     assert hang.entered.wait(2)
-    shadow.submit([item("b")])
+    shadow.submit([item("b")])  # queued on the 19th, waits behind a
     day[0] = "2026-12-20"  # midnight passes while the worker is inside the built-in
-    assert not shadow.submit([item("c")])  # dropped on the 20th
+    assert shadow.submit([item("c")])
+    assert not shadow.submit([item("d")])  # dropped on the 20th
     hang.release.set()
     shadow.stop(2.0)
-    got = rows(db, "SELECT kind, outcome, day FROM builtin_shadow ORDER BY kind")
-    assert ("a", "equal", "2026-12-19") in got
-    assert ("c", "skipped", "2026-12-20") in got
-    assert {d for r, d in {(r, d) for r, d in shadow._taints}} <= {"2026-12-20"}  # the drop's day
+    got = set(rows(db, "SELECT kind, outcome, day FROM builtin_shadow"))
+    assert ("a", "equal", "2026-12-19") in got  # started on the 19th
+    assert ("b", "equal", "2026-12-20") in got  # queued on the 19th, asked on the 20th
+    assert ("c", "equal", "2026-12-20") in got
+    assert ("d", "skipped", "2026-12-20") in got
     assert {r[0] for r in rows(db, "SELECT day FROM builtin_shadow_taints")} == {"2026-12-20"}
 
 
@@ -461,7 +479,7 @@ def test_the_facts_are_a_snapshot_taken_when_they_are_submitted(db: Database):
     seen = Blocked()
     shadow = started(db, seen)
     facts = {"batch": [1, 2], "who": {"name": "x"}}
-    assert shadow.submit([ws.Item("compose_nudge", "n", facts, Say("a"))])
+    assert shadow.submit([ws.Item("compose_nudge", "n", facts, Allow())])
     assert seen.entered.wait(2)
     facts["batch"].append(3)  # the caller reuses its dict after the submission
     facts["who"]["name"] = "changed"
@@ -471,12 +489,32 @@ def test_the_facts_are_a_snapshot_taken_when_they_are_submitted(db: Database):
     assert asked.facts["batch"] == (1, 2) and asked.facts["who"]["name"] == "x"
     with pytest.raises(TypeError):
         asked.facts["new"] = 1  # type: ignore[index]
-    # a thing that can still change is refused, counted and tainted: never asked
-    again = started(db, lambda i: ok(i.core))
-    assert not again.submit([ws.Item("compose_nudge", "bad", {"o": object()}, Say("a"))])
-    again.stop(2.0)
-    assert counts(db)[("bad", "skipped")] == 1
+
+
+def test_what_cannot_be_snapshotted_is_a_counted_refusal_and_never_an_exception(db: Database):
+    loop: list[Any] = []
+    loop.append(loop)
+    deep: Any = []
+    for _ in range(500):
+        deep = [deep]
+    bad = {
+        "object": {"o": object()},
+        "cycle": {"c": loop},
+        "keys": {1: "a", "1": "b"},  # two keys that would become one
+        "deep": {"d": deep},
+        "a text-only class": {"s": Say("a")},  # a dataclass that is not one of the hooks' views
+    }
+    shadow = started(db, lambda i: ok(i.core))
+    for kind, facts in bad.items():
+        assert not shadow.submit([ws.Item("compose_nudge", kind.split()[0], facts, Allow())])
+    assert not shadow.submit([ws.Item("compose_nudge", "core", {}, Say("not a view"))])
+    assert not shadow.submit([ws.Item("compose_nudge", "field", {}, Deny(reason=["x"]))])  # type: ignore[arg-type]
+    shadow.stop(2.0)
+    assert sum(counts(db).values()) == 7
+    assert {k[1] for k in counts(db)} == {"skipped"}
     assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
+    view = Deny(reason="r")
+    assert ws.freeze(view) is view  # a valid view is kept as it is: no constructor runs
 
 
 def test_a_full_queue_drops_a_list_and_counts_it(db: Database):
@@ -492,50 +530,146 @@ def test_a_full_queue_drops_a_list_and_counts_it(db: Database):
     assert counts(db)[("c", "skipped")] == 1 and counts(db)[("d", "skipped")] == 1
 
 
-def test_a_really_held_sqlite_write_lock_stops_neither_the_tick_nor_the_stop(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-):
-    """The SQLite wait is the worker's alone: a second connection to an in-memory database (a
-    shared-cache URI, never a file) holds the write lock for real. The retry's own sleep (0.1 s in
-    `Database.write`) is replaced by a wait on an Event the test releases, so the worker stays
-    inside the retry exactly as long as the test wants and ends at once after."""
-    gate = threading.Event()
-    monkeypatch.setattr(
-        "crewhub_loops.db.connection.time", SimpleNamespace(sleep=lambda _s: gate.wait(5))
-    )
-    uri = f"file:shadow{uuid.uuid4().hex}?mode=memory&cache=shared"
-    real = sqlite3.connect
-    with monkeypatch.context() as patch:
-        patch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, uri=True, **k))
-        database = Database(uri)
-    migrated(database)
-    holder = real(uri, uri=True, isolation_level=None)
-    shadow = started(database, lambda i: ok(i.core))
-    thread = shadow._thread
-    assert thread is not None
+class HeldWorld:
+    """A REAL SQLite write lock held by a second connection to an in-memory database (a shared-cache
+    URI, never a file). `Database.write`'s retry sleep (0.1 s, twice) is replaced by a wait on an
+    Event: the sleep is also the SIGNAL that an attempt really failed on the held lock, and the
+    worker stays inside the retry exactly until the test lets it go."""
 
-    def cleanup() -> None:
-        gate.set()  # the retries go on: the held lock still fails every try, the worker ends
-        holder.execute("ROLLBACK")
-        thread.join(3)
-        holder.close()
-        database.close()
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+        self.failed, self.gate = threading.Event(), threading.Event()
 
-    request.addfinalizer(cleanup)
-    holder.execute("BEGIN IMMEDIATE")  # the REAL SQLite write lock, held by another connection
+        def sleep(_s: float) -> None:
+            self.failed.set()  # an attempt met the held lock
+            self.gate.wait(5)
+
+        monkeypatch.setattr("crewhub_loops.db.connection.time", SimpleNamespace(sleep=sleep))
+        uri = f"file:shadow{uuid.uuid4().hex}?mode=memory&cache=shared"
+        real = sqlite3.connect
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, uri=True, **k))
+            self.db = Database(uri)
+        migrated(self.db)
+        self.holder = real(uri, uri=True, isolation_level=None)
+        self.held = False
+        self.thread: threading.Thread | None = None
+        request.addfinalizer(self.close)
+
+    def hold(self) -> None:
+        self.holder.execute("BEGIN IMMEDIATE")
+        self.held = True
+
+    def release(self) -> None:
+        """The lock goes first, THEN the worker's retry goes on: its next attempt gets in."""
+        if self.held:
+            self.holder.execute("ROLLBACK")
+            self.held = False
+        self.gate.set()
+        if self.thread is not None:
+            self.thread.join(3)
+
+    def close(self) -> None:
+        self.release()
+        self.holder.close()
+        self.db.close()
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> HeldWorld:
+    return HeldWorld(monkeypatch, request)
+
+
+def test_a_really_held_sqlite_write_lock_stops_neither_the_tick_nor_the_stop(held: HeldWorld):
+    shadow = started(held.db, lambda i: ok(i.core))
+    held.thread = shadow._thread
+    held.hold()
     assert shadow.submit([item("a")])  # the worker asks, then its write meets the held lock
-    for _ in range(100_000):  # until the worker holds the process lock inside that write
-        if not database.lock.acquire(blocking=False):
-            break
-        database.lock.release()
-        time.sleep(0)
-    else:
-        pytest.fail("the worker never reached its write")
+    assert held.failed.wait(2)  # an attempt of the worker really failed on the held lock
+    began = time.monotonic()
     assert shadow.submit([item("b")])  # the tick's side: no wait, though a write is stuck
+    assert time.monotonic() - began < 0.25
     began = time.monotonic()
     report = shadow.stop(0.02)  # the ONE deadline, with the worker inside SQLite's wait
-    assert time.monotonic() - began < 2.0  # it came back at its deadline, not with the worker
+    assert time.monotonic() - began < 0.25  # not the worker's 0.2 s of retries, let alone 5 s
     assert report.worker_alive and report.skipped == 1 and report.tainted
+    held.release()  # the lock goes, the worker's retry succeeds and finds itself abandoned
+    assert rows(held.db, "SELECT count(*) FROM builtin_shadow") == [(0,)]
+    assert rows(held.db, "SELECT count(*) FROM builtin_shadow_taints") == [(0,)]
+    assert rows(held.db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+
+
+def test_an_idle_worker_abandoned_inside_its_final_write_never_marks_the_boot_clean(
+    held: HeldWorld,
+):
+    shadow = started(held.db, lambda i: ok(i.core))  # healthy, nothing queued
+    held.thread = shadow._thread
+    held.hold()
+    began = time.monotonic()
+    report = shadow.stop(0.02)  # its final flush meets the held lock
+    assert time.monotonic() - began < 0.25
+    assert held.failed.wait(2) and report.worker_alive and report.tainted
+    held.release()  # SQLite lock free: the late final write must find it is abandoned
+    assert rows(held.db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+    assert rows(held.db, "SELECT count(*) FROM builtin_shadow_taints") == [(0,)]
+
+
+def test_a_stop_that_cannot_take_the_shadows_lock_still_returns_at_its_deadline(db: Database):
+    shadow = started(db, lambda i: ok(i.core), poll_s=0.005)
+    taken, let_go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with shadow._cond:
+            taken.set()
+            let_go.wait(3)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert taken.wait(2)
+    began = time.monotonic()
+    report = shadow.stop(0.02)
+    assert time.monotonic() - began < 1.0 and report.worker_alive and report.tainted
+    let_go.set()
+    holder.join(2)
+    assert shadow._thread is not None
+    shadow._thread.join(2)  # the abandoned worker ends once the lock is free again
+
+
+def test_a_stop_that_comes_while_start_runs_closes_admission_for_good(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    entered, go = threading.Event(), threading.Event()
+    real = ev.start_boot
+
+    def slow_boot(database: Database) -> int:
+        entered.set()
+        go.wait(3)
+        return real(database)
+
+    monkeypatch.setattr(ev, "start_boot", slow_boot)
+    before = {t for t in threading.enumerate() if t.name == "watchdog-shadow"}
+    shadow = ws.Shadow(db, lambda i: ok(i.core))
+    starter = threading.Thread(target=shadow.start)
+    starter.start()
+    assert entered.wait(2)
+    assert shadow.stop(0.5) == ws.StopReport()  # the stop came first
+    go.set()
+    starter.join(2)
+    assert shadow._thread is None and not shadow.submit([item()])  # nothing published, closed
+    assert {t for t in threading.enumerate() if t.name == "watchdog-shadow"} <= before
+    with pytest.raises(RuntimeError):
+        shadow.start()
+
+
+def test_the_unasked_rest_of_a_batch_in_hand_is_reported_skipped(db: Database):
+    hang = Blocked()
+    shadow = started(db, hang)
+    assert shadow.submit([item(f"k{n}") for n in range(5)])
+    assert hang.entered.wait(2)  # the first of five is inside the built-in
+    report = shadow.stop(0.01)
+    assert report.worker_alive and report.skipped == 4 and report.tainted
+    hang.release.set()
+    assert shadow._thread is not None
+    shadow._thread.join(2)
 
 
 def test_a_shadow_that_was_never_started_asks_nobody_and_writes_nothing(db: Database):

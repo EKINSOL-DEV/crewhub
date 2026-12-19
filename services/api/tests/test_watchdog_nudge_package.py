@@ -1417,36 +1417,65 @@ def test_a_members_own_who_beats_the_inputs_names_and_each_chunk_names_its_own_f
     )  # chunk 2 starts at ticket 27 (y)
 
 
+RE_FLAGS = {f"re.{n}" for n in ("A", "ASCII", "I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL")}
+MUTABLE_CALLS = {
+    "list",
+    "dict",
+    "set",
+    "bytearray",
+    "defaultdict",
+    "deque",
+    "Counter",
+    "OrderedDict",
+}
+
+
 def state_problems(source: str) -> list[str]:
-    """What in a module's text would be state kept between calls (the shadow runs `decide.py` on
-    every tick): a module-level list, dict, set or any call result (other than a compiled pattern
-    or a frozenset of constants); a function default (or keyword default) that is not a constant;
-    `global`; a class (its body is state the guard does not read); a decorator (it may cache).
-    Constants, tuples of constants, imports and plain defs only."""
+    """What in a module's text would be state kept between calls (the shadow runs this package on
+    every tick): a module-level list, dict, set or any call result (other than a compiled pattern,
+    a frozenset or a timedelta of constants, a `Literal[...]`); an assignment target that is not a
+    plain name (an attribute, an item, a starred name); a function default that is not a constant;
+    `global` and `nonlocal`; a class; a decorator other than `hookimpl("name")`; an attribute or
+    item store anywhere; a mutable local of a function that a function inside it reads (a closure
+    that keeps state). Constants, tuples of constants, imports and plain defs only."""
     tree = ast.parse(source)
     problems: list[str] = []
 
     def fixed(node: ast.AST) -> bool:
-        if isinstance(node, ast.Constant) or (
-            isinstance(node, ast.Attribute) and ast.unparse(node).startswith("re.")
-        ):
+        if isinstance(node, ast.Constant):
             return True
+        if isinstance(node, ast.Attribute):
+            return ast.unparse(node) in RE_FLAGS
         if isinstance(node, ast.Tuple):
             return all(fixed(e) for e in node.elts)
+        if isinstance(node, ast.UnaryOp):
+            return fixed(node.operand)
+        if isinstance(node, ast.Subscript):  # Literal["a", "b"]
+            return ast.unparse(node.value) == "Literal" and fixed(node.slice)
         if isinstance(node, ast.Call):
             callee = ast.unparse(node.func)
-            return callee in {"re.compile", "frozenset"} and all(fixed(a) for a in node.args)
+            return (
+                callee in {"re.compile", "frozenset", "timedelta"}
+                and all(fixed(a) for a in node.args)
+                and all(fixed(k.value) for k in node.keywords)
+            )
         return False
+
+    def plain(target: ast.AST) -> bool:
+        if isinstance(target, ast.Name):
+            return True
+        return isinstance(target, ast.Tuple | ast.List) and all(plain(e) for e in target.elts)
 
     for node in tree.body:
         if isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             value = node.value
-            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-            if isinstance(target, ast.Name) and target.id == "__all__":  # the export list: names
+            if not all(plain(t) for t in targets):
+                problems.append("target " + ast.unparse(node)[:50])
+            elif any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
                 if not (isinstance(value, ast.List) and all(fixed(e) for e in value.elts)):
                     problems.append("__all__")
-                continue
-            if value is None or not fixed(value):
+            elif value is None or not fixed(value):
                 problems.append(ast.unparse(node)[:60])
         elif isinstance(node, ast.ClassDef):
             problems.append(f"class {node.name}")
@@ -1455,24 +1484,66 @@ def state_problems(source: str) -> list[str]:
                 problems.append(ast.unparse(node)[:60])
         elif not isinstance(node, ast.Import | ast.ImportFrom | ast.FunctionDef):
             problems.append(type(node).__name__)
+
+    def mutable(value: ast.AST | None) -> bool:
+        if isinstance(value, ast.List | ast.Dict | ast.Set | ast.ListComp | ast.DictComp):
+            return True
+        if isinstance(value, ast.SetComp):
+            return True
+        return isinstance(value, ast.Call) and ast.unparse(value.func) in MUTABLE_CALLS
+
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             defaults = [*node.args.defaults, *node.args.kw_defaults]
             if any(d is not None and not fixed(d) for d in defaults):
                 problems.append(f"a default of {getattr(node, 'name', 'a lambda')}")
-            if not isinstance(node, ast.Lambda) and node.decorator_list:
-                problems.append(f"a decorator on {node.name}")
+            if not isinstance(node, ast.Lambda):
+                for deco in node.decorator_list:
+                    ok_deco = (
+                        isinstance(deco, ast.Call)
+                        and ast.unparse(deco.func) == "hookimpl"
+                        and all(isinstance(a, ast.Constant) for a in deco.args)
+                        and not deco.keywords
+                    )
+                    if not ok_deco:
+                        problems.append(f"a decorator on {node.name}")
+                inner = [
+                    n
+                    for n in ast.walk(node)
+                    if n is not node and isinstance(n, ast.FunctionDef | ast.Lambda)
+                ]
+                kept = {
+                    t.id
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Assign | ast.AnnAssign) and mutable(n.value)
+                    for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                    if isinstance(t, ast.Name)
+                }
+                for fn in inner:
+                    read = {
+                        n.id
+                        for n in ast.walk(fn)
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                    }
+                    for name in sorted(kept & read):
+                        problems.append(f"{name}: a mutable local read by an inner function")
         elif isinstance(node, ast.Global | ast.Nonlocal):
             problems.append("global")
+        elif isinstance(node, ast.Attribute | ast.Subscript) and isinstance(node.ctx, ast.Store):
+            problems.append("a store into " + ast.unparse(node)[:40])
     return problems
 
 
-def test_decide_holds_no_module_level_state():
-    assert state_problems((PACKAGE / "decide.py").read_text()) == []
+def test_the_package_holds_no_state_between_calls():
+    files = sorted(PACKAGE.glob("*.py"))
+    assert [f.name for f in files] == ["decide.py", "plugin.py", "policy.py", "text.py"]
+    for path in files:
+        assert state_problems(path.read_text()) == [], path.name
 
 
 def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
     assert state_problems("X = (1, 2)\ndef f(a, b=None, *, c=3): return a\n") == []
+    assert state_problems("import re\nP = re.compile('a', re.I)\n") == []
     for source in (
         "def f(x, seen=[]): seen.append(x)",
         "def f(x, *, cache={}): return x",
@@ -1481,5 +1552,12 @@ def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
         "import functools\n@functools.cache\ndef f(x): return x",
         "SEEN = []",
         "g = lambda x, seen=[]: seen",
+        "FIRST, *REST = (1, 2, 3)",
+        "import re\nP = re.compile('a', flags=[])",
+        "import re\nS = re.Scanner",
+        "def f(x):\n    f.calls = 1",
+        "def f(x):\n    D[x] = 1",
+        "def register(ctx):\n    seen = {}\n    def hook(x):\n        return seen.get(x)\n    return hook",
+        "def register(ctx):\n    seen = []\n    ctx.add(lambda x: seen)",
     ):
         assert state_problems(source), source

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -185,14 +185,17 @@ def record_batch(
     taints: Iterable[tuple[str, TaintReason, str]] = (),
     skipped: Iterable[tuple[str, str, str, str, int]] = (),
     *,
-    stop: bool = False,
+    stop: bool | Callable[[], bool] = False,
 ) -> None:
     """ONE ordinary write transaction for a batch: its counters, its cases, its taints
     (feature, reason, day) and its skipped counts (feature, hook, kind, day, n). A failure rolls the
     whole batch back and is the caller's to count as a taint: nothing here retries. `stop` marks
-    the boot's clean stop in the same transaction. The batch's own time is read once."""
+    the boot's clean stop in the same transaction; a callable is asked INSIDE the transaction, once
+    SQLite's write lock is held (it may raise to roll the whole batch back, or return False). The
+    batch's own time is read once."""
     stamp = now_iso()
     with write_tx(db) as tx:
+        mark = stop() if callable(stop) else stop
         for r in results:
             raise_counter(
                 tx, boot_id, r.feature_id, r.hook, r.kind, r.outcome, 1, r.day or stamp[:10]
@@ -203,5 +206,5 @@ def record_batch(
             raise_counter(tx, boot_id, feature_id, hook, kind, "skipped", n, day or stamp[:10])
         for feature_id, reason, day in taints:
             add_taint(tx, boot_id, feature_id, reason, day, stamp)
-        if stop:
+        if mark:
             stop_boot(tx, boot_id)
