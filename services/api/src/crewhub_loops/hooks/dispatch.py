@@ -134,7 +134,7 @@ class Dispatcher:
             try:
                 self.observation.error()
             except Exception:  # noqa: BLE001
-                log.warning("hooks: the observation record failed")
+                self.record_lost()
 
     def unload(self) -> int:
         """The server is stopping: run EVERY `on_unload` implementation of the registry, the
@@ -155,7 +155,7 @@ class Dispatcher:
                     self.observation.failure(record)
                     self.warn_once(ON_UNLOAD.name, f"an undo of {impl.feature_id} failed", exc)
                 except Exception:  # noqa: BLE001
-                    log.warning("hooks: an undo failure could not be recorded")
+                    self.record_lost()
         return failed
 
     def observing(self, ctx: Context) -> "Session":
