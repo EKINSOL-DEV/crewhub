@@ -145,7 +145,9 @@ class Watch:
     found: list[str] = field(default_factory=list)
     wrappers: set[Any] = field(default_factory=set)
     portals: int = 0  # the test client's portal threads started (one is allowed)
-    checks: list[str] = field(default_factory=list)  # the start's route-check passes (CL-876)
+    checks: list[tuple[str, Any]] = field(
+        default_factory=list
+    )  # check passes and their app (CL-876)
 
     def chain(self) -> list[tuple[str, str, int]]:
         """(file, function, line) of the frames outside the standard library, innermost first."""
@@ -459,13 +461,6 @@ class MemoryExports:
 # - in memory: the device-cookie key and the plugin-secrets key (generated here once per world, never
 #   a real key), the reports export (`MemoryExports`);
 # - not made: the upload store's folders, and a stored file's removal (a probe seeds its attachment row).
-# - CL-876, run once instead of twice: the start's whole sequence of route checks
-#   (`main.assert_route_checks`). `create_app` runs it, and the lifespan runs it again on the final
-#   route lists, right before they are frozen (`freeze_routes`), with the plugins' routes in. Here the
-#   `create_app` pass is skipped and the freeze pass runs: every check still runs, once, on the app
-#   the rows use. `watch.checks` records both, and `make_client` asserts that the freeze pass ran.
-#   Test world only: the app is unchanged, and every other test that builds one runs both passes
-#   (named: `test_route_kinds.py::test_todays_app_starts_and_freezes_every_routing_collection`).
 @contextlib.contextmanager
 def in_memory(watch: Watch) -> Iterator[None]:
     from conftest import _register_plugin_timers_only
@@ -527,18 +522,37 @@ def in_memory(watch: Watch) -> Iterator[None]:
         mp.setattr(report_export, "discard", discard)
         mp.setattr(reports, "FileResponse", file_response)
         mp.setattr(os, "stat", stat)
-        real_checks = main.assert_route_checks
-
-        def checks(app: FastAPI) -> None:
-            caller = sys._getframe(1).f_code.co_name
-            if caller == "create_app":
-                watch.checks.append("create_app: skipped")
-                return
-            real_checks(app)
-            watch.checks.append(f"{caller}: ran")
-
-        mp.setattr(main, "assert_route_checks", checks)
         yield
+
+
+# CL-876, the start's route checks run once instead of twice: `create_app` runs their whole sequence
+# (`main.assert_route_checks`), and the lifespan runs it again on the final route lists, with the
+# plugins' routes in, right before they are frozen (`freeze_routes`). For the world's own app the
+# `create_app` pass is skipped and the freeze pass runs, so every check still runs once on the app the
+# rows use. Only around the world's start (`make_client`), undone before the client is yielded, and
+# one-shot: a second `create_app` in that window runs its pass. `watch.checks` records each pass with
+# its app, and `make_client` asserts the skip and the freeze pass on the world's app. The app is
+# unchanged; every other test that builds one runs both passes, among them
+# `test_route_kinds.py::test_todays_app_starts_and_freezes_every_routing_collection` (both passes on
+# today's app with its plugins) and `test_route_pattern_overlap.py`, which proves the `create_app` pass
+# refuses.
+FREEZE_ONLY = [("create_app: skipped", True), ("freeze_routes: ran", True)]
+
+
+def one_check_pass(watch: Watch, mp: pytest.MonkeyPatch) -> None:
+    from crewhub_loops.api import main
+
+    real_checks = main.assert_route_checks
+
+    def checks(app: FastAPI) -> None:
+        caller = sys._getframe(1).f_code.co_name
+        if caller == "create_app" and not watch.checks:
+            watch.checks.append(("create_app: skipped", app))
+            return
+        real_checks(app)
+        watch.checks.append((f"{caller}: ran", app))
+
+    mp.setattr(main, "assert_route_checks", checks)
 
 
 def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
@@ -550,8 +564,19 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
         plugin_secrets_key_file=tmp / "plugin-secrets.key",  # never made: `in_memory` gives the key
         watchdog_mode="off",
     )
-    app = create_app(settings)
-    with TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c:
+    with contextlib.ExitStack() as running:
+        # the start only: undone before the client is yielded
+        with pytest.MonkeyPatch.context() as mp:
+            if watch is not None:
+                one_check_pass(watch, mp)
+            app = create_app(settings)
+            c = running.enter_context(
+                TestClient(
+                    app, base_url="http://localhost", headers={"origin": settings.public_url}
+                )
+            )
+        if watch is not None:
+            assert [(what, got is app) for what, got in watch.checks] == FREEZE_ONLY, watch.checks
         with app.state.chl.db.write() as conn:  # an ordinary member agent of PROJECT
             conn.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
@@ -572,10 +597,6 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
             id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
         )
         state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
-        if (
-            watch is not None
-        ):  # CL-876: create_app's pass skipped, the freeze pass ran on the final routes
-            assert watch.checks == ["create_app: skipped", "freeze_routes: ran"], watch.checks
         yield c  # the second admin and the rule's label are made by the first request that needs them
         if watch is not None:  # the module's end, before the app shuts down
             watch.found.extend(f"task {name} still scheduled" for name in app_tasks(c))
