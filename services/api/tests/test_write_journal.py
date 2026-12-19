@@ -262,3 +262,18 @@ def test_the_consume_guard_still_refuses_a_real_change_that_does_not_consume() -
         delegated_in_flight.reset(token)
     assert refused.value.code == "delegation_not_consumed"
     assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"
+
+
+def test_a_move_that_renumbers_the_column_covers_the_other_tickets_position() -> None:
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "abc"]
+    ids = [str(t["id"]) for t in made]
+    with write_tx(db, None) as tx:  # squeeze two positions to under 1e-6 apart
+        tx.execute("UPDATE tickets SET position = 1 WHERE id = ?", (ids[0],))
+        tx.execute("UPDATE tickets SET position = 1.0000001 WHERE id = ?", (ids[1],))
+    wj.reset_process_state()
+    move_ticket(
+        db, None, ids[2], actor_id="nick", version=int(made[2]["version"]),
+        status=str(made[2]["status"]), after_id=ids[0],
+    )  # fmt: skip
+    assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()

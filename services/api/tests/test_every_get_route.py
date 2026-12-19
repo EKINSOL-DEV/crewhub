@@ -23,6 +23,7 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.domain.agent_validation import agent_home
+from crewhub_loops.domain.write_journal import net_changes
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
@@ -195,14 +196,14 @@ def readonly(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
         for c in _app_client(tmp):
             assert not list(tmp.rglob("write-boundary.db*"))
             with c.app.state.chl.db.exclusive("test: count the rows changed by the seed") as raw:
-                c.app.state.seeded_changes = raw.total_changes  # type: ignore[attr-defined]
+                c.app.state.seeded_changes = net_changes(raw)  # type: ignore[attr-defined]
             yield c
 
 
 def still_untouched(c: TestClient) -> None:
     """The one assertion that fails if a write slipped into the shared app: nothing changed a row since the seed."""
     with c.app.state.chl.db.exclusive("test: count the rows changed since the seed") as raw:
-        changed = raw.total_changes
+        changed = net_changes(raw)
     assert changed == c.app.state.seeded_changes, (
         "a test or a GET route WROTE through the shared read-only app"
     )  # type: ignore[attr-defined]
