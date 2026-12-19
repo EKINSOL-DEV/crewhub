@@ -424,7 +424,7 @@ def withdraw_round(
         if state["total"] == state["answered"] and state["unsent"]:
             # every question left is answered: send them now, as the last answer would have, but
             # as no reply of the person (no Review ticket moves back, no other wait is touched)
-            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket), reply=False)
+            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket), withdrawer=actor_id)
         else:
             _clear_own_wait(tx, ticket, actor_id, round_no)
         return read(tx, ref)
@@ -522,11 +522,13 @@ def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str, round_no: int) -
         waits.clear_withdrawn(tx, fresh, actor_id)
 
 
-def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, reply: bool = True) -> None:
-    """Send the unsent answers in one summary comment of the person `actor_id`. `reply=False` (a
-    withdraw sends what is left, CL-813): the summary is no reply of the person, so no Review
-    ticket moves back and no wait is cleared; the wait moves to the asker only when it is the
-    rounds' own (`_round_of_wait`) or there is none."""
+def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None = None) -> None:
+    """Send the unsent answers in one summary comment of the person `actor_id`. With `withdrawer`
+    (a withdraw sends what is left, CL-813) the summary is no reply of the person, so no Review
+    ticket moves back and no wait is cleared by it. The wait moves to the asker only when there
+    is none, or when it is a round's own (`_round_of_wait`) AND `waits.may_withdraw` lets the
+    withdrawer take that wait back; otherwise it stays exactly as it is."""
+    reply = withdrawer is None
     rows = tx.query(
         "SELECT g.*, a.body_text AS answer FROM ticket_grill g"
         " JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
@@ -563,8 +565,10 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, reply: bool = True) -> 
             (now, r["question_comment_id"]),
         )
     fresh = get_ticket(tx, str(ticket["id"]))
-    if not reply:
-        if fresh["waiting_on_id"] is None or _round_of_wait(tx, fresh) is not None:
+    if withdrawer is not None:
+        if fresh["waiting_on_id"] is None or (
+            _round_of_wait(tx, fresh) is not None and waits.may_withdraw(tx, withdrawer, fresh)
+        ):
             waits.set_wait(tx, fresh, actor_id, str(rows[0]["asker_id"]), False)
         return
     # the person had the ball (their comment may have cleared the wait already): the agent has it
