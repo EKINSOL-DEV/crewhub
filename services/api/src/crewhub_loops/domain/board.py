@@ -231,7 +231,10 @@ def move_ticket_in_tx(
         if nxt is None or nxt["p"] is None:
             position = float(anchor["position"]) + POSITION_GAP
         elif float(nxt["p"]) - float(anchor["position"]) < MIN_GAP:
-            position = _renumber(tx, project_id, status, ticket_id, str(anchor["id"]), parent_id)
+            with _move_scope(tx, ticket, status, (resolution, reason), positions_only=True):
+                position = _renumber(
+                    tx, project_id, status, ticket_id, str(anchor["id"]), parent_id
+                )
             renumbered = True
         else:
             position = (float(anchor["position"]) + float(nxt["p"])) / 2
@@ -284,7 +287,11 @@ def move_ticket_in_tx(
 
 
 def _move_scope(
-    tx: Tx, ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    positions_only: bool = False,
 ) -> AbstractContextManager[None]:
     """CL-853 S4 (§2.7 item 1): the scope of one move. Its actions are what S1's table says the
     move needs (none when the table has no row: observe mode never refuses); its footprint is the
@@ -297,6 +304,9 @@ def _move_scope(
         actions = actions_for_move(old, status, stored, result)
     except (KeyError, ValueError):
         actions = ()
+    if positions_only:  # the column's other tickets get a new position (any ticket, position only)
+        entry = Entry("tickets", "update", None, columns=frozenset({"move"}), actions=actions)
+        return authorize(tx, actions, (entry,))
     groups = {"bookkeeping", "move", "wait", "assign"}
     if (
         ticket["parked_until"] is not None
