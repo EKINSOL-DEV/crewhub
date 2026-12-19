@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,7 @@ class Child:
         self._write = write if (hangs or not close) else None
         self.stdout = os.fdopen(read, "rb", buffering=0)
         self.code, self.hangs, self.returncode, self.events = code, hangs, None, []
+        self.dies = threading.Event()  # a stuck child dies only when the test says so
 
     def poll(self) -> int | None:
         return (
@@ -89,7 +91,12 @@ class Child:
 
     def wait(self, timeout: float | None = None) -> int:
         if self.hangs and ("kill" not in self.events or self.unkillable):
-            raise subprocess.TimeoutExpired("fake", timeout or 0)
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("fake", timeout)
+            # a wait with no limit (the daemon reaper of a child left running) blocks, as a real one does, until the child dies
+            self.dies.wait()
+            self.returncode = -9
+            return self.returncode
         self.returncode = self.code if not self.hangs else -9
         return self.returncode
 
@@ -490,6 +497,7 @@ def test_a_child_that_cannot_be_killed_is_left_and_the_read_never_passes_the_roo
 ) -> None:
     """F9: the wait after kill is bounded: the answer is `timeout` and the pipe is closed. And at most cap + 1 bytes are ever read."""
     stuck = Child(hangs=True, unkillable=True)
+    before = set(threading.enumerate())
     assert crewhub.run_bounded(
         ["/x/twg"],
         spawn=spawner(stuck, []),
@@ -498,6 +506,11 @@ def test_a_child_that_cannot_be_killed_is_left_and_the_read_never_passes_the_roo
         timeout=0.0,
     ) == ("timeout", b"")
     assert stuck.events == ["terminate", "kill"] and stuck.stdout.closed
+    reapers = [t for t in threading.enumerate() if t not in before]
+    assert len(reapers) == 1 and reapers[0].daemon and stuck.returncode is None  # left to a reaper, not waited for
+    stuck.dies.set()  # the child dies at last: the reaper collects it and ends (no thread is left to the next test)
+    reapers[0].join(timeout=5)
+    assert not reapers[0].is_alive() and stuck.returncode == -9
     asked: list[int] = []
     real = os.read
 
