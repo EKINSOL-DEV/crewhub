@@ -64,10 +64,10 @@ def enabled() -> bool:
 
 # connection id -> (rows the journal's own statements changed, the connection's total_changes after
 # the last of them). A connection object cannot carry an attribute nor be weakly referenced, so the
-# count is keyed by id: a new connection that reuses an old id has a LOWER total_changes than the
-# stored one (it only ever rises), which resets the entry; the table is bounded.
+# count is keyed by id and never evicted (an int per connection; they are few and long-lived): a
+# live connection's total_changes never falls below its stored one, so the reset in `own_changes`
+# only hits a NEW connection that reuses an old id.
 _own: dict[int, tuple[int, int]] = {}
-_OWN_LIMIT = 256
 
 
 def own_changes(conn: sqlite3.Connection) -> int:
@@ -115,8 +115,6 @@ def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) ->
         conn.execute(sql, params)
     finally:
         total = conn.total_changes
-        if len(_own) >= _OWN_LIMIT and id(conn) not in _own:
-            _own.clear()  # a stale entry costs one wrong offset at most: start again
         _own[id(conn)] = (own_changes(conn) + total - before, total)
 
 
