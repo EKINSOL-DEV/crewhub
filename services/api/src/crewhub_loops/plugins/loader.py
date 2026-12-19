@@ -40,7 +40,7 @@ from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
-from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
+from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
 from crewhub_loops.plugins.reviewed import ReviewedManifest
@@ -579,10 +579,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             "plugin %s: %s (%s)",
             plugin or "(the plugin folders)",
             reason,
-            # CL-859 R1a: the two new classes say where it happened: the line stays as before
-            "PluginError"
-            if isinstance(exc, CoreRefusal | PluginOwnFailure)
-            else type(exc).__name__,
+            type(exc).__name__,
         )
         raise
     log.info(
