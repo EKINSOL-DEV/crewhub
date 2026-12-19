@@ -117,6 +117,19 @@ gen_design_mirror|design: design/{tokens,kit}.css are byte-identical to apps/web
 gen_schemas|schemas: docs/host-report.schema.json, docs/team.schema.json and docs/team-inputs.schema.json are what the models give
 gen_plugin_docs|plugin docs: docs/plugin-api/ is what the hook API and the manifest model give, and holds only public text
 GENERATORS
+# CL-864 G3: the plugin API keeps the owner's promise (CL-852 Q1): additions only within one major version, a removal only after a
+# deprecation that shipped in a full release; compared with the committed baseline of the last release (docs/plugin-api/released/).
+# It runs only when the plugin docs step above passed (its patterns and ledger cleared every published text of the folder) and the record
+# of failed steps can be trusted; otherwise it is not run and counts as failed. Its own lines never hold a text of the files either.
+docs_step_rc=0
+grep -qF 'scripts/gen_plugin_docs.py --check' "$failed_file" 2>/dev/null || docs_step_rc=$?  # 1 = not failed; 0 = failed, 2 = unreadable
+if [ "$mark_lost" -eq 0 ] && [ "$docs_step_rc" -eq 1 ]; then
+  run "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
+else
+  step "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)"
+  echo "not run: the plugin docs step above did not pass, so the folder's text is not cleared to be compared or printed"
+  mark "plugin API: 2.x promise (not run: the plugin docs step did not pass)"
+fi
 # Every compose file is read as YAML (7/10: an unquoted value with ": " in compose.mac.yaml stopped every Mac install, and nothing here
 # parsed it; docker is not needed for this, only the YAML reader the API already has).
 report_public_skip compose.omarchy.yaml "overlay YAML validation"
