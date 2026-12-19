@@ -141,6 +141,10 @@ def _observe(outer: str, other_task: bool) -> None:
                 return
             _observed.add((outer, inner))
         kind = "another task's block held across an await" if other_task else "a nested block"
+    except Exception:  # noqa: BLE001 - the observation never changes what the write does
+        return
+    try:  # the log call itself: EVERYTHING it raises stays here (a filter or handler may raise
+        # even a BaseException such as CancelledError; there is no await in it, so nothing else can)
         logger.warning(
             "%s: a write block was opened while another of the same database is open on this"
             " thread (%s; outer opened at %s, inner at %s); it goes on as before, not refused yet"
@@ -150,7 +154,7 @@ def _observe(outer: str, other_task: bool) -> None:
             outer,
             inner,
         )
-    except Exception:  # noqa: BLE001, S110 - the observation never changes what the write does
+    except BaseException:  # noqa: BLE001, S110 - the commit path never sees a logging failure
         pass
 
 
