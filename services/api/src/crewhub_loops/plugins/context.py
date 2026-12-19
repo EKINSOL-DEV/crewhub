@@ -38,7 +38,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -49,7 +49,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.db.connection import Database, NestedWriteBlockError
+from crewhub_loops.db.connection import Database, NestedWriteBlockError, block_owner
 from crewhub_loops.domain import comments, feature_enablement, host_tasks
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -392,7 +392,9 @@ class ContextBase:
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
         self._warned: set[str] = set()
-        self._writing: set[int] = set()  # the threads inside one of this plugin's `ctx.write()`
+        # the threads inside one of this plugin's `ctx.write()`, each with the asyncio task (or
+        # None) that opened it (CL-885: another task of the same thread is not nesting)
+        self._writing: dict[int, object] = {}
 
     @property
     def _st(self) -> loader_state.State:
@@ -454,15 +456,22 @@ class ContextBase:
     def write(self) -> Iterator[OwnTables]:
         me = threading.get_ident()
         if me in self._writing:  # CL-880: the inner commit would end the outer's transaction
-            raise NestedWriteError(self._st.plugin_id)
-        self._writing.add(me)
+            # CL-885: a block of ANOTHER task of this thread was held across an await
+            raise NestedWriteError(
+                self._st.plugin_id, other_task=self._writing[me] is not block_owner()
+            )
+        self._writing[me] = block_owner()
         try:
-            with write_tx(self._db, self._bus) as tx:
+            with ExitStack() as stack:
+                try:  # CL-885: only the ENTRY is translated (another plugin's block is open)
+                    tx = stack.enter_context(write_tx(self._db, self._bus))
+                except NestedWriteBlockError as error:
+                    raise NestedWriteError(
+                        self._st.plugin_id, other_task=error.other_task
+                    ) from None
                 yield OwnTables(tx, self._st.plugin_id, self._db)
-        except NestedWriteBlockError as error:  # CL-885: another write block (another plugin's)
-            raise NestedWriteError(self._st.plugin_id, other_task=error.other_task) from None
         finally:
-            self._writing.discard(me)
+            del self._writing[me]
 
     @contextmanager
     def _core_write(self, method: str) -> Iterator[None]:
