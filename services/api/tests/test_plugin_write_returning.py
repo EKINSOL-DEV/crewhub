@@ -101,12 +101,14 @@ def test_a_plugin_statement_writes_its_own_tables_only_whatever_it_looks_like() 
     upsert = "INSERT INTO p_mine_notes (id, text) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET text = 'b' RETURNING text"
     assert tx.query_one(upsert)["text"] == "b"
     # the connection is put back: a core statement runs at once
-    with db.write() as w:
-        w.execute("UPDATE tickets SET title = 'core again'")
+    with db.exclusive(
+        "test: a core statement on the connection a plugin statement just used"
+    ) as raw:
+        raw.execute("UPDATE tickets SET title = 'core again'")
     assert _rows(db, "tickets") == [(1, "core again")]
     # a statement the core prepared first is judged afresh when the plugin runs the SAME text (Python's statement cache)
-    with db.write() as w:
-        w.execute("UPDATE tickets SET title = 'x' WHERE 0")
+    with db.exclusive("test: the core prepares the text first, on the same connection") as raw:
+        raw.execute("UPDATE tickets SET title = 'x' WHERE 0")
     with pytest.raises(PluginError):
         tx.query("UPDATE tickets SET title = 'x' WHERE 0")
     read: Any = PluginReader(db, "mine")
