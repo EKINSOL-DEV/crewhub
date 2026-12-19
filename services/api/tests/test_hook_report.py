@@ -125,6 +125,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         raise RuntimeError("the log call fails")
 
     monkeypatch.setattr(hook_load.log, "info", raising)
+    hook_load.report_observer(services)()  # a raising logger: the report itself never raises
     loader.unload_plugins(plugins)  # a raising logger: the shutdown goes on
     monkeypatch.setattr(d, "report_line", raising)
     hook_load._LOST.clear()
