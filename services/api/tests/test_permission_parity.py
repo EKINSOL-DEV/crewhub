@@ -73,14 +73,15 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         left = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
     if watch.found or left:
         pytest.fail(
-            f"the parity world touched the disk or started a thread: {watch.found[:5]}"
+            f"the parity world touched the disk, started a thread or reached the network: {watch.found[:5]}"
             f"{' and more' if len(watch.found) > 5 else ''}; left in its folder: {left}",
             pytrace=False,
         )
 
 
 def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
-    """Test rule 2 for the world itself, as far as it has run: nothing written, made or started.
+    """Test rule 2 for the world itself, as far as it has run: nothing written, made or started, and no
+    outgoing connection (the test's name is older than the network watch).
     The fixture checks the same at the module's end, after every row and the app's shutdown."""
     assert world.watch.found == []
     assert app_tasks(world.client) == []
