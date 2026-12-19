@@ -8,9 +8,11 @@ NOT part of check.sh: it BUILDS images and STARTS containers. Run it through you
 
 Docker must be LOCAL: the endpoint of the Docker context in use (`docker context inspect`), and `DOCKER_HOST` when it is set,
 must be a `unix://` socket, because the temporary folder and the port are checked on this machine. Every docker call runs with
-the same environment: the caller's, without its `COMPOSE_*` and `CHL_*` variables (a shell variable would win over the env file).
+the same environment: the caller's, without its `COMPOSE_*` and `CHL_*` variables (a shell variable would win over the env file);
+once the endpoint is checked, `DOCKER_HOST` is that socket and `DOCKER_CONTEXT` is removed (it would outrank `DOCKER_HOST`).
 
-What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and left in place for reading):
+What it does, in ONE new temporary folder (`mktemp -d`, printed at the start; removed after PROOF PASSED, kept for reading
+after a failure):
 - clones the repository at its HEAD commit (`git clone --no-local`; uncommitted changes are NOT in the proof);
 - writes `compose.env` from `.env.local.example`: a free loopback port (the argument, default 18791; a busy one is refused),
   `CHL_STATE_HOME` and `CHL_AGENT_HOME` inside the temporary folder, a throwaway owner id, origins only on that port;
@@ -18,7 +20,9 @@ What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and
 It refuses to run as root, and on Linux unless the caller's uid is 1000 (the containers run as uid 1000 and write those folders).
 
 The project name is new for every run, `crewhub-prove-compose-<8 hex>`, and printed at the start (to find what a run left
-behind); an existing project of that exact name is refused. Every Compose call goes through `Run.compose()`: always that
+behind). Anything already carrying that name is refused: a Compose project of it (`docker compose ls -a`), and an image, a
+network or a volume with the label `com.docker.compose.project=<project>` (a project that left no container is not in
+`compose ls`), or an image named `<project>-*`, intermediate images included (`leftovers`). Every Compose call goes through `Run.compose()`: always that
 `--project-name`, `--project-directory <clone>`, `--env-file <temporary folder>/compose.env` and both files of the clone.
 Before any build, `compose config --format json` must show (`judge_config`): the project name; exactly one published port,
 `127.0.0.1:<port>`; every bind source inside the temporary folder; no service with its own `image`, `container_name` or
@@ -33,6 +37,10 @@ terminal's Ctrl-C does not reach them): on a failure FIRST the api and web logs 
 (state, exit code, health log) into a 0600 file in the temporary folder, whose path is printed; then `down -v --rmi local` of
 this project, with the same files. When that `down` fails, the exact command to run by hand is printed and the run fails.
 Nothing is pruned or removed by pattern.
+
+After PROOF PASSED the temporary folder (the clone and the state folders, some 40 MB) is removed: only the exact path this run
+made. When that removal fails, the last line still starts with PROOF PASSED and names the folder to remove by hand. After a
+failure it stays, with failure.txt when the project was started.
 """
 
 from __future__ import annotations
@@ -41,6 +49,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -55,6 +64,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT_PREFIX = "crewhub-prove-compose"
 FORBIDDEN_PREFIX = "crewhub-loops"
+LABEL = "com.docker.compose.project"  # Compose puts it on what a project makes: containers, built images, networks, volumes
 DEFAULT_PORT = 18791
 WAIT_S = 180
 BUILD_TIMEOUT_S = 3600
@@ -136,6 +146,34 @@ def env_text(example: str, values: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+class Files:
+    """Every file operation of a run, in one place (a test puts a fake in `FILES`)."""
+
+    def mkdtemp(self) -> str:
+        return os.path.realpath(tempfile.mkdtemp(prefix=f"{PROJECT_PREFIX}."))
+
+    def makedirs(self, path: str) -> None:
+        os.makedirs(path, mode=0o700)
+
+    def read_text(self, path: str) -> str:
+        return Path(path).read_text(encoding="utf-8")
+
+    def write_text(self, path: str, text: str) -> None:
+        Path(path).write_text(text, encoding="utf-8")
+
+    def write_private(self, path: str, text: str) -> None:
+        """A new file, 0600; an existing one is refused."""
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as out:
+            out.write(text)
+
+    def rmtree(self, path: str) -> None:
+        shutil.rmtree(path)
+
+
+FILES = Files()
+
+
 def clean_env() -> dict[str, str]:
     """The environment of EVERY docker call: the caller's, without `COMPOSE_*` and `CHL_*`."""
     return {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "CHL_"))}
@@ -170,6 +208,46 @@ class Run:
         if check and done.returncode != 0:
             raise Failed(f"compose {args[0]} exited {done.returncode}: {done.stderr.strip()[-400:]}")
         return done
+
+
+def leftovers(run: Run) -> list[str]:
+    """What already carries this run's project name: a Compose project, an image, a network or a volume. Read only."""
+    found: list[str] = []
+    listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
+    if listed.returncode != 0:
+        raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
+    if any(p.get("Name") == run.project for p in json.loads(listed.stdout or "[]")):
+        found.append(f"a Compose project {run.project}")
+    queries = {
+        # an image by its label or by Compose's default name; --all: also an intermediate (untagged) one
+        "image": [
+            ["docker", "image", "ls", "--all", "--quiet", "--no-trunc", "--filter", f"label={LABEL}={run.project}"],
+            ["docker", "image", "ls", "--all", "--quiet", "--no-trunc", "--filter", f"reference={run.project}-*"],
+        ],
+        "network": [["docker", "network", "ls", "--quiet", "--no-trunc", "--filter", f"label={LABEL}={run.project}"]],
+        "volume": [["docker", "volume", "ls", "--quiet", "--filter", f"label={LABEL}={run.project}"]],
+    }  # fmt: skip
+    for kind, argvs in queries.items():
+        ids: set[str] = set()  # an image found by both queries counts once
+        for argv in argvs:
+            done = run.docker(argv)
+            if done.returncode != 0:
+                raise Failed(f"docker {kind} ls exited {done.returncode}: {done.stderr.strip()[-400:]}")
+            ids.update(done.stdout.split())
+        if ids:
+            found.append(f"{len(ids)} {kind}(s) of {run.project}")
+    return found
+
+
+def remove_folder(folder: str) -> str | None:
+    """Remove the temporary folder this run made (that exact path); None when it is gone, else why not."""
+    if not os.path.basename(folder).startswith(f"{PROJECT_PREFIX}."):
+        return f"{folder} is not a folder this proof made"
+    try:
+        FILES.rmtree(folder)
+    except OSError as error:
+        return f"{type(error).__name__}: {error}"
+    return None
 
 
 def _port_busy(port: int) -> bool:
@@ -210,14 +288,13 @@ def _ready(port: int) -> str | None:
 
 def _save_failure(run: Run) -> None:
     path = os.path.join(run.folder, "failure.txt")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as out:
-        logs = run.compose("logs", "--no-color", "api", "web", check=False, own_session=True)
-        out.write("== compose logs api web\n" + logs.stdout + logs.stderr)
-        ids = run.compose("ps", "-a", "-q", "api", "web", check=False, own_session=True).stdout.split()
-        if ids:
-            inspect = run.docker(["docker", "inspect", "--format", "{{.Name}} {{json .State}}", *ids], own_session=True)
-            out.write("== docker inspect (state, exit code, health log)\n" + inspect.stdout + inspect.stderr)
+    logs = run.compose("logs", "--no-color", "api", "web", check=False, own_session=True)
+    text = "== compose logs api web\n" + logs.stdout + logs.stderr
+    ids = run.compose("ps", "-a", "-q", "api", "web", check=False, own_session=True).stdout.split()
+    if ids:
+        inspect = run.docker(["docker", "inspect", "--format", "{{.Name}} {{json .State}}", *ids], own_session=True)
+        text += "== docker inspect (state, exit code, health log)\n" + inspect.stdout + inspect.stderr
+    FILES.write_private(path, text)
     print(f"the logs and the containers' state are in {path}")
 
 
@@ -236,6 +313,7 @@ def require_local_docker(run: Run) -> None:
     if not endpoint.stdout.strip().startswith("unix://"):
         raise Failed(f"the docker context in use points at {endpoint.stdout.strip()!r}, not a local unix:// socket")
     run.env["DOCKER_HOST"] = endpoint.stdout.strip()  # every later call uses this verified socket, whatever the context does
+    run.env.pop("DOCKER_CONTEXT", None)  # it outranks DOCKER_HOST: a retargeted context must not move a later call
 
 
 def prove(run: Run) -> None:
@@ -251,17 +329,15 @@ def prove(run: Run) -> None:
         raise Failed(
             f"the temporary folder {run.folder} is under {refused}, which the api refuses as a home; set TMPDIR to a folder under your home"
         )
-    listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
-    if listed.returncode != 0:
-        raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
-    if any(p.get("Name") == run.project for p in json.loads(listed.stdout or "[]")):
-        raise Failed(f"a Compose project {run.project} exists already: look at it and take it down yourself first")
+    found = leftovers(run)
+    if found:
+        raise Failed(f"already there: {', '.join(found)}; look at them and remove them yourself first")
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # noqa: S603,S607
     subprocess.run(["git", "clone", "--quiet", "--no-local", str(ROOT), run.clone], check=True)  # noqa: S603,S607
     subprocess.run(["git", "-C", run.clone, "checkout", "--quiet", "--detach", head], check=True)  # noqa: S603,S607
     state_home = os.path.join(run.folder, "state-home")
     for sub in ("state", "uploads", "run"):
-        os.makedirs(os.path.join(state_home, sub), mode=0o700)
+        FILES.makedirs(os.path.join(state_home, sub))
     values = {
         "CHL_STATE_HOME": state_home,
         "CHL_HTTP_PORT": str(run.port),
@@ -271,8 +347,8 @@ def prove(run: Run) -> None:
         "CHL_AGENT_HOME": os.path.join(run.folder, "home"),
         "CHL_DEFAULT_THEME": "system",
     }
-    example = Path(run.clone, ".env.local.example").read_text(encoding="utf-8")
-    Path(run.env_file).write_text(env_text(example, values), encoding="utf-8")
+    example = FILES.read_text(os.path.join(run.clone, ".env.local.example"))
+    FILES.write_text(run.env_file, env_text(example, values))
     rendered = json.loads(run.compose("config", "--format", "json").stdout)
     problems = judge_config(rendered, run.project, run.port, run.folder)
     if problems:
@@ -313,7 +389,7 @@ def main(argv: list[str]) -> int:
             print("usage: scripts/prove-compose.sh [<port 1024-65535>]")
             return 2
         port = int(argv[0])
-    folder = os.path.realpath(tempfile.mkdtemp(prefix="crewhub-prove-compose."))
+    folder = FILES.mkdtemp()
     run = Run(folder, port, new_project())
     print(f"project: {run.project}")
     print(f"temporary folder: {folder}")
@@ -343,6 +419,10 @@ def main(argv: list[str]) -> int:
     if failure is not None:
         print(f"PROOF FAILED: {failure}")
         return 1
+    not_removed = remove_folder(folder)
+    if not_removed is not None:
+        print(f"PROOF PASSED; the temporary folder was not removed ({not_removed}): remove {folder} by hand")
+        return 0
     print("PROOF PASSED")
     return 0
 
