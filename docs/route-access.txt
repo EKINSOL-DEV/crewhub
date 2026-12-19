@@ -948,6 +948,8 @@ POST	/api/tickets/{ref}/comments	write-boundary	covered:ticket+comment-road	all
 GET	/api/tickets/{ref}/grill	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill	write-boundary	covered:ticket	all
+POST	/api/tickets/{ref}/grill/rounds/{round_no}/withdraw	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/tickets/{ref}/grill/rounds/{round_no}/withdraw	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/grill/send	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill/send	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/grill/{position}/answer	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all

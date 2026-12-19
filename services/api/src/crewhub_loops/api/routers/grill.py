@@ -68,6 +68,16 @@ def send_grill(state: StateDep, ref: str, principal: PrincipalDep) -> GrillRespo
     return _out(grill_service.send(state.db, state.bus, ref, actor_id=principal.id))
 
 
+@router.post("/tickets/{ref}/grill/rounds/{round_no}/withdraw")
+def withdraw_grill_round(
+    state: StateDep, ref: str, round_no: int, principal: PrincipalDep
+) -> GrillResponse:
+    """CL-813: withdraw ONE round (the one who asked, the project lead, an operator, an admin)."""
+    return _out(
+        grill_service.withdraw_round(state.db, state.bus, ref, round_no, actor_id=principal.id)
+    )
+
+
 _REFUSE_ATTACHMENTS = refuse_attachments(
     BODY_KINDS["grill_answer"]
 )  # a held-back answer has no binding rule for an attachment yet (CL-253 piece 1)

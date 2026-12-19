@@ -146,8 +146,9 @@ def create_comment_in_tx(
     held: bool = False,
 ) -> sqlite3.Row:
     """`create_comment` inside the caller's transaction (a grill posts its questions in one).
-    `held`: a person's answer to a question of a round, kept back: it clears no wait and moves no
-    Review ticket."""
+    `held`: the comment answers no wait: it clears no wait and moves no Review ticket (a person's
+    answer to a question of a round, kept back; the note of a withdrawn round, CL-813, which is
+    still routed)."""
     ticket = get_ticket(tx, ref)
     require_active_project(tx, str(ticket["project_id"]))
     comment_id = new_id(PREFIXES["comment"])
@@ -182,7 +183,7 @@ def create_comment_in_tx(
             tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
         )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
     elif (
-        actor.kind == "user" and route
+        actor.kind == "user" and route and not held
     ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
         # stays on the person until the round is told (the comment `grill._send` posts is the reply)
         _review_reply(tx, ticket, actor_id)
