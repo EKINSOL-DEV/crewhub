@@ -135,7 +135,13 @@ def _session(mode: str = "full", seen: str = "", args: Any = None, **option: Any
     return SimpleNamespace(
         config=SimpleNamespace(
             args=whole if args is None else args,
-            getini=lambda name: seen if name == "write_sites_seen" else mode,
+            getini=lambda name: (
+                seen
+                if name == "write_sites_seen"
+                else ["test_*.py", "*_test.py"]
+                if name == "python_files"
+                else mode
+            ),
             option=SimpleNamespace(
                 **{
                     "keyword": "",
@@ -219,6 +225,7 @@ def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted
     document = json.loads(target.read_text())
     assert document["issuers"] == ["domain/x.py::f", "domain/y.py::g"]
     assert document["complete"] is True and document["workers_started"] == 1
+    assert document["python_files"] == ["test_*.py", "*_test.py"]  # what the run collected by
     other = tmp_path / "targeted.json"
     assert _finish(finishing, _session(mode="1", seen=str(other))) == 0
     assert not other.exists()  # a targeted run proves nothing about the whole set

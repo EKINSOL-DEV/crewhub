@@ -2084,6 +2084,8 @@ def _wj_write_seen_file(
         "workers_reported": _wj_workers["reported"],
         "collected": collected,
         "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
+        # `-o python_files=...` narrows the collection and nothing else says so:
+        "python_files": [str(p) for p in config.getini("python_files")],
         "issuers": issuers,
     }
     try:

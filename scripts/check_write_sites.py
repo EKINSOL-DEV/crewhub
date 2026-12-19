@@ -12,8 +12,8 @@ journalled governed write. This check compares the two:
   of `check_baseline_growth.py`); it is EMPTY today.
 - STALE: a baseline line whose site a test now reaches, or that is no site any more: delete the line.
 - a function the run saw that the scanner does not list as a site: the scanner is blind there.
-- UNRESOLVED: a statement whose table the scanner cannot name (and DYNAMIC: a table that is still a
-  placeholder). It fails, unless the function is on `scripts/write-generic-executors.txt` (see below)
+- UNRESOLVED: a statement whose table the scanner cannot name (a placeholder table, an unreadable text,
+  an unknown receiver, a forwarding helper no caller reads: the scanner fails closed). It fails, unless the function is on `scripts/write-generic-executors.txt` (see below)
   or its line `site | UNRESOLVED: why` is in the baseline, which only the coordinator's word allows.
 - UNOBSERVED: a governed site that takes no `tx` and opens no transaction of its own, or a function that
   builds a `Tx(...)` from a bare connection and calls a governed site by name: its rows would not be
@@ -24,8 +24,9 @@ journalled governed write. This check compares the two:
 
 `scripts/write-generic-executors.txt` is the FIXED, pinned list of the functions that execute text that is
 data (a journal statement checked before it runs, a plugin's own SQL, migration files): one line each,
-`function | reason | guard | test`, where the test (`tests/<file>::<name>`, which must exist) shows the
-guard refusing a governed write. A line is added only with the coordinator's word (it is on
+`function | reason | guard | test | n=<count>`, where the test (`tests/<file>::<name>`, which must exist) shows the
+guard refusing a governed write, and `n` is the number of execution calls in the function (a new one
+is not covered by the guard: the line goes stale until it is read again). A line is added only with the coordinator's word (it is on
 `check_baseline_growth.py`'s list); a function on it that no longer holds such a statement is STALE.
 
 The seen file must be whole: `version` 1, `complete` true, every worker that started reported, a
@@ -58,6 +59,7 @@ GENERIC = Path(__file__).resolve().parent / "write-generic-executors.txt"
 FAIL_ON_NEW_SITES = True
 SEEN_VERSION = 1
 MIN_COLLECTED = 1000
+PYTHON_FILES = ["test_*.py", "*_test.py"]  # pytest's own default: the pattern a whole run collects by
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,7 @@ class Generic:
     reason: str
     guard: str
     test: str
+    n: int
 
 
 def read_lines(path: Path) -> list[str]:
@@ -95,25 +98,34 @@ def parse_generic(lines: list[str]) -> tuple[list[Generic], list[str]]:
     problems: list[str] = []
     for line in lines:
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) != 4 or not all(parts):
+        count = re.fullmatch(r"n=(\d+)", parts[4]) if len(parts) == 5 else None
+        if count is None or not all(parts):
             problems.append(
-                f"generic executor line needs `function | reason | guard | test`: {line[:80]}"
+                f"generic executor line needs `function | reason | guard | test | n=<number>`: {line[:80]}"
             )
         else:
-            out.append(Generic(*parts))
+            out.append(Generic(parts[0], parts[1], parts[2], parts[3], int(count.group(1))))
     return out, problems
 
 
 def trigger_closure(conn: object, governed: frozenset[str]) -> dict[str, set[str]]:
-    """table -> governed tables its triggers write (read from the migrated schema)."""
-    out: dict[str, set[str]] = {}
+    """table -> governed tables a write to it reaches through triggers, however many hops (read from the
+    migrated schema; a fixed point, so a cycle ends)."""
+    direct: dict[str, set[str]] = {}
     rows = conn.execute("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
     for table, sql in rows:
         for m in ws.WRITE_SQL.finditer(sql or ""):
-            name = m.group(2).lower()
-            if name in governed:
-                out.setdefault(table, set()).add(name)
-    return out
+            direct.setdefault(str(table).lower(), set()).add(m.group(2).lower())
+    reach = {t: set(v) for t, v in direct.items()}
+    changed = True
+    while changed:
+        changed = False
+        for table, hit in reach.items():
+            more = set().union(*(reach.get(x, set()) for x in hit)) - hit
+            if more:
+                hit |= more
+                changed = True
+    return {t: hit & governed for t, hit in reach.items() if hit & governed}
 
 
 def governed_sites(
@@ -121,6 +133,8 @@ def governed_sites(
 ) -> dict[str, set[str]]:
     sites: dict[str, set[str]] = {}
     for ident, fn in scanner.funcs.items():
+        if fn.plumbing:
+            continue
         reached = set(fn.writes)
         for table in fn.writes:
             reached |= closure.get(table, set())
@@ -147,7 +161,16 @@ def unobserved_items(scanner: ws.Scanner, sites: dict[str, set[str]]) -> dict[st
     return out
 
 
-def seen_problems(doc: object) -> list[str]:
+def test_functions_on_disk(tests_dir: Path) -> int:
+    """The `def test_...` of the test folder. A parametrised or a class test only adds to the collected
+    count, so a run that collected fewer than this left a test file out (a `-o python_files`, a `-c`)."""
+    return sum(
+        len(re.findall(r"^\s*(?:async\s+)?def test_\w*\(", path.read_text(encoding="utf-8"), re.M))
+        for path in sorted(tests_dir.rglob("*.py"))
+    )
+
+
+def seen_problems(doc: object, on_disk: int = 0) -> list[str]:
     if not isinstance(doc, dict):
         return ["the seen file is not a JSON object"]
     out: list[str] = []
@@ -163,8 +186,15 @@ def seen_problems(doc: object) -> list[str]:
     collected = doc.get("collected")
     if not isinstance(collected, int) or isinstance(collected, bool) or collected < MIN_COLLECTED:
         out.append(f"the seen file is from a run that collected fewer than {MIN_COLLECTED} tests")
+    elif collected < on_disk:
+        out.append(
+            f"the run collected {collected} test(s), the test folder holds {on_disk} test function(s):"
+            " a test file was left out"
+        )
     if doc.get("args") not in (["tests"], ["api"]):
         out.append("the seen file is from a run of something other than the whole test root")
+    if doc.get("python_files") != PYTHON_FILES:
+        out.append("the seen file is from a run that collected test files by another pattern")
     issuers = doc.get("issuers")
     if not isinstance(issuers, list) or not all(isinstance(x, str) for x in issuers):
         out.append("the seen file holds no list of functions")
@@ -194,21 +224,26 @@ def judge(
     tests_root: Path,
     fail_on_new: bool = FAIL_ON_NEW_SITES,
 ) -> tuple[list[str], str]:
-    problems = seen_problems(doc)
+    problems = seen_problems(doc, test_functions_on_disk(tests_root / "tests") if tests_root else 0)
     issuers = (
         doc.get("issuers", [])
         if isinstance(doc, dict) and isinstance(doc.get("issuers"), list)
         else []
     )
-    seen = {ws.issuer_of(str(i)) for i in issuers}
+    seen = {str(i) for i in issuers}
     sites = governed_sites(scanner, governed, closure)
     # the pinned list of generic executors
     listed = {g.function for g in generic}
     for g in generic:
         fn = scanner.funcs.get(g.function)
-        if fn is None or not (fn.forwards or fn.unresolved or fn.dynamic):
+        if fn is None or not (fn.forwards or fn.unresolved):
             problems.append(
                 f"STALE generic executor {g.function}: it holds no such statement any more"
+            )
+        elif fn.executions != g.n:
+            problems.append(
+                f"generic executor {g.function}: it holds {fn.executions} execution call(s), the line"
+                f" pins n={g.n}: a new statement in it is not covered by the guard"
             )
         if not test_exists(tests_root, g.test):
             problems.append(f"generic executor {g.function}: its test {g.test} does not exist")
@@ -236,7 +271,7 @@ def judge(
             f"the run saw {issuer} write a governed table, the scanner lists it as no site"
         )
     unresolved = {
-        i for i, fn in scanner.funcs.items() if (fn.unresolved or fn.dynamic) and i not in listed
+        i for i, fn in scanner.funcs.items() if fn.unresolved and not fn.plumbing and i not in listed
     }
     for item in sorted(unresolved - base_unresolved):
         problems.append(f"UNRESOLVED {item}: a statement whose table the scanner cannot name")
@@ -281,9 +316,20 @@ def main(argv: list[str]) -> int:
         print(f"write sites: a pinned list cannot be read: {error}")
         return 1
     problems += bad_baseline + bad_generic
-    conn, _core, _owner = build_schema()
-    governed = frozenset(cat.GOVERNED)
-    scanner = ws.scan(ROOT / "services" / "api" / "src" / "crewhub_loops")
+    assert BASELINE.name == "write-not-exercised-baseline.txt" and GENERIC.name == "write-generic-executors.txt"
+    try:
+        from crewhub_loops.domain import tx as tx_mod  # noqa: PLC0415
+
+        conn, _core, _owner = build_schema()
+        governed = frozenset(cat.GOVERNED)
+        scanner = ws.scan(
+            ROOT / "services" / "api" / "src" / "crewhub_loops",
+            tuple(tx_mod._PLUMBING_FILES),
+            frozenset((tx_mod._TX_FILE, n) for n in tx_mod._TX_PLUMBING),
+        )
+    except (OSError, SyntaxError, ValueError) as error:
+        print(f"write sites: the source cannot be read: {type(error).__name__}")
+        return 1
     found, summary = judge(
         scanner,
         doc,

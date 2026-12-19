@@ -1,59 +1,58 @@
-"""CL-853 B2b: the source scanner behind `check_write_sites.py` (text and AST; nothing runs).
+"""CL-853 B2b: the source scanner behind `check_write_sites.py` (text and AST; nothing runs). It FAILS CLOSED.
 
-It reads every `*.py` of the API package and, per function (methods count under their class; a nested
-function or a lambda counts for the function that holds it, as the write journal names it): the tables its
-SQL writes, the statements whose table it cannot name, and the statements it only forwards.
+It reads every `*.py` of the API package and splits it into UNITS the way Python names a frame: a
+function (`f`, `C.m`), a nested function (`outer.<locals>.inner`), a lambda (`outer.<locals>.<lambda>`,
+`<lambda>`), a class body (`C`) and the module (`<module>`). That is the id the write journal gives the
+function that issued a statement, so a site found here and a function seen there are the same string.
 
-A statement is found at its EXECUTION: the first argument of `.execute`, `.executemany`,
-`.executescript` and, for what they write, `.query`, `.query_one`, `.query_tuples`. Its text is read
-through string constants, f-strings, `+`, names assigned in the function (a tuple unpack of constants,
-an `a if c else b` of constants), module-level constants and a subscript of a module-level dict of
-constants (`_SET_FLAG[flag]`), and a PARAMETER of the function when every call of the function in the
-package gives it a literal (`_write(conn, "agent_lanes", ...)`). A second net reads every upper-case
-`INSERT INTO`, `UPDATE`, `DELETE FROM` and `REPLACE INTO` in any string of the function.
+THE RULE. Every database execution call is found: `.execute`, `.executemany`, `.executescript`,
+`.query`, `.query_one`, `.query_tuples`, `._sql` (a call by that name on any receiver except an imported
+module), its SQL positional or by keyword (`sql=`, `query=`, `statement=`, `text=`). The text of the
+statement must be FULLY resolved, or the unit holding the call is UNRESOLVED and fails, unless the unit is
+on the pinned list of generic executors. Nothing is skipped silently. What counts as resolved:
 
-What it cannot read it says, never skips:
-- DYNAMIC: a write statement whose table is still `{}` after all of the above;
-- UNRESOLVED: an `execute` whose text is none of the above and not a parameter (a text read from a
-  file, a call result);
-- FORWARDS: an `execute` whose text is a parameter of the function (or of a lambda inside it): the text
-  is another function's, found there by the second net; such a function is not a site by itself.
-A call on a receiver that is not a database handle (`service.execute(db, ...)`) is read only when its
-text resolves.
+- string constants, f-strings, `+`, `%` and `.format` and `.replace` on a constant, local names (an
+  assignment, a tuple unpack of constants, an `a if c else b`, `+=` rebuilt in order), module and class
+  constants (`SQL`, `self.INS`, `queries.UPDATE`, an imported name), a subscript or `.get` of a module
+  dict of constants, the return of a module function;
+- a PARAMETER used as a table (`f"UPDATE {table} ..."`) or as the whole text: the literal texts that EVERY
+  call of that function gives it. A call is tied to the function through the import map (aliases
+  included); a call whose target cannot be identified but has the same bare name rejects the inference.
+  A forwarding helper (`def run(tx, sql): tx.execute(sql)`) is the site of the texts its callers give; a
+  caller whose text is not readable, or a helper nobody in the package calls, is UNRESOLVED. A method named
+  like an execution call (`query`, `execute`...) is a conduit: its callers are execution calls themselves
+  and are read there. A lambda that forwards its parameters (`fetch = lambda sql, p: conn.execute(sql, p)`)
+  is read through the calls of the callable parameter it is handed to: if ANY call of it gets a text that
+  is not a literal, or the lambda goes anywhere else, it is UNRESOLVED.
+
+A statement text is read after SQL comments are removed. It must not START with a placeholder. A write
+(`INSERT`, `UPDATE`, `DELETE`, `REPLACE`, also behind `WITH`) needs a table with no placeholder in or next
+to its name (`ticket_{kind}` is a placeholder table); a placeholder after a resolved write head, and in a
+SELECT, PRAGMA, EXPLAIN or a transaction verb, is fine; DDL with a placeholder is fine only on `temp.`.
+A second net reads every upper-case write statement in a string of a unit (not a docstring, not a text
+already credited to a forwarder).
+
+The write journal's own road (`domain/write_journal.py`, `db/connection.py` and the plumbing names of
+`domain/tx.py`) is not a site: the journal names the CALLER of those. Open, named: the scan covers the API
+package only (a plugin's Python and a sibling package are guarded at run time); a generator expression
+counts for the function that holds it.
 """
 
 from __future__ import annotations
 
 import ast
+import os
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-EXEC_NAMES = frozenset({"execute", "executemany", "executescript"})
+EXEC_NAMES = frozenset({"execute", "executemany", "executescript", "_sql"})
 QUERY_NAMES = frozenset({"query", "query_one", "query_tuples"})
-# receivers (the last name of the expression) that are database handles; a call on any other name
-# is read only when its text resolves, so `service.execute(db, ...)` is not an unreadable statement
-SQL_RECEIVERS = frozenset(
-    {
-        "tx",
-        "_tx",
-        "reader",
-        "_reader",
-        "conn",
-        "_conn",
-        "_shared_conn",
-        "scratch_conn",
-        "dst",
-        "db",
-        "_db",
-        "writer",
-        "cur",
-        "cursor",
-        "raw",
-        "self",
-    }
-)
+CALL_NAMES = EXEC_NAMES | QUERY_NAMES
+SQL_KEYWORDS = ("sql", "query", "statement", "stmt", "text")
 HOLDERS = frozenset({"write_tx", "write", "exclusive"})
 TABLE = r"""(?:["`\[]?(\w+)["`\]]?\.)?["`\[]?(\{\}|\w+)["`\]]?"""
 WRITE_SQL = re.compile(
@@ -68,22 +67,38 @@ UPPER_SQL = re.compile(
 )
 # words an `UPDATE ` / `DELETE FROM ` can be followed by that are not a table
 NOT_TABLES = frozenset({"set", "or", "where", "select", "values", "only", "from", "the", "of"})
+WRITE_VERBS = frozenset({"INSERT", "UPDATE", "DELETE", "REPLACE"})
+READ_VERBS = frozenset({"SELECT", "PRAGMA", "EXPLAIN", "VALUES", "WITH"})
+TX_VERBS = frozenset({"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"})
+DDL_VERBS = frozenset({"CREATE", "DROP", "ALTER"})
+OTHER_VERBS = frozenset({"ATTACH", "DETACH", "VACUUM", "REINDEX", "ANALYZE"})
+# Modules whose conduit methods are called from code this scan does not read (a plugin's own).
+EXTERNAL_CALLERS = ("plugins/",)
 MAX_TEXTS = 64
+COMMENTS = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
+OWN_STOP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+Entry = tuple[str, ast.AST, bool]
 
 
 @dataclass
 class Fn:
+    """One unit: what Python would call a frame."""
+
     module: str
-    name: str  # `Class.method` or `function`; nested functions and lambdas count for this one
-    params: tuple[str, ...] = ()  # without `self` / `cls`
-    writes: set[str] = field(default_factory=set)  # table names (a `temp.` table is not one)
-    dynamic: int = 0  # write statements whose table is still `{}`
-    unresolved: int = 0  # executes whose text cannot be read
-    forwards: int = 0  # executes whose text is a parameter
+    name: str  # the qualified name the journal reports (`C.m`, `f.<locals>.g`, `<lambda>`, `<module>`)
+    nodes: list[ast.AST] = field(default_factory=list)  # more than one when the name is defined twice
+    cls: str = ""  # qualified name of the class this unit is a method of
+    parent: Fn | None = None
+    plumbing: bool = False
+    writes: set[str] = field(default_factory=set)  # tables (a `temp.` table is not one)
+    problems: list[str] = field(default_factory=list)  # why it is UNRESOLVED
+    executions: int = 0  # execution calls in its body: a generic entry pins the number
+    received: set[str] = field(default_factory=set)  # texts a forwarding helper or lambda is given
+    forwards: list[tuple[ast.Call, str]] = field(default_factory=list)  # (call, parameter)
     builds_tx: bool = False  # calls `Tx(...)`: a transaction made from a bare connection
     holds: bool = False  # opens a transaction or a connection write itself
     calls: set[str] = field(default_factory=set)  # bare names of everything it calls
-    node: ast.AST | None = None
+    takes_tx: bool = False
 
     @property
     def ident(self) -> str:
@@ -94,316 +109,797 @@ class Fn:
         return self.name.rsplit(".", 1)[-1]
 
     @property
-    def takes_tx(self) -> bool:
-        return "tx" in self.params
+    def unresolved(self) -> int:
+        return len(self.problems)
 
 
 @dataclass
-class Call:
-    positional: tuple[ast.expr, ...]
-    keywords: dict[str, ast.expr]
-    starred: bool
+class Rec:
+    """One call: who makes it, and what it is tied to (None: it cannot be identified)."""
+
+    unit: Fn
+    node: ast.Call
+    bare: str
+    target: str | None = None
 
 
-def _strings(node: ast.AST) -> list[str]:
-    return [
-        c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)
-    ]
+def own(root: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of a unit's own frame: a nested function, lambda or class is yielded but not entered."""
+    stack = list(ast.iter_child_nodes(root))
+    stack.reverse()
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, OWN_STOP):
+            children = list(ast.iter_child_nodes(node))
+            children.reverse()
+            stack.extend(children)
+
+
+def params_of(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+        a = node.args
+        out = [x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]]
+        if a.vararg:
+            out.append(a.vararg.arg)
+        if a.kwarg:
+            out.append(a.kwarg.arg)
+        return out
+    return []
+
+
+def _module_path(dotted: str, here: str) -> str:
+    """`crewhub_loops.domain.x` -> `domain/x`; a relative import is read against `here` (no suffix)."""
+    if dotted.startswith("."):
+        level = len(dotted) - len(dotted.lstrip("."))
+        base = here.split("/")[:-1]
+        base = base[: len(base) - (level - 1)] if level > 1 else base
+        rest = dotted.lstrip(".")
+        parts = base + ([p for p in rest.split(".") if p] if rest else [])
+        return "/".join(parts)
+    parts = dotted.split(".")
+    return "/".join(parts[1:]) if parts[0] == "crewhub_loops" else ""
+
+
+def _name_of(func: ast.AST) -> str:
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+
+
+def _constants(body: list[ast.stmt]) -> dict[str, ast.AST]:
+    out: dict[str, ast.AST] = {}
+    for stmt in body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            if isinstance(stmt.targets[0], ast.Name):
+                out[stmt.targets[0].id] = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value:
+            out[stmt.target.id] = stmt.value
+    return out
 
 
 class Scanner:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        plumbing_files: tuple[str, ...] = (),
+        plumbing_units: frozenset[tuple[str, str]] = frozenset(),
+    ) -> None:
+        self.plumbing_files = plumbing_files
+        self.plumbing_units = plumbing_units
         self.funcs: dict[str, Fn] = {}
         self.consts: dict[str, dict[str, ast.AST]] = {}
-        self.calls: dict[str, list[tuple[str, Call]]] = defaultdict(
-            list
-        )  # bare name -> (module, call)
-        self._bare: dict[str, list[Fn]] = defaultdict(list)
+        self.class_consts: dict[tuple[str, str], dict[str, ast.AST]] = {}
+        self.imports: dict[str, dict[str, tuple[str, str | None]]] = {}
+        self.recs: list[Rec] = []
+        self.by_target: dict[str, list[Rec]] = defaultdict(list)
+        self.unknown_by_bare: dict[str, list[Rec]] = defaultdict(list)
+        self.unknown_by_kind: dict[tuple[str, str], list[Rec]] = defaultdict(list)
+        self.rec_of: dict[int, Rec] = {}
+        self.parent_of: dict[int, ast.AST] = {}
+        self.consumed: set[int] = set()
+        self._modules: set[str] = set()
+        self._local_cache: dict[int, dict[str, list[Entry]]] = {}
 
     # -- reading the package -----------------------------------------------------------------
 
     def add_module(self, module: str, source: str) -> None:
         tree = ast.parse(source)
-        consts: dict[str, ast.AST] = {}
-        for stmt in tree.body:
-            if (
-                isinstance(stmt, ast.Assign)
-                and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name)
-            ):
-                consts[stmt.targets[0].id] = stmt.value
-        self.consts[module] = consts
-        stack: list[tuple[ast.AST, str]] = [(tree, "")]
-        while stack:
-            node, prefix = stack.pop()
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, ast.ClassDef):
-                    stack.append((child, f"{prefix}{child.name}."))
-                elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                    self._function(module, prefix, child)
+        self._modules.add(module.removesuffix(".py"))
+        self.consts[module] = _constants(tree.body)
+        imports: dict[str, tuple[str, str | None]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level or (node.module or "").startswith("crewhub_loops"):
+                    base = _module_path("." * node.level + (node.module or ""), module)
+                    for a in node.names:
+                        imports[a.asname or a.name] = (base, a.name)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name.startswith("crewhub_loops") and a.asname:
+                        imports[a.asname] = (_module_path(a.name, module), None)
+        self.imports[module] = imports
+        root = self._register(Fn(module, "<module>", [tree]))
+        self._visit(root, tree, "")
+
+    def _register(self, unit: Fn) -> Fn:
+        have = self.funcs.get(unit.ident)
+        if have is not None:  # defined twice (a conditional def, several lambdas): one unit
+            have.nodes.extend(unit.nodes)
+            return have
+        unit.plumbing = unit.module in self.plumbing_files or (
+            (unit.module, unit.name) in self.plumbing_units
+        )
+        self.funcs[unit.ident] = unit
+        return unit
+
+    def _note(self, unit: Fn, node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            self.parent_of[id(child)] = node
+        if isinstance(node, ast.Call):
+            rec = Rec(unit, node, _name_of(node.func))
+            self.recs.append(rec)
+            self.rec_of[id(node)] = rec
+
+    def _visit(self, unit: Fn, root: ast.AST, prefix: str) -> None:
+        """Register the units found in `root`'s own frame and record its calls."""
+        for child in ast.iter_child_nodes(root):
+            self.parent_of[id(child)] = root
+        in_function = unit.name != "<module>"
+        for node in own(root):
+            self._note(unit, node)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                if isinstance(node, ast.Lambda):
+                    qual = f"{unit.name}.<locals>.<lambda>" if in_function else f"{prefix}<lambda>"
                 else:
-                    stack.append((child, prefix))
-        for node in ast.walk(tree):  # every call in the file, for the literals a parameter gets
-            if isinstance(node, ast.Call):
-                f = node.func
-                bare = (
-                    f.id
-                    if isinstance(f, ast.Name)
-                    else f.attr
-                    if isinstance(f, ast.Attribute)
-                    else ""
+                    qual = f"{unit.name}.<locals>.{node.name}" if in_function else node.name
+                child = self._register(
+                    Fn(unit.module, qual, [node], unit.cls, unit if in_function else None)
                 )
-                if bare:
-                    self.calls[bare].append(
-                        (
-                            module,
-                            Call(
-                                tuple(node.args),
-                                {k.arg: k.value for k in node.keywords if k.arg},
-                                any(isinstance(a, ast.Starred) for a in node.args)
-                                or any(k.arg is None for k in node.keywords),
-                            ),
-                        )
-                    )
+                self._visit(child, node, "")
+            elif isinstance(node, ast.ClassDef):
+                qual = f"{unit.name}.<locals>.{node.name}" if in_function else node.name
+                self._class(unit.module, qual, node)
 
-    def _function(
-        self, module: str, prefix: str, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        a = node.args
-        names = [x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]]
-        if prefix and names and names[0] in ("self", "cls"):
-            names = names[1:]
-        fn = Fn(module, f"{prefix}{node.name}", tuple(names), node=node)
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Call):
-                f = inner.func
-                if isinstance(f, ast.Name):
-                    fn.calls.add(f.id)
-                    fn.holds = fn.holds or f.id in HOLDERS
-                    fn.builds_tx = fn.builds_tx or f.id == "Tx"
-                elif isinstance(f, ast.Attribute):
-                    fn.calls.add(f.attr)
-                    fn.holds = fn.holds or f.attr in HOLDERS
-        self.funcs[fn.ident] = fn
-        self._bare[fn.bare].append(fn)
+    def _class(self, module: str, qual: str, node: ast.ClassDef) -> None:
+        """A class body: its methods are units named `Class.method`, its own statements are `Class`."""
+        body = self._register(Fn(module, qual, [node], qual))
+        self.class_consts[(module, qual)] = _constants(node.body)
+        for child in ast.iter_child_nodes(node):
+            self.parent_of[id(child)] = node
+        for stmt in own(node):
+            self._note(body, stmt)
+            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                name = "<lambda>" if isinstance(stmt, ast.Lambda) else stmt.name
+                child = self._register(Fn(module, f"{qual}.{name}", [stmt], qual))
+                self._visit(child, stmt, "")
+            elif isinstance(stmt, ast.ClassDef):
+                self._class(module, f"{qual}.{stmt.name}", stmt)
 
-    # -- the text of an expression -----------------------------------------------------------
+    # -- tying calls to functions ---------------------------------------------------------------
 
-    def _values(self, fn: Fn, name: str, depth: int) -> list[str] | None:
-        """What a parameter can be: the literal strings every call of `fn` gives it."""
-        if name not in fn.params or depth > 3:
+    def _imported(self, module: str, name: str) -> tuple[str, str | None] | None:
+        return self.imports.get(module, {}).get(name)
+
+    def _module_alias(self, module: str, name: str) -> str | None:
+        """The module (a path without `.py`) that `name` stands for in `module`, or None."""
+        found = self._imported(module, name)
+        if found is None:
             return None
-        index = fn.params.index(name)
-        method = "." in fn.name
-        found: list[str] = []
-        sites = self.calls.get(fn.bare, [])
-        if fn.bare.startswith("_"):  # a private name is called from its own module only
-            sites = [s for s in sites if s[0] == fn.module]
-        if not sites:
-            return None
-        for _module, call in sites:
-            if call.starred:
-                return None
-            arg = call.keywords.get(name)
-            if arg is None:
-                # a call `obj.meth(a)` has no self among its arguments; `f(a)` and `mod.f(a)` the same
-                position = index
-                if method and position >= len(call.positional):
-                    return None
-                if position >= len(call.positional):
-                    return None
-                arg = call.positional[position]
-            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
-                return None
-            found.append(arg.value)
-        return sorted(set(found))
+        base, orig = found
+        if orig is None:
+            return base if base in self._modules else None
+        sub = f"{base}/{orig}" if base else orig
+        return sub if sub in self._modules else None
 
-    def _text(
-        self,
-        fn: Fn,
-        node: ast.AST,
-        local: dict[str, list[ast.AST]],
-        consts: dict[str, ast.AST],
-        depth: int = 0,
-    ) -> list[str] | None:
-        """The possible texts of an expression, None when it cannot be read. A placeholder that
-        cannot be read inside a text is `{}`."""
-        if depth > 6:
+    def _resolve(self, rec: Rec) -> str | None:
+        f = rec.node.func
+        unit = rec.unit
+        module = unit.module
+        if isinstance(f, ast.Name):
+            parent: Fn | None = unit
+            while parent is not None:  # a function defined in an enclosing function
+                cand = f"{module}::{parent.name}.<locals>.{f.id}"
+                if cand in self.funcs:
+                    return cand
+                parent = parent.parent
+            if f"{module}::{f.id}" in self.funcs:
+                return f"{module}::{f.id}"
+            found = self._imported(module, f.id)
+            if found is not None and found[1] is not None:
+                target = f"{found[0]}.py::{found[1]}"
+                return target if target in self.funcs else None
             return None
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return [node.value]
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            base = f.value.id
+            if base in ("self", "cls") and unit.cls:
+                cand = f"{module}::{unit.cls}.{f.attr}"
+                return cand if cand in self.funcs else None
+            sub = self._module_alias(module, base)
+            if sub is not None:
+                cand = f"{sub}.py::{f.attr}"
+                return cand if cand in self.funcs else None
+            if f"{module}::{base}.{f.attr}" in self.funcs:  # `Class.method(...)` in the same module
+                return f"{module}::{base}.{f.attr}"
+            found = self._imported(module, base)
+            if found is not None and found[1] is not None:
+                cand = f"{found[0]}.py::{found[1]}.{f.attr}"
+                return cand if cand in self.funcs else None
+        return None
+
+    # -- the text of an expression -------------------------------------------------------------
+
+    def _locals(self, unit: Fn) -> dict[str, list[Entry]]:
+        """name -> [(kind, value, mandatory)]: `set`, `aug` or `opaque`, in source order."""
+        key = id(unit)
+        if key in self._local_cache:
+            return self._local_cache[key]
+        out: dict[str, list[Entry]] = defaultdict(list)
+        opaque = ast.Call(func=ast.Name("?"), args=[], keywords=[])
+
+        def names_of(target: ast.AST) -> Iterator[str]:
+            for t in ast.walk(target):
+                if isinstance(t, ast.Name):
+                    yield t.id
+
+        for root in unit.nodes:
+            body = getattr(root, "body", [])
+            direct = {id(s) for s in body if isinstance(s, ast.stmt)} if isinstance(body, list) else set()
+            for node in own(root):
+                if isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            out[t.id].append(("set", node.value, True))
+                        elif isinstance(t, ast.Tuple | ast.List):
+                            branches = (
+                                [node.value.body, node.value.orelse]
+                                if isinstance(node.value, ast.IfExp)
+                                else [node.value]
+                            )
+                            for i, el in enumerate(t.elts):
+                                if isinstance(el, ast.Name):
+                                    for br in branches:
+                                        if isinstance(br, ast.Tuple) and len(br.elts) == len(t.elts):
+                                            out[el.id].append(("set", br.elts[i], True))
+                                        else:
+                                            out[el.id].append(("opaque", opaque, True))
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    if node.value is not None:
+                        out[node.target.id].append(("set", node.value, True))
+                elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                    kind = "aug" if isinstance(node.op, ast.Add) else "opaque"
+                    out[node.target.id].append((kind, node.value, id(node) in direct))
+                elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
+                    items = self._literal_items(unit, node.iter, out)
+                    tgt = node.target
+                    if items is not None and isinstance(tgt, ast.Name):
+                        out[tgt.id].extend(("set", e, True) for e in items)
+                    elif (
+                        items is not None
+                        and isinstance(tgt, ast.Tuple)
+                        and all(isinstance(t, ast.Name) for t in tgt.elts)
+                        and all(isinstance(e, ast.Tuple) and len(e.elts) == len(tgt.elts) for e in items)
+                    ):
+                        for i, t in enumerate(tgt.elts):
+                            if isinstance(t, ast.Name):
+                                out[t.id].extend(("set", e.elts[i], True) for e in items if isinstance(e, ast.Tuple))
+                    else:
+                        for n in names_of(node.target):
+                            out[n].append(("opaque", opaque, True))
+                elif isinstance(node, ast.NamedExpr):
+                    for n in names_of(node.target):
+                        out[n].append(("opaque", opaque, True))
+                elif isinstance(node, ast.With | ast.AsyncWith):
+                    for item in node.items:
+                        if item.optional_vars is not None:
+                            for n in names_of(item.optional_vars):
+                                out[n].append(("opaque", opaque, True))
+        self._local_cache[key] = out
+        return out
+
+    def _literal_items(
+        self, unit: Fn, node: ast.AST, seen: dict[str, list[Entry]]
+    ) -> list[ast.AST] | None:
+        """The elements of a literal tuple or list: written there, or bound once to one (a local name
+        assigned before the loop, or a module constant)."""
+        if isinstance(node, ast.Tuple | ast.List):
+            return None if any(isinstance(e, ast.Starred) for e in node.elts) else list(node.elts)
+        if isinstance(node, ast.Name):
+            entries = seen.get(node.id)
+            if entries is not None and len(entries) == 1 and entries[0][0] == "set":
+                return self._literal_items(unit, entries[0][1], {})
+            if not entries and node.id not in self._params(unit):
+                found = self.consts.get(unit.module, {}).get(node.id)
+                return self._literal_items(unit, found, {}) if found is not None else None
+        return None
+
+    def _params(self, unit: Fn) -> set[str]:
+        out: set[str] = set()
+        for n in unit.nodes:
+            out |= set(params_of(n))
+        return out
+
+    def _text(self, unit: Fn, node: ast.AST, depth: int = 0) -> list[str] | None:
+        """The possible texts of an expression, None when it cannot be read. A piece that cannot be
+        read inside a longer text is `{}`."""
+        if depth > 8:
+            return None
+        if isinstance(node, ast.Constant):
+            return [node.value] if isinstance(node.value, str) else None
         if isinstance(node, ast.JoinedStr):
             out = [""]
             for v in node.values:
                 if isinstance(v, ast.Constant) and isinstance(v.value, str):
                     out = [o + v.value for o in out]
                 elif isinstance(v, ast.FormattedValue):
-                    inner = self._text(fn, v.value, local, consts, depth + 1)
+                    inner = self._text(unit, v.value, depth + 1)
                     out = [o + i for o in out for i in (inner if inner is not None else ["{}"])]
                 if len(out) > MAX_TEXTS:
                     return None
             return out
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = self._text(fn, node.left, local, consts, depth + 1)
-            right = self._text(fn, node.right, local, consts, depth + 1)
+            left = self._text(unit, node.left, depth + 1)
+            right = self._text(unit, node.right, depth + 1)
             out = [
                 (a if left is not None else "{}") + (b if right is not None else "{}")
                 for a in (left or [""])
                 for b in (right or [""])
             ]
             return out if len(out) <= MAX_TEXTS else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            left = self._text(unit, node.left, depth + 1)
+            if left is None:
+                return None
+            return [re.sub(r"%[-+ #0-9.]*[sdrifx]", "{}", x) for x in left]
         if isinstance(node, ast.IfExp):
-            a = self._text(fn, node.body, local, consts, depth + 1)
-            b = self._text(fn, node.orelse, local, consts, depth + 1)
+            a = self._text(unit, node.body, depth + 1)
+            b = self._text(unit, node.orelse, depth + 1)
             return None if a is None or b is None else a + b
-        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            table = consts.get(node.value.id)
-            if isinstance(table, ast.Dict):  # `_SET_FLAG[flag]`: any of its values
-                texts: list[str] = []
-                for value in table.values:
-                    t = self._text(fn, value, local, consts, depth + 1)
-                    if t is None:
-                        return None
-                    texts.extend(t)
-                return texts
+        if isinstance(node, ast.Call):
+            return self._call_text(unit, node, depth)
+        if isinstance(node, ast.Subscript):
+            holder = self._holder(unit, node.value)
+            if isinstance(holder, ast.Dict):
+                return self._union(unit, holder.values, depth)
+            if isinstance(holder, ast.Tuple | ast.List):
+                return self._union(unit, holder.elts, depth)
             return None
+        if isinstance(node, ast.Attribute):
+            value = self._attr_const(unit, node)
+            return None if value is None else self._text(unit, value, depth + 1)
         if isinstance(node, ast.Name):
-            sources = local.get(node.id)
-            if sources is None and node.id in consts:
-                sources = [consts[node.id]]
-            if not sources:
-                return self._values(fn, node.id, depth)  # a parameter every caller gives a literal
-            texts = []
-            for s in sources:
-                t = self._text(fn, s, local, consts, depth + 1)
-                if t is None:
-                    return None
-                texts.extend(t)
-            return texts
+            return self._name_text(unit, node, depth)
         return None
 
-    @staticmethod
-    def _local_names(node: ast.AST) -> dict[str, list[ast.AST]]:
-        local: dict[str, list[ast.AST]] = defaultdict(list)
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Assign):
-                for t in inner.targets:
-                    if isinstance(t, ast.Name):
-                        local[t.id].append(inner.value)
-                    elif isinstance(t, ast.Tuple):  # `a, b = (x, y) if c else (z, w)`
-                        branches = (
-                            [inner.value.body, inner.value.orelse]
-                            if isinstance(inner.value, ast.IfExp)
-                            else [inner.value]
-                        )
-                        for i, el in enumerate(t.elts):
-                            if isinstance(el, ast.Name):
-                                for br in branches:
-                                    if isinstance(br, ast.Tuple) and len(br.elts) == len(t.elts):
-                                        local[el.id].append(br.elts[i])
-                                    else:
-                                        local[el.id].append(
-                                            ast.Call(func=ast.Name("?"), args=[], keywords=[])
-                                        )
-            elif isinstance(inner, ast.AugAssign) and isinstance(inner.target, ast.Name):
-                local[inner.target.id].append(inner.value)  # `sql += "..."`: another text
-            elif isinstance(inner, ast.For) and isinstance(inner.target, ast.Name):
-                local[inner.target.id].append(ast.Call(func=ast.Name("?"), args=[], keywords=[]))
-        return local
+    def _name_text(self, unit: Fn, node: ast.Name, depth: int) -> list[str] | None:
+        entries = self._locals(unit).get(node.id)
+        if not entries:
+            found = self.consts.get(unit.module, {}).get(node.id)
+            if found is not None:
+                return self._text(unit, found, depth + 1)
+            imp = self._imported(unit.module, node.id)
+            if imp is not None and imp[1] is not None:
+                other = self.consts.get(f"{imp[0]}.py", {}).get(imp[1])
+                home = self.funcs.get(f"{imp[0]}.py::<module>")
+                if other is not None and home is not None:
+                    return self._text(home, other, depth + 1)
+            if node.id in self._params(unit):
+                return self.param_texts(unit, node.id, depth + 1)
+            return None
+        if any(k == "opaque" for k, _, _ in entries):
+            return None
+        sets = [v for k, v, _ in entries if k == "set"]
+        if not sets:
+            return None
+        variants: list[str] = []
+        for v in sets:
+            t = self._text(unit, v, depth + 1)
+            if t is None:
+                return None
+            variants.extend(t)
+        for k, v, mandatory in entries:
+            if k != "aug":
+                continue
+            t = self._text(unit, v, depth + 1)
+            piece = t if t is not None else ["{}"]
+            grown = [a + b for a in variants for b in piece]
+            variants = grown if mandatory else variants + grown
+            if len(variants) > MAX_TEXTS:
+                return None
+        return variants
 
-    # -- one function ---------------------------------------------------------------------------
+    def _union(self, unit: Fn, nodes: list[Any], depth: int) -> list[str] | None:
+        texts: list[str] = []
+        for v in nodes:
+            if v is None:
+                return None
+            t = self._text(unit, v, depth + 1)
+            if t is None:
+                return None
+            texts.extend(t)
+        return texts
+
+    def _holder(self, unit: Fn, node: ast.AST) -> ast.AST | None:
+        """The literal dict, tuple or list a name or attribute stands for (a module or class constant)."""
+        if isinstance(node, ast.Name):
+            if self._locals(unit).get(node.id):
+                return None
+            return self.consts.get(unit.module, {}).get(node.id)
+        if isinstance(node, ast.Attribute):
+            return self._attr_const(unit, node)
+        return None
+
+    def _attr_const(self, unit: Fn, node: ast.Attribute) -> ast.AST | None:
+        if not isinstance(node.value, ast.Name):
+            return None
+        base, module = node.value.id, unit.module
+        if base in ("self", "cls") and unit.cls:
+            return self.class_consts.get((module, unit.cls), {}).get(node.attr)
+        if (module, base) in self.class_consts:
+            return self.class_consts[(module, base)].get(node.attr)
+        sub = self._module_alias(module, base)
+        if sub is not None:
+            return self.consts.get(f"{sub}.py", {}).get(node.attr)
+        return None
+
+    def _call_text(self, unit: Fn, node: ast.Call, depth: int) -> list[str] | None:
+        f = node.func
+        if isinstance(f, ast.Attribute):
+            if f.attr == "join":
+                return ["{}"]
+            if f.attr in ("format", "replace"):
+                recv = self._text(unit, f.value, depth + 1)
+                if recv is not None and f.attr == "format":
+                    return [re.sub(r"\{[^{}]*\}", "{}", x) for x in recv]
+                if recv is not None and len(node.args) == 2:
+                    old = self._text(unit, node.args[0], depth + 1)
+                    new = self._text(unit, node.args[1], depth + 1)
+                    if old is None or len(old) != 1:
+                        return None
+                    return [x.replace(old[0], y) for x in recv for y in (new or ["{}"])]
+            if f.attr == "get" and node.args:
+                holder = self._holder(unit, f.value)
+                if isinstance(holder, ast.Dict):
+                    return self._union(unit, holder.values, depth)
+        rec = self.rec_of.get(id(node))
+        target = self.funcs.get(rec.target) if rec is not None and rec.target else None
+        if target is not None and not target.plumbing and len(target.nodes) == 1:
+            returns = [n for n in own(target.nodes[0]) if isinstance(n, ast.Return) and n.value]
+            if returns:
+                return self._union(target, [r.value for r in returns if r.value], depth)
+        return None
+
+    # -- parameters: what every caller gives --------------------------------------------------
+
+    def param_texts(self, fn: Fn, name: str, depth: int = 0) -> list[str] | None:
+        """The texts every call of `fn` gives parameter `name`; None when any call cannot be read, a
+        call of that name cannot be tied to a function, or nobody calls it."""
+        if depth > 6 or len(fn.nodes) != 1:
+            return None
+        node = fn.nodes[0]
+        names = params_of(node)
+        if name not in names:
+            return None
+        drop = 1 if fn.cls and names and names[0] in ("self", "cls") else 0
+        visible = names[drop:]
+        index = visible.index(name) if name in visible else -1
+        recs = self.by_target.get(fn.ident, [])
+        if not recs or self._unknown_caller(fn):
+            return None
+        out: list[str] = []
+        for rec in recs:
+            call = rec.node
+            if any(isinstance(a, ast.Starred) for a in call.args) or any(
+                k.arg is None for k in call.keywords
+            ):
+                return None
+            arg = next((k.value for k in call.keywords if k.arg == name), None)
+            if arg is None and 0 <= index < len(call.args):
+                arg = call.args[index]
+            if arg is None:
+                arg = self._default(node, name)
+                if arg is None:
+                    return None
+            t = self._text(rec.unit, arg, depth + 1)
+            if t is None:
+                return None
+            for c in ast.walk(arg):
+                self.consumed.add(id(c))
+            out.extend(t)
+            if len(out) > MAX_TEXTS:
+                return None
+        return out
+
+    def _unknown_caller(self, fn: Fn) -> bool:
+        """A call that might be a call of `fn` but is not tied to it. A method is called through an
+        attribute; a function nested in another can only be called by its name inside its module; a
+        module function by its name anywhere."""
+        if fn.cls:
+            return bool(self.unknown_by_kind.get(("attr", fn.bare)))
+        local = ".<locals>." in fn.name
+        return any(
+            not local or r.unit.module == fn.module for r in self.unknown_by_kind.get(("name", fn.bare), ())
+        )
+
+    @staticmethod
+    def _default(node: ast.AST, name: str) -> ast.AST | None:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            return None
+        a = node.args
+        positional = [*a.posonlyargs, *a.args]
+        defaults: dict[str, ast.AST] = {}
+        if a.defaults:
+            defaults.update(zip((x.arg for x in positional[-len(a.defaults) :]), a.defaults))
+        for x, d in zip(a.kwonlyargs, a.kw_defaults):
+            if d is not None:
+                defaults[x.arg] = d
+        return defaults.get(name)
+
+    # -- the analysis -------------------------------------------------------------------------
 
     def analyse(self) -> None:
-        for fn in self.funcs.values():
-            self._analyse(fn)
+        for rec in self.recs:
+            rec.target = self._resolve(rec)
+            if rec.target is not None:
+                self.by_target[rec.target].append(rec)
+            elif rec.bare:
+                self.unknown_by_bare[rec.bare].append(rec)
+                kind = "attr" if isinstance(rec.node.func, ast.Attribute) else "name"
+                self.unknown_by_kind[(kind, rec.bare)].append(rec)
+        for unit in self.funcs.values():
+            self._direct(unit)
+        for unit in self.funcs.values():
+            self._forwarded(unit)
+        for unit in self.funcs.values():
+            self._second_net(unit)
 
-    def _analyse(self, fn: Fn) -> None:
-        node = fn.node
-        assert node is not None
-        consts = self.consts[fn.module]
-        local = self._local_names(node)
-        every_param = set(fn.params)  # a lambda's parameters are forwarders too
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Lambda):
-                a = inner.args
-                every_param |= {x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
-        doc = (
-            node.body[0]
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.body
-            else None
-        )
-        for inner in ast.walk(node):
-            if inner is doc:
-                continue
-            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute) and inner.args:
-                name = inner.func.attr
-                if name in EXEC_NAMES or name in QUERY_NAMES:
-                    self._statement(fn, inner, name in EXEC_NAMES, local, consts, every_param)
-        for text in _strings(node):
-            self._reads(fn, UPPER_SQL, text)
+    def _direct(self, unit: Fn) -> None:
+        for root in unit.nodes:
+            for p in params_of(root):
+                unit.takes_tx = unit.takes_tx or p == "tx"
+            if isinstance(root, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                for a in [*root.args.posonlyargs, *root.args.args, *root.args.kwonlyargs]:
+                    ann = a.annotation
+                    if (isinstance(ann, ast.Name) and ann.id == "Tx") or (
+                        isinstance(ann, ast.Constant) and ann.value == "Tx"
+                    ):
+                        unit.takes_tx = True
+            for node in own(root):
+                if not isinstance(node, ast.Call):
+                    continue
+                f = node.func
+                name = _name_of(f)
+                if name:
+                    unit.calls.add(name)
+                    unit.holds = unit.holds or name in HOLDERS
+                    unit.builds_tx = unit.builds_tx or name == "Tx"
+                if name not in CALL_NAMES:
+                    continue
+                if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                    if self._module_alias(unit.module, f.value.id) is not None:
+                        continue  # a function of an imported module, not a database handle
+                unit.executions += 1
+                self._statement(unit, root, node)
 
-    def _statement(
-        self,
-        fn: Fn,
-        call: ast.Call,
-        executes: bool,
-        local: dict[str, list[ast.AST]],
-        consts: dict[str, ast.AST],
-        every_param: set[str],
-    ) -> None:
-        arg = call.args[0]
-        texts = self._text(fn, arg, local, consts)
-        if texts is not None:
-            for t in texts:
-                self._reads(fn, WRITE_SQL, t)
+    @staticmethod
+    def _sql_arg(call: ast.Call) -> ast.AST | None:
+        if call.args and not isinstance(call.args[0], ast.Starred):
+            return call.args[0]
+        for k in call.keywords:
+            if k.arg in SQL_KEYWORDS:
+                return k.value
+        return None
+
+    def _statement(self, unit: Fn, root: ast.AST, call: ast.Call) -> None:
+        arg = self._sql_arg(call)
+        if arg is None:
+            self._fail(unit, call, "no statement argument it can read")
             return
-        if not executes:
-            return  # a `.query*` whose text cannot be read is not judged (the second net still reads strings)
-        recv = call.func.value  # type: ignore[attr-defined]
-        tail = (
-            recv.id
-            if isinstance(recv, ast.Name)
-            else recv.attr
-            if isinstance(recv, ast.Attribute)
-            else None
-        )
-        if tail is not None and tail not in SQL_RECEIVERS:
-            return  # `service.execute(db, ...)`: not a database handle
-        if isinstance(arg, ast.Name) and arg.id in every_param and arg.id not in local:
-            fn.forwards += 1
-        else:
-            fn.unresolved += 1
+        if (
+            isinstance(arg, ast.Name)
+            and arg.id in params_of(root)
+            and not self._locals(unit).get(arg.id)
+        ):
+            unit.forwards.append((call, arg.id))
+            return
+        texts = self._text(unit, arg)
+        if texts is None:
+            self._fail(unit, call, "its text cannot be read")
+            return
+        self._classify(unit, call, texts)
 
-    def _reads(self, fn: Fn, pattern: re.Pattern[str], text: str) -> None:
-        for m in pattern.finditer(text):
-            schema, table = m.group(1), m.group(2).lower()
-            if table == "{}":
-                fn.dynamic += 1
-            elif table in NOT_TABLES or (schema or "").lower() == "temp":
+    @staticmethod
+    def _fail(unit: Fn, call: ast.AST, why: str) -> None:
+        unit.problems.append(f"line {getattr(call, 'lineno', 0)}: {why}")
+
+    def _classify(self, unit: Fn, call: ast.AST, texts: list[str]) -> None:
+        for raw in texts:
+            text = COMMENTS.sub(" ", raw).strip()
+            head = re.match(r"(\w+)", text)
+            verb = head.group(1).upper() if head else ""
+            if text.startswith("{}") or not verb:
+                self._fail(unit, call, "its text starts with something that cannot be read")
                 continue
+            matches = list(WRITE_SQL.finditer(text))
+            if verb in WRITE_VERBS or (verb == "WITH" and matches):
+                if not matches:
+                    self._fail(unit, call, "a write whose table cannot be read")
+                for m in matches:
+                    schema, table = (m.group(1) or "").lower(), m.group(2).lower()
+                    if table == "{}" or text[m.end() : m.end() + 2] == "{}":
+                        self._fail(unit, call, "the table of a write is a placeholder")
+                    elif table in NOT_TABLES or schema == "temp":
+                        continue
+                    else:
+                        unit.writes.add(table)
+            elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
+                continue
+            elif verb in DDL_VERBS:
+                if "{}" in text and not re.search(r"\btemp\b", text, re.I):
+                    self._fail(unit, call, "DDL with a placeholder outside temp")
             else:
-                fn.writes.add(table)
+                self._fail(unit, call, f"a statement that starts with {verb!r}")
+
+    def _forwarded(self, unit: Fn) -> None:
+        if not unit.forwards:
+            return
+        call = unit.forwards[0][0]
+        if any(isinstance(n, ast.Lambda) for n in unit.nodes):
+            texts = self._lambda_texts(unit)
+            if texts is None:
+                self._fail(unit, call, "a lambda that forwards its text goes where it cannot be read")
+                return
+        elif unit.cls and unit.bare in CALL_NAMES:
+            if unit.module.startswith(EXTERNAL_CALLERS) and not self.by_target.get(unit.ident):  # no caller it can tie: only a pinned guard covers it
+                self._fail(unit, call, "a method that forwards its text and no caller in the package is tied to it")
+            return  # a conduit: its callers are execution calls and are read where they stand
+        else:
+            texts = []
+            for _call, param in unit.forwards:
+                t = self.param_texts(unit, param)
+                if t is None:
+                    self._fail(unit, call, f"a caller's text for {param!r} cannot be read")
+                    return
+                texts.extend(t)
+        unit.received |= set(texts)
+        self._classify(unit, call, texts)
+
+    def _lambda_texts(self, unit: Fn) -> list[str] | None:
+        """The texts a forwarding lambda is given (the unit may hold several lambdas of one name): the
+        calls of the callable parameter it is handed to, or of the local name it is bound to. None when
+        any of them goes anywhere else."""
+        if unit.parent is None:
+            return None
+        out: list[str] = []
+        for node in unit.nodes:
+            t = self._one_lambda(unit.parent, node)
+            if t is None:
+                return None
+            out.extend(t)
+        return out or None
+
+    def _one_lambda(self, holder: Fn, node: ast.AST) -> list[str] | None:
+        up = self.parent_of.get(id(node))
+        if isinstance(up, ast.Call):
+            slot = self._slot(up, node)
+            return self._callable_texts(*slot) if slot else None
+        names: list[str] = []
+        if isinstance(up, ast.Assign):
+            names = [t.id for t in up.targets if isinstance(t, ast.Name)]
+        elif isinstance(up, ast.AnnAssign) and isinstance(up.target, ast.Name):
+            names = [up.target.id]
+        if len(names) != 1:
+            return None
+        out: list[str] = []
+        for root in holder.nodes:
+            for n in own(root):
+                if not (isinstance(n, ast.Name) and n.id == names[0] and isinstance(n.ctx, ast.Load)):
+                    continue
+                above = self.parent_of.get(id(n))
+                if isinstance(above, ast.Call) and above.func is n:
+                    arg = self._sql_arg(above)
+                    t = self._text(holder, arg) if arg is not None else None
+                elif isinstance(above, ast.Call):
+                    slot = self._slot(above, n)
+                    t = self._callable_texts(*slot) if slot else None
+                else:
+                    return None
+                if t is None:
+                    return None
+                out.extend(t)
+        return out or None
+
+    def _slot(self, call: ast.Call, arg: ast.AST) -> tuple[Fn, str] | None:
+        """The function a call hands `arg` to, and the parameter that receives it."""
+        rec = self.rec_of.get(id(call))
+        target = self.funcs.get(rec.target) if rec is not None and rec.target else None
+        if target is None or len(target.nodes) != 1 or any(isinstance(a, ast.Starred) for a in call.args):
+            return None
+        names = params_of(target.nodes[0])
+        drop = 1 if target.cls and names and names[0] in ("self", "cls") else 0
+        visible = names[drop:]
+        for i, a in enumerate(call.args):
+            if a is arg and i < len(visible):
+                return target, visible[i]
+        for k in call.keywords:
+            if k.value is arg and k.arg in visible:
+                return target, str(k.arg)
+        return None
+
+    def _callable_texts(self, holder: Fn, param: str, depth: int = 0) -> list[str] | None:
+        """The literal texts handed to the callable parameter `param` of `holder`: every call of it must
+        give a readable text, and the parameter must not go anywhere else."""
+        if depth > 4:
+            return None
+        out: list[str] = []
+        for root in holder.nodes:
+            for n in own(root):
+                if not (isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)):
+                    continue
+                above = self.parent_of.get(id(n))
+                if isinstance(above, ast.Call) and above.func is n:
+                    arg = self._sql_arg(above)
+                    t = self._text(holder, arg) if arg is not None else None
+                    if t is not None and arg is not None:
+                        for c in ast.walk(arg):
+                            self.consumed.add(id(c))
+                elif isinstance(above, ast.Call):
+                    slot = self._slot(above, n)
+                    t = self._callable_texts(slot[0], slot[1], depth + 1) if slot else None
+                else:
+                    return None
+                if t is None:
+                    return None
+                out.extend(t)
+        return out or None
+
+    def _second_net(self, unit: Fn) -> None:
+        for root in unit.nodes:
+            if isinstance(root, ast.Module | ast.ClassDef):
+                continue  # a constant is read where it is executed, not where it is defined
+            docs: set[int] = set()
+            for n in [root, *own(root)]:
+                body = getattr(n, "body", None)
+                if isinstance(body, list):
+                    docs |= {
+                        id(s.value)
+                        for s in body
+                        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                    }
+            for node in own(root):
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                    continue
+                if id(node) in docs or id(node) in self.consumed:
+                    continue
+                for m in UPPER_SQL.finditer(node.value):
+                    schema, table = (m.group(1) or "").lower(), m.group(2).lower()
+                    if table != "{}" and table not in NOT_TABLES and schema != "temp":
+                        unit.writes.add(table)
 
 
 def package_sources(src: Path) -> dict[str, str]:
-    return {
-        str(p.relative_to(src)): p.read_text(encoding="utf-8") for p in sorted(src.rglob("*.py"))
-    }
+    """Every `*.py` under `src`; a folder that cannot be read raises."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    out: dict[str, str] = {}
+    for folder, dirs, files in os.walk(src, onerror=fail):
+        dirs.sort()
+        for name in sorted(files):
+            if name.endswith(".py"):
+                path = Path(folder) / name
+                out[str(path.relative_to(src))] = path.read_text(encoding="utf-8")
+    return dict(sorted(out.items()))
 
 
-def scan(src: Path) -> Scanner:
-    scanner = Scanner()
+def scan(
+    src: Path,
+    plumbing_files: tuple[str, ...] = (),
+    plumbing_units: frozenset[tuple[str, str]] = frozenset(),
+) -> Scanner:
+    scanner = Scanner(plumbing_files, plumbing_units)
     for module, text in package_sources(src).items():
         scanner.add_module(module, text)
     scanner.analyse()
     return scanner
 
 
-def issuer_of(qualname_id: str) -> str:
-    """The function an issuer of the write journal is counted under: a nested function or a lambda
-    (`outer.<locals>.inner`) belongs to the function that holds it."""
-    module, _, qual = qualname_id.partition("::")
-    return f"{module}::{qual.split('.<locals>')[0]}"
-
-
-__all__ = ["Fn", "Scanner", "issuer_of", "scan"]
+__all__ = ["Fn", "Scanner", "package_sources", "scan"]
