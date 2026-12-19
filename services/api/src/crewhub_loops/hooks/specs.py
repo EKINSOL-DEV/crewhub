@@ -2,6 +2,7 @@
 exists yet (a later slice wires each one, in observe mode first), so registering one is accepted
 and nothing calls it."""
 
+from crewhub_loops.hooks.events import EVENT_HOOKS
 from crewhub_loops.hooks.spec import HookSpec, Kind, Scope
 
 ON_STATE_CHANGED = HookSpec(
@@ -16,4 +17,4 @@ ON_UNLOAD = HookSpec(
     scope=Scope.INSTALLATION,
     doc="The server is stopping: release what the feature holds.",
 )
-SPECS = (ON_STATE_CHANGED, ON_UNLOAD)
+SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS)

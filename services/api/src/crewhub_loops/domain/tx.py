@@ -30,6 +30,11 @@ if TYPE_CHECKING:  # a runtime import of `domain.common` would be a cycle
 
 logger = logging.getLogger(__name__)
 
+# the feature whose hard-wired path makes the automation candidates (a test holds this equal to
+# `feature_inventory.AUTOMATIONS_ID`; this module cannot import that one)
+AUTOMATIONS_FEATURE = "automations"
+_failure_logged: list[bool] = []  # a failed observation is logged once per process (tests clear it)
+
 
 def dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
@@ -64,6 +69,12 @@ class Tx:
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
         self._savepoints = 0
+        # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
+        self.observer: Callable[..., None] | None = None
+        # what the observer keeps for this transaction (its session: one enablement read per
+        # write, not per event); dropped when a savepoint rolls back
+        self.observer_state: Any = None
+        self.observer_errors = 0  # observations that failed (and were swallowed)
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -85,6 +96,7 @@ class Tx:
             self.conn.execute(f"RELEASE {name}")
             self.max_seq = max_seq
             self.automation_candidates[:] = candidates
+            self.observer_state = None  # a switch it read may have been rolled back
             raise
         self.conn.execute(f"RELEASE {name}")
 
@@ -158,6 +170,7 @@ class Tx:
         )
         assert cur.lastrowid is not None
         self.max_seq = max(self.max_seq, cur.lastrowid)
+        made = len(self.automation_candidates) if self.observer is not None else 0
         if type_ == "ticket.updated" and not self.in_automation:
             if _assigned_to(payload or {}) is not None:
                 # CL-312 7c: an assignment (payload `assignee.new`): "a ticket is assigned"
@@ -189,7 +202,29 @@ class Tx:
                         "payload": payload or {},
                     }
                 )
+        if self.observer is not None:
+            self._observe(type_, project_id, len(self.automation_candidates) > made)
         return cur.lastrowid
+
+    def _observe(self, type_: str, project_id: str | None, candidate: bool) -> None:
+        """S5: tell the observer of an event. Observation only: whatever it does, it never reaches
+        the write (a failure is counted on the transaction and logged once per failure kind)."""
+        observer = self.observer
+        if observer is None:
+            return
+        try:
+            # the old path looked at this event for the feature that makes candidates. One
+            # direction only: where it did, the new path must agree the feature is on; the reverse
+            # needs each hook mapped to its events (step 14).
+            observer(self, type_, project_id, {AUTOMATIONS_FEATURE: True} if candidate else {})
+        except Exception:  # noqa: BLE001 - observing never disturbs a write
+            self.observer_errors += 1
+            if not _failure_logged:  # ONE line per process, not per transaction or event
+                _failure_logged.append(True)
+                try:
+                    logger.warning("event observation failed", exc_info=True)
+                except BaseException:  # noqa: BLE001, S110 - not even the log call may leave emit
+                    pass
 
     def dispatch_open(self) -> bool:
         """`meta.dispatch_enabled` is not `0` (O1a). A missing row is open: only the generic
@@ -372,6 +407,7 @@ def write_tx(
     outcome: dict[str, bool] = {}
     with db.write(outcome) as conn:
         tx = Tx(conn)
+        tx.observer = db.event_observer
         try:
             yield tx
             if (

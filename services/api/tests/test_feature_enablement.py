@@ -74,10 +74,11 @@ def test_a_feature_is_effective_when_it_is_on_and_everything_it_requires_is(
         "needy": manifest("needy", features={"base": ">=0.1.0", "releases": ">=1.0.0 <2.0.0"}),
         "newer": manifest("newer", features={"base": ">=2.0.0"}),  # a range base does not meet
     }
+    graph = feature_enablement.Graph(plugins)  # built once
     store = FeatureStateStore()
 
     def effective() -> list[str]:
-        return sorted(feature_enablement.effective_ids(project_db, store, "pr_1", plugins))
+        return sorted(feature_enablement.effective_ids(project_db, store, "pr_1", graph))
 
     for plugin_id in plugins:
         switch_plugin(project_db, "pr_1", plugin_id, True)
@@ -92,7 +93,7 @@ def test_a_feature_is_effective_when_it_is_on_and_everything_it_requires_is(
     # the table has drifted from the old tables: the old tables answer, the project is not clean
     drift(project_db, "pr_1", "needy")
     drifted = FeatureStateStore()
-    assert sorted(feature_enablement.effective_ids(project_db, drifted, "pr_1", plugins)) == [
+    assert sorted(feature_enablement.effective_ids(project_db, drifted, "pr_1", graph)) == [
         "base",
         "needy",
         "releases",
@@ -103,8 +104,11 @@ def test_a_feature_is_effective_when_it_is_on_and_everything_it_requires_is(
         tx.execute(
             "UPDATE project_plugins SET enabled = 0 WHERE project_id = 'pr_1' AND plugin_id = 'base'"
         )
-        inside = feature_enablement.effective_ids(tx, FeatureStateStore(), "pr_1", plugins)
+        inside = feature_enablement.effective_ids(tx, FeatureStateStore(), "pr_1", graph)
     assert sorted(inside) == ["releases"]
+    # the graph is a SNAPSHOT: a manifest's list changed after the load changes nothing in it
+    plugins["base"].requires.features["needy"] = ">=0.1.0"
+    assert dict(graph.requires["base"]) == {} and graph.ranks["needy"] > graph.ranks["base"]
 
 
 def test_enabled_projects_returns_what_the_old_query_returned(project_db: Any) -> None:
@@ -232,7 +236,7 @@ def test_the_dispatcher_takes_enablement_from_the_callers_reader_and_a_reader_ca
     switch_plugin(project_db, "pr_1", "aaa", True)
     dispatcher = Dispatcher(registry)  # no enablement bound at start: the call brings it
     store = FeatureStateStore()
-    context = feature_enablement.ReaderContext(project_db, store, lambda: plugins)
+    context = feature_enablement.ReaderContext(project_db, store, feature_enablement.Graph(plugins))
     assert (
         dispatcher.session(context)
         .call(spec.name, project_id="pr_1", feature_id="x", enabled=True)

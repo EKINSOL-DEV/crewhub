@@ -56,6 +56,9 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        # CL-852 (S5): who is told of every event a write transaction emits, or None (nothing
+        # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
+        self.event_observer: Callable[..., None] | None = None
         # isolation_level=None: autocommit, transactions are explicit (BEGIN IMMEDIATE).
         self.conn = sqlite3.connect(
             self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000

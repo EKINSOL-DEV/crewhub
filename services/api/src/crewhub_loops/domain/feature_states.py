@@ -7,6 +7,10 @@ is read from the table only while it is CLEAN: the compare of the two sides foun
 same and none of the twelve triggers is missing. Otherwise that project reads the legacy side, so a
 screen is never wrong because of a drifted table.
 
+LOCK ORDER: a project's check lock first, then the database lock. So inside a write transaction the
+reader is the `Tx` (which never waits for a check lock, see `_is_clean`), never the `Database`
+itself, and `verify` is never called with the `Tx`.
+
 When the compare runs (never on a read of a project whose flag is set):
 - `verify_all`, once at start;
 - `verify`, for a project the flag has not seen, on its first read (a project made after the start);
@@ -46,6 +50,7 @@ from crewhub_loops.domain.feature_state_store import (
     missing_triggers,
     read_table,
 )
+from crewhub_loops.domain.tx import Tx
 
 log = logging.getLogger(__name__)
 
@@ -250,6 +255,12 @@ class FeatureStateStore:
             return False  # one fact for the app: no project reads the table
         if seen is not None:
             return seen
+        if isinstance(reader, Tx):
+            # a transaction holds the database lock: waiting here for a project's check lock could
+            # deadlock with a thread that holds that lock and waits for the database. And a flag
+            # computed from uncommitted rows must not outlive a rollback. So a project not yet
+            # known is read from the old tables (the old answer), and nothing is published.
+            return False
         with self._project_lock(project_id):  # two first reads: one check, the other waits
             with self._lock:
                 seen = self._clean.get(project_id)

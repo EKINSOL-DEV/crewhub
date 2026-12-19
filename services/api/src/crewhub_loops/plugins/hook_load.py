@@ -16,10 +16,19 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import feature_graph
+from crewhub_loops.domain.feature_enablement import Graph, effective_ids
+from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
+from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.hook_commands import TxContext
+from crewhub_loops.domain.hook_events import event_declarations
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.registry import Registration, Registry
+from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
@@ -41,11 +50,26 @@ def dependency_ranks(
         return feature_graph.dependency_ranks(requires, refuse_for)
     except feature_graph.FeatureCycleError as exc:
         cycle = exc  # the sentence is ours (names of plugins); built below, outside the handler
-    raise PluginError(
+    raise _cycle_refused(cycle)
+
+
+def _cycle_refused(cycle: feature_graph.FeatureCycleError) -> PluginError:
+    return PluginError(
         f"plugins require each other in a cycle: {cycle.cycle_text}",
         reason="hooks_invalid",
         plugin=cycle.feature_id,
     )
+
+
+def _graph(manifests: Sequence[PluginManifest], sdk2_ids: Collection[str]) -> Graph:
+    """The ONE graph of plugins and built-ins (hook ranks here, enablement in the observer), a
+    cycle of an SDK 2 plugin as a `PluginError` that stops the start."""
+    cycle: feature_graph.FeatureCycleError | None = None
+    try:
+        return Graph({m.id: m for m in manifests}, refuse_for=sdk2_ids)
+    except feature_graph.FeatureCycleError as exc:
+        cycle = exc
+    raise _cycle_refused(cycle)
 
 
 def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registration:
@@ -91,6 +115,53 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
         return Registration(plugin_id, rank=rank)
 
 
+# The OLD path's answer for a feature whose hard-wired code looks at an event: is it ON in the
+# project, by the old table (the raw switch). One query, made only for an event the old path
+# looked at.
+_OLD_SWITCH = {
+    AUTOMATIONS_ID: "SELECT enabled FROM automation_settings WHERE project_id = ?",
+}
+
+
+@hookimpl("on_event")
+def _automations_observed(event_type: str) -> None:
+    """The core's automations as a subscriber of every event, in observation only (nothing is
+    ever executed): so a normal start compares the hard-wired automation candidates with the
+    dispatcher's view (`Observation.mismatches`) before step 14 lets the dispatcher decide."""
+
+
+def _observe_events(
+    dispatcher: Dispatcher, db: Database, states: FeatureStateStore, graph: Graph
+) -> None:
+    """CL-852 (S5): tell the dispatcher of every event a write emits, in observation only. Set on
+    EVERY load: with no subscriber `db.event_observer` is None (an emit costs one attribute test),
+    and a previous load's observer never stays. The graph is the loader's, built once; the unit of
+    work of an event is the emitting transaction itself (`TxContext`), one session per
+    transaction (enablement is read once per project and write, dropped when a feature switch
+    event or a rolled-back savepoint says it may have changed)."""
+    if not dispatcher.has_event_subscribers:
+        db.event_observer = None
+        return
+
+    def observe(
+        tx: Tx, event_type: str, project_id: str | None, hardwired: Mapping[str, bool]
+    ) -> None:
+        session = tx.observer_state
+        if session is None or event_type == "feature.updated":
+            ctx = TxContext(tx, lambda p: effective_ids(tx, states, p, graph), lambda: None)
+            session = tx.observer_state = dispatcher.observing(ctx)
+        did: dict[str, bool] = {}
+        if project_id is not None:
+            for feature_id in hardwired:
+                query = _OLD_SWITCH.get(feature_id)
+                if query is not None:
+                    row = tx.query_one(query, (project_id,))
+                    did[feature_id] = row is not None and bool(row["enabled"])
+        dispatcher.observe_event(session, event_type, project_id, did)
+
+    db.event_observer = observe
+
+
 def load(
     *,
     manifests: Sequence[PluginManifest],
@@ -99,6 +170,8 @@ def load(
     load_module: Callable[[PluginManifest, Path], ModuleType],
     migrate: Callable[[PluginManifest, Path], None],
     services: MutableMapping[str, object],
+    db: Database | None = None,
+    states: FeatureStateStore | None = None,
 ) -> None:
     """The order is in the module docstring. `manifests` are ALL plugins (the ranks come from the
     whole dependency graph, a path through an SDK 1 plugin included); `sdk1_contexts` the contexts
@@ -106,14 +179,13 @@ def load(
     dispatcher is put in `services` (this module is the only one that names the key), after the
     migrations."""
     sdk2_ids = {m.id for _, m in sdk2}
-    ids = {m.id for m in manifests}
-    ranks = dependency_ranks(
-        {m.id: [r for r in m.requires.features if r in ids] for m in manifests}, sdk2_ids
-    )
+    graph = _graph(manifests, sdk2_ids)  # the ONE ranking
+    ranks = graph.ranks
     regs = [_declared(pid, ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
     for folder, manifest in ordered:
         regs.append(collect(manifest, load_module(manifest, folder), ranks[manifest.id]))
+    regs.append(Registration(AUTOMATIONS_ID, (_automations_observed,), graph.ranks[AUTOMATIONS_ID]))
     registry = Registry(SPECS)
     refused: HookRegistrationError | None = None
     try:
@@ -131,4 +203,9 @@ def load(
         )
     for folder, manifest in ordered:  # only now does an SDK 2 plugin touch the database
         migrate(manifest, folder)
-    services[HOOKS_SERVICE_KEY] = Dispatcher(registry)
+    dispatcher = Dispatcher(
+        registry, events=[EventDecl(*declared) for declared in event_declarations()]
+    )
+    services[HOOKS_SERVICE_KEY] = dispatcher
+    if db is not None and states is not None:
+        _observe_events(dispatcher, db, states, graph)

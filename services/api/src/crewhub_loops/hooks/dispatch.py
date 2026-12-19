@@ -22,7 +22,7 @@ dispatcher is called inside the thread that owns the transaction.
 
 import inspect
 import logging
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -37,6 +37,7 @@ from crewhub_loops.hooks.commands import (
     WriteScope,
 )
 from crewhub_loops.hooks.errors import HookError, classify
+from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
@@ -83,6 +84,7 @@ class Dispatcher:
         registry: Registry,
         observation: Observation | None = None,
         commands: Mapping[str, Callable[..., Any]] | None = None,
+        events: Iterable[EventDecl] = (),
     ) -> None:
         self.registry = registry
         # the core's command wrappers, handed in ONCE: a read-only copy that must hold exactly the
@@ -90,6 +92,8 @@ class Dispatcher:
         if commands is not None and set(commands) != COMMAND_NAMES:
             raise HookError("the command table must hold exactly the closed command names")
         self._commands: Mapping[str, Callable[..., Any]] = MappingProxyType(dict(commands or {}))
+        # the declared event types (`hooks/events.py`), read-only; an event outside them is counted
+        self._events: Mapping[str, EventDecl] = MappingProxyType({e.type: e for e in events})
         # never a silent discard: without a recorder of its own the dispatcher keeps one in memory
         self.observation = Observation() if observation is None else observation
         self._modes: dict[str, Mode] = {}
@@ -102,6 +106,62 @@ class Dispatcher:
         if self.registry.spec(spec) is None:
             raise HookError(f"there is no hook named {spec!r}")
         self._modes[spec] = Mode(mode)  # a string is read through the enum; an unknown word fails
+
+    @property
+    def has_event_subscribers(self) -> bool:
+        """Any feature registered `on_event` or `after_event` (a wrapper is not a subscriber)."""
+        impls = self.registry.table.impls
+        return any(not i.wrapper for h in EVENT_HOOKS for i in impls.get(h.name, ()))
+
+    def observing(self, ctx: Context) -> "Session":
+        """The session an observer keeps for one unit of work (its events share one enablement)."""
+        return Session(self, ctx)
+
+    def observe_event(
+        self,
+        session: "Session",
+        event_type: str,
+        project_id: str | None,
+        hardwired: Mapping[str, bool],
+    ) -> None:
+        """OBSERVATION of one emitted event, never an execution and never an exception. For each
+        event hook, the subscribers EXECUTION WOULD CALL are chosen by the session's own rule (the
+        same filter: effective in the project, core ones always, every implementation, wrappers
+        left out) and recorded as `would_call`. `hardwired` is what the old code path decided, by
+        feature ID (`{"automations": True}`: it is on there): a feature with a subscriber whose
+        answer differs is a mismatch, counted and logged once per (hook, feature, project).
+        Whatever fails here is counted in `observation.errors`, whatever the recorder does."""
+        try:
+            if event_type not in self._events:
+                self.observation.undeclared_event(event_type)
+            if project_id is None:
+                return  # an installation-wide event has no project to filter by
+            impls = self.registry.table.impls
+            for hook in EVENT_HOOKS:
+                every = impls.get(hook.name, ())
+                chosen = session._filter(hook, every, project_id)
+                session._observe(hook, chosen, project_id)
+                if hook is not ON_EVENT:
+                    continue  # the old path ran before the commit: compare that hook
+                would = {i.feature_id for i in chosen if not i.wrapper}
+                subscribers = {i.feature_id for i in every if not i.wrapper}
+                for feature_id, did in sorted(hardwired.items()):
+                    if feature_id in subscribers and (feature_id in would) != did:
+                        if self.observation.mismatch(hook.name, feature_id, project_id):
+                            self.warn_once(hook.name, f"mismatch for {feature_id} in {project_id}")
+        except Exception:  # noqa: BLE001 - observing never reaches the write
+            try:
+                self.observation.error()
+            except Exception:  # noqa: BLE001 - nor does a recorder that is itself broken
+                self.record_lost()
+
+    def record_lost(self) -> None:
+        """The observation record itself failed: ONE log line per process, whatever the log call
+        does (a failing log never leaves the observer path)."""
+        try:
+            self.warn_once("observation", "the record failed")
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
 
     def session(self, ctx: Context) -> "Session":
         return Session(self, ctx)
@@ -188,7 +248,7 @@ class Session:
             d.observation.error()
             d.warn_once(spec.name, what, exc)
         except Exception:  # noqa: BLE001
-            log.warning("hooks: the observation record failed")
+            self._d.record_lost()
         return Outcome(observed=True)
 
     def _call(

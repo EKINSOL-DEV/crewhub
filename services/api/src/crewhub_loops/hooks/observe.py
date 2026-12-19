@@ -31,6 +31,10 @@ class Observation:
         self.failure_count = 0
         self.dropped = 0  # a key beyond the limit: counted, not stored
         self.errors = 0  # a recording that itself failed
+        # S5: the dispatcher's view of an event against what the hard-wired path did, by
+        # (spec, feature, project); and event types nobody declared
+        self.mismatches: dict[tuple[str, str, str | None], int] = {}
+        self.undeclared: dict[str, int] = {}
 
     def would_call(self, spec: str, feature_id: str, project_id: str | None) -> None:
         key = (spec, feature_id, project_id)
@@ -39,6 +43,24 @@ class Observation:
                 self.calls[key] += 1
             elif len(self.calls) < self._max_keys:
                 self.calls[key] = 1
+            else:
+                self.dropped += 1
+
+    def mismatch(self, spec: str, feature_id: str, project_id: str | None) -> bool:
+        """Count one disagreement; True the FIRST time for this key (the caller logs once)."""
+        key = (spec, feature_id, project_id)
+        with self._lock:
+            first = key not in self.mismatches
+            if first and len(self.mismatches) >= self._max_keys:
+                self.dropped += 1
+                return False
+            self.mismatches[key] = self.mismatches.get(key, 0) + 1
+            return first
+
+    def undeclared_event(self, event_type: str) -> None:
+        with self._lock:
+            if event_type in self.undeclared or len(self.undeclared) < self._max_keys:
+                self.undeclared[event_type] = self.undeclared.get(event_type, 0) + 1
             else:
                 self.dropped += 1
 
@@ -55,6 +77,8 @@ class Observation:
         with self._lock:
             return {
                 "calls": dict(self.calls),
+                "mismatches": dict(self.mismatches),
+                "undeclared": dict(self.undeclared),
                 "failures": list(self.failures),
                 "failure_count": self.failure_count,
                 "dropped": self.dropped,
