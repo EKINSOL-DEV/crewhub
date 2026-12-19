@@ -709,6 +709,38 @@ def unload_plugins(registry: PluginRegistry) -> None:
                 hook_load.observation_lost("the observation report could not run")
 
 
+class PluginLifecycle:
+    """CL-858 S7: the order of the plugins' whole life behind ONE port of two methods, so the
+    lifespan names neither the steps nor their order.
+
+    `open(app, state)`: load every plugin (`setup_plugins`), then start the timers they registered.
+    `close()`: stop the timers (a run in flight ends before the database closes), then run the
+    SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Exactly the calls the lifespan
+    made before, in the same order, with the same errors: an exception from a step propagates and
+    the steps after it do not run. `close` runs once (a second call does nothing) and does nothing
+    when `open` did not complete.
+
+    The timer starter is injected: the app passes its own module-level `start_plugin_timers`,
+    looked up at call time, so the test worlds that replace that name keep working unedited."""
+
+    def __init__(self, start_timers: Callable[[PluginRegistry], None]) -> None:
+        self._start_timers = start_timers
+        self._registry: PluginRegistry | None = None
+
+    def open(self, app: FastAPI, state: AppState) -> PluginRegistry:
+        registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
+        self._start_timers(registry)
+        self._registry = registry  # set only when the whole start went through
+        return registry
+
+    async def close(self) -> None:
+        registry, self._registry = self._registry, None
+        if registry is None:
+            return
+        await stop_plugin_timers(registry)  # a run in flight ends before the db closes
+        unload_plugins(registry)  # CL-273: every `ctx.on_unload` undo runs when the app stops
+
+
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
 TIMER_STOP_WAIT_S = 20.0  # how long a stop waits for a callback that is running
 
