@@ -12,7 +12,8 @@ Anything else (no folder, an empty or partial one, an extra file, a file that is
 never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's released/, read from git (PLUGIN_API_BASE, which CI sets
 to the PR's base or the branch tip before a push; else the merge base with origin/develop); a base that cannot be read refuses.
 Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
-or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release. A release replaces it with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
+or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
+A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
 (fresh, under the patterns and the ledger) and compares them with this baseline BEFORE it replaces anything, in one swap.
 
 What the check refuses, comparing the current files (kept current by gen_plugin_docs.py) with the baseline:
@@ -199,7 +200,11 @@ def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
     """The BASE's released/ entries, read from git: the trusted previous release (None = the base has no released/ folder).
     The base is PLUGIN_API_BASE (CI sets it to the PR's base, or the branch tip before a push) or else the merge base with
     origin/develop. Anything that cannot be read refuses: the check never falls back to trusting the head."""
-    ref = ref or os.environ.get("PLUGIN_API_BASE") or _git("merge-base", "HEAD", "origin/develop").decode().strip()
+    if ref is None and "PLUGIN_API_BASE" in os.environ:
+        ref = os.environ["PLUGIN_API_BASE"]
+        if not ref:
+            raise Refused("PLUGIN_API_BASE is set but empty (no fallback: name the base commit)")
+    ref = ref or _git("merge-base", "HEAD", "origin/develop").decode().strip()
     commit = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
     listing = _git("ls-tree", "-z", commit, "docs/plugin-api/released/").split(b"\0")
     entries = {}
