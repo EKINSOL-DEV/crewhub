@@ -111,7 +111,9 @@ CREATE TABLE IF NOT EXISTS findings (
 );
 """
 
-# kinds the key alone fixes: their verdict never depends on the standing in a project
+# The no-role kinds: their verdict never depends on a role in a project. Used only for agents (the
+# keys, the builder, the readers, the services), whose key alone fixes it; the human admin, also a
+# no-role kind since CL-853 S1, is a user and never reaches that use.
 _FIXED_KINDS = permission_check.NO_ROLE_KINDS
 
 

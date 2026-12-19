@@ -53,7 +53,9 @@ log = logging.getLogger(__name__)
 # other ordinary writing agent; `router` the delivery agents (their own class, with the ordinary
 # agent ceilings); `admin_key` the admin-scope agent key; `builder` the shared read-only builder
 # key; `reader` an external reader or viewer key; `service` host, probe and the other system
-# credentials.
+# credentials; `intake_person` a restricted person who may only use Intake (CL-853 S1 adds the kind
+# DORMANT: `permission_check.caller_kinds` never returns it, and no principal of it exists before
+# CL-853 S3 gives restricted identities their principals and their boundary).
 KINDS: tuple[str, ...] = (
     "member",
     "admin",
@@ -65,9 +67,20 @@ KINDS: tuple[str, ...] = (
     "reader",
     "admin_key",
     "service",
+    "intake_person",
 )
+# The two kinds of caller kind (CL-853 S0, S1). A role kind holds roles in a project and its `Y`,
+# `C` and `O` letters need a role holding the action; a no-role kind keeps its ceiling's own outcome
+# (a human admin's installation authority, and what a key alone fixes), except for the explicit-only
+# actions, which every kind needs a role for. Here, beside `KINDS`, because `permission_roles` and
+# `permission_check` both import this module and the roles must be checked against the sets
+# without an import cycle. `permission_check` checks at import that they split `KINDS` exactly.
+ROLE_KINDS = frozenset(
+    {"member", "designated_lead", "operator", "router", "agent", "intake_person"}
+)
+NO_ROLE_KINDS = frozenset({"admin", "admin_key", "builder", "reader", "service"})
 # The letters of a row are written for these kinds, in this order; `router` takes the `agent`
-# letter unless the row says otherwise.
+# letter unless the row says otherwise; `intake_person` is `-` unless the row says otherwise.
 _LETTER_KINDS: tuple[str, ...] = (
     "member",
     "admin",
@@ -112,11 +125,15 @@ def _a(
     status: str = "existing",
     note: str = "",
     router: str | None = None,
+    intake_person: str = "-",
 ) -> Action:
     if len(letters) != len(_LETTER_KINDS) or set(letters) - set("YCO-"):
         raise ValueError(f"the ceilings of {id} are not one letter per caller kind")
     ceilings = dict(zip(_LETTER_KINDS, letters, strict=True))
     ceilings["router"] = router if router is not None else ceilings["agent"]
+    if intake_person not in ("Y", "C", "O", "-"):
+        raise ValueError(f"the intake_person ceiling of {id} is not one letter")
+    ceilings["intake_person"] = intake_person
     return Action(id, area, summary, ceilings, scope, status, note)
 
 
@@ -633,6 +650,15 @@ ACTIONS: tuple[Action, ...] = (
         scope=INSTALLATION,
         note="the owner's own session",
     ),
+    _a(
+        "project.manage_access",
+        "project",
+        "Manage project access: role assignments, role contents and status rules",
+        "-Y-------",
+        scope=INSTALLATION,
+        status="planned",
+        note="CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused",
+    ),
     # -- round 2 (CL-845 §6.2, step 1): classification, lead delivery, policy, correction,
     #    decisions. PLACEHOLDERS: no route performs them yet, and the rows move to the Intake
     #    plugin's declaration in steps 9 and 11. The ceilings are what the analysis proposes.
@@ -642,63 +668,113 @@ ACTIONS: tuple[Action, ...] = (
         "Submit an Intake request",
         "YY-------",
         status="planned",
-        note="decision 5: agents cannot submit at first",
+        intake_person="Y",
+        note="decision 5: agents cannot submit at first; held by the Intake role only (CL-853)",
+    ),
+    _a(
+        "intake.read_own",
+        "intake",
+        "Read one's own Intake requests and their public conversation",
+        "---------",
+        status="planned",
+        intake_person="O",
+        note="CL-853 §2.6: the requester's own requests only",
+    ),
+    _a(
+        "intake.reply",
+        "intake",
+        "Reply in one's own Intake request's public conversation",
+        "---------",
+        status="planned",
+        intake_person="O",
+        note="CL-853 §2.6: the requester's own requests only",
+    ),
+    _a(
+        "intake.answer",
+        "intake",
+        "Answer a clarification question on one's own Intake request",
+        "---------",
+        status="planned",
+        intake_person="O",
+        note="CL-853 §2.6: a question addressed to the requester",
     ),
     _a(
         "intake.classify",
         "intake",
         "Record or change a request's classification",
-        "-YCCC----",
+        "---C-----",
         status="planned",
-        note="the designated lead agent assesses; a human reviewer corrects",
+        note="CL-853 §2.6: the current designated lead, a named request, a restricted triage run",
     ),
     _a(
         "intake.lead_delivery",
         "intake",
         "Deliver a request to the designated lead for triage",
-        "--------Y",
+        "---C-----",
         status="planned",
-        note="a dedicated private triage delivery by a system job",
+        note="CL-853 §2.6: to the current designated lead, bound to the request and a "
+        "restricted run",
     ),
     _a(
         "intake.ask",
         "intake",
         "Ask the requester a bounded clarification question",
-        "YYCCC----",
+        "CC-C-----",
         status="planned",
-        note="decision 2: the lead may ask on its own",
+        note="decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed "
+        "to the requester and bounded",
     ),
     _a(
         "intake.escalate",
         "intake",
         "Escalate a request to a human",
-        "--CCC----",
+        "---C-----",
         status="planned",
-        note="decision 2: the lead escalates on its own",
+        note="decision 2; CL-853 §2.6: the current designated lead, within its request and run",
     ),
     _a(
-        "intake.correct",
+        "intake.reclassify",
         "intake",
-        "Correct an assessment or a classification",
-        "YY-------",
+        "Change a request's class between non-sensitive classes",
+        "CC-------",
         status="planned",
-        note="a human with the sensitive-review grant where the class needs it",
+        note="CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also "
+        "needs intake.sensitive_review by a different human",
+    ),
+    _a(
+        "intake.sensitive_review",
+        "intake",
+        "Review a needs_human class, or confirm removing a sensitive class",
+        "CC-------",
+        status="planned",
+        note="CL-853 §2.6: named people only",
     ),
     _a(
         "intake.admit",
         "intake",
         "Admit a request to Backlog or Planned",
-        "YY-------",
+        "CC-------",
         status="planned",
-        note="decisions 2 and 3: humans confirm acceptance",
+        note="decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, "
+        "sensitive review where required, destination Backlog or Planned",
     ),
     _a(
         "intake.decline",
         "intake",
         "Decline a request with a requester-safe reason",
-        "YY-------",
+        "CC-------",
         status="planned",
-        note="decision 2: humans confirm decline",
+        note="decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe "
+        "reason",
+    ),
+    _a(
+        "intake.policy_edit",
+        "intake",
+        "Edit draft guardrails and triage prompts",
+        "-Y-------",
+        scope=INSTALLATION,
+        status="planned",
+        note="CL-853 §2.6: human admins",
     ),
     _a(
         "intake.policy_publish",

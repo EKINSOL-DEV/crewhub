@@ -52,8 +52,9 @@ from crewhub_loops.domain import progress as progress_service
 from crewhub_loops.domain import ready_for_deploy as ready_service
 from crewhub_loops.domain import scheduled_tasks, table_sort, typed_text, waits
 from crewhub_loops.domain import tickets as ticket_service
-from crewhub_loops.domain.board import KEEP_RESOLUTION, KEEP_WAIT
+from crewhub_loops.domain.board import KEEP_WAIT
 from crewhub_loops.domain.links import add_link_tx
+from crewhub_loops.domain.move_resolution import KEEP_RESOLUTION
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import TicketFilter, TicketHook
 from crewhub_loops.domain.tx import Tx, write_tx

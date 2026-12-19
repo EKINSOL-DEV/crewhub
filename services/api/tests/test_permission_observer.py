@@ -48,7 +48,9 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
         judge(event("PATCH", "/api/tickets/{ref}", 200), MEMBER_STANDING),  # several actions
         judge(event("POST", "/api/tickets", 201), UNKNOWN),  # the project is in the body
         judge(event("POST", "/api/releases/{release_id}/app-note", 201, OPERATOR), UNKNOWN),
-        judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),  # conditional
+        # conditional: since CL-853 S1 a `C` needs a role holding the action, and Contributor
+        # (a member agent's role) holds ticket.progress; without it the answer would be a deny
+        judge(event("POST", "/api/tickets/{ref}/progress", 201), MEMBER_STANDING),
     ]
     assert all(row is not None for row in judged)
     report = judge(event("POST", "/api/projects/{slug}/reports", 403), OUTSIDE)
@@ -65,7 +67,7 @@ def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said
     assert patch.action == "PATCH /api/tickets/{ref}"  # type: ignore[union-attr]
     assert create.kind.endswith("?") and create.delta == "undetermined"  # type: ignore[union-attr]
     assert operator.kind == "operator?" and operator.finding == ""  # type: ignore[union-attr]
-    assert progress.proposed == "conditional"  # type: ignore[union-attr]
+    assert progress.proposed == "conditional"  # type: ignore[union-attr]  # Contributor holds it
     # the stored rows and the route's sums: one request counted once, no re-derived rule
     conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.executescript(po._SCHEMA)

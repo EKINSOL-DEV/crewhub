@@ -20,11 +20,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth import permission_roles
 from crewhub_loops.auth.permission_roles import Role
+
+if TYPE_CHECKING:  # a type only: this module imports nothing of the request layer
+    from crewhub_loops.auth.deps import Principal
 
 ENFORCING = False
 
@@ -46,7 +49,8 @@ def caller_kinds(principal: Principal, *, designated_lead: bool = False) -> tupl
     """The catalogue kinds a principal is. An agent can be the designated lead and an operator at
     once, so this is a tuple; every other principal is exactly one kind. `designated_lead` is
     whether the principal is the lead of the project in question (the caller reads it from the
-    project row, this module reads no database)."""
+    project row, this module reads no database). It never returns `intake_person`: CL-853 S1 adds
+    that kind dormant, and S3 gives restricted identities their principals and this branch."""
     if principal.kind == "user":
         return ("admin",) if principal.role == "admin" else ("member",)
     if principal.kind != "agent":
@@ -83,10 +87,9 @@ def decide(action_id: str, kinds: tuple[str, ...]) -> Decision:
     return best
 
 
-# The kinds `permission_roles.roles_for` maps to roles.
-ROLE_KINDS = frozenset({"admin", "member", "designated_lead", "operator", "router", "agent"})
-# The kinds that hold no role and keep their ceiling's own outcome: what the key alone fixes.
-NO_ROLE_KINDS = frozenset({"admin_key", "builder", "reader", "service"})
+# The role kinds and the no-role kinds, defined beside `KINDS` in the catalogue (see there).
+ROLE_KINDS = catalogue.ROLE_KINDS
+NO_ROLE_KINDS = catalogue.NO_ROLE_KINDS
 
 
 def kind_partition_problems(kinds: tuple[str, ...]) -> list[str]:
@@ -103,9 +106,8 @@ def kind_partition_problems(kinds: tuple[str, ...]) -> list[str]:
 
 # At import, so a kind added to the catalogue without a place here stops the API from starting.
 # A raise, not an `assert`: `python -O` would drop an assert.
-_partition = kind_partition_problems(catalogue.KINDS)
-if _partition:
-    raise RuntimeError(f"the caller kinds are not split into role and no-role kinds: {_partition}")
+if _problems := kind_partition_problems(catalogue.KINDS):
+    raise RuntimeError(f"the caller kinds are not split into role and no-role kinds: {_problems}")
 
 
 def decide_by_roles(
@@ -114,12 +116,19 @@ def decide_by_roles(
     """What a caller may do once ROLES decide, cut to the ceiling: the function step 8 enforces.
 
     `roles_of(kind)` gives the roles the kind holds in the project in question (today the PROPOSED
-    mapping `permission_roles.roles_for`; at the switch, the stored grants). Rules, per kind:
-    a `-` ceiling is a deny whatever the roles; `C` and `O` stay `conditional`, decided BEFORE any
-    role filter (the fact that decides them is not a role); an installation-scope action, and a
-    kind that holds no roles (`NO_ROLE_KINDS`), keep the ceiling's own outcome; any other `Y` is an
-    allow only when a role of the kind holds the action. A kind in neither set is a deny, whatever
-    its letter (fail closed: the import check makes it unreachable for the catalogue's own kinds).
+    mapping `permission_roles.roles_for`; at the switch, the stored grants). The rules per kind
+    (CL-853 §2.1; every applicable check must pass, none replaces another):
+
+    * a kind in neither `ROLE_KINDS` nor `NO_ROLE_KINDS` is a deny, whatever its letter (fail
+      closed: the import check makes it unreachable for the catalogue's own kinds);
+    * a `-` ceiling is a deny, whatever the roles;
+    * an EXPLICIT-ONLY action (`permission_roles.EXPLICIT_ONLY_ACTIONS`) needs a role of the kind
+      that holds it, for every kind, a human admin included: no ceiling stands in for the grant;
+    * otherwise a no-role kind, and any kind on an installation-scope action, keeps its ceiling;
+    * otherwise (a role kind, a project action): `Y` with a role holding the action is an allow,
+      `C` or `O` with one is `conditional` (the existing condition decides), and without a role
+      holding it each is a deny.
+
     The most permissive kind wins."""
     best = Decision("deny", "?", kinds[0] if kinds else "?")
     installation = False
@@ -127,6 +136,7 @@ def decide_by_roles(
         installation = catalogue.action(action_id).scope == catalogue.INSTALLATION
     except KeyError:
         return best
+    explicit_only = action_id in permission_roles.EXPLICIT_ONLY_ACTIONS
     for kind in kinds:
         try:
             letter = catalogue.ceiling(action_id, kind)
@@ -135,9 +145,35 @@ def decide_by_roles(
         outcome: Outcome = _OUTCOME[letter]  # type: ignore[assignment]
         if kind not in ROLE_KINDS and kind not in NO_ROLE_KINDS:
             outcome = "deny"
-        elif letter == "Y" and not installation and kind in ROLE_KINDS:
+        elif letter == "-":
+            outcome = "deny"
+        elif explicit_only or (kind in ROLE_KINDS and not installation):
             held = any(action_id in role.actions for role in roles_of(kind))
-            outcome = "allow" if held else "deny"
+            outcome = outcome if held else "deny"
         if _RANK[outcome] > _RANK[best.outcome] or best.letter == "?":
             best = Decision(outcome, letter, kind)
     return best
+
+
+def boot_contract_problems() -> list[str]:
+    """CL-853 §2.1, the boot contract: every project-scope action with a `Y`, `C` or `O` for a kind
+    that needs a role for it (a role kind; for an explicit-only action every kind) is held by at
+    least one role, so no positive letter is unreachable by construction. Empty when it holds."""
+    held = frozenset().union(*(r.actions for r in permission_roles.ROLES))
+    problems = []
+    for a in catalogue.ACTIONS:
+        if a.scope == catalogue.INSTALLATION or a.id in held:
+            continue
+        explicit_only = a.id in permission_roles.EXPLICIT_ONLY_ACTIONS
+        needing = [
+            k
+            for k, letter in a.ceilings.items()
+            if letter != "-" and (explicit_only or k in ROLE_KINDS)
+        ]
+        if needing:
+            problems.append(f"{a.id} has a positive letter for {', '.join(sorted(needing))}")
+    return problems
+
+
+if _problems := boot_contract_problems():
+    raise RuntimeError(f"the boot contract does not hold: {_problems}")

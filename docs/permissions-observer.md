@@ -11,8 +11,11 @@ For every write request on `/api` (POST, PUT, PATCH, DELETE) it records ONE judg
   refusal is a 404, so it is counted here), anything else `other`. A disabled account is refused before routing and is not counted at all;
 - **what the catalogue says** (`auth/permission_check.py` `decide`): `allow`, `deny`, `conditional` (a `C` or `O` letter, never counted as a yes or a no);
 - **what the proposed roles would say** (`permission_check.decide_by_roles`, the one function step 8 enforces, fed by `permission_roles.roles_for`).
-  A `C` or `O` letter stays `conditional` before any role is looked at; an installation-scope action and a kind that holds no role (`admin_key`,
-  `builder`, `reader`, `service`) keep the ceiling's own outcome; the project-admin grant of an agent counts (an `agent_rights` row only: the crewhub
+  A kind is either a role kind or a no-role kind (`permission_catalogue.ROLE_KINDS`, `NO_ROLE_KINDS`; the start refuses a kind in both or in
+  neither, and a kind in neither is a deny). A `-` letter is a deny; an explicit-only action needs a role holding it for every kind, a human admin
+  included; otherwise an installation-scope action and a no-role kind (`admin`, `admin_key`, `builder`, `reader`, `service`) keep the ceiling's
+  own outcome, and a role kind needs a role holding the action: then `Y` is an allow and `C` or `O` stays `conditional`, without one each is a
+  deny (CL-853 §2.1); the project-admin grant of an agent counts (an `agent_rights` row only: the crewhub
   lead flag is no grant, since today that agent passes only with a delegation for each write).
 
 The worker stores its own verdict (`delta`: `lose`, `gain`, `conditional`, `undetermined`, `none`; `finding`); the read route only sums what was stored.
@@ -48,7 +51,7 @@ literal, changed by hand together with the note when the owner accepts the roles
   never as `refused`.
 - Roads that carry no project in the path: `/api/releases/{release_id}`, `/api/labels/{label_id}`, `/api/comments/{comment_id}`, `/api/deploys/{ident}`
   and `/api/attachments/{attachment_id}` (and the milestones above). An agent whose kind depends on its project standing (an ordinary agent, a router,
-  an operator) is `unknown` there; a person, and a credential of a fixed kind (`admin_key`, `builder`, `reader`, `service`), is judged and counted
+  an operator) is `unknown` there; a person, and a credential of a fixed kind (the agent no-role kinds: `admin_key`, `builder`, `reader`, `service`), is judged and counted
   under the project `-`.
 - Nearly every ticket move, ticket PATCH and ticket create of an agent whose kind depends on its standing is `undetermined` (actions on one road that
   give different answers, or the project in the body), so that part of the report is thin. A credential of a fixed kind is judged there like a person. A later step can pass the action actually performed from the core function.
