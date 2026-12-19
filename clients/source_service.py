@@ -105,6 +105,9 @@ class Service:
         self.domain = f"gui/{uid}"
         self.target = f"{self.domain}/{self.label}"
         self.plist = self.home / "Library/LaunchAgents" / f"{self.label}.plist"
+        # A copy of the plist kept when a failed start could not unload its job:
+        # the autostart plist is removed, but the loaded job stays manageable.
+        self.orphan = root / ".service-orphan.plist"
         self.logs = root / "logs"
         self.log = self.logs / "service.log"
         self.python = root / "source/services/api/.venv/bin/python"
@@ -141,8 +144,12 @@ class Service:
             if required:
                 raise Refused("service is not installed; run crewhub service install")
             return False
+        self.check_owned(self.plist)
+        return True
+
+    def check_owned(self, path: Path) -> None:
         try:
-            data = plistlib.loads(self.plist.read_bytes())
+            data = plistlib.loads(path.read_bytes())
         except (ValueError, plistlib.InvalidFileException) as exc:
             raise Refused("refusing an invalid service plist") from exc
         if (
@@ -152,7 +159,32 @@ class Service:
             or data.get("ProgramArguments") != self.argv
         ):
             raise Refused("refusing a service plist belonging to another installation")
+
+    def orphaned(self) -> bool:
+        """True when a failed start left its job loaded after removing the plist."""
+        checked(self.orphan)
+        if not self.orphan.exists():
+            return False
+        self.check_owned(self.orphan)
         return True
+
+    def keep_orphan_record(self) -> None:
+        data = self.plist.read_bytes()
+        fd = os.open(
+            self.orphan, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+
+    def clear_orphan_record(self) -> None:
+        checked(self.orphan)
+        self.orphan.unlink(missing_ok=True)
+
+    def refuse_orphan(self) -> None:
+        if self.orphaned():
+            raise Refused(
+                "a job from a failed start is still recorded; run crewhub service uninstall first"
+            )
 
     def loaded(self) -> str | None:
         result = self.call("print", self.target)
@@ -162,7 +194,9 @@ class Service:
             raise Refused(
                 f"cannot determine service state (launchctl exit {result.returncode})"
             )
-        self.validate_plist()
+        # The plist, or the record of a job whose plist a failed start removed.
+        if not self.validate_plist(required=False) and not self.orphaned():
+            raise Refused("service is not installed; run crewhub service install")
         match = re.search(r"^\s*path = (.+?)\s*$", result.stdout, re.MULTILINE)
         if not match or Path(match[1]).resolve() != self.plist.resolve():
             raise Refused(
@@ -233,6 +267,7 @@ class Service:
             os.close(fd)
 
     def install(self) -> None:
+        self.refuse_orphan()
         existed = self.validate_plist(required=False)
         if self.loaded() is not None:
             self.prepare_logs()
@@ -278,8 +313,10 @@ class Service:
                     Path(tmp).unlink(missing_ok=True)
                 self.start()
             except BaseException:
+                unloaded = False
                 try:
                     self.stop()
+                    unloaded = True
                 except (
                     Refused,
                     OSError,
@@ -294,10 +331,25 @@ class Service:
                     )
                 finally:
                     if not existed and self.validate_plist(required=False):
+                        if not unloaded:
+                            self.keep_orphan_record_or_warn()
                         self.plist.unlink()
                 raise
 
+    def keep_orphan_record_or_warn(self) -> None:
+        # Without this record, status/stop/uninstall could not verify the job
+        # once its plist is gone. Autostart removal still takes priority.
+        try:
+            self.keep_orphan_record()
+        except (OSError, Refused) as error:
+            print(
+                f"crewhub: could not record the still-loaded job ({error}); "
+                f"unload it with: launchctl bootout {self.target}",
+                file=sys.stderr,
+            )
+
     def start(self) -> None:
+        self.refuse_orphan()
         self.validate_plist()
         if self.loaded() is None:
             # Refuse a foreign server before starting an endlessly retrying agent.
@@ -318,7 +370,14 @@ class Service:
             self.wait_ready()
         except Refused:
             # Stop our newly loaded job on failed startup, retaining the plist/log.
-            self.stop()
+            # A failed unload is reported, but the startup failure stays the error.
+            try:
+                self.stop()
+            except Refused as cleanup_error:
+                print(
+                    f"crewhub: could not stop the job after the failed start: {cleanup_error}",
+                    file=sys.stderr,
+                )
             raise
         print(f"CrewHub service running at http://127.0.0.1:{self.port}/")
 
@@ -326,6 +385,7 @@ class Service:
         self.validate_plist(required=False)
         shown = self.loaded()
         if shown is None:
+            self.clear_orphan_record()
             return
         match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", shown, re.MULTILINE)
         pid = int(match[1]) if match else None
@@ -342,6 +402,7 @@ class Service:
                     "service did not finish shutting down; do not rebuild or remove its files"
                 )
             time.sleep(0.25)
+        self.clear_orphan_record()
 
     def status(self) -> int:
         self.validate_plist(required=False)
@@ -351,6 +412,12 @@ class Service:
                 "Service stopped (installed; starts at login)."
                 if self.plist.exists()
                 else "Service not installed."
+            )
+            return 1
+        if not self.plist.exists():
+            print(
+                "Service loaded, but its autostart plist was removed after a failed start;"
+                " run crewhub service uninstall."
             )
             return 1
         if (
@@ -391,7 +458,8 @@ def main(root: Path, argv: list[str]) -> int:
     if args.action == "status":
         return service.status()
     if args.action == "logs":
-        service.validate_plist()
+        if not service.validate_plist(required=False) and not service.orphaned():
+            service.validate_plist()
         checked(service.logs, directory=True)
         checked(service.log)
         return subprocess.call(

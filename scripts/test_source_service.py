@@ -233,6 +233,36 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.s.plist.exists())
         self.assertIn("bootout failed", errors.getvalue())
 
+    def test_job_left_loaded_by_failed_rollback_stays_manageable(self):
+        fake = self.call
+
+        def bootout_fails(*args):
+            if args[0] == "bootout":
+                self.calls.append(args)
+                return subprocess.CompletedProcess(args, 5, "", "boot-out failed")
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=bootout_fails),
+            patch.object(self.s, "wait_ready", side_effect=runtime.Refused("not ready")),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(runtime.Refused, "not ready"),
+        ):
+            self.s.install()
+        self.assertTrue(self.active)
+        self.assertFalse(self.s.plist.exists())  # no autostart at the next login
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.s.status(), 1)
+        self.assertIn("autostart plist was removed", output.getvalue())
+        with self.assertRaisesRegex(runtime.Refused, "uninstall first"):
+            self.s.start()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(service.main(self.root, ["uninstall"]), 0)
+            self.assertFalse(self.active)
+            self.assertEqual(self.s.status(), 1)
+        self.assertIn("not installed", output.getvalue())
+        self.assertFalse(self.s.orphan.exists())
+
     def test_keyboard_interrupt_rolls_back_first_install(self):
         with (
             patch.object(self.s, "start", side_effect=KeyboardInterrupt),
