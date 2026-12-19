@@ -675,3 +675,21 @@ def test_a_plugin_write_that_sqlite_rolled_back_ends_the_journal_for_the_next_ba
         conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
         assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
     assert wj.counts() == {}
+
+
+def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
+    """A write that reaches the connection of a `Tx` directly would escape the check that ends the
+    journal after a rollback SQLite did itself. Allowed: `tx.py` (the road), the journal's own
+    statements, and `inventory.py`'s `_Rows` (a reader of its own, not a `Tx`)."""
+    import re
+    from pathlib import Path
+
+    src = Path(wj.__file__).resolve().parents[1]
+    allowed = {"domain/tx.py", "domain/write_journal.py", "domain/inventory.py"}
+    direct = re.compile(r"\.conn\.execute(?:many)?\(")
+    found = sorted(
+        str(path.relative_to(src))
+        for path in src.rglob("*.py")
+        if str(path.relative_to(src)) not in allowed and direct.search(path.read_text())
+    )
+    assert found == []

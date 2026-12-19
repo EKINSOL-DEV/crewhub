@@ -15,7 +15,7 @@ After commit the bus is notified with the highest seq written.
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -109,15 +109,17 @@ class Tx:
     def _sql(
         self,
         sql: str,
-        params: tuple[object, ...] | dict[str, object] = (),
+        params: Any = (),
         fetch: Callable[[sqlite3.Cursor], Any] | None = None,
+        *,
+        many: bool = False,
     ) -> Any:
         """The ONE road every statement of this transaction takes. After it (a fetch of the rows
         included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
         ROLLBACK`) the write journal stops at once, so the next write on this connection is not
         recorded as part of this one."""
         try:
-            cursor = self.conn.execute(sql, params)
+            cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
@@ -127,6 +129,12 @@ class Tx:
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Cursor:
         cursor: sqlite3.Cursor = self._sql(sql, params)
+        return cursor
+
+    def executemany(
+        self, sql: str, rows: Iterable[tuple[object, ...] | dict[str, object]]
+    ) -> sqlite3.Cursor:
+        cursor: sqlite3.Cursor = self._sql(sql, rows, many=True)
         return cursor
 
     def query(
