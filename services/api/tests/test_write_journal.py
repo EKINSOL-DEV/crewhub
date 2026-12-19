@@ -823,6 +823,29 @@ def test_a_journal_that_failed_is_rebuilt_on_the_same_connection_not_trusted_hal
     assert [(r[0], r[1]) for r in rows] == [("tickets", "update")]  # watched again
 
 
+def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_none(
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853 B2a: the product functions that issued a journalled write, covered or not, are kept
+    for the whole session; a sandboxed database (synthetic records) adds none."""
+    monkeypatch.setattr(wj, "_seen_issuers", set())
+    db, _ = world()
+    t = ready_ticket(db)
+    wj.reset_process_state()  # a reset never takes the seen issuers away
+    move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_review",
+        after_id=None,
+    )  # fmt: skip
+    assert wj.counts().get(("tickets", "update", "covered"), 0) > 0  # a scoped (covered) write
+    seen = wj.seen_issuers()
+    assert seen and all("::" in site and not site.startswith("tests/") for site in seen)
+    monkeypatch.setattr(wj, "_seen_issuers", set())
+    other, _ = world()
+    wj.sandbox(other)
+    create_ticket(other, None, actor_id="nick", project="demo", title="synthetic")
+    assert wj.seen_issuers() == []
+
+
 def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wj, "_strict_forced", [])  # the session may have it on (check.sh)
     monkeypatch.setattr(wj, "_strict_log", [])

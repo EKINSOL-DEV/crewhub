@@ -130,10 +130,10 @@ def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_on
     assert len(wj._strict_log) > before  # every other database reaches the session judge
 
 
-def _session(mode: str = "full", **option: Any) -> Any:
+def _session(mode: str = "full", seen: str = "", **option: Any) -> Any:
     return SimpleNamespace(
         config=SimpleNamespace(
-            getini=lambda _name: mode,
+            getini=lambda name: seen if name == "write_sites_seen" else mode,
             option=SimpleNamespace(
                 **{
                     "keyword": "",
@@ -177,6 +177,28 @@ def _finish(conftest: Any, session: Any) -> Any:
 
 def test_a_complete_full_run_passes(finishing: Any) -> None:
     assert _finish(finishing, _session()) == 0
+
+
+def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted_run_none(
+    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CL-853 B2a: the controller writes the write sites the run saw (its own and its workers'),
+    only in full mode and only to the path pytest's configuration names."""
+    import json
+
+    from crewhub_loops.domain import write_journal as wj
+
+    monkeypatch.setattr(wj, "_seen_issuers", {"domain/x.py::f"})
+    monkeypatch.setattr(finishing, "_wj_issuers_by_workers", {"domain/y.py::g"})
+    target = tmp_path / "seen.json"
+    assert _finish(finishing, _session(seen=str(target))) == 0
+    document = json.loads(target.read_text())
+    assert document["issuers"] == ["domain/x.py::f", "domain/y.py::g"]
+    assert document["complete"] is True and document["workers_started"] == 1
+    other = tmp_path / "targeted.json"
+    assert _finish(finishing, _session(mode="1", seen=str(other))) == 0
+    assert not other.exists()  # a targeted run proves nothing about the whole set
+    assert _finish(finishing, _session(seen=str(tmp_path))) == 1  # a path that cannot be written
 
 
 def test_a_stale_baseline_line_fails_the_run(finishing: Any) -> None:

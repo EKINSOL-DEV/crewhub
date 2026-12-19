@@ -1762,6 +1762,7 @@ _wj_workers = {"started": 0, "reported": 0}  # the controller: workers configure
 _wj_worker_errors: list[str] = []
 _wj_deselected = [0]
 _wj_deselected_by_workers = [0]
+_wj_issuers_by_workers: set[str] = set()  # CL-853 B2a: the write sites the workers reached
 
 
 def wj_baseline() -> dict[str, str]:
@@ -1945,6 +1946,7 @@ def _wj_finish(session: Any) -> None:
         config.workeroutput["wj_raw"] = dict(_wj_raw)
         config.workeroutput["wj_late"] = list(_wj_late)
         config.workeroutput["wj_deselected"] = _wj_deselected[0]
+        config.workeroutput["wj_issuers"] = _wj.seen_issuers()
         return
     out = sys.stderr
     failures: list[str] = []
@@ -1982,9 +1984,47 @@ def _wj_finish(session: Any) -> None:
                 "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a "
                 "deselected test on a worker): a partial run"
             )
+    if mode == "full":
+        failures += _wj_write_seen_file(config, _wj.seen_issuers(), complete=not failures)
     if failures:
         out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
         session.exitstatus = 1
+
+
+def _wj_write_seen_file(config: Any, own: list[str], *, complete: bool) -> list[str]:
+    """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
+    functions the run saw issue a journalled write to a governed table (covered by a scope or
+    not), and prints how many. The path comes from pytest's configuration
+    (`-o write_sites_seen=<file>`, check.sh), never from the environment; unset: nothing is written.
+    `complete` says whether the run itself passed every other check (a partial or failed run must
+    not be read as the whole picture). Returns the failures (a path that cannot be written)."""
+    path = str(config.getini("write_sites_seen") or "")
+    issuers = sorted(set(own) | _wj_issuers_by_workers)
+    modules = {site.partition("::")[0] for site in issuers}
+    sys.stderr.write(
+        f"\nwrite sites seen: {len(issuers)} product function(s) in {len(modules)} module(s) issued"
+        " a journalled governed write\n"
+    )
+    if not path:
+        return []
+    document = {
+        "version": 1,
+        "complete": complete,
+        "workers_started": _wj_workers["started"],
+        "workers_reported": _wj_workers["reported"],
+        "issuers": issuers,
+    }
+    try:
+        import json as _json
+
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            _json.dump(document, handle, indent=1)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except OSError as error:
+        return [f"the write-sites file {path} cannot be written: {error.strerror or error}"]
+    return []
 
 
 def _wj_nodedown(node: Any, error: Any = None) -> None:
@@ -1997,3 +2037,4 @@ def _wj_nodedown(node: Any, error: Any = None) -> None:
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
     _wj_late_by_workers.extend(out.get("wj_late", []))
     _wj_deselected_by_workers[0] += int(out.get("wj_deselected", 0))
+    _wj_issuers_by_workers.update(out.get("wj_issuers", []))

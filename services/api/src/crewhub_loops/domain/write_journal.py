@@ -59,6 +59,19 @@ _logged: set[str] = set()  # tables already named in the log, this process (test
 _strict_log: list[tuple[str, str, str | None, str]] = []  # (table, op, object, "opener > issuer")
 _strict_off: list[str] = []  # a write transaction ran while the journal was off or failed
 _cursors = {"judge": 0, "off": 0, "inspect": 0}
+# CL-853 B2a, strict test mode only: every product function that issued a journalled write to a
+# governed table (covered by a scope or not): the sites the test run reached. Session-long: no
+# test's look and no reset takes it away.
+_seen_issuers: set[str] = set()
+
+
+def seen_issuers() -> list[str]:
+    """Tests: the product functions (`module path::qualified name`) that issued a journalled write
+    to a governed table in this process, covered or not, sorted."""
+    with _lock:
+        return sorted(_seen_issuers)
+
+
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
 _dead: list[bool] = []  # a failure switched the journal off for this process
 _off_logged: list[bool] = []  # the off line is said once per process
@@ -469,13 +482,20 @@ def observe(tx: Tx) -> None:
         bad: Counter[tuple[str, str]] = Counter()
         with _lock:
             for table, op, obj, key, cols, val, scope_id, seq in rows:
-                if _covered(scopes.get(scope_id), table, op, obj, key, cols, val):
+                covered = _covered(scopes.get(scope_id), table, op, obj, key, cols, val)
+                strict = strict_on()
+                site = _issuer_of(tx, seq) if strict else ""
+                if strict and tx.db_id not in _sandboxed:
+                    issuer = site.partition(" > ")[2]  # `opener > issuer`; "" or unattributed: none
+                    if "::" in issuer:
+                        _seen_issuers.add(issuer)
+                if covered:
                     _counts[(table, op, "covered")] += 1
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
-                    if strict_on():
-                        _row_log(tx).append((table, op, obj, _issuer_of(tx, seq)))
+                    if strict:
+                        _row_log(tx).append((table, op, obj, site))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
