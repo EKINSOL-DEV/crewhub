@@ -83,9 +83,29 @@ def decide(action_id: str, kinds: tuple[str, ...]) -> Decision:
     return best
 
 
-# The kinds `permission_roles.roles_for` maps to roles. Every other kind (`admin_key`, `builder`,
-# `reader`, `service`) holds no role and keeps its ceiling's own outcome.
+# The kinds `permission_roles.roles_for` maps to roles.
 ROLE_KINDS = frozenset({"admin", "member", "designated_lead", "operator", "router", "agent"})
+# The kinds that hold no role and keep their ceiling's own outcome: what the key alone fixes.
+NO_ROLE_KINDS = frozenset({"admin_key", "builder", "reader", "service"})
+
+
+def kind_partition_problems(kinds: tuple[str, ...]) -> list[str]:
+    """What is wrong with `ROLE_KINDS` and `NO_ROLE_KINDS` as a partition of the catalogue's
+    `kinds`: a kind in both sets, a catalogue kind in neither, a set kind the catalogue lacks.
+    Empty when they split the kinds exactly."""
+    problems = [f"{k} is in both sets" for k in sorted(ROLE_KINDS & NO_ROLE_KINDS)]
+    problems += [f"{k} is in neither set" for k in sorted(set(kinds) - ROLE_KINDS - NO_ROLE_KINDS)]
+    problems += [
+        f"{k} is not a catalogue kind" for k in sorted((ROLE_KINDS | NO_ROLE_KINDS) - set(kinds))
+    ]
+    return problems
+
+
+# At import, so a kind added to the catalogue without a place here stops the API from starting.
+# A raise, not an `assert`: `python -O` would drop an assert.
+_partition = kind_partition_problems(catalogue.KINDS)
+if _partition:
+    raise RuntimeError(f"the caller kinds are not split into role and no-role kinds: {_partition}")
 
 
 def decide_by_roles(
@@ -97,8 +117,10 @@ def decide_by_roles(
     mapping `permission_roles.roles_for`; at the switch, the stored grants). Rules, per kind:
     a `-` ceiling is a deny whatever the roles; `C` and `O` stay `conditional`, decided BEFORE any
     role filter (the fact that decides them is not a role); an installation-scope action, and a
-    kind that holds no roles (`ROLE_KINDS`), keep the ceiling's own outcome; any other `Y` is an
-    allow only when a role of the kind holds the action. The most permissive kind wins."""
+    kind that holds no roles (`NO_ROLE_KINDS`), keep the ceiling's own outcome; any other `Y` is an
+    allow only when a role of the kind holds the action. A kind in neither set is a deny, whatever
+    its letter (fail closed: the import check makes it unreachable for the catalogue's own kinds).
+    The most permissive kind wins."""
     best = Decision("deny", "?", kinds[0] if kinds else "?")
     installation = False
     try:
@@ -111,7 +133,9 @@ def decide_by_roles(
         except KeyError:
             continue
         outcome: Outcome = _OUTCOME[letter]  # type: ignore[assignment]
-        if letter == "Y" and not installation and kind in ROLE_KINDS:
+        if kind not in ROLE_KINDS and kind not in NO_ROLE_KINDS:
+            outcome = "deny"
+        elif letter == "Y" and not installation and kind in ROLE_KINDS:
             held = any(action_id in role.actions for role in roles_of(kind))
             outcome = "allow" if held else "deny"
         if _RANK[outcome] > _RANK[best.outcome] or best.letter == "?":

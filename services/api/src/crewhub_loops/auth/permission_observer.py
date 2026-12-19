@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS findings (
 """
 
 # kinds the key alone fixes: their verdict never depends on the standing in a project
-_FIXED_KINDS = frozenset({"admin_key", "builder", "reader", "service"})
+_FIXED_KINDS = permission_check.NO_ROLE_KINDS
 
 
 @dataclass(frozen=True)
