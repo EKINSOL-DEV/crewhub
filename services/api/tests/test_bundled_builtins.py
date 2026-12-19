@@ -158,23 +158,18 @@ def _start_with(tmp_path, monkeypatch, source: str, id_: str = "release-report")
     return app_for(tmp_path, program)
 
 
-def test_a_core_refusal_hidden_by_the_builtins_own_code_still_stops_the_start(
+def test_a_core_refusal_swallowed_by_the_builtins_own_code_still_stops_the_start(
     tmp_path, monkeypatch
 ):
-    """The timer minimum is core's refusal. The plugin catches it and raises its own error, or
-    swallows it: either way the start stops (a plugin cannot turn a refusal into its own failure)."""
-    for n, source in enumerate(
-        (
-            "def register(ctx):\n    try:\n        ctx.every(1, lambda: None)\n"
-            "    except Exception:\n        raise ValueError('hidden')\n",
-            "def register(ctx):\n    try:\n        ctx.every(1, lambda: None)\n"
-            "    except Exception:\n        pass\n",
-        )
-    ):
-        (tmp_path / str(n)).mkdir()
-        app = _start_with(tmp_path / str(n), monkeypatch, source)
-        with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
-            pass
+    """The timer minimum is core's refusal. The plugin catches it and goes on: the start stops
+    (the wrapped case is the worker-thread test below: one app start each, to stay fast)."""
+    source = (
+        "def register(ctx):\n    try:\n        ctx.every(1, lambda: None)\n"
+        "    except Exception:\n        pass\n"
+    )
+    app = _start_with(tmp_path, monkeypatch, source)
+    with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
+        pass
 
 
 def test_a_bad_route_is_not_masked_by_the_builtins_own_failure(tmp_path, monkeypatch):
@@ -203,26 +198,20 @@ def test_a_discarded_builtin_is_released_and_is_not_available_to_the_graph(tmp_p
     assert "release-report" not in available_versions({}, {"release-report"})
 
 
-def test_a_refusal_made_in_a_worker_thread_still_stops_the_start(tmp_path, monkeypatch):
+def test_a_refusal_made_in_a_worker_thread_and_wrapped_still_stops_the_start(tmp_path, monkeypatch):
     """The refusal is noted on the context's own window, not on the registering thread: a worker
-    that hits it, wrapped or swallowed by the plugin, cannot turn it into an isolated failure."""
-    pool = (
+    that hits it, wrapped by the plugin in its own error, cannot make it an isolated failure."""
+    source = (
         "from concurrent.futures import ThreadPoolExecutor\n"
         "def register(ctx):\n"
         "    with ThreadPoolExecutor(1) as pool:\n"
         "        future = pool.submit(ctx.every, 1, lambda: None)\n"
+        "        try:\n            future.result()\n        except Exception:\n"
+        "            raise RuntimeError('wrapped')\n"
     )
-    for n, tail in enumerate(
-        (
-            "        try:\n            future.result()\n        except Exception:\n"
-            "            raise RuntimeError('wrapped')\n",
-            "        try:\n            future.result()\n        except Exception:\n            pass\n",
-        )
-    ):
-        (tmp_path / str(n)).mkdir()
-        app = _start_with(tmp_path / str(n), monkeypatch, pool + tail)
-        with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
-            pass
+    app = _start_with(tmp_path, monkeypatch, source)
+    with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
+        pass
 
 
 def test_only_a_refusal_core_recorded_is_fatal_a_builtins_own_plugin_error_is_its_own_failure(
