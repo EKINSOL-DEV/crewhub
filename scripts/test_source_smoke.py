@@ -218,6 +218,20 @@ class SmokeSafetyTests(unittest.TestCase):
             ["install"],
         )
 
+    def test_final_check_needs_an_explicit_not_installed_answer(self):
+        def fake(args, **kwargs):
+            if args[-2:] == ["service", "status"]:
+                answer = "Service stopped (installed; starts at login).\n"
+                return subprocess.CompletedProcess(args, 1, answer, "")
+            return self.fake_run(args, **kwargs)
+
+        self.run.side_effect = fake
+        with (
+            patch.object(smoke, "exercise_fresh"),
+            self.assertRaisesRegex(smoke.SmokeFailure, "still installed"),
+        ):
+            smoke.exercise(self.root, service=True)
+
     def test_setup_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
             if args[-1] == "setup-code":

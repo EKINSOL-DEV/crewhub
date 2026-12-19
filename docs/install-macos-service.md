@@ -70,6 +70,9 @@ you log in and restarts a crashed process with a ten-second throttle. A Mac user
 must have a GUI login session; this is not a pre-login system daemon. `stop`
 unloads it until your next login; use `uninstall` to remove login autostart.
 No logout or machine reboot is needed to install or start it.
+One service command runs at a time per installation. Its lock on
+`<install>/.service-command.lock` is released when the command ends, even when
+it is killed, so an interrupted command never blocks the next one.
 
 Each installation has its own `dev.crewhub.source.<id>` label derived from its
 absolute directory, and a plist in `~/Library/LaunchAgents`. Commands verify both
@@ -132,8 +135,8 @@ replaced or stopped. The install records the claim in `<install>/.service-claim`
 The smoke stops, without removing anything, when its install did not record its
 claim (a launcher without claim support), and its cleanup uninstalls only a
 service that holds its own claim. For its whole run it holds a `flock(2)` lock
-on `<install>/.service-claim.lock`; while that lock is held, ordinary service
-commands for the installation are refused. Once the process is gone, even
+on `<install>/.service-claim.lock`; while its claim exists and that lock is
+held, ordinary service commands for the installation are refused. Once the process is gone, even
 killed, the lock is released, and the next ordinary command removes the
 leftover claim, even an empty or malformed one; the service it left behaves as
 an ordinary one. The claim guards against honest races between commands, not

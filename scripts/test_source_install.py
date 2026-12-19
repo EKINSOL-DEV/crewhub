@@ -927,16 +927,17 @@ esac
         # A source/ made between the last check and mv: mv moves INTO it.
         (self.bin / "mv").unlink()
         (self.bin / "mv").write_text(
-            '#!/bin/sh\nmkdir "$2" && printf x > "$2/theirs"\nexec '
-            + shutil.which("mv")
-            + ' "$@"\n'
+            "#!/bin/sh\n"
+            '[ -e "$0.raced" ] || { : > "$0.raced"; mkdir "$2" && printf x > "$2/theirs"; }\n'
+            "exec " + shutil.which("mv") + ' "$@"\n'
         )
         (self.bin / "mv").chmod(0o700)
         result = self.run_install("--commit", self.commit, "--no-start")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not published, nothing was replaced", result.stderr)
+        # The competing directory holds only its own file afterwards.
+        self.assertEqual(os.listdir(self.install / "source"), ["theirs"])
         self.assertEqual((self.install / "source/theirs").read_text(), "x")
-        self.assertFalse((self.install / "source/.git").exists())
 
     def test_service_never_builds_a_moving_branch(self):
         result = self.run_install("--service", TEST_OS="Darwin")

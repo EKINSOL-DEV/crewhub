@@ -321,9 +321,13 @@ def exercise(root: Path, *, service=False):
         finally:
             lock.rmdir()
     if service_server is not None:
+        # Exit 1 also means stopped, unhealthy or an unknown manager state: only
+        # the explicit answer proves the uninstall.
+        status = service_server.command("status", check=False)
         require(
-            service_server.command("status", check=False).returncode == 1,
-            "uninstalled service is still running",
+            status.returncode == 1
+            and status.stdout.strip() == "Service not installed.",
+            "the service is still installed or its state is unknown after uninstall",
         )
         require(
             (root / "config.json").read_bytes() == original_config

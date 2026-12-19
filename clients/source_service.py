@@ -60,6 +60,28 @@ def process_running(pid: int | None) -> bool:
     return True
 
 
+@contextlib.contextmanager
+def command_lock(root: Path):
+    """One lifecycle command at a time, held with flock(2) on a lock FILE.
+
+    The kernel releases the lock when the holding process dies, even by
+    SIGKILL, so an interrupted command never blocks later ones.
+    """
+    path = root / ".service-command.lock"
+    checked(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(
+                "another service command is running; wait for it to finish"
+            ) from None
+        yield
+    finally:
+        os.close(fd)  # releases the lock
+
+
 def login_uid() -> int:
     uid = os.getuid()
     if uid == 0:
@@ -230,12 +252,14 @@ class Service:
             )
         return result.stdout
 
-    def read_claim(self) -> str | None:
+    def read_claim(self) -> bytes | None:
+        # Bytes, never decoded: any content, even invalid UTF-8, is a claim
+        # whose liveness the lock decides; only an exact match is ours.
         checked(self.claim)
         if not self.claim.exists():
             return None
         fd = os.open(self.claim, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd) as source:
+        with os.fdopen(fd, "rb") as source:
             return source.read(64).strip()
 
     @contextlib.contextmanager
@@ -274,7 +298,7 @@ class Service:
 
         A smoke check (token) creates its own service exclusively and then
         touches only that one; an ordinary command (no token) never touches a
-        service a running smoke check created. Called under .service-lock.
+        service a running smoke check created. Called under command_lock.
         """
         held = self.read_claim()
         if token is None:
@@ -293,7 +317,7 @@ class Service:
         if not CLAIM_FORMAT.fullmatch(token):
             raise Refused(f"{CLAIM_ENV} is not a valid smoke check claim")
         if not create:
-            if held != token:
+            if held != token.encode():
                 raise Refused(
                     "this service was not created by this smoke check; nothing changed"
                 )
@@ -452,10 +476,8 @@ class Service:
             except BaseException:
                 # Never stop what this run did not publish (or, exclusive: load).
                 if not self.created or (exclusive and not self.bootstrapped):
-                    # Our own plist goes; nothing of ours was loaded.
-                    with contextlib.suppress(Refused, OSError):
-                        if self.created and self.validate_plist(required=False):
-                            self.plist.unlink()
+                    if self.created:
+                        self.remove_plist_unless_loaded()
                     raise
                 unloaded = False
                 try:
@@ -488,6 +510,20 @@ class Service:
                             )
                 raise
 
+    def remove_plist_unless_loaded(self) -> None:
+        """Remove our own new plist, but never under a job left running."""
+        try:
+            if self.validate_plist(required=False) and self.loaded() is None:
+                self.plist.unlink()
+            return
+        except (Refused, OSError, subprocess.SubprocessError):
+            pass  # unknown state: keep the plist
+        print(
+            "crewhub: kept the service plist; a job with this label may be loaded. "
+            "Check crewhub service status",
+            file=sys.stderr,
+        )
+
     def start(self, *, exclusive: bool = False) -> None:
         self.check_log_links()
         self.refuse_orphan()
@@ -504,8 +540,9 @@ class Service:
                     ) from exc
             self.prepare_logs()
             self.require_success("enable", self.target)
-            self.bootstrapped = True  # set first: an interrupted call may still load
             self.require_success("bootstrap", self.domain, str(self.plist))
+            # Only a successful bootstrap proves the loaded job is this run's.
+            self.bootstrapped = True
         elif exclusive:
             raise Refused("a smoke check only creates a new service; a job appeared")
         else:
@@ -618,16 +655,9 @@ def main(root: Path, argv: list[str]) -> int:
                 str(service.log),
             ]
         )
-    lock = root / ".service-lock"
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError as exc:
-        raise Refused(
-            "another service command is running; remove .service-lock only if that command was interrupted"
-        ) from exc
-    try:
+    with command_lock(root):
         # Recheck after taking the service lock: the installer may have acquired
-        # its build lock between the first check and this mkdir.
+        # its build lock between the first check and this one.
         if (
             args.action in ("install", "start", "restart")
             and (root / ".install-lock").exists()
@@ -666,8 +696,6 @@ def main(root: Path, argv: list[str]) -> int:
             )
         elif args.action == "check-stopped":
             service.check_stopped()
-    finally:
-        lock.rmdir()
     if args.action == "install":
         if sys.stdout.isatty():
             # Only the interactive caller receives a code, never launchd's logs.

@@ -171,7 +171,7 @@ if [ ! -d "$install_dir/source/.git" ]; then
   # publish with one rename: an interrupted download leaves no partial source.
   # The staged name is unique, so a checkout moved into a directory that
   # appeared at the target is recognised below and never taken for source/.
-  staged=$downloads/crewhub-staged-checkout
+  staged=$(mktemp -d "$downloads/checkout.XXXXXXXX")
   if [ -n "$commit" ]; then
     printf 'Downloading CrewHub commit %s…\n' "$commit"
     git init --quiet "$staged"
@@ -194,6 +194,10 @@ if [ ! -d "$install_dir/source/.git" ]; then
   # mv moves INTO a directory that appeared after the check instead of failing;
   # rename(2) cannot replace a non-empty one. Refuse anything but our checkout.
   if [ -L "$install_dir/source" ] || [ -e "$install_dir/source/${staged##*/}" ] || [ ! -d "$install_dir/source/.git" ]; then
+    # Take our checkout back out of a directory that appeared; leave theirs as it was.
+    if [ -e "$install_dir/source/${staged##*/}" ]; then
+      mv "$install_dir/source/${staged##*/}" "$staged" || fail "source directory appeared during download; remove ${staged##*/} from it"
+    fi
     fail "source directory appeared during download; the checkout was not published, nothing was replaced"
   fi
 else

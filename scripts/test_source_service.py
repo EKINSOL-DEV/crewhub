@@ -275,8 +275,9 @@ class ServiceTests(unittest.TestCase):
 
     def hold_claim_lock(self):
         # What a running smoke check does: flock(2) held for its whole run.
+        # LOCK_NB: a holder left open by a failed step fails the test, never hangs it.
         fd = os.open(self.s.claim_lock, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return fd
 
     def test_smoke_claim_is_exclusive_and_shared_with_ordinary_commands(self):
@@ -308,14 +309,16 @@ class ServiceTests(unittest.TestCase):
 
     def test_stale_empty_or_malformed_claim_never_blocks_an_ordinary_install(self):
         self.s.claim_lock.touch(mode=0o600)
-        for content in ("", "half-writ", "c" * 32 + "\n"):
+        for content in (b"", b"half-writ", b"\xff\xfe not UTF-8", b"c" * 32 + b"\n"):
             with self.subTest(content=content):
-                self.s.claim.write_text(content)
+                self.s.claim.write_bytes(content)
                 self.s.claim.chmod(0o600)
                 holder = self.hold_claim_lock()
-                with self.assertRaisesRegex(runtime.Refused, "running smoke check"):
-                    self.run_cli("install")
-                os.close(holder)
+                try:
+                    with self.assertRaisesRegex(runtime.Refused, "running smoke check"):
+                        self.run_cli("install")
+                finally:
+                    os.close(holder)
                 self.run_cli("install")
                 self.assertTrue(self.active)
                 self.assertFalse(self.s.claim.exists())
@@ -357,8 +360,28 @@ class ServiceTests(unittest.TestCase):
         ):
             self.s.install(exclusive=True)
         self.assertTrue(self.active)  # not stopped
-        self.assertFalse(self.s.plist.exists())  # our own plist went
+        self.assertTrue(self.s.plist.exists())  # never removed under a running job
         self.assertFalse(any(c[0] in ("bootout", "bootstrap") for c in self.calls))
+
+    def test_exclusive_rollback_never_stops_a_job_its_failed_bootstrap_found(self):
+        # Another actor loads the label just before our bootstrap, which fails.
+        fake = self.call
+
+        def bootstrap_loses(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                self.active = True
+                return subprocess.CompletedProcess(args, 5, "", "already loaded")
+            return fake(*args)
+
+        with (
+            patch.object(self.s, "call", side_effect=bootstrap_loses),
+            self.assertRaisesRegex(runtime.Refused, "bootstrap failed"),
+        ):
+            self.s.install(exclusive=True)
+        self.assertTrue(self.active)
+        self.assertFalse(any(c[0] == "bootout" for c in self.calls))
+        self.assertTrue(self.s.plist.exists())  # the running job keeps its plist
 
     def test_job_stays_manageable_when_its_orphan_record_cannot_be_written(self):
         fake = self.call
@@ -545,22 +568,33 @@ class ServiceTests(unittest.TestCase):
             service.main(self.root, ["restart"])
 
     def test_start_rechecks_build_lock_after_taking_service_lock(self):
-        mkdir = Path.mkdir
+        lock = service.command_lock
 
-        def acquire(path, *args, **kwargs):
-            result = mkdir(path, *args, **kwargs)
-            if path == self.root / ".service-lock":
-                mkdir(self.root / ".install-lock")
-            return result
+        @contextlib.contextmanager
+        def acquire(root):
+            with lock(root):
+                (self.root / ".install-lock").mkdir()
+                yield
 
         with (
-            patch.object(Path, "mkdir", acquire),
+            patch.object(service, "command_lock", acquire),
             patch.object(service.Service, "start") as start,
             self.assertRaisesRegex(runtime.Refused, "being rebuilt"),
         ):
             service.main(self.root, ["start"])
         start.assert_not_called()
-        self.assertFalse((self.root / ".service-lock").exists())
+
+    def test_command_lock_of_a_dead_command_never_blocks_the_next(self):
+        path = self.root / ".service-command.lock"
+        holder = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(holder, fcntl.LOCK_EX)  # a command that is still running
+        with self.assertRaisesRegex(runtime.Refused, "another service command"):
+            self.run_cli("install")
+        self.assertEqual(self.calls, [])
+        os.close(holder)  # it died: the kernel releases its lock, the file stays
+        self.assertTrue(path.exists())
+        self.run_cli("install")
+        self.assertTrue(self.active)
 
     def test_background_serve_never_issues_or_prints_setup_code(self):
         with (
