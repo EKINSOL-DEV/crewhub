@@ -533,6 +533,7 @@ def _refuse_sdk2_routes(
         assert_plain_inclusions,
         assert_route_kinds_known,
         assert_routes_guarded,
+        special_guard_problems,
     )
 
     prefix = f"/api/plugins/{manifest.id}"
@@ -555,6 +556,11 @@ def _refuse_sdk2_routes(
         assert_plain_inclusions(scratch)
         assert_routes_guarded(scratch)
         assert_route_kinds_known(scratch)
+        special = special_guard_problems(scratch)
+        if special:
+            raise RuntimeError(
+                "a host, operator, pairing or login guard is the core's: " + ", ".join(special)
+            )
     except RuntimeError as exc:
         raise PluginError(
             f"plugin {manifest.id}: its routes are refused ({exc})",

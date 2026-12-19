@@ -615,6 +615,12 @@ REFUSED = {  # case: (plugin code, the reason word it stops the start with)
         "    ctx.router.add_api_route('/open', lambda: {}, methods=['GET'])\n",
         None,
     ),
+    "a login guard copied from a core route": (
+        "from fastapi import Depends\nfrom crewhub_loops.auth.deps import require_owner_or_login\n\n"
+        "def register(ctx):\n    @ctx.router.get('/projects/{slug}/mine')\n"
+        "    def mine(slug: str, who=Depends(require_owner_or_login)):\n        return {}\n",
+        "hooks_invalid",
+    ),
     "the database inside register, with data in it": (
         "def register(ctx):\n    ctx.project('crewhub-loops')\n",
         "hooks_invalid",
@@ -649,6 +655,10 @@ def test_a_refused_sdk2_plugin_stops_the_start_before_any_sdk2_migration_or_moun
     expected = reason or "route_without_project"
     assert (stopped.value.reason, stopped.value.plugin) == (expected, "zzz")
     assert ran == [] and not getattr(app.state, "plugin_routes", [])
+    if case.startswith("a login guard"):
+        assert "guard is the core's" in str(
+            stopped.value
+        )  # the pre-migration check, not the last net
 
 
 def test_an_sdk2_context_holds_the_permissions_it_was_reviewed_with() -> None:
