@@ -130,10 +130,12 @@ def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_on
     assert len(wj._strict_log) > before  # every other database reaches the session judge
 
 
-def _session(mode: str = "full", **option: Any) -> Any:
+def _session(mode: str = "full", seen: str = "", args: Any = None, **option: Any) -> Any:
+    whole = [str(Path(__file__).resolve().parent)]  # the whole test root
     return SimpleNamespace(
         config=SimpleNamespace(
-            getini=lambda _name: mode,
+            args=whole if args is None else args,
+            getini=lambda name: seen if name == "write_sites_seen" else mode,
             option=SimpleNamespace(
                 **{
                     "keyword": "",
@@ -170,13 +172,176 @@ def finishing(swapped_session_logs: None, monkeypatch: pytest.MonkeyPatch) -> An
     return conftest
 
 
-def _finish(conftest: Any, session: Any) -> Any:
-    conftest.pytest_sessionfinish(session, 0)  # the REGISTERED hook, not the helper behind it
+def _finish(conftest: Any, session: Any, later: int | None = None) -> Any:
+    """The REGISTERED hooks, not the helpers behind them: the controller's session-end hook and
+    the wrapper that publishes the file around it (`later`: an exit status a hook outside
+    them sets afterwards, as pytest's own `--max-warnings` verdict does)."""
+    wrapper = conftest._WjPublisher().pytest_sessionfinish(session, 0)
+    next(wrapper)
+    conftest.pytest_sessionfinish(session, 0)
+    if later is not None:
+        session.exitstatus = later
+    try:
+        next(wrapper)
+    except StopIteration:
+        pass
     return session.exitstatus
 
 
 def test_a_complete_full_run_passes(finishing: Any) -> None:
     assert _finish(finishing, _session()) == 0
+
+
+def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted_run_none(
+    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CL-853 B2a: the controller writes the write sites the run saw (its own and its workers'),
+    only in full mode and only to the path pytest's configuration names."""
+    import json
+
+    from crewhub_loops.domain import write_journal as wj
+
+    monkeypatch.setattr(wj, "_seen_issuers", {"domain/x.py::f"})
+    monkeypatch.setattr(finishing, "_wj_issuers_by_workers", set())
+    finishing.pytest_testnodedown(  # the registered hook: a worker's hand-over
+        SimpleNamespace(
+            workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": ["domain/y.py::g"]}
+        ),
+        None,
+    )
+    finishing._wj_workers.update(started=1, reported=1)
+    worker = _session()
+    worker.config.workeroutput = {}  # a worker's own end of session exports its set
+    finishing.pytest_sessionfinish(worker, 0)
+    assert worker.config.workeroutput["wj_issuers"] == ["domain/x.py::f"]
+    target = tmp_path / "seen.json"
+    assert _finish(finishing, _session(seen=str(target))) == 0
+    document = json.loads(target.read_text())
+    assert document["issuers"] == ["domain/x.py::f", "domain/y.py::g"]
+    assert document["complete"] is True and document["workers_started"] == 1
+    other = tmp_path / "targeted.json"
+    assert _finish(finishing, _session(mode="1", seen=str(other))) == 0
+    assert not other.exists()  # a targeted run proves nothing about the whole set
+    assert _finish(finishing, _session(seen=str(tmp_path))) == 1  # a path that cannot be written
+
+
+def _document(path: Path) -> Any:
+    import json
+
+    return json.loads(path.read_text())
+
+
+def test_a_run_that_failed_for_any_reason_never_publishes_complete(
+    finishing: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`complete` is true only when the exit status is still 0 after every guard AND the journal
+    checks found nothing: each failing shape is checked against the file itself."""
+    target = tmp_path / "seen.json"
+    stale_line = _session(seen=str(target))
+    finishing._wj_seen.discard(next(iter(finishing._wj_seen)))
+    assert _finish(finishing, stale_line) == 1 and _document(target)["complete"] is False
+    finishing._wj_seen.update(wj_baseline())  # everything reached again
+    narrowed = [
+        _session(seen=str(target), keyword="x"),
+        _session(seen=str(target), args=[str(tmp_path / "test_one.py")]),  # a file selection
+        _session(seen=str(target), args=[str(Path(__file__).resolve()) + "::test_x"]),  # a node
+    ]
+    for session in narrowed:
+        assert _finish(finishing, session) == 1
+        assert _document(target)["complete"] is False
+    failing = _session(seen=str(target))
+    failing.exitstatus = 1  # an ordinary test failed
+    finishing.pytest_sessionfinish(failing, 1)
+    assert _document(target)["complete"] is False
+    monkeypatch.setattr(finishing.live_paths_guard, "drain", lambda: ["a live path"])
+    guarded = _session(seen=str(target))  # a guard that speaks after the journal's own check
+    assert _finish(finishing, guarded) == 1 and _document(target)["complete"] is False
+    monkeypatch.setattr(finishing.live_paths_guard, "drain", lambda: [])
+    finishing.pytest_testnodedown(SimpleNamespace(workeroutput={}), RuntimeError("down"))
+    assert _finish(finishing, _session(seen=str(target))) == 1
+    assert _document(target)["complete"] is False
+    finishing._wj_worker_errors.clear()
+    session = _session(seen=str(target))
+    session.testscollected = 5902
+    assert _finish(finishing, session) == 0  # and a whole, clean run is complete
+    document = _document(target)
+    assert document["complete"] is True and document["collected"] == 5902
+    assert document["args"] == ["tests"]  # names only, never a path of this host
+
+
+def test_the_file_is_published_after_a_later_hook_changed_the_exit_status(
+    finishing: Any, tmp_path: Path
+) -> None:
+    target = tmp_path / "seen.json"
+    assert _finish(finishing, _session(seen=str(target)), later=6) == 6  # --max-warnings' verdict
+    assert _document(target)["complete"] is False
+
+
+def test_the_publisher_wraps_the_session_end_from_the_outside(finishing: Any) -> None:
+    options = finishing._WjPublisher.pytest_sessionfinish.pytest_impl
+    assert options["wrapper"] and options["tryfirst"]  # outermost: it sees every later verdict
+
+
+def test_the_publisher_is_registered_for_a_full_controller_only(finishing: Any) -> None:
+    import pluggy
+
+    for extra, expected in (({}, True), ({"workerinput": {}}, False)):
+        manager = pluggy.PluginManager("pytest")
+        config = _session().config
+        config.pluginmanager = manager
+        for name, value in extra.items():
+            setattr(config, name, value)
+        finishing.pytest_configure(config)
+        assert (manager.get_plugin("wj_publish") is not None) is expected
+    manager = pluggy.PluginManager("pytest")
+    config = _session(mode="1").config
+    config.pluginmanager = manager
+    finishing.pytest_configure(config)
+    assert manager.get_plugin("wj_publish") is None  # a targeted run writes nothing
+
+
+def test_a_start_time_removal_error_names_the_file_never_its_path(
+    finishing: Any, tmp_path: Path
+) -> None:
+    destination = tmp_path / "seen.json"
+    destination.mkdir()  # cannot be unlinked: not a file
+    with pytest.raises(pytest.UsageError) as raised:
+        finishing.pytest_configure(_session(seen=str(destination)).config)
+    assert "seen.json" in str(raised.value) and str(tmp_path) not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
+def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leaves_none(
+    finishing: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = tmp_path / "seen.json"
+    target.write_text('{"complete": true}')
+    session = _session(seen=str(target))
+    session.config.pluginmanager = __import__("pluggy").PluginManager("pytest")
+    finishing.pytest_configure(session.config)
+    assert not target.exists()  # an earlier run's file is never read as this run's
+    monkeypatch.setattr(
+        finishing.os, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "no space"))
+    )
+    assert _finish(finishing, _session(seen=str(target))) == 1
+    assert list(tmp_path.iterdir()) == []  # no half file, no stray temporary
+    seen = capsys.readouterr().err
+    assert "seen.json" in seen and str(tmp_path) not in seen  # the file name, never its path
+
+
+def test_check_sh_quotes_the_seen_path_inside_its_bash_command() -> None:
+    line = [
+        row
+        for row in (Path(__file__).resolve().parents[3] / "scripts" / "check.sh")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if "write_sites_seen" in row
+    ]
+    assert len(line) == 1 and 'write_sites_seen=\\$TMPDIR/write-sites-seen.json\\"' in line[0]
+    assert '-o \\"write_sites_seen=' in line[0]  # quoted for the inner shell: a path with a space
 
 
 def test_a_stale_baseline_line_fails_the_run(finishing: Any) -> None:
@@ -216,7 +381,14 @@ def test_a_worker_with_no_journal_report_fails_a_full_run_and_a_report_passes(
     finishing.pytest_configure_node(SimpleNamespace())
     finishing.pytest_testnodedown(
         SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen)}), None
-    )
+    )  # no wj_issuers: a missing key is not an empty list
+    assert _finish(finishing, _session()) == 1
+    finishing._wj_workers.update(started=0, reported=0)
+    finishing.pytest_configure_node(SimpleNamespace())
+    finishing.pytest_testnodedown(
+        SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": []}),
+        None,
+    )  # a legitimate empty list
     assert _finish(finishing, _session()) == 0
 
 

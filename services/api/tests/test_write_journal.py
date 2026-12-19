@@ -823,6 +823,68 @@ def test_a_journal_that_failed_is_rebuilt_on_the_same_connection_not_trusted_hal
     assert [(r[0], r[1]) for r in rows] == [("tickets", "update")]  # watched again
 
 
+def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_none(
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853 B2a: the product functions that issued a journalled write, covered or not, are kept
+    for the whole session; raw, unattributed and sandboxed records name none."""
+    monkeypatch.setattr(wj, "_seen_issuers", set())
+    db, _ = world()
+    t = ready_ticket(db)
+    move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="review",
+        after_id=None,
+    )  # fmt: skip
+    assert wj.counts().get(("tickets", "update", "covered"), 0) > 0  # a scoped (covered) write
+    wj.reset_process_state()  # a reset never takes the seen issuers away
+    assert set(wj.seen_issuers()) == {
+        "domain/tickets.py::create_ticket_in_tx",  # uncovered in its tests
+        "domain/board.py::_apply_move",  # covered
+        "domain/labels.py::clear_awaiting_deploy",  # covered
+    }
+    seen = wj.seen_issuers()
+    with write_tx(db, None) as tx:  # covered rows with NO product issuer name nothing
+        scope = (wj.Entry("tickets", "update", str(t["id"])),)
+        with wj.authorize(tx, ("ticket.set_fields",), scope):
+            tx.execute("UPDATE tickets SET title = 'raw' WHERE id = ?", (str(t["id"]),))
+            tx.conn.execute("UPDATE tickets SET title = 'raw2' WHERE id = ?", (str(t["id"]),))
+    assert wj.seen_issuers() == seen  # a raw statement and an unattributed one: no issuer
+    monkeypatch.setattr(wj, "_seen_issuers", set())
+    other, _ = world()
+    wj.sandbox(other)
+    create_ticket(other, None, actor_id="nick", project="demo", title="synthetic")
+    assert wj.seen_issuers() == []  # a sandbox adds none
+    before = list(wj._strict_forced)
+    with monkeypatch.context() as mp:  # undone here, not at the end of the test's fixtures
+        mp.setattr(wj, "_strict_forced", [])
+        create_ticket(db, None, actor_id="nick", project="demo", title="strict is off")
+        assert wj.seen_issuers() == []  # strict mode off records nothing
+    assert wj._strict_forced == before  # and nothing leaks into the tests that follow
+
+
+def test_the_production_path_checks_strict_mode_once_per_transaction_not_per_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A covered batch of rows costs the same strict check as one row (production pays nothing
+    per row for the seen-issuers record)."""
+    db, _ = world()
+    ids = [
+        str(create_ticket(db, None, actor_id="nick", project="demo", title=f"t{i}")["id"])
+        for i in range(3)
+    ]
+    calls: list[int] = []
+    real = wj.strict_on
+    monkeypatch.setattr(wj, "strict_on", lambda: calls.append(1) or real())
+    with write_tx(db, None) as tx:
+        entries = tuple(wj.Entry("tickets", "update", i) for i in ids)
+        with wj.authorize(tx, ("ticket.set_fields",), entries):
+            for i in ids:
+                tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (i,))
+        calls.clear()
+        wj.observe(tx)  # the journal holds three covered rows
+    assert len(calls) == 1
+
+
 def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wj, "_strict_forced", [])  # the session may have it on (check.sh)
     monkeypatch.setattr(wj, "_strict_log", [])

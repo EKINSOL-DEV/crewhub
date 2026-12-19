@@ -1762,6 +1762,8 @@ _wj_workers = {"started": 0, "reported": 0}  # the controller: workers configure
 _wj_worker_errors: list[str] = []
 _wj_deselected = [0]
 _wj_deselected_by_workers = [0]
+_wj_issuers_by_workers: set[str] = set()  # CL-853 B2a: the write sites the workers reached
+_wj_pending: dict[str, Any] = {}  # the controller's verdict, published after the session guards
 
 
 def wj_baseline() -> dict[str, str]:
@@ -1790,6 +1792,12 @@ def pytest_configure(config: Any) -> None:
     from crewhub_loops.domain import write_journal as _wj
 
     _wj.force_strict(_wj_mode(config) != "")
+    if _wj_mode(config) == "full" and not hasattr(config, "workerinput"):
+        # CL-853 B2a: a file an earlier run left must never be read as this run's
+        _wj_forget_seen_file(config)
+        # ... and the file is written by a wrapper of the session end that runs AFTER every other
+        # hook and wrapper (pytest's own `--max-warnings` verdict included)
+        config.pluginmanager.register(_WjPublisher(), "wj_publish")
 
 
 def pytest_deselected(items: Any) -> None:
@@ -1945,6 +1953,7 @@ def _wj_finish(session: Any) -> None:
         config.workeroutput["wj_raw"] = dict(_wj_raw)
         config.workeroutput["wj_late"] = list(_wj_late)
         config.workeroutput["wj_deselected"] = _wj_deselected[0]
+        config.workeroutput["wj_issuers"] = _wj.seen_issuers()
         return
     out = sys.stderr
     failures: list[str] = []
@@ -1977,23 +1986,138 @@ def _wj_finish(session: Any) -> None:
             for name in ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
             if getattr(option, name, None)
         ]
+        if not _wj_whole_suite(config):
+            narrowed.append("args")
         if narrowed or _wj_deselected[0] or _wj_deselected_by_workers[0]:
             failures.append(
-                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a "
-                "deselected test on a worker): a partial run"
+                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a file or "
+                "node selection, a deselected test on a worker): a partial run"
             )
     if failures:
         out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
         session.exitstatus = 1
+    _wj_pending.clear()
+    if mode == "full":  # published by `_wj_publish`, after the session's other guards have spoken
+        _wj_pending.update(failures=list(failures), own=_wj.seen_issuers())
+
+
+def _wj_whole_suite(config: Any) -> bool:
+    """Full mode judges the WHOLE test root: the arguments must be the tests folder (or the api
+    folder above it), never a file or a node: a subset proves nothing about the sites."""
+    tests = Path(__file__).resolve().parent
+    args = getattr(config, "args", None)
+    if not args:
+        return False
+    for arg in args:
+        if "::" in str(arg) or Path(str(arg)).resolve() not in (tests, tests.parent):
+            return False
+    return True
+
+
+def _wj_forget_seen_file(config: Any) -> None:
+    path = str(config.getini("write_sites_seen") or "")
+    if path:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:  # never a traceback that carries the path of this host
+            name = os.path.basename(path)
+            raise pytest.UsageError(
+                f"the write-sites file {name} cannot be removed: {error.strerror or 'error'}"
+            ) from None
+
+
+class _WjPublisher:
+    """The outermost wrapper of the session end: the seen file is written after everything else
+    has had its say on the exit status."""
+
+    @pytest.hookimpl(tryfirst=True, wrapper=True)
+    def pytest_sessionfinish(self, session: Any, exitstatus: Any) -> "_Iterator[None]":
+        yield
+        _wj_publish(session)
+
+
+def _wj_publish(session: Any) -> None:
+    """CL-853 B2a: write the seen file as the very last step of the controller's session end:
+    `complete` only when the run's own exit status is still 0 AND the journal checks found
+    nothing. A path that cannot be written fails the run."""
+    if not _wj_pending:
+        return
+    failures = list(_wj_pending["failures"])
+    own = list(_wj_pending["own"])
+    _wj_pending.clear()
+    complete = int(session.exitstatus) == 0 and not failures
+    problems = _wj_write_seen_file(
+        session.config, own, complete=complete, collected=int(getattr(session, "testscollected", 0))
+    )
+    if problems:
+        sys.stderr.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *problems]) + "\n")
+        session.exitstatus = 1
+
+
+def _wj_write_seen_file(
+    config: Any, own: list[str], *, complete: bool, collected: int = 0
+) -> list[str]:
+    """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
+    functions the run saw issue a journalled write to a governed table (covered by a scope or
+    not), and prints how many. The path comes from pytest's configuration
+    (`-o write_sites_seen=<file>`, check.sh), never from the environment; unset: nothing is written.
+    `complete` is true only when the exit status is 0 after every session guard AND the journal
+    checks found nothing; the journal checks cover the narrowings they know (-k, -m, --deselect,
+    --ignore, --ignore-glob, a file or node selection, a worker that sent no report), so a reader
+    that needs more (a skipped test, `--collect-only`) judges `collected` and `args` itself.
+    Returns the failures (a path that cannot be written)."""
+    path = str(config.getini("write_sites_seen") or "")
+    issuers = sorted(set(own) | _wj_issuers_by_workers)
+    modules = {site.partition("::")[0] for site in issuers}
+    sys.stderr.write(
+        f"\nwrite sites seen: {len(issuers)} product function(s) in {len(modules)} module(s) issued"
+        " a journalled governed write\n"
+    )
+    if not path:
+        return []
+    document = {
+        "version": 1,
+        "complete": complete,
+        "workers_started": _wj_workers["started"],
+        "workers_reported": _wj_workers["reported"],
+        "collected": collected,
+        "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
+        "issuers": issuers,
+    }
+    try:
+        import json as _json
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(
+            dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + "."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                _json.dump(document, handle, indent=1)
+                handle.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as error:
+        name = os.path.basename(path)  # the check's output never carries a path of this host
+        return [f"the write-sites file {name} cannot be written: {error.strerror or error}"]
+    return []
 
 
 def _wj_nodedown(node: Any, error: Any = None) -> None:
     out = getattr(node, "workeroutput", {})
     if error:
         _wj_worker_errors.append(f"a worker went down with an error: {str(error)[:120]}")
-    if "wj_seen" in out:
+    if "wj_seen" in out and "wj_issuers" in out:  # a missing key is not an empty list
         _wj_workers["reported"] += 1
     _wj_seen_by_workers.update(out.get("wj_seen", []))
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
     _wj_late_by_workers.extend(out.get("wj_late", []))
     _wj_deselected_by_workers[0] += int(out.get("wj_deselected", 0))
+    _wj_issuers_by_workers.update(out.get("wj_issuers", []))

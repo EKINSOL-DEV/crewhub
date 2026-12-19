@@ -63,6 +63,11 @@ def apply(items: list[Any], spec: str | None, say: Callable[[str], None]) -> Non
 
 def pytest_addoption(parser: Any) -> None:
     parser.addini(
+        "write_sites_seen",
+        "CL-853 B2a: a file path; in full strict mode the controller writes the product functions the run saw issue a governed write there (check.sh passes it)",
+        default="",
+    )
+    parser.addini(
         "write_journal_strict",
         "CL-853 B1: '1' or 'full' judges every uncovered governed write against the baseline (check.sh passes -o write_journal_strict=full), 'report' only writes a survey file",
         default="",
