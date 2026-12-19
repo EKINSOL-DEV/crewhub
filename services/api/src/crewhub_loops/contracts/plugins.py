@@ -26,6 +26,9 @@ ContributionId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,24}$")]
 SecretName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,40}$")]
 Host = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
 HostTaskName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")]
+# CL-858: a command an SDK 2 plugin may ask the core for (`comment.create`); the closed table of names
+# is the hook registry's, which checks every name when the registry is published
+CommandName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z_]{1,23}\.[a-z][a-z_]{1,23}$")]
 # CL-848: SemVer with an optional prerelease (`1.3.0-beta.2`), and a range of it (`>=1.0.0 <2.0.0`)
 SemVer = Annotated[str, StringConstraints(pattern=VERSION_PATTERN)]
 # a manifest's own version: SemVer, or what it allowed before (digits only, leading zeros too), so
@@ -71,6 +74,9 @@ class PluginManifest(Request):
     # CL-259 step 5: the tasks it may ask a MACHINE for, by name; each must be on the core's own
     # closed list (plugins/host_tasks.py), else the start stops
     host_tasks: list[HostTaskName] = Field(default_factory=list, max_length=8)
+    # CL-858: the commands an SDK 2 plugin may ask the core for, by name (SDK 1 has none); declared
+    # here so the list it was reviewed with is the list it can reach
+    commands: list[CommandName] = Field(default_factory=list, max_length=8)
     # CL-273: a route whose path names neither a project (`{slug}`) nor a ticket (`{ref}`) is not
     # held to the project switch, so the loader refuses it unless the manifest declares it here, by
     # its path inside the plugin (`/status`, not `/api/plugins/<id>/status`): an explicit,

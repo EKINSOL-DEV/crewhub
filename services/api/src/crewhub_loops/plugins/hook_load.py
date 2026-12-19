@@ -102,7 +102,15 @@ def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registra
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    return Registration(manifest.id, impls, rank=rank)
+    # CL-858: the lists the plugin was reviewed with are the lists it can reach, as TUPLES (what
+    # the registry checks), taken whole from the manifest
+    return Registration(
+        manifest.id,
+        impls,
+        rank=rank,
+        commands=tuple(manifest.commands),
+        host_tasks=tuple(manifest.host_tasks),
+    )
 
 
 _LOST: set[str] = set()  # the observation lines already logged in this process

@@ -58,6 +58,7 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 - `secrets`: NAMES only (`[a-z0-9_-]{1,40}`), never a value. See section 7.
 - `hosts`: the outside host names the plugin may call, lower case, bare (`api.example.com`: no scheme, no port, no wildcard).
 - `hostTasks`: the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (today only `twg.bitbucket.prs`). A plugin can add nothing to that list.
+- `commands` (optional, CL-858, SDK 2 only): the NAMES of the core commands the plugin may ask for (section 12), unique, from the core's closed list; an SDK 1 plugin that names one stops the start. `hostTasks` and the command `host_task.ask` go together: one without the other stops the start.
 
 What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; an `sdk` other than 1; **`secrets` without `hosts`**; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4).
 
@@ -224,7 +225,7 @@ A hook's kind is its failure policy: `veto` (the exception reaches the write), `
 
 **Jobs** (`Job(id, cadence, handler, budget)`) are an internal facility awaiting plugin integration: an SDK 2 plugin cannot register a job yet (the loader passes none). The rules are in place: a cadence from 60 to 86400 seconds, as `ctx.every`, and only the core's own registrations may go down to 20 seconds. The timers of an SDK 1 plugin are listed as jobs, and the loader's start list is compared with the registry's job list (a difference is counted and logged once). The loader still starts its own timers.
 
-**Commands** a feature may ask the server for are a closed list (`comment.create`, `host_task.ask`, `audit.record`) and an internal facility awaiting plugin integration: an SDK 2 plugin cannot declare or use a command yet (the loader passes none). When it can, each command needs the feature's declaration and acts as the caller's own principal through the write functions the routes use.
+**Commands** a feature may ask the server for are a closed list (`comment.create`, `host_task.ask`, `audit.record`) and an internal facility awaiting plugin integration. An SDK 2 plugin DECLARES the commands it may ask for in `plugin.json` (`commands`, unique names from this list) and the loader hands exactly that list to the registry, with its `hostTasks`: a plugin that declares `hostTasks` declares `host_task.ask`, and the reverse. A declaration gates nothing yet: no SDK 2 plugin can call a command, and `ctx.comment` and `ctx.host_task` are not part of the SDK 2 `ctx` yet. When one can, each command needs the feature's declaration and acts as the caller's own principal through the write functions the routes use.
 
 **The boot check.** Every hook has exactly one of a known call site (an observing site counts) and `declared_only`; a hook with neither, or with both, stops the start.
 

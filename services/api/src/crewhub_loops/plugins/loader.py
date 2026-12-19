@@ -136,6 +136,12 @@ def read_manifest(folder: Path) -> PluginManifest:
         )
     if manifest.sdk != SDK_VERSION:
         _refuse_sdk2_manifest(manifest)
+    elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
+        raise PluginError(
+            f"plugin {name}: commands are for an sdk 2 plugin; an sdk 1 plugin has none",
+            reason="invalid_manifest",
+            plugin=name,
+        )
     if manifest.secrets and not manifest.hosts:
         raise PluginError(
             f"plugin {name}: it declares secrets, so it must declare the hosts it calls (`hosts`)",
@@ -162,14 +168,38 @@ def read_manifest(folder: Path) -> PluginManifest:
 
 
 def _refuse_sdk2_manifest(manifest: PluginManifest) -> None:
-    """CL-852: an SDK 2 plugin gets a `ctx` with hooks only: no secrets, hosts, host tasks or
-    routes, so a manifest that declares them is refused (it could never use them), and the hook
-    API it asks for must be the one this server has."""
+    """CL-852: an SDK 2 plugin declares no secrets, hosts or installation-wide routes yet, so a
+    manifest that declares them is refused (it could never use them), and the hook API it asks for
+    must be the one this server has. CL-858: it MAY declare host tasks and commands. Each is a
+    list of unique names, and the two go together (a host task needs the command `host_task.ask`
+    and that command needs host tasks), the same rule the hook registry holds at publication, said
+    here in the manifest's own words. A name's own check (the core's closed list of host tasks, the
+    closed table of commands) is made where that list is: `read_manifest` and the registry."""
     name = manifest.id
-    if manifest.secrets or manifest.hosts or manifest.host_tasks or manifest.installation_wide:
+    if manifest.secrets or manifest.hosts or manifest.installation_wide:
         raise PluginError(
-            f"plugin {name}: an sdk 2 plugin declares no secrets, hosts, host tasks or"
+            f"plugin {name}: an sdk 2 plugin declares no secrets, hosts or"
             " installation-wide routes yet",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    for label, names in (("commands", manifest.commands), ("hostTasks", manifest.host_tasks)):
+        if len(set(names)) != len(names):
+            raise PluginError(
+                f"plugin {name}: {label} names one twice",
+                reason="invalid_manifest",
+                plugin=name,
+            )
+    asks = "host_task.ask" in manifest.commands
+    if manifest.host_tasks and not asks:
+        raise PluginError(
+            f"plugin {name}: hostTasks need the command host_task.ask in commands",
+            reason="invalid_manifest",
+            plugin=name,
+        )
+    if asks and not manifest.host_tasks:
+        raise PluginError(
+            f"plugin {name}: the command host_task.ask needs the hostTasks it may ask for",
             reason="invalid_manifest",
             plugin=name,
         )
