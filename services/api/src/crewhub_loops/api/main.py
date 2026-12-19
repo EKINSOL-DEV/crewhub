@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import secrets
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -112,8 +111,6 @@ async def _provision(state: AppState) -> None:
     run_dir = state.settings.socket_path.parent  # XS/run: the file the job units wait for
     ready = False
     attention: list[str] | None = None  # CL-762: what `keys-attention` says now (None: no file)
-    run_id = secrets.token_hex(8)  # CL-843: not a secret; ties `lane-ready` to THIS `keys-ready`
-    lane = service_provision.LaneReadiness(run_dir, run_id)
 
     def on_tick(result: service_provision.Tick) -> None:
         nonlocal ready, attention
@@ -121,21 +118,18 @@ async def _provision(state: AppState) -> None:
             run_dir, service_provision.jobs_attention(result, label), attention
         )
         if service_provision.jobs_ready(result, label) and not ready:
-            service_provision.write_ready(run_dir, run_id)
+            service_provision.write_ready(run_dir)
             ready = True
             logger.info("provision: the keys of this machine and its agents exist")
-        lane.update(result)  # CL-843: its own file; a failure is logged there, the round goes on
 
     try:
-        final = await service_provision.run(
+        await service_provision.run(
             state.db,
             lambda: service_keys.DirKeystore(secrets_dir),
             label,
             on_tick=on_tick,
             install_id=state.settings.install_id,  # CL-762: the record of the files it makes
         )
-        while not lane.update(final):  # the round is complete, but lane-ready is not written yet
-            await asyncio.sleep(service_provision.TICK_SECONDS)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - the API goes on; a person looks at the log
@@ -285,9 +279,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # lifespan ends (so before a request is served and before anything can see this API
             # as started); the launcher drops it before the process exists
             await asyncio.to_thread(service_provision.clear_ready, settings.socket_path.parent)
-            await asyncio.to_thread(  # CL-843: the same for the lane watcher's file
-                service_provision.clear_lane_ready_at_start, settings.socket_path.parent
-            )
             # CL-762: the same for the keys on attention; a notice: a failure never stops the start
             await asyncio.to_thread(
                 service_provision.clear_attention_at_start, settings.socket_path.parent

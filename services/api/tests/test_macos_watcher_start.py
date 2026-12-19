@@ -19,7 +19,6 @@ POSTMAN = [PYTHON, "-B", f"{XD}/current/scripts/postman-watch"]
 LANE = [PYTHON, "-I", "-B", f"{XD}/current/scripts/lane-watch"]
 SOCKET = "/local/run/api.sock"
 READY = "/local/run/keys-ready"
-LANE_READY = "/local/run/lane-ready"
 KEY = "/private/agent-lane-watch.key"
 PENDING = "/private/.pending-agent-lane-watch"
 
@@ -28,12 +27,18 @@ class ChildStartedError(Exception):
     """Stop the test at the child process boundary."""
 
 
+class RejectedError(Exception):
+    """What the release client raises for a 401 (a CliError there)."""
+
+
 @pytest.fixture
 def mac(monkeypatch):
     state = SimpleNamespace(
         now=0.0, files={SOCKET: stat.S_IFSOCK}, handlers={}, log=io.StringIO(), tick=lambda: None
     )
-    state.ids = {}  # the run id in each readiness file of the API (keys-ready, lane-ready)
+    state.presented = []  # when the launcher presented the lane key to the API (the fake release client below)
+    # the API that answers now
+    state.answer = lambda: {"principal": {"id": "lane-watch", "kind": "agent"}}
 
     class FakePath(PosixPath):
         def resolve(self):
@@ -52,7 +57,18 @@ def mac(monkeypatch):
 
     monkeypatch.setattr(service_jobs, "Path", FakePath)
     monkeypatch.setattr(service_jobs, "__file__", f"{XD}/bin/service_jobs.py")
-    monkeypatch.setattr(service_jobs, "_read_marker", lambda path: state.ids.get(str(path)))
+
+    class FakeApi:  # the release's client: `GET /api/auth/me` with the agent's own key file
+        def __init__(self, agent, **_options):
+            assert agent == "lane-watch"
+
+        def request(self, method, path, timeout):
+            assert (method, path) == ("GET", "/api/auth/me") and timeout <= 2.0
+            state.presented.append(state.now)
+            return state.answer()
+
+    client = SimpleNamespace(agent_name=lambda: "lane-watch", Api=FakeApi)
+    monkeypatch.setattr(service_jobs, "_release_client", lambda: client)
     monkeypatch.setattr(
         service_jobs, "sys", SimpleNamespace(platform="darwin", path=[], stderr=state.log)
     )
@@ -82,17 +98,17 @@ def test_first_launch_waits_for_provisioning_then_starts_once(mac, command):
     def provision():
         if mac.now >= 2:
             mac.files[READY] = stat.S_IFREG
-            mac.ids[READY] = "run-2"
             mac.files[KEY] = stat.S_IFREG | 0o400
             mac.files[PENDING] = stat.S_IFREG
         if mac.now >= 4:
             mac.files.pop(PENDING, None)
-            mac.ids[LANE_READY] = "run-2"  # the API confirmed the lane watcher's key in this run
 
     mac.tick = provision
     with pytest.raises(ChildStartedError):
         service_jobs.scrub_run(command)
     assert mac.now == (4 if command == LANE else 2)
+    # the key was judged by the live API, right before the start
+    assert mac.presented == ([4] if command == LANE else [])
     assert mac.start.call_count == 1
     assert mac.start.call_args.args == (command,)
     env = mac.start.call_args.kwargs["env"] or {}
@@ -111,7 +127,6 @@ def test_first_launch_waits_for_provisioning_then_starts_once(mac, command):
         "linked lane key",
         "pending",
         "not confirmed",
-        "confirmed in an earlier run",
     ],
 )
 def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
@@ -124,13 +139,9 @@ def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
     if cause == "pending":
         mac.files[KEY] = stat.S_IFREG | 0o400
         mac.files[PENDING] = stat.S_IFREG
-    if (
-        cause.startswith("confirmed") or cause == "not confirmed"
-    ):  # a fit key file the API did not confirm now
+    if cause == "not confirmed":  # a fit key file whose key the API does not accept now
         mac.files[KEY] = stat.S_IFREG | 0o400
-        mac.ids[READY] = "run-2"
-        if cause.startswith("confirmed"):
-            mac.ids[LANE_READY] = "run-1"
+        mac.answer = Mock(side_effect=RejectedError("invalid_api_key"))
     command = HOST if cause in ("no marker", "linked marker", "stale socket") else LANE
     code = service_jobs.scrub_run(command)
     assert code == 1 and mac.now == 95
@@ -142,7 +153,9 @@ def test_missing_or_unusable_key_times_out_without_paths_or_child(mac, cause):
     if command == LANE:
         assert "lane watcher key" in failure
         assert ("confirm" in failure) == ("confirm" in cause)
-        mac.probe.connect.assert_not_called()
+        if cause != "not confirmed":
+            mac.probe.connect.assert_not_called()
+            assert mac.presented == []  # the key is presented only once everything else is there
     else:
         assert ("socket" if cause == "stale socket" else "service keys") in failure
     assert "/" not in mac.log.getvalue()
@@ -197,3 +210,47 @@ def test_a_stop_that_arrives_while_the_child_is_created_reaches_it_exactly_once(
         ["/bin/crewhub-backup"]
     )  # the scrubber cannot start here: the job is stopped (exit 6)
     assert child.send_signal.call_args_list == [((signal.SIGTERM,),)]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # an older key file restored, or the key revoked or replaced since provisioning
+        RejectedError("invalid_api_key"),
+        {"principal": {"id": "host-watch", "kind": "agent"}},  # the file holds another agent's key
+        {"principal": {"id": "lane-watch", "kind": "user"}},
+        {},
+    ],
+)
+def test_lane_watch_starts_only_on_a_key_the_live_api_accepts_now_and_backs_off(mac, answer):
+    """CL-843 (review r1): a fit lane key file (0400, no pending marker) and keys-ready are not enough: the key itself must be
+    the one the API that answers now registers for lane-watch. A rejected key is presented at most seven times in the 95 s
+    wait: the API's invalid-key limit is shared by every key (20 a minute)."""
+    mac.files[READY] = stat.S_IFREG
+    mac.files[KEY] = stat.S_IFREG | 0o400
+    mac.answer = Mock(side_effect=answer) if isinstance(answer, Exception) else (lambda: answer)
+    assert service_jobs.scrub_run(LANE) == 1
+    mac.start.assert_not_called()
+    assert mac.presented == [0, 2, 6, 14, 30, 62, 94]
+    assert "confirm the lane watcher key" in mac.log.getvalue().splitlines()[-1]
+
+
+def test_an_api_restart_between_checks_is_judged_by_the_new_api_before_the_start(mac):
+    """CL-843 (review r1): the API is replaced while the launcher waits. The lane key is judged at the moment of use, by the API
+    that answers then: the start follows the new API's own confirmation, never an earlier one."""
+    mac.files[READY] = stat.S_IFREG
+    mac.files[KEY] = stat.S_IFREG | 0o400
+    # the old API goes, the new one is not ready yet
+    answers = iter([ConnectionResetError(), RejectedError("invalid_api_key")])
+
+    def answer():
+        reply = next(answers, None)
+        if reply is None:
+            return {"principal": {"id": "lane-watch", "kind": "agent"}}
+        raise reply
+
+    mac.answer = answer
+    with pytest.raises(ChildStartedError):
+        service_jobs.scrub_run(LANE)
+    assert mac.presented == [0, 2, 6]
+    assert mac.now == 6  # started at the moment of the accepted check, not before

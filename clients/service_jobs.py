@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 SYSTEMCTL = ("/usr/bin/systemctl", "/bin/systemctl")
 LAUNCHCTL = "/bin/launchctl"  # macOS (CL-536 slice 7): the same three jobs are launchd agents `dev.crewhub.<job>[.<lab suffix>]`; `launchctl print` is read into the same properties systemd reports
@@ -229,34 +230,45 @@ def _lane_key_ready() -> bool:
     return False
 
 
-def _read_marker(path: Path) -> str | None:
-    """CL-843: the run id in a readiness file of the API (`keys-ready`, `lane-ready`; not a secret), or None when it
-    is not a small regular file of ours. Opened without following a link."""
+LANE_CONFIRM = "the service to confirm the lane watcher key"
+# CL-843 (review r1): the gaps between two live checks of the lane key. The API counts every rejected key in ONE limit for all
+# keys (20 a minute, then 60 s locked for everyone: `auth/agents.py` BearerLimiter), so a key it rejects is presented at most
+# seven times in one 95 s wait (at 0, 2, 6, 14, 30, 62 and 94 s), and launchd's 30 s restart gap keeps it under four a minute.
+LIVE_KEY_GAPS = (2.0, 4.0, 8.0, 16.0, 32.0)
+
+
+def _release_client() -> Any:
+    """The active release's own client module (`XD/current/clients/crewhub.py`), the code lane-watch itself sends its key with."""
+    clients = str(Path(__file__).resolve().parent.parent / "current" / "clients")
+    if clients not in sys.path:
+        sys.path.insert(0, clients)
+    import crewhub  # noqa: PLC0415 - the release's client, loaded only for the lane watcher's start
+
+    return crewhub
+
+
+def _lane_key_live(deadline: float) -> bool:
+    """CL-843 (review r1): the key in the lane watcher's key file is the one the service has registered NOW, checked at the moment
+    of use: one `GET /api/auth/me` with that file, through the release's client, to the API that answers now, must name the agent
+    `CREWHUB_AGENT`. No marker file can go stale: a key revoked or replaced, a key file restored from an older install, or an API
+    restarted since an earlier check is judged on this request. The key is never printed; any failure is False."""
+    budget = deadline - time.monotonic()
+    if budget <= 0:
+        return False
     try:
-        fd = os.open(os.fspath(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 64:
-            return None
-        return os.read(fd, 65).decode("ascii").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    finally:
-        os.close(fd)
+        client = _release_client()
+        agent = client.agent_name()
+        api = client.Api(agent, labelled=False, wait_for_socket=False)
+        data = api.request("GET", "/api/auth/me", timeout=min(2.0, budget))
+    except Exception:  # noqa: BLE001 - a missing client, a refused key file, a 401 or a lost connection: not confirmed
+        return False
+    principal = data.get("principal") if isinstance(data, dict) else None
+    return isinstance(principal, dict) and principal.get("kind") == "agent" and principal.get("id") == agent
 
 
-def _lane_confirmed(run: Path) -> bool:
-    """CL-843: the API confirmed the lane watcher's key in THIS run: `lane-ready` holds the run id `keys-ready` holds.
-    A file of an earlier run holds another id, so it never admits the watcher."""
-    run_id = _read_marker(run / "keys-ready")
-    return bool(run_id) and _read_marker(run / "lane-ready") == run_id
-
-
-def _waiting_for(watcher: str, deadline: float) -> str | None:
+def _waiting_for(watcher: str, deadline: float, live_due: bool = True) -> str | None:
     """Return a fixed, path-free reason while provisioning or a restart is in progress. `deadline`: the monotonic end
-    of the wait, the socket probe's cap."""
+    of the wait, the probes' cap. `live_due`: the lane key's live check may be made now (`LIVE_KEY_GAPS`)."""
     path = Path(os.environ.get("CREWHUB_SOCKET", ""))
     if not path.is_absolute() or not path.name:
         return "the service socket"
@@ -274,8 +286,6 @@ def _waiting_for(watcher: str, deadline: float) -> str | None:
         return "the service keys"
     if watcher == "lane-watch" and not _lane_key_ready():
         return "the lane watcher key"
-    if watcher == "lane-watch" and not _lane_confirmed(path.parent):
-        return "the service to confirm the lane watcher key"
     # A crash can leave both the old socket and marker behind. Send no data.
     budget = deadline - time.monotonic()  # read right before the probe: the checks above take time too
     if budget <= 0:
@@ -286,6 +296,8 @@ def _waiting_for(watcher: str, deadline: float) -> str | None:
             probe.connect(os.fspath(path))
     except OSError:
         return "the service socket"
+    if watcher == "lane-watch" and not (live_due and _lane_key_live(deadline)):
+        return LANE_CONFIRM  # the last check, right before the start: the key is judged by the API that answers now
     return None
 
 
@@ -293,11 +305,16 @@ def _wait_for_keys(watcher: str, stopped: Callable[[], int]) -> int:
     deadline = time.monotonic() + KEY_WAIT_S
     announced = False
     missing = "the service"
+    gaps = iter(LIVE_KEY_GAPS)
+    live_at = 0.0  # when the lane key's next live check may be made
     while not stopped():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        reason = _waiting_for(watcher, deadline)
+        live_due = time.monotonic() >= live_at
+        reason = _waiting_for(watcher, deadline, live_due)
+        if reason == LANE_CONFIRM and live_due:  # the key was presented and not confirmed: wait longer before the next try
+            live_at = time.monotonic() + next(gaps, LIVE_KEY_GAPS[-1])
         if reason is not None:
             missing = reason  # the latest reason, also when this probe ended past the deadline
         remaining = deadline - time.monotonic()

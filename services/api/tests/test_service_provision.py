@@ -7,7 +7,6 @@ failed registration takes the key it made away again; the sweep the API runs end
 import asyncio
 import hashlib
 import sqlite3
-from pathlib import Path
 
 import pytest
 
@@ -460,52 +459,3 @@ def test_the_lane_watch_gets_its_agent_and_key_and_never_holds_the_jobs_back(
         assert sp.jobs_ready(failed, "box") and sp.jobs_attention(failed, "box") == []
     said = [r for r in caplog.records if "lane watch" in r.getMessage()]
     assert len(said) == 1, "a failure that lasts is warned once, not every round"
-
-
-LANE_KEY = f"agent-{sp.LANE_WATCH_AGENT}.key"
-
-
-@pytest.fixture
-def run_folder(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """CL-843: the run folder's readiness files, in a dict (name -> text)."""
-    files: dict[str, str] = {}
-    monkeypatch.setattr(
-        sp, "_put_marker", lambda _folder, name, text: files.__setitem__(name, text)
-    )
-    monkeypatch.setattr(sp, "clear_lane_ready", lambda _folder: files.pop(sp.LANE_READY_FILE, None))
-    return files
-
-
-def test_lane_ready_says_only_a_key_this_api_knows_and_is_withdrawn_when_it_no_longer_is(
-    run_folder: dict[str, str],
-) -> None:
-    lane = sp.LaneReadiness(Path("/run"), "run-7")
-    seen = []
-    for word in ("attention", "left", "made", "attention", "kept"):
-        assert lane.update(sp.Tick(words={LANE_KEY: word}))
-        seen.append(run_folder.get(sp.LANE_READY_FILE))
-    assert seen == [None, None, "run-7", None, "run-7"]
-    assert lane.update(sp.Tick(words={"agent-builder.key": "made"}))  # a round with no lane word
-    assert sp.LANE_READY_FILE not in run_folder
-
-
-def test_a_failed_lane_ready_write_is_said_once_and_tried_again(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    written: list[str] = []
-    failures = [OSError(28, "no space"), OSError(28, "no space")]
-
-    def put(_folder: Path, name: str, text: str) -> None:
-        if failures:
-            raise failures.pop()
-        written.append(f"{name}={text}")
-
-    monkeypatch.setattr(sp, "_put_marker", put)
-    lane = sp.LaneReadiness(Path("/run"), "run-7")
-    made = sp.Tick(words={LANE_KEY: "made"})
-    assert [lane.update(made) for _ in range(3)] == [False, False, True]
-    assert written == [f"{sp.LANE_READY_FILE}=run-7"]
-    warnings = [
-        r.getMessage() for r in caplog.records if "lane watcher's readiness" in r.getMessage()
-    ]
-    assert warnings == ["provision: the lane watcher's readiness could not be written (OSError)"]
