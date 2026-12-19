@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, PluginManifest
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
@@ -186,16 +187,21 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
     """The registry snapshot: what the real loader recorded of the repository's own three plugins
-    (their routes, timer, undos and capabilities), read from the app's `services`. hello is on SDK 2
-    (it may add a comment, nothing else); git and bitbucket are still SDK 1 and hold none."""
+    (their routes, timer, undos and capabilities), read from the app's `services`. hello (one comment) and
+    bitbucket (one host task) are on SDK 2; git is still SDK 1 and holds none."""
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
         installed = registry.describe_installed()
         seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
         assert installed["declared"] == []  # none of the three registers an undo
-        assert installed["capabilities"] == [  # S4: hello's one command, from its manifest
-            {"feature": "hello", "commands": ["comment.create"], "host_tasks": []}
+        assert installed["capabilities"] == [  # what the two SDK 2 manifests declare, nothing else
+            {
+                "feature": "bitbucket",
+                "commands": ["host_task.ask"],
+                "host_tasks": ["twg.bitbucket.prs"],
+            },
+            {"feature": "hello", "commands": ["comment.create"], "host_tasks": []},
         ]
         jobs = [
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
@@ -217,20 +223,14 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
             for r in installed["routes"]
         )
         assert mounted == owned
-        # the one thing a user sees change: the catalogue answer for hello (sdk 2, the range, compatible)
-        meta = manifest_meta(read_manifest(ROOT / "plugins" / "hello"), {})
-        assert meta.compatibility.model_dump() == {
-            "sdk": 2,
-            "hooks": ">=2.1.0 <3.0.0",
-            "compatible": True,
-        }
-        # the one thing a user sees change: the catalogue answer for hello (sdk 2, the range, compatible)
-        meta = manifest_meta(read_manifest(ROOT / "plugins" / "hello"), {})
-        assert meta.compatibility.model_dump() == {
-            "sdk": 2,
-            "hooks": ">=2.1.0 <3.0.0",
-            "compatible": True,
-        }
+        # the one thing a user sees change: the catalogue answer of each moved plugin
+        for moved in ("bitbucket", "hello"):
+            meta = manifest_meta(read_manifest(ROOT / "plugins" / moved), {})
+            assert meta.compatibility.model_dump() == {
+                "sdk": 2,
+                "hooks": ">=2.1.0 <3.0.0",
+                "compatible": True,
+            }, moved
     assert seen == [
         ("bitbucket", "GET", "/projects/{slug}/machine"),
         ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
@@ -253,45 +253,57 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
 def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
     """CL-858 (S4): data that can break. It holds the migration step both SDKs share (`_migrate`) to
     "applies nothing and keeps every row, the version and the checksum" for each real plugin that
-    has moved to SDK 2 (S5 and S6 add theirs). It cannot tell SDK 1 from SDK 2: the proof of the
-    MOVE itself, the SDK 2 order of register, publish, migrate, open on data that is already there,
-    is the deploy proof's two loads (start as SDK 1, then as SDK 2, on the same data)."""
+    has moved to SDK 2 (S6 adds git's). Every own table of the plugin holds a row, the obsolete
+    `p_bitbucket_machine` included (nothing reads or writes it, so it must stay as it is). It cannot
+    tell SDK 1 from SDK 2: the proof of the MOVE itself, the SDK 2 order of register, publish,
+    migrate, open on data that is already there, is the deploy proof's two loads (start as SDK 1,
+    then as SDK 2, on the same data)."""
     db = _world()
     project_id = str(db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"])  # type: ignore[index]
-    seeds = {  # one row in each plugin's own table
+    host_id, _, _ = HostKeys(db).enroll("mac-a", host_key_digest("chh_" + "A" * 43), local=True)
+    seeds = {  # a row in each of a plugin's own tables: (insert, select)
+        "bitbucket": (
+            (
+                "INSERT INTO p_bitbucket_repos (project_id, workspace, repo, updated_at, updated_by)"
+                " VALUES (:p, 'ws', 'repo', '2026-01-01T00:00:00Z', 'lead')",
+                "SELECT project_id, workspace, repo, updated_at, updated_by FROM p_bitbucket_repos",
+            ),
+            (
+                "INSERT INTO p_bitbucket_last (project_id, task_id, asked_at, kept_result, kept_at,"
+                " last_word, last_word_at) VALUES (:p, 'ht_1', '2026-01-01T00:00:00Z', '[]',"
+                " '2026-01-01T00:00:01Z', 'ok', '2026-01-01T00:00:01Z')",
+                "SELECT * FROM p_bitbucket_last",
+            ),
+            (
+                "INSERT INTO p_bitbucket_machine (id, host_id, updated_at, updated_by)"
+                " VALUES (1, :h, '2026-01-01T00:00:00Z', 'lead')",
+                "SELECT id, host_id, updated_at, updated_by FROM p_bitbucket_machine",
+            ),
+        ),
         "hello": (
-            "INSERT INTO p_hello_greetings (project_id, text, updated_at, updated_by)"
-            " VALUES (?, 'Hi there', '2026-01-01T00:00:00Z', 'lead')",
-            "SELECT project_id, text, updated_at, updated_by FROM p_hello_greetings",
+            (
+                "INSERT INTO p_hello_greetings (project_id, text, updated_at, updated_by)"
+                " VALUES (:p, 'Hi there', '2026-01-01T00:00:00Z', 'lead')",
+                "SELECT project_id, text, updated_at, updated_by FROM p_hello_greetings",
+            ),
         ),
     }
     moved = [(f, m) for f, m in discover_plugins(ROOT / "plugins") if m.sdk == 2]
     assert [f.name for f, _m in moved] == sorted(seeds)  # a plugin that moves is added to `seeds`
+    schema_sql = "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?"
     for folder, manifest in moved:
         applied = migrations.apply(db, manifest.id, folder)  # what its SDK 1 days left behind
-        insert, select = seeds[manifest.id]
-        with db.write() as conn:
-            conn.execute(insert, (project_id,))
-        rows = [tuple(r) for r in db.query(select)]
-        schema = tuple(
-            db.query_one(
-                "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?", (manifest.id,)
-            )
-            or ()  # type: ignore[arg-type]
-        )
+        rows = []
+        for insert, select in seeds[manifest.id]:
+            with db.write() as conn:
+                conn.execute(insert, {"p": project_id, "h": host_id})
+            rows.append((select, [tuple(r) for r in db.query(select)]))
+        schema = tuple(db.query_one(schema_sql, (manifest.id,)) or ())  # type: ignore[arg-type]
         installed, before = _migrate(SimpleNamespace(db=db), manifest, folder)  # type: ignore[arg-type]
         assert (before, installed.version_applied) == (applied, applied)  # 0 applied now
-        assert [tuple(r) for r in db.query(select)] == rows and len(rows) == 1
-        assert (
-            tuple(
-                db.query_one(
-                    "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?",
-                    (manifest.id,),
-                )
-                or ()  # type: ignore[arg-type]
-            )
-            == schema
-        )
+        for select, was in rows:
+            assert [tuple(r) for r in db.query(select)] == was and len(was) == 1, select
+        assert tuple(db.query_one(schema_sql, (manifest.id,)) or ()) == schema  # type: ignore[arg-type]
 
 
 def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:

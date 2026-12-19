@@ -13,16 +13,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins
+from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_manifest
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from sdk2_context import opened_sdk2_context
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -171,6 +174,62 @@ def test_a_folders_only_host_key_reads_and_answers_nothing_of_it(world: World) -
         world.answer("ht_" + "0" * 12, {"word": "failed", "version": 1}, folders, key).status_code
         == 403
     )
+
+
+def test_the_real_bitbucket_sdk2_context_asks_only_what_it_declared_for_a_person_on_this_computer(
+    project_db: Any,
+) -> None:
+    """CL-858 (S5): the SDK 2 context of the real bitbucket manifest (`host_task.ask`, one task). It
+    asks its own task, on the enrolled local computer, for a person. Every other task is refused
+    (another plugin's, one the core does not know, a core-only one), also after the plugin widens
+    the manifest it can see; an agent is refused; an unknown host and a registered computer that is
+    not this one are `not_found`; another plugin's result is not readable."""
+    db = project_db
+    local, _, _ = HostKeys(db).enroll("mac-a", host_key_digest(KEY_A), local=True)
+    elsewhere, _ = record_other_host(db, "mac-b", host_key_digest(KEY_B))
+    bb = opened_sdk2_context(read_manifest(ROOT / "plugins" / "bitbucket"), db, Bus())
+    other = opened_sdk2_context(
+        PluginManifest.model_validate(
+            {
+                "id": "other",
+                "version": "0.1.0",
+                "title": "Other",
+                "sdk": 2,
+                "requires": {"hooks": ">=2.1.0 <3.0.0"},
+                "commands": ["host_task.ask"],
+                "hostTasks": ["git.gh.commits"],
+            }
+        ),
+        db,
+        Bus(),
+    )
+    values = {"workspace": "ws", "repo": "repo"}
+    ada = Principal(id="ada", kind="user", display_name="ada", via="session", role="admin")
+    leader = Principal(
+        id="leader", kind="agent", display_name="leader", via="key", agent_role="lead"
+    )
+    asked = bb.host_task(TASK, values, asked_by=ada)  # this computer, a person: asked
+    assert asked["values"] == values and bb.host_task_result(asked["id"]) is not None
+    assert (
+        db.query_one("SELECT host_id FROM host_tasks WHERE id = ?", (asked["id"],))["host_id"]
+        == local
+    )  # type: ignore[index]
+    assert other.host_task_result(asked["id"]) is None  # another plugin's result is not its own
+    bb.manifest.host_tasks.append(
+        "git.gh.commits"
+    )  # what the plugin sees is a copy: nothing widens
+    for task in ("git.gh.commits", "twg.jira.issues", "git.clone"):
+        with pytest.raises(PluginError, match="not a host task it declares"):
+            bb.host_task(task, {}, asked_by=ada)
+    with pytest.raises(PluginError, match="not a host task it declares"):
+        other.host_task(TASK, values, asked_by=ada)  # the other plugin did not declare it
+    with pytest.raises(ApiError) as agent:
+        bb.host_task(TASK, values, asked_by=leader)
+    assert agent.value.status == 403
+    for host in ("hs_" + "0" * 12, elsewhere):  # no such host; a registered one that is not local
+        with pytest.raises(ApiError) as wrong:
+            bb.host_task(TASK, values, host, asked_by=ada)
+        assert wrong.value.code == "not_found", host
 
 
 def test_only_a_declared_task_of_the_closed_list_a_person_and_checked_values(

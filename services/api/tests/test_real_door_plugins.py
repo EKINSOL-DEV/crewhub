@@ -48,10 +48,10 @@ ANY_HUMAN = ("member", "another admin")
 
 # Every function the plugin routes could use to leave the process, replaced by a fake that fails the test when it is called (`_no_outside_work`).
 NEVER_CALLED = (
-    "crewhub_loops.plugins.context.PluginContext.host_task",  # asks an enrolled machine for a task (the only way `git` and `bitbucket` reach one)
+    "crewhub_loops.plugins.context.ContextBase.host_task",  # asks an enrolled machine for a task (the only way `git` and `bitbucket` reach one)
     "crewhub_loops.domain.host_tasks.ask",  # what `host_task` calls: the row a machine would pick up
     "crewhub_loops.domain.host_tasks.ask_tx",  # the same, inside a transaction
-    "crewhub_loops.plugins.context.PluginContext.http",  # a plugin's HTTP client
+    "crewhub_loops.plugins.context.ContextBase.http",  # a plugin's HTTP client
     "crewhub_loops.plugins.http.plugin_client",  # the client itself
     "crewhub_loops.plugins.context.plugin_client",  # the SAME function, as `plugins/context.py` captured it by name (`from ... import plugin_client`)
     "socket.socket.connect",  # every outgoing connection (git, ssh, http, a machine)
