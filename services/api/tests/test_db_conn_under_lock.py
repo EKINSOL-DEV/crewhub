@@ -87,7 +87,9 @@ def _uses(source: str) -> list[tuple[str, int, str, str]]:
             receiver = used.group(1)
             if receiver in OWN:
                 continue
-            held = re.compile(re.escape(receiver) + r"\.lock\b")
+            held = re.compile(
+                r"(?<![\w.])" + re.escape(receiver) + r"\.lock\b"
+            )  # the SAME receiver, whole
             depth, name, def_depth, block = _indent(text), "<module>", -1, None
             for above in range(at - 1, -1, -1):
                 before = lines[above]
@@ -165,6 +167,13 @@ def test_no_use_of_the_shared_connection_outside_its_lock() -> None:
         ("f", "unlocked")
     ]
     assert kinds("def f():\n    return get_db().conn.execute('x')\n") == [("f", "unlocked")]
+    # the receiver must be the same name, whole: `other_db.lock` and `x.db.lock` are not `db.lock`
+    assert kinds(
+        "def f(db, other_db):\n    with other_db.lock:\n        return db.conn.execute('x')\n"
+    ) == [("f", "unlocked")]
+    assert kinds("def f(db, x):\n    with x.db.lock:\n        return db.conn.execute('x')\n") == [
+        ("f", "unlocked")
+    ]
     assert kinds(
         "def f(db):\n    with db.lock:\n        tx = Tx(db.conn)\n    return tx.query('x')\n"
     ) == [("f", "outlives the lock")]
