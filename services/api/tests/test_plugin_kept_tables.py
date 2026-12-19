@@ -106,6 +106,29 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     assert [r[0] for r in db.conn.execute("SELECT id FROM p_other_notes")] == []
 
 
+def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() -> None:
+    # CL-879's own check, kept apart (CL-885 refuses a second write BLOCK before BEGIN, so that road no longer opens
+    # a new transaction): a raw transaction opened on the connection after SQLite ended the block's does not make
+    # the old handle usable again, although `in_transaction` is true.
+    db = Database(":memory:")
+    migrate(db.conn)
+    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
+        with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
+            old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+        db.conn.execute("BEGIN")  # a fresh transaction on the same connection
+        assert db.conn.in_transaction
+        with pytest.raises(PluginError, match="ended by SQLite"):
+            old.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'late')")
+        db.conn.execute("ROLLBACK")
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+
+
 def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes() -> None:
     db = Database(":memory:")
     migrated(db)

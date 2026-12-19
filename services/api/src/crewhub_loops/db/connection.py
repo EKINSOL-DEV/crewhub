@@ -55,7 +55,19 @@ class AuthorizerBusyError(RuntimeError):
     """`Database.authorizing` called while a window is open on the same connection."""
 
 
-def _block_owner() -> object:
+class _WriteBlock:
+    """CL-885: the one write-block state of a connection. Held by reference next to the connection
+    and the lock, so a copy of the Database (`copy.copy` shares both) shares it too: a twin can
+    neither open a block the guard must refuse nor keep a stale one open."""
+
+    __slots__ = ("open", "owner")
+
+    def __init__(self) -> None:
+        self.open = False
+        self.owner: object = None
+
+
+def block_owner() -> object:
     """CL-885: who holds a write block on this thread: its asyncio task, or None outside a loop."""
     try:
         return asyncio.current_task()
@@ -95,10 +107,9 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        # CL-885: a write block of THIS Database is open (read and set only under `lock`, so it
-        # is this thread's), and who opened it (`_block_owner`)
-        self._write_open = False
-        self._write_owner: object = None
+        # CL-885: whether a write block of this connection is open (read and set only under
+        # `lock`, so it is this thread's), and who opened it (`block_owner`)
+        self._write_block = _WriteBlock()
         # CL-852 (S5): who is told of every event a write transaction emits, or None (nothing
         # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
         self.event_observer: Callable[..., None] | None = None
@@ -209,9 +220,10 @@ class Database:
         with self.lock:
             # CL-885: refused before BEGIN, whatever `in_transaction` says (SQLite may have rolled
             # the open block back already: a BEGIN would then commit the inner write on its own)
-            if self._write_open:
-                raise NestedWriteBlockError(other_task=self._write_owner is not _block_owner())
-            self._write_open, self._write_owner = True, _block_owner()
+            block = self._write_block
+            if block.open:
+                raise NestedWriteBlockError(other_task=block.owner is not block_owner())
+            block.open, block.owner = True, block_owner()
             try:
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
@@ -247,4 +259,4 @@ class Database:
                         ) from exc
                     raise
             finally:
-                self._write_open, self._write_owner = False, None
+                block.open, block.owner = False, None
