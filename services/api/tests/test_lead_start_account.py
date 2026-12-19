@@ -1,15 +1,15 @@
 """CL-235: a restarted claude lead comes back on ITS account: the lead-start request the host reads carries the account's config directory (from the lane's desired account), never claude's default."""
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import lead_starts
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def test_the_lead_start_request_carries_the_lanes_account_directory_for_claude_only() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(

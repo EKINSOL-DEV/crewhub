@@ -9,11 +9,11 @@ import pytest
 
 from conftest import TEST_HOME as HOME
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import export
 from crewhub_loops.domain import inventory as inv
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
@@ -32,7 +32,7 @@ LANES = (
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for number, (name, kind, model, effort) in enumerate(LANES):
@@ -151,5 +151,5 @@ def test_a_word_outside_a_to_z_is_refused_by_the_export_and_the_import_and_its_r
 
 def _scratch() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     return db

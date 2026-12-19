@@ -10,18 +10,18 @@ from crewhub_loops.api.routers.agents import remove_agent
 from crewhub_loops.api.routers.projects import get_project
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.domain.agents import agent_extras
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 
 
 def test_remove_an_agent_takes_its_rows_and_refuses_a_live_key_and_a_project_lead() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -139,7 +139,7 @@ def test_the_cli_asks_herdr_first_and_never_removes_an_agent_that_is_listed_ther
 def test_the_lead_of_an_archived_project_is_removed_and_its_project_still_reads() -> None:
     """CL-552: an archived project is read-only, so its lead can never be handed over; only a LIVE project blocks the remove, and the sentence names only the live ones."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(

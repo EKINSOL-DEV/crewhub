@@ -25,6 +25,7 @@ from test_service_commands import (
     install,
     service_cmd,
 )
+from world_db import migrated
 
 SECRET = "a-password-typed-at-the-prompt-7f3c"
 NO_ADMIN = "no enabled admin of this install has a password: set one first (the test's sentence)"
@@ -344,10 +345,9 @@ def test_a_named_owner_who_is_disabled_or_demoted_is_brought_back_by_the_host_to
 ) -> None:
     """The coordinator's condition (round 1): the way out REALLY exists while the install says none. The web cannot (`domain/user_access.py`: any
     change to the owner's account, and re-enabling or promoting an admin, is owner-only), so it is the host tool, with its real functions."""
-    from conftest import runner
 
     db = Database(str(tmp_path / "crewhub.db"))
-    runner.migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         for who in ("ada", "bo"):  # the host tool refuses to take away the LAST enabled admin
             conn.execute(
@@ -386,14 +386,13 @@ def _host(
     lock_file: bool = True,
     no_install_key: bool = False,
 ) -> tuple[Path, object, Path]:
-    from conftest import runner
 
     home, run, _deps, lay, manifest = install(tmp_path)
     state = lay.xs / "state"
     state.mkdir(parents=True, exist_ok=True)
     os.chmod(state, 0o700)
     db = Database(str(state / "crewhub.db"))
-    runner.migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         conn.execute(
             "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('ada', 'user', 'Ada', 'now')"

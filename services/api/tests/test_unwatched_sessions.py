@@ -26,11 +26,11 @@ from crewhub_loops.contracts.lanes import (
     ObservedSession,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import lanes
 from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
 from test_lane_watch_pinned_to_the_contract import load_lane_watch
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 NOW = utcnow() - timedelta(minutes=5)
@@ -40,7 +40,7 @@ WATCHED = "acme"
 def world(extra: tuple[tuple[str, str, str, int, int], ...] = ()) -> Database:
     """Agents (id, session, role, disabled, external) and three projects, on an in-memory database made by the real migrations."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     agents = (

@@ -9,10 +9,10 @@ import pytest
 
 from crewhub_loops.contracts.lanes import LaneObservations, ObservedLane, ObservedSession
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import export, lanes
 from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
+from world_db import migrated
 
 T0 = utcnow() - timedelta(minutes=10)
 
@@ -21,7 +21,7 @@ def world(
     labels: tuple[tuple[str, str], ...] = (("host_a", "acme-ops"), ("host_b", "mac")),
 ) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     with db.write() as conn:

@@ -10,11 +10,12 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
+from crewhub_loops.db.migrate import MIGRATIONS_DIR
 from crewhub_loops.domain import agents, inventory
 from crewhub_loops.domain import lead_starts as ls
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 HOST = "hs_AAAAAAAAAAAA"
@@ -22,7 +23,7 @@ HOST = "hs_AAAAAAAAAAAA"
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -103,7 +104,7 @@ def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes
         if int(path.name.split("_")[0]) <= 59:
             shutil.copy(path, old / path.name)
     db = Database(":memory:")
-    assert migrate(db.conn, old) == 59
+    assert migrated(db, old) == 59
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -127,7 +128,7 @@ def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes
             f"INSERT INTO lead_start_requests (id, agent_id, requested_by, requested_at) VALUES ('ls_2', 'boing', '{OWNER_ID}', ?)",
             (now,),
         )
-    assert migrate(db.conn) >= 60
+    assert migrated(db) >= 60
     assert db.query_one("SELECT placement FROM agent_lanes")["placement"] == "split"
     rows = {
         r["id"]: r["answer"]
@@ -156,7 +157,7 @@ def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes
 
 def test_an_inventory_file_without_a_placement_imports_as_split_and_leaves_a_stored_one() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     head = "# session\tname\tkind\tpane\tcwd\tresume-session-id\textra-args\tenv\n"
     texts = {
         "agents.tsv": head + f"s\tboing\tclaude\tp1\t{HOME}/proj\t-\t--model opus\t\n",

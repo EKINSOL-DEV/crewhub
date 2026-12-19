@@ -4,10 +4,10 @@ tickets are written directly, the clock is passed in. It only REPORTS: one comme
 from datetime import datetime, timedelta
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import consistency
 from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
+from world_db import migrated
 
 NOW = utcnow()
 
@@ -18,7 +18,7 @@ def ago(minutes: int) -> str:
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("PRAGMA foreign_keys = OFF")
     with db.write() as conn:
         for pid, kind in (
