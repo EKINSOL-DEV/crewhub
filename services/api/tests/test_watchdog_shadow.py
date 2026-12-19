@@ -496,7 +496,13 @@ def test_a_really_held_sqlite_write_lock_stops_neither_the_tick_nor_the_stop(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ):
     """The SQLite wait is the worker's alone: a second connection to an in-memory database (a
-    shared-cache URI, never a file) holds the write lock for real."""
+    shared-cache URI, never a file) holds the write lock for real. The retry's own sleep (0.1 s in
+    `Database.write`) is replaced by a wait on an Event the test releases, so the worker stays
+    inside the retry exactly as long as the test wants and ends at once after."""
+    gate = threading.Event()
+    monkeypatch.setattr(
+        "crewhub_loops.db.connection.time", SimpleNamespace(sleep=lambda _s: gate.wait(5))
+    )
     uri = f"file:shadow{uuid.uuid4().hex}?mode=memory&cache=shared"
     real = sqlite3.connect
     with monkeypatch.context() as patch:
@@ -509,7 +515,8 @@ def test_a_really_held_sqlite_write_lock_stops_neither_the_tick_nor_the_stop(
     assert thread is not None
 
     def cleanup() -> None:
-        holder.execute("ROLLBACK")  # the lock goes: the worker's tries can end
+        gate.set()  # the retries go on: the held lock still fails every try, the worker ends
+        holder.execute("ROLLBACK")
         thread.join(3)
         holder.close()
         database.close()
@@ -525,7 +532,9 @@ def test_a_really_held_sqlite_write_lock_stops_neither_the_tick_nor_the_stop(
     else:
         pytest.fail("the worker never reached its write")
     assert shadow.submit([item("b")])  # the tick's side: no wait, though a write is stuck
+    began = time.monotonic()
     report = shadow.stop(0.02)  # the ONE deadline, with the worker inside SQLite's wait
+    assert time.monotonic() - began < 2.0  # it came back at its deadline, not with the worker
     assert report.worker_alive and report.skipped == 1 and report.tainted
 
 
