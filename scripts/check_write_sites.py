@@ -173,7 +173,7 @@ def seen_problems(doc: object) -> list[str]:
 
 def test_exists(tests_root: Path, ref: str) -> bool:
     path, _, name = ref.partition("::")
-    if not re.fullmatch(r"tests/[\w/.-]+\.py", path) or not re.fullmatch(r"test_\w+", name):
+    if not re.fullmatch(r"tests/(?:[\w-]+/)*[\w-]+\.py", path) or not re.fullmatch(r"test_\w+", name):
         return False
     target = tests_root / path
     return (
