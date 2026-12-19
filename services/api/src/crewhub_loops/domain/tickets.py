@@ -410,16 +410,14 @@ def _write_labels(tx: Tx, ticket_id: str, wanted: list[str]) -> None:
         for r in tx.query("SELECT label_id FROM ticket_labels WHERE ticket_id = ?", (ticket_id,))
     }
     want = set(wanted)
-    entries = [Entry("ticket_labels", "delete", ticket_id, key=i) for i in sorted(have - want)]
-    entries += [Entry("ticket_labels", "insert", ticket_id, key=i) for i in sorted(want - have)]
-    actions = tuple(
-        sorted(
-            {
-                "ticket.mark_ready" if e.key == AWAITING_DEPLOY_ID else "ticket.set_fields"
-                for e in entries
-            }
-        )
-    )
+
+    def entry(operation: str, label_id: str) -> Entry:
+        needed = "ticket.mark_ready" if label_id == AWAITING_DEPLOY_ID else "ticket.set_fields"
+        return Entry("ticket_labels", operation, ticket_id, key=label_id, actions=(needed,))
+
+    entries = [entry("delete", i) for i in sorted(have - want)]
+    entries += [entry("insert", i) for i in sorted(want - have)]
+    actions = tuple(sorted({a for e in entries for a in (e.actions or ())}))
     with authorize(tx, actions, tuple(entries)):
         for label_id in sorted(have - want):
             tx.execute(
