@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import sqlite3
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 
@@ -13,15 +14,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes, pairing_routes
 from crewhub_loops.auth import cli_logins as cl
 from crewhub_loops.db.connection import Database
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from owner_id import OWNER_ID
+from shared_app import as_built, served, shared_app
 
-REPO_CONFIG = Path(__file__).resolve().parents[3] / "config"
+REPO_CONFIG = Path(__file__).resolve().parents[3] / "config"  # imported by test_remotes_removed.py
 OWNER = OWNER_ID
 SESSION = "s" * 64
 
@@ -44,12 +44,9 @@ def login(db: Database, label: str = "laptop zsh") -> tuple[str, str]:
 
 
 @pytest.fixture
-def app(tmp_path: Path) -> FastAPI:
-    settings = Settings(
-        state_dir=tmp_path, db_path=Path(":memory:"), uploads_dir=tmp_path / "uploads",
-        config_dir=REPO_CONFIG, watchdog_mode="off",
-    )  # fmt: skip
-    return create_app(settings)
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database and what a test may leave on it are put back."""
+    yield from shared_app(real_door, monkeypatch)
 
 
 def _closed_pairs(app: FastAPI, methods: set[str]) -> list[tuple[str, str]]:
@@ -65,7 +62,7 @@ def _closed_pairs(app: FastAPI, methods: set[str]) -> list[tuple[str, str]]:
 def test_a_login_reaches_its_own_route_and_the_app_is_walked_whole_by_the_tests_below(
     app: FastAPI,
 ) -> None:
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         world(db)
         _, token = login(db)
@@ -97,7 +94,7 @@ def test_a_login_opens_its_own_routes_and_nothing_else_on_every_road(
     app: FastAPI, methods: tuple[str, ...], kind: str
 ) -> None:
     """CL-466: the walk of every route, one test per method group and per kind of token (the whole walk was 160 ms): a valid login and a dead one get the same answer."""
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         world(db)
         _, token = login(db)
@@ -115,7 +112,7 @@ def test_a_login_opens_its_own_routes_and_nothing_else_on_every_road(
 def test_the_code_contract_burns_after_five_wrong_tries_and_answers_one_sentence(
     app: FastAPI,
 ) -> None:
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         world(db)
         service = cl.CliLogins(db)
@@ -172,7 +169,7 @@ def test_the_code_contract_burns_after_five_wrong_tries_and_answers_one_sentence
 
 
 def test_nothing_renews_a_login_and_it_ends_with_its_session_or_its_owner(app: FastAPI) -> None:
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         world(db)
         service = cl.CliLogins(db)
@@ -277,7 +274,7 @@ def test_a_request_is_approved_by_the_owner_and_executed_once_by_its_own_login(
 ) -> None:
     from crewhub_loops.auth.service import token_hash
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         origin = owner_browser(http, db)
         service = cl.CliLogins(db)
@@ -342,7 +339,7 @@ def test_a_stale_request_a_failing_write_and_a_dead_session_change_nothing(app: 
     from crewhub_loops.auth.service import token_hash
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         world(db, session=token_hash(RAW))
         service = cl.CliLogins(db)
@@ -405,7 +402,7 @@ def test_a_stale_request_a_failing_write_and_a_dead_session_change_nothing(app: 
 def test_the_engine_limits_what_waits_and_refuses_what_it_does_not_know(app: FastAPI) -> None:
     from crewhub_loops.auth.service import token_hash
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         world(db, session=token_hash(RAW))
         service = cl.CliLogins(db)
@@ -498,7 +495,7 @@ def test_lead_new_makes_the_agent_its_key_and_its_lane_together_and_the_pane_onc
 ) -> None:
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         _, token, who = make_login(db)
         with db.write() as conn:
@@ -581,7 +578,7 @@ def test_key_lane_and_removal_are_bound_to_the_agent_and_lane_the_owner_saw(app:
     from crewhub_loops.domain.agent_admin import create_agent_rows
     from crewhub_loops.domain.tx import Tx
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, who = make_login(db)
         owner = engine.Principal(
@@ -671,7 +668,7 @@ def test_key_lane_and_removal_are_bound_to_the_agent_and_lane_the_owner_saw(app:
 def test_a_login_ends_itself_and_is_paced(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         login_id, token, _ = make_login(db)
         header = {"authorization": f"Bearer {token}"}
@@ -710,7 +707,7 @@ def test_the_fresh_installs_first_lane_of_the_postman_is_the_one_protected_excep
 ) -> None:
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, who = make_login(db)
         postman = db.query_one("SELECT herdr_session FROM agents WHERE principal_id = 'postman'")
@@ -755,7 +752,7 @@ def test_no_guard_of_the_domain_takes_a_login_for_a_person_or_an_agent(app: Fast
     from crewhub_loops.domain.agent_admin import create_agent_rows
     from crewhub_loops.domain.tx import Tx
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         login_id, _, who = make_login(db)
         assert who.is_human is False and who.is_admin is False and who.is_operator is False
@@ -799,7 +796,7 @@ def test_no_guard_of_the_domain_takes_a_login_for_a_person_or_an_agent(app: Fast
 def test_the_request_rows_only_move_forward_and_a_demotion_voids_what_waits(app: FastAPI) -> None:
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, who = make_login(db)
         owner = engine.Principal(
@@ -863,7 +860,7 @@ def test_the_owner_makes_a_code_in_the_browser_with_the_password_and_a_present_o
 ) -> None:
     from crewhub_loops.auth.service import token_hash
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         origin = owner_browser(http, db)
         service = app.state.chl.services["auth"]
@@ -906,7 +903,7 @@ def test_a_changed_credential_ends_a_code_a_login_and_an_approved_request(app: F
     from crewhub_loops.auth.service import token_hash
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         world(db, session=token_hash(RAW))
         service = cl.CliLogins(db)
@@ -980,7 +977,7 @@ def test_every_identity_an_operation_grants_authority_to_is_bound(app: FastAPI) 
     from crewhub_loops.domain.agent_admin import create_agent_rows
     from crewhub_loops.domain.tx import Tx
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, who = make_login(db)
         owner = engine.Principal(
@@ -1072,7 +1069,7 @@ def test_every_identity_an_operation_grants_authority_to_is_bound(app: FastAPI) 
 
 
 def test_attempts_are_charged_to_the_owning_login_only_and_survive(app: FastAPI) -> None:
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         _, token, _ = make_login(db)
         _, other, _ = make_login(db)
@@ -1110,7 +1107,7 @@ def test_attempts_are_charged_to_the_owning_login_only_and_survive(app: FastAPI)
 def test_the_anonymous_door_caps_its_body_and_one_parser_reads_the_authorization_header(
     app: FastAPI,
 ) -> None:
-    with TestClient(app, base_url="http://localhost") as http:
+    with served(app) as http:
         db = app.state.chl.db
         _, token, _ = make_login(db)
         big = http.post(
@@ -1142,7 +1139,7 @@ def test_the_lifecycle_leaves_its_evidence_and_a_browser_revoke_ends_what_waits(
     from crewhub_loops.auth.service import token_hash
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         login_id, _, who = make_login(db)
         service = cl.CliLogins(db)
@@ -1184,7 +1181,7 @@ def test_a_pane_permission_dies_with_the_agent_or_account_it_was_approved_for(ap
     """None of these changes moves the lane's revision, so the pane transaction checks each."""
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, who = make_login(db)
         with db.write() as conn:
@@ -1260,7 +1257,7 @@ def test_a_pane_permission_dies_with_the_agent_or_account_it_was_approved_for(ap
 def test_once_the_budget_is_spent_a_wrong_code_writes_nothing_to_the_failure_table(
     app: FastAPI,
 ) -> None:
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         world(db)
         service = cl.CliLogins(db)
@@ -1292,7 +1289,7 @@ def test_the_stored_card_keeps_the_reading_order_and_nothing_else_changes(app: F
         "v", "title", "operation", "target", "warnings", "fields", "before", "after", "terminal",
         "requestedAt", "expiresAt",
     ]  # fmt: skip
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         world(db, session=token_hash(RAW))
         _, code, _ = cl.CliLogins(db).create_code(OWNER, token_hash(RAW), OWNER)
@@ -1346,7 +1343,7 @@ def test_the_global_cap_on_open_requests_holds_across_owners(
     from crewhub_loops.api.errors import ApiError
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, first = make_login(db)
         other, second = second_owner(db)
@@ -1377,7 +1374,7 @@ def test_a_new_request_is_announced_live_to_its_owner_alone(app: FastAPI) -> Non
     from crewhub_loops.api.stream import EventFilter, fetch_events
     from crewhub_loops.domain import owner_requests as engine
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, first = make_login(db)
         other, _ = second_owner(db)
@@ -1412,7 +1409,7 @@ def test_an_observers_cursor_and_stream_seed_do_not_move_on_another_persons_hidd
     from crewhub_loops.domain import owner_requests as engine
     from crewhub_loops.domain.tx import Tx
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         _, _, first = make_login(db)
         agent = db.query_one("SELECT principal_id FROM agents WHERE disabled = 0 LIMIT 1")[
@@ -1536,7 +1533,7 @@ def test_the_event_list_answers_a_sealed_cursor_and_resumes_after_w_for_that_cal
     from crewhub_loops.auth.deps import Principal
     from crewhub_loops.domain.tx import Tx
 
-    with TestClient(app, base_url="http://localhost"):
+    with served(app):
         db = app.state.chl.db
         agent = db.query_one("SELECT principal_id FROM agents WHERE disabled = 0 LIMIT 1")[
             "principal_id"
@@ -1616,3 +1613,22 @@ def test_the_event_list_answers_a_sealed_cursor_and_resumes_after_w_for_that_cal
         finally:
             streams.SEED_WINDOW = 10_000
             streams.TIMING.heartbeat = 15.0
+
+
+def test_the_shared_app_is_put_back_between_tests(app: FastAPI, real_door: object) -> None:
+    """The world this module shares: what one test leaves (rows, a login, a dependency override, a service made on first use) is gone for the next,
+    by the same two steps every test of the module starts with (the world's reset, then `as_built`)."""
+    db = app.state.chl.db  # type: ignore[attr-defined]
+    world(db)
+    login_id, _ = login(db)
+    app.dependency_overrides[login] = lambda: None
+    app.state.chl.services["a service a test made"] = object()  # type: ignore[attr-defined]
+    real_door.reset()  # type: ignore[attr-defined]
+    as_built(app)
+    assert db.query_one("SELECT COUNT(*) AS n FROM cli_logins WHERE id = ?", (login_id,))["n"] == 0
+    assert (
+        db.query_one("SELECT COUNT(*) AS n FROM sessions WHERE token_hash = ?", (SESSION,))["n"]
+        == 0
+    )
+    assert app.dependency_overrides == {}
+    assert "a service a test made" not in app.state.chl.services  # type: ignore[attr-defined]

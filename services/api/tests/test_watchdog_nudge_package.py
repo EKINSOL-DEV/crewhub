@@ -931,11 +931,16 @@ def test_every_shipping_road_carries_the_plugins_folder_whole_and_writes_no_byte
 def test_no_path_in_src_calls_run_targeted_yet():
     """Dormant (CL-859 W3d): the watchdog keeps using core's own rules until the shadow slice. A
     CALL of `run_targeted` (or a reference to it as a value) anywhere in src; its definition and
-    words in comments do not count."""
+    words in comments do not count. Only a file whose text holds the name is parsed: a call or a
+    reference needs the name in the text (a name composed at run time, e.g. by getattr, is a
+    deliberate detour this test does not try to catch)."""
     src = ROOT / "services" / "api" / "src" / "crewhub_loops"
     used = []
     for path in src.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        text = path.read_text()
+        if "run_targeted" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
