@@ -1,0 +1,413 @@
+"""CL-853 S3 (§2.4): marking a person restricted, and converting them back. One transaction each.
+
+A restricted person (an Intake requester) is a member person whose newest `restriction_events` row
+is `set`. The request boundary (`api/security.py`) refuses them every route but the restricted
+allowlist from the first request after the marking commits; their open streams are closed in the
+marking's `after_commit`.
+
+WHO: a human admin in their own session (the route checks the session; this module the rest, in
+the write transaction): never themselves, never an admin or the owner (the owner is an admin; the
+database refuses a `set` for anyone but a member, migration 117).
+
+MARKING writes the `set` event and ends every live role row of the person in every project, with a
+new revision (`plan_kind = marking`) per project it touches. CONVERSION, the only way out, writes
+the `cleared` event, ends every Intake row, and writes the ordinary roles chosen in the preview as
+NEW rows (`source = conversion`; an ended row is never revived). While the installation is
+UNSEEDED (every installation before the seed) neither writes a role row: the event alone, and the
+boundary alone governs; a conversion then takes no roles, and the person reads and writes as an
+ordinary person does today.
+
+Both are previewed first. The confirmation carries the preview's hash, recomputed in the write
+transaction: a project revision, a role row, the person's state or the list of projects that
+changed in between is `stale` (409), so the revision check covers every project touched. Each is
+audited, and announced by the admin-only `restriction.updated` event, which the owner hears of as
+an owner notice (`domain/notifications.py` `owner_access_notices`).
+
+"Restricted" is read through `project_access.is_restricted`, the one place for that rule. A note:
+a principal id that is removed and created again keeps its restriction chain (no foreign key, on
+purpose); a re-created person whose newest event is `set` is restricted again, which fails closed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.permission_roles import LEAD_AGENT, ORDINARY_ROLES
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import audit, project_access
+from crewhub_loops.domain.agent_access import require_human_admin
+from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.project_access import is_restricted
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.ids import new_id
+from crewhub_loops.timeutil import now_iso
+
+Kind = Literal["marking", "conversion"]
+INTAKE_ROLE = "intake"
+# the roles a conversion may give a person: the ordinary presets, not the lead agent's (agents only)
+CONVERSION_ROLES: tuple[str, ...] = tuple(r.id for r in ORDINARY_ROLES if r is not LEAD_AGENT)
+MARK_AUDIT = "restriction.mark"
+CONVERT_AUDIT = "restriction.convert"
+OUTSTANDING_CAP = 50  # tickets listed per kind of outstanding work (the count is always exact)
+
+
+@dataclass(frozen=True)
+class Grant:
+    """A role a conversion gives in a project (by slug)."""
+
+    project: str
+    role: str
+
+
+def write_event(
+    tx: Tx, principal_id: str, event: Literal["set", "cleared"], operation_id: str, actor_id: str
+) -> int:
+    """Append the person's next restriction event (the triggers of migrations 116 and 117 refuse a
+    seq out of order, an event that changes nothing, and a `set` for anyone but a member) and emit
+    `restriction.updated`. Returns the event's seq."""
+    row = tx.query_one("SELECT coalesce(max(seq), 0) + 1 AS n FROM restriction_events")
+    seq = int(row["n"]) if row is not None else 1
+    tx.execute(
+        "INSERT INTO restriction_events (seq, principal_id, event, operation_id, recorded_by,"
+        " recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (seq, principal_id, event, operation_id, actor_id, now_iso()),
+    )
+    tx.emit(
+        "restriction.updated",
+        actor_id=actor_id,
+        payload={"principalId": principal_id, "event": event, "seq": seq},
+    )
+    return seq
+
+
+def _target(reader: Reader, principal_id: str, actor_id: str, owner_user_id: str | None) -> Any:
+    """The person to mark or convert, after the WHO rules that do not depend on the kind. The actor
+    is read again too: a write runs the preview inside its own transaction, so an admin demoted or
+    disabled after the request was authenticated is refused there (as `user_access` does)."""
+    require_human_admin(reader, actor_id)
+    row = reader.query_one(
+        "SELECT p.id, p.display_name, u.role FROM users u JOIN principals p"
+        " ON p.id = u.principal_id WHERE p.id = ?",
+        (principal_id,),
+    )
+    if row is None:
+        raise ApiError("not_found", "No such person", status=404)
+    if principal_id == actor_id:
+        raise ApiError("forbidden", "An admin never restricts or converts themselves", status=403)
+    if row["role"] == "admin" or (owner_user_id and principal_id == owner_user_id):
+        raise ApiError("conflict", "An admin or the owner is never restricted", status=409)
+    return row
+
+
+def _live_rows(reader: Reader, principal_id: str) -> dict[str, list[tuple[str, str]]]:
+    """project id -> the person's live (role, source) rows there, sorted."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in reader.query(
+        "SELECT project_id, role, source FROM project_roles"
+        " WHERE principal_id = ? AND to_rev IS NULL ORDER BY project_id, role, source",
+        (principal_id,),
+    ):
+        out.setdefault(str(r["project_id"]), []).append((str(r["role"]), str(r["source"])))
+    return out
+
+
+def _projects(reader: Reader) -> list[Any]:
+    return list(
+        reader.query(
+            "SELECT p.id, p.slug, p.name, (SELECT coalesce(max(revision), 0)"
+            " FROM project_access_revisions WHERE project_id = p.id) AS revision"
+            " FROM projects p ORDER BY p.slug"
+        )
+    )
+
+
+def _outstanding(reader: Reader, principal_id: str) -> dict[str, Any]:
+    """The work that stays on the tickets (§2.5): open tickets assigned to the person, and tickets
+    waiting on them. The person can no longer act on either; the marking lists them."""
+
+    def listed(column: str) -> dict[str, Any]:
+        rows = list(
+            reader.query(
+                f"SELECT key, title FROM tickets WHERE {column} = ? AND status != 'done'"  # noqa: S608 (a fixed column)
+                " AND archived_at IS NULL ORDER BY key",
+                (principal_id,),
+            )
+        )
+        return {
+            "count": len(rows),
+            "tickets": [{"key": r["key"], "title": r["title"]} for r in rows[:OUTSTANDING_CAP]],
+        }
+
+    return {"assigned": listed("assignee_id"), "waitingOn": listed("waiting_on_id")}
+
+
+def _hash(reader: Reader, body: dict[str, Any]) -> str:
+    """The preview's hash: its body plus the person's newest restriction-event seq, so a preview
+    taken before a whole restrict/convert cycle never confirms after it (the body alone can be the
+    same again)."""
+    hashed = {**body, "restrictionSeq": project_access.restriction_seq(reader, body["principalId"])}
+    return hashlib.sha256(
+        json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def preview_marking(
+    reader: Reader, principal_id: str, actor_id: str, owner_user_id: str | None
+) -> dict[str, Any]:
+    """What a marking would do, nothing written: the person, the state, per project the rows that
+    end (only where the person has live rows; none while unseeded), the outstanding work, and the
+    hash the confirmation carries."""
+    person = _target(reader, principal_id, actor_id, owner_user_id)
+    if is_restricted(reader, principal_id):
+        raise ApiError("conflict", "This person is restricted already", status=409)
+    state = project_access.access_state(reader)
+    live = _live_rows(reader, principal_id)
+    projects = [
+        {
+            "projectId": p["id"],
+            "slug": p["slug"],
+            "name": p["name"],
+            "revision": int(p["revision"]),
+            "ending": [{"role": role, "source": source} for role, source in live[p["id"]]],
+        }
+        for p in _projects(reader)
+        if p["id"] in live
+    ]
+    body: dict[str, Any] = {
+        "kind": "marking",
+        "principalId": principal_id,
+        "displayName": person["display_name"],
+        "state": state,
+        "projects": projects,
+        "outstanding": _outstanding(reader, principal_id),
+    }
+    return {**body, "hash": _hash(reader, body)}
+
+
+def preview_conversion(
+    reader: Reader,
+    principal_id: str,
+    actor_id: str,
+    owner_user_id: str | None,
+    grants: Sequence[Grant],
+) -> dict[str, Any]:
+    """What a conversion would do, nothing written: per project (EVERY project: an ordinary person
+    reads every project, so every one becomes visible) the Intake rows that end, the chosen roles
+    written as new rows, and the hash. While unseeded no row is written and no role may be chosen:
+    the person reads and writes as an ordinary person does today."""
+    person = _target(reader, principal_id, actor_id, owner_user_id)
+    if not is_restricted(reader, principal_id):
+        raise ApiError("conflict", "This person is not restricted", status=409)
+    state = project_access.access_state(reader)
+    projects = _projects(reader)
+    by_slug = {str(p["slug"]): p for p in projects}
+    chosen: dict[str, set[str]] = {}
+    for grant in grants:
+        if grant.project not in by_slug:
+            raise ApiError("not_found", f"No project {grant.project}", status=404)
+        if grant.role not in CONVERSION_ROLES:
+            raise ApiError(
+                "validation_error",
+                f"A conversion gives an ordinary role: {', '.join(CONVERSION_ROLES)}",
+                {"field": "roles", "role": grant.role},
+            )
+        chosen.setdefault(str(by_slug[grant.project]["id"]), set()).add(grant.role)
+    if chosen and not project_access.writes_access_rows(reader):
+        raise ApiError(
+            "conflict",
+            "Project access is not seeded yet: a conversion writes no roles",
+            {"state": state},
+        )
+    live = _live_rows(reader, principal_id)
+    body: dict[str, Any] = {
+        "kind": "conversion",
+        "principalId": principal_id,
+        "displayName": person["display_name"],
+        "state": state,
+        "projects": [
+            {
+                "projectId": p["id"],
+                "slug": p["slug"],
+                "name": p["name"],
+                "revision": int(p["revision"]),
+                "ending": [
+                    {"role": role, "source": source}
+                    for role, source in live.get(p["id"], [])
+                    if role == INTAKE_ROLE
+                ],
+                "granting": sorted(chosen.get(p["id"], ())),
+                "visible": True,
+            }
+            for p in projects
+        ],
+    }
+    return {**body, "hash": _hash(reader, body)}
+
+
+def _revise(
+    tx: Tx,
+    project_id: str,
+    principal_id: str,
+    operation_id: str,
+    kind: Kind,
+    actor_id: str,
+    ending: Sequence[tuple[str, str]],
+    granting: Sequence[str],
+) -> int:
+    """One new revision of the project: the rows in `ending` end in it, `granting` are born in it.
+    Called only for a project with rows to end or give, which exist only once seeded; the check is
+    the second lock (the database refuses a revision before the seed too)."""
+    project_access.require_seeded(tx)
+    row = tx.query_one(
+        "SELECT coalesce(max(revision), 0) + 1 AS n FROM project_access_revisions"
+        " WHERE project_id = ?",
+        (project_id,),
+    )
+    revision = int(row["n"]) if row is not None else 1
+    tx.execute(
+        "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
+        " saved_by, saved_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (project_id, revision, operation_id, kind, actor_id, now_iso()),
+    )
+    for role, source in ending:
+        tx.execute(
+            "UPDATE project_roles SET to_rev = ? WHERE project_id = ? AND principal_id = ?"
+            " AND role = ? AND source = ? AND to_rev IS NULL",
+            (revision, project_id, principal_id, role, source),
+        )
+    for role in granting:
+        tx.execute(
+            "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+            " VALUES (?, ?, ?, 'conversion', ?)",
+            (project_id, principal_id, role, revision),
+        )
+    tx.emit(
+        "project-access.revised",
+        actor_id=actor_id,
+        project_id=project_id,
+        payload={
+            "projectId": project_id,
+            "revision": revision,
+            "planKind": kind,
+            "operationId": operation_id,
+        },
+    )
+    return revision
+
+
+def _confirmed(preview: dict[str, Any], expected_hash: str) -> None:
+    if preview["hash"] != expected_hash:
+        raise ApiError("stale", "Something changed since the preview: look at it again", status=409)
+
+
+def mark(
+    db: Database,
+    bus: Bus | None,
+    principal_id: str,
+    *,
+    actor_id: str,
+    owner_user_id: str | None,
+    expected_hash: str,
+    after_commit: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Mark the person restricted: one transaction (`BEGIN IMMEDIATE`, so a request already past
+    the boundary is judged under the state it reads), the preview recomputed and its hash compared.
+    `after_commit` closes the person's open streams."""
+    operation_id = new_id("op_")
+    with write_tx(db, bus, after_commit=after_commit) as tx:
+        preview = preview_marking(tx, principal_id, actor_id, owner_user_id)
+        _confirmed(preview, expected_hash)
+        seq = write_event(tx, principal_id, "set", operation_id, actor_id)
+        revised = {
+            p["slug"]: _revise(
+                tx,
+                p["projectId"],
+                principal_id,
+                operation_id,
+                "marking",
+                actor_id,
+                [(e["role"], e["source"]) for e in p["ending"]],
+                (),
+            )
+            for p in preview["projects"]
+        }
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action=MARK_AUDIT,
+            target_id=principal_id,
+            outcome="restricted",
+            evidence={
+                "operation": operation_id,
+                "state": preview["state"],
+                "revisions": revised,
+                "ended": sum(len(p["ending"]) for p in preview["projects"]),
+                "assigned": preview["outstanding"]["assigned"]["count"],
+                "waitingOn": preview["outstanding"]["waitingOn"]["count"],
+            },
+        )
+    return {
+        "principalId": principal_id,
+        "seq": seq,
+        "operationId": operation_id,
+        "revisions": revised,
+    }
+
+
+def convert(
+    db: Database,
+    bus: Bus | None,
+    principal_id: str,
+    *,
+    actor_id: str,
+    owner_user_id: str | None,
+    grants: Sequence[Grant],
+    expected_hash: str,
+) -> dict[str, Any]:
+    """Convert the person back to an ordinary person: one transaction, the preview recomputed and
+    its hash compared. Only the projects with an Intake row to end or a role to give get a new
+    revision (none while unseeded)."""
+    operation_id = new_id("op_")
+    with write_tx(db, bus) as tx:
+        preview = preview_conversion(tx, principal_id, actor_id, owner_user_id, grants)
+        _confirmed(preview, expected_hash)
+        seq = write_event(tx, principal_id, "cleared", operation_id, actor_id)
+        revised = {
+            p["slug"]: _revise(
+                tx,
+                p["projectId"],
+                principal_id,
+                operation_id,
+                "conversion",
+                actor_id,
+                [(e["role"], e["source"]) for e in p["ending"]],
+                p["granting"],
+            )
+            for p in preview["projects"]
+            if p["ending"] or p["granting"]
+        }
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action=CONVERT_AUDIT,
+            target_id=principal_id,
+            outcome="converted",
+            evidence={
+                "operation": operation_id,
+                "state": preview["state"],
+                "revisions": revised,
+                "granted": sum(len(p["granting"]) for p in preview["projects"]),
+            },
+        )
+    return {
+        "principalId": principal_id,
+        "seq": seq,
+        "operationId": operation_id,
+        "revisions": revised,
+    }

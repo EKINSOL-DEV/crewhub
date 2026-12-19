@@ -14,10 +14,14 @@ import type { NotifyType } from "../api/types";
 
 export type AppNotificationState = "unavailable" | "not_asked" | "authorized" | "provisional" | "denied";
 const STATES: readonly string[] = ["unavailable", "not_asked", "authorized", "provisional", "denied"];
-const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired"] as const satisfies readonly NotifyType[];
+const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction"] as const satisfies readonly NotifyType[];
 type KindsCover = Exclude<NotifyType, (typeof KINDS)[number]> extends never ? true : never;
 const kindsCoverEveryNotifyType: KindsCover = true;
 void kindsCoverEveryNotifyType;
+/* CL-853 S3: kinds the desktop app's receiver does not take (apps/desktop/src-tauri/src/apprequest.rs `KINDS`): never sent there, so the
+   app never answers `bad-kind`. Until the app learns the kind (its own change, a cargo build), the owner gets NO system notification for it
+   inside the desktop app: only the window title's unread count moves. In a browser it shows as any other. */
+const NOT_IN_APP: readonly NotifyType[] = ["access_restriction"];
 export const APP_CALLBACK = "__crewhubApp";
 const TAG = /^[A-Za-z0-9_-]{1,40}$/;
 const NONCE = /^[0-9a-f]{32}$/;
@@ -105,7 +109,7 @@ export function askApp(verb: "state" | "ask" | "test"): boolean {
 
 /** Ask the app to post the notification of one event; `onClick` runs when the person clicks it (the app tells the page). False outside the app, for a kind that is not on the closed list, or for a tag the app would refuse. */
 export function notifyApp(kind: NotifyType, tag: string, onClick: () => void): boolean {
-  if (!inApp() || !(KINDS as readonly string[]).includes(kind) || !TAG.test(tag)) return false;
+  if (!inApp() || !(KINDS as readonly string[]).includes(kind) || NOT_IN_APP.includes(kind) || !TAG.test(tag)) return false;
   const now = Date.now();
   for (const [key, handler] of clicks) if (now - handler.at > CLICK_TTL_MS) clicks.delete(key);
   if (clicks.size >= MAX_CLICKS && !clicks.has(tag)) {

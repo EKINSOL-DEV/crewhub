@@ -49,8 +49,12 @@ def caller_kinds(principal: Principal, *, designated_lead: bool = False) -> tupl
     """The catalogue kinds a principal is. An agent can be the designated lead and an operator at
     once, so this is a tuple; every other principal is exactly one kind. `designated_lead` is
     whether the principal is the lead of the project in question (the caller reads it from the
-    project row, this module reads no database). It never returns `intake_person`: CL-853 S1 adds
-    that kind dormant, and S3 gives restricted identities their principals and this branch."""
+    project row, this module reads no database). A RESTRICTED person (CL-853 S3, read with the
+    user row on every request) is `intake_person`, whatever their role: the request boundary
+    refuses them every route but the restricted allowlist, and the database refuses an admin
+    restricted (migration 117)."""
+    if principal.kind == "user" and principal.restricted:
+        return ("intake_person",)
     if principal.kind == "user":
         return ("admin",) if principal.role == "admin" else ("member",)
     if principal.kind != "agent":

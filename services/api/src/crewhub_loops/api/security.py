@@ -37,6 +37,7 @@ from crewhub_loops.api.origin_watch import (
 from crewhub_loops.auth.builder import limited_bearer
 from crewhub_loops.auth.cli_logins import looks_like_pairing_credential
 from crewhub_loops.auth.deps import (
+    RESTRICTED_REFUSAL,
     auth_service,
     current_principal,
     pace_reader,
@@ -47,6 +48,7 @@ from crewhub_loops.auth.deps import (
     require_pairing,
     require_reader_or_login,
     resolve_principal,
+    restricted_routes,
 )
 from crewhub_loops.auth.gate_sync import is_gate_sync_bearer
 from crewhub_loops.auth.hosts import HOST_KEY_PREFIX
@@ -639,7 +641,47 @@ class AuthGuard:
                 send, ApiError("origin_required", "This must come from the web app", status=403)
             )
             return
+        # CL-853 S3 (§2.5): a RESTRICTED person (read with the user row on THIS request, uncached)
+        # reaches `restricted_routes()` and nothing else, by exact method and route template:
+        # an authenticated route and an optional-caller public route alike. Refused here, before
+        # any route runs; `current_principal` is the second lock.
+        if principal.restricted:
+            refusal = restricted_refusal(scope)
+            if refusal is not None:
+                await _send_error(send, refusal)
+                return
         await self.app(scope, receive, send)
+
+
+def matched_route(scope: Scope) -> tuple[str, bool, bool] | None:
+    """The route this request reaches, as FastAPI would match it (the first in mount order):
+    `(template, the method matches, the template has a path parameter)`; a path that only another
+    method matches gives its first route with `False`; no route at all is `None`."""
+    from starlette.routing import Match
+
+    partial: tuple[str, bool, bool] | None = None
+    for route in iter_api_routes(scope["app"]):
+        match, child = route.matches(scope)
+        if match is Match.FULL:
+            return route.path, True, bool(child.get("path_params"))
+        if match is Match.PARTIAL and partial is None:
+            partial = (route.path, False, bool(child.get("path_params")))
+    return partial
+
+
+def restricted_refusal(scope: Scope) -> ApiError | None:
+    """CL-853 S3 (§2.5): None when a restricted person may make this request (its exact method and
+    template are in `restricted_routes()`); else the refusal. A route that names an object (a
+    path parameter) and a path that is no route answer 404, as if the object did not exist;
+    every other route 403."""
+    found = matched_route(scope)
+    if found is not None:
+        template, method_matches, names_object = found
+        if method_matches and (scope.get("method"), template) in restricted_routes():
+            return None
+        if not names_object:
+            return ApiError("forbidden", RESTRICTED_REFUSAL, status=403)
+    return ApiError("not_found", "Not found", status=404)
 
 
 async def _send_error(send: Send, exc: ApiError) -> None:

@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import type { NotificationPrefs, NotifyType } from "../../api/types";
 import { formatFuture } from "../../lib/time";
 
-export const NOTIFY_TYPES: readonly NotifyType[] = ["new_ticket", "waiting_on_me", "comment_on_mine", "mention", "status_mine", "agent_done_question", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired"];
+export const NOTIFY_TYPES: readonly NotifyType[] = ["new_ticket", "waiting_on_me", "comment_on_mine", "mention", "status_mine", "agent_done_question", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction"];
 /** CL-772: types only the owner can get (the server sends them to nobody else), so nobody else sees their switch. */
-export const OWNER_ONLY_TYPES: readonly NotifyType[] = ["coordinator_blocked"];
+export const OWNER_ONLY_TYPES: readonly NotifyType[] = ["coordinator_blocked", "access_restriction"];
 /** The switches a person sees: every type, minus the owner-only ones for anyone but the owner. */
 export const notifyTypesFor = (isOwner: boolean): readonly NotifyType[] => (isOwner ? NOTIFY_TYPES : NOTIFY_TYPES.filter((type) => !OWNER_ONLY_TYPES.includes(type)));
 

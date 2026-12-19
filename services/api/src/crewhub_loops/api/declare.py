@@ -107,6 +107,9 @@ ACCESS_KINDS = (
     "login_read",
     "probe_write",
     "lane_watch_write",
+    # CL-853 S3: the ONLY routes a restricted person (an Intake requester) reaches, by exact
+    # method and template (`auth/deps.py` `restricted_routes`); all else is refused before it runs
+    "restricted",
 )
 # These carry a value after the route: how the builder finds the project of a read, the identity of
 # a probe, the values a gate-sync route's `{key}` may take. Everything else is `(method, path)`.

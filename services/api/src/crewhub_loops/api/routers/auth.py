@@ -33,6 +33,7 @@ from crewhub_loops.contracts.auth import (
 )
 from crewhub_loops.domain import activity_seen, desktop_sharing
 from crewhub_loops.domain.agent_access import is_owner
+from crewhub_loops.domain.project_access import is_restricted
 
 MOUNT_ORDER = 10  # CL-592.1: where create_app mounts this router (today's order)
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -47,6 +48,12 @@ ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py 
     ],
     "viewer_read": [
         ("GET", "/api/auth/me"),
+    ],
+    # CL-853 S3: a restricted person reads who they are and signs out; nothing else here (the
+    # password change stays out, a choice the owner may widen)
+    "restricted": [
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/logout"),
     ],
 }
 router = APIRouter(prefix="/api")
@@ -126,6 +133,7 @@ def _user_out(user: UserRow, state: AppState) -> PrincipalOut:
             "themeDefault": state.settings.default_theme,
             "activitySeenSeq": activity_seen.get_seen(state.db, user.id),
             "isOwner": _owner(state, user.id),
+            "restricted": is_restricted(state.db, user.id),
         }
     )
 
@@ -235,9 +243,11 @@ def me(
     if principal.kind == "user":
         body["principal"]["activitySeenSeq"] = activity_seen.get_seen(state.db, principal.id)
         body["principal"]["isOwner"] = _owner(state, principal.id)
+        body["principal"]["restricted"] = principal.restricted
     else:
         del body["principal"]["activitySeenSeq"]
         del body["principal"]["isOwner"]
+        del body["principal"]["restricted"]
     return body
 
 

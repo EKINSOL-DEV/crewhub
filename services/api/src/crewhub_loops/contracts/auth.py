@@ -35,6 +35,9 @@ class PrincipalOut(Response):
     is_owner: bool | None = (
         None  # users: what the owner-only writes (`require_owner`) will say; never for agents
     )
+    # CL-853 S3: a restricted person (an Intake requester): every route but the restricted
+    # allowlist is refused, and the web shows its restricted page. Users only; never for agents.
+    restricted: bool | None = None
 
 
 class LoginResponse(Response):
@@ -69,6 +72,9 @@ class UserOut(Response):
     role: UserRole
     disabled: bool
     has_password: bool
+    # CL-853 S3: a restricted person (an Intake requester): refused every route but the restricted
+    # allowlist until a conversion
+    restricted: bool = False
 
 
 class UsersResponse(Response):
@@ -83,6 +89,9 @@ class CreateUserRequest(Request):
     id: PrincipalId
     display_name: Annotated[str, Field(min_length=1, max_length=80)]
     role: UserRole
+    # CL-853 S3: created restricted, in the account's own transaction (a member, by a human admin
+    # in a session)
+    restricted: bool = False
 
 
 class PatchUserRequest(Request):
@@ -90,6 +99,80 @@ class PatchUserRequest(Request):
     role: UserRole | None = None
     disabled: bool | None = None
     password: Annotated[str, Field(min_length=8, max_length=256)] | None = None
+
+
+# -- CL-853 S3: marking a person restricted and converting them back (§2.4) -----------------------
+PreviewHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class RestrictionRequest(Request):
+    """The marking's confirmation: the hash of the preview it confirms."""
+
+    hash: PreviewHash
+
+
+class ConversionRole(Request):
+    """A role a conversion gives in a project (none while the installation is unseeded)."""
+
+    project: Annotated[str, Field(min_length=1, max_length=64)]
+    role: Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class ConversionPreviewRequest(Request):
+    roles: Annotated[list[ConversionRole], Field(max_length=500)] = []
+
+
+class ConversionRequest(ConversionPreviewRequest):
+    hash: PreviewHash
+
+
+class AccessRoleRef(Response):
+    role: str
+    source: str
+
+
+class OutstandingTicket(Response):
+    key: str
+    title: str
+
+
+class OutstandingWork(Response):
+    count: int
+    tickets: list[OutstandingTicket]  # at most 50; `count` is exact
+
+
+class Outstanding(Response):
+    """The work that stays on the tickets after a marking (§2.5): the person can no longer act."""
+
+    assigned: OutstandingWork
+    waiting_on: OutstandingWork
+
+
+class RestrictionPreviewProject(Response):
+    project_id: str
+    slug: str
+    name: str
+    revision: int  # the project's newest access revision (0 while unseeded)
+    ending: list[AccessRoleRef]
+    granting: list[str] = []  # a conversion only
+    visible: bool | None = None  # a conversion only: an ordinary person reads every project
+
+
+class RestrictionPreviewResponse(Response):
+    kind: Literal["marking", "conversion"]
+    principal_id: str
+    display_name: str
+    state: Literal["unseeded", "seeded", "active"]
+    projects: list[RestrictionPreviewProject]
+    outstanding: Outstanding | None = None  # a marking only
+    hash: str
+
+
+class RestrictionResultResponse(Response):
+    principal_id: str
+    seq: int
+    operation_id: str
+    revisions: dict[str, int]  # project slug -> the revision written there
 
 
 class AgentKeyOut(Response):

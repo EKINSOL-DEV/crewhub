@@ -134,6 +134,9 @@ const common: Record<string, string> = {
   "shell.unreachable.title": "Cannot reach crewhub",
   "shell.unreachable.text": "crewhub did not answer. You are still signed in. Try again in a moment.",
   "shell.unreachable.retry": "Try again",
+  "shell.restricted.title": "Limited access",
+  "shell.restricted.text": "Your access is limited. An admin can give you wider access.",
+  "shell.restricted.signOut": "Sign out",
 
   "avatar.agent": "{name} (agent)",
 

@@ -27,7 +27,7 @@ ROLE = (
     "INSERT {} INTO project_roles (project_id, principal_id, role, source, from_rev)"
     " VALUES ('pr_1', 'ada', ?, 'standard', ?)"
 )
-EVENT = "INSERT {} INTO restriction_events VALUES (?, 'u_r', ?, 'op1', 'ada', 't')"
+EVENT = "INSERT {} INTO restriction_events VALUES (?, 'u-r', ?, 'op1', 'ada', 't')"
 REV_UPSERT = " ON CONFLICT (project_id, revision) DO UPDATE SET note = 'x'"
 LIVE_UPSERT = (
     " ON CONFLICT (project_id, principal_id, role, source) WHERE to_rev IS NULL"
@@ -39,7 +39,7 @@ NEW_REV_3 = (REV.format(""), (3, "op3", "save"))
 Statement = tuple[str, tuple[Any, ...]]
 # (what is refused, the triggers dropped so that the key's OWN trigger alone can refuse it, the
 # statements before it, the statement, the error). The base (in the test): the seed's row; revisions
-# 1 (`seed`) and 2 (`save`) of `alpha`; ada's live `planner` row born in 2; u_r's `set` event, seq 1.
+# 1 (`seed`) and 2 (`save`) of `alpha`; ada's live `planner` row born in 2; u-r's `set` event, seq 1.
 CASES: list[tuple[str, tuple[str, ...], list[Statement], Statement, str]] = [
     ("the seed twice", (), [], (SEED.format(""), ()), "access_seeded_already"),
     ("the seed REPLACEd", (), [], (SEED.format("OR REPLACE"), ()), "access_seeded_already"),
@@ -206,6 +206,15 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
         project_access.require_seeded(project_db)
     assert (refused.value.code, refused.value.status) == ("conflict", 409)
     with project_db.write() as conn:
+        for person in ("u-r", "u-s"):  # members: only a member person is marked (migration 117)
+            conn.execute(
+                "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, 'user', ?, 't')",
+                (person, person),
+            )
+            conn.execute(
+                "INSERT INTO users (principal_id, role, updated_at) VALUES (?, 'member', 't')",
+                (person,),
+            )
         assert _error(conn, REV.format(""), (1, "seed1", "seed")) == "access_not_seeded"
         # a person's first event is never `cleared`
         assert _error(conn, EVENT.format(""), (1, "cleared")) == "restriction_unchanged"
@@ -246,20 +255,20 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
         assert states == {"1": "seeded", "true": "active"}
         assert project_access.require_seeded(reader) == "active"
         assert project_access.writes_access_rows(reader)
-        assert project_access.is_restricted(reader, "u_r")
+        assert project_access.is_restricted(reader, "u-r")
         assert not project_access.is_restricted(reader, "ada")
-        assert project_access.restricted_ids(reader) == ["u_r"]
+        assert project_access.restricted_ids(reader) == ["u-r"]
         assert _error(conn, EVENT.format(""), (2, "cleared")) == "written"
-        assert not project_access.is_restricted(reader, "u_r")
+        assert not project_access.is_restricted(reader, "u-r")
         # the alternation is per person: a second person's first `cleared` is refused, a `set` written
-        other = EVENT.replace("'u_r'", "'u_s'").format("")
+        other = EVENT.replace("'u-r'", "'u-s'").format("")
         assert _error(conn, other, (3, "cleared")) == "restriction_unchanged"
         assert _error(conn, other, (3, "set")) == "written"
         assert (
-            project_access.is_restricted(reader, "u_s"),
-            project_access.is_restricted(reader, "u_r"),
+            project_access.is_restricted(reader, "u-s"),
+            project_access.is_restricted(reader, "u-r"),
         ) == (True, False)
-        assert project_access.restricted_ids(reader) == ["u_s"]
+        assert project_access.restricted_ids(reader) == ["u-s"]
         assert project_access.last_restriction_seq(reader) == 3
 
 
@@ -300,4 +309,43 @@ def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
         "state": "unseeded",
         "restricted": [],
         "lastRestrictionSeq": 0,
+    }
+
+
+def test_the_database_holds_a_restricted_person_in_place(project_db: Any) -> None:
+    """Migration 117, below the API: only a member is marked, a restricted person is never made an
+    admin, and gets no project role but `intake`."""
+    who = "INSERT INTO restriction_events VALUES (?, ?, 'set', 'op1', 'ada', 't')"
+    role = (
+        "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+        " VALUES ('pr_1', 'm-1', ?, 'conversion', 1)"
+    )
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('m-1', 'user', 'm', 't')"
+        )
+        conn.execute(
+            "INSERT INTO users (principal_id, role, updated_at) VALUES ('m-1', 'member', 't')"
+        )
+        for sql, args in ((SEED.format(""), ()), (REV.format(""), (1, "seed1", "seed"))):
+            assert _error(conn, sql, args) == "written", sql
+        got = {
+            "an admin marked": _error(conn, who, (1, "ada")),
+            "an agent marked": _error(conn, who, (1, "leader")),
+            "an unknown id marked": _error(conn, who, (1, "nobody")),
+            "a member marked": _error(conn, who, (1, "m-1")),
+            "promoted": _error(
+                conn, "UPDATE users SET role = 'admin' WHERE principal_id = 'm-1'", ()
+            ),
+            "an ordinary role": _error(conn, role, ("contributor",)),
+            "the intake role": _error(conn, role, ("intake",)),
+        }
+    assert got == {
+        "an admin marked": "restriction_not_a_member",
+        "an agent marked": "restriction_not_a_member",
+        "an unknown id marked": "restriction_not_a_member",
+        "a member marked": "written",
+        "promoted": "convert_first",
+        "an ordinary role": "restricted_intake_only",
+        "the intake role": "written",
     }

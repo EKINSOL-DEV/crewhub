@@ -32,12 +32,18 @@ from fastapi import FastAPI
 from starlette.requests import Request
 
 from conftest import record_in_memory_for_module_app
+from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.security import _depends_on, iter_api_routes
+from crewhub_loops.auth import deps, permission_check
 from crewhub_loops.auth import permission_catalogue as cat
-from crewhub_loops.auth import permission_check
 from crewhub_loops.auth import permission_verification as verification
-from crewhub_loops.auth.deps import Principal, current_principal, require_admin
+from crewhub_loops.auth.deps import (
+    Principal,
+    current_principal,
+    require_admin,
+    restricted_routes,
+)
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -2586,6 +2592,8 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
+        ("POST", "/api/users/{user_id}/restriction"): "settings.users:restriction-roads",
+        ("POST", "/api/users/{user_id}/conversion"): "settings.users:restriction-roads",
     },
     "settings.users_admin": {
         ("PATCH", "/api/users/{user_id}"): "settings.users_admin:promote-disable-password",
@@ -2722,7 +2730,7 @@ def test_every_required_variant_is_listed_with_a_reason() -> None:
 # smoke_only or unprobed. A status is a claim the tests below prove; it is never a quiet way to empty the list.
 ALL_KINDS = cat.kinds()
 MODULE_FILE = Path(verification.__file__)
-DOOR_KINDS = ("reader", "builder")
+DOOR_KINDS = ("reader", "builder", "intake_person")
 
 
 def probed_cells() -> set[tuple[str, str]]:
@@ -2731,10 +2739,6 @@ def probed_cells() -> set[tuple[str, str]]:
 
 def why_unprobed(action_id: str, kind: str) -> str:
     """The reason KEY (`verification.REASONS`) of a cell the probes do not verify."""
-    if kind == "intake_person":
-        # CL-853 S1 adds the kind dormant: no principal of it exists before S3, so no probe can send
-        # one. `unprobed` keeps the gate shut; S3 turns every such cell into a probed status.
-        return "no_principal"
     if (action_id, kind) in SKIPPED:
         return SKIPPED[(action_id, kind)]
     if (action_id, kind) in set(CENTRAL_CELLS):
@@ -2753,7 +2757,8 @@ def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
         assert not any(action_id in acts for acts in cat.ROADS.values()), action_id  # no road yet
         return "planned_no_route", "planned"
     if kind in DOOR_KINDS:
-        return "credential_door", "door"
+        # CL-853 S3: a restricted person is no credential but a standing; the same door proof
+        return "credential_door", "restricted" if kind == "intake_person" else "door"
     reason = why_unprobed(action_id, kind)
     return ("smoke_only" if reason == "smoke" else "unprobed"), reason
 
@@ -2870,9 +2875,66 @@ def test_the_builder_door_refuses_every_catalogue_road() -> None:
 VIEWER = Principal(
     id="viewer-x", kind="agent", display_name="v", via="key", agent_role="lead", viewer=True
 )
+# CL-853 S3: a restricted person, as `resolve_principal` builds one from a session (a member's row
+# whose newest restriction event is `set`)
+RESTRICTED = Principal(
+    id="intake-x", kind="user", display_name="i", via="session", role="member", restricted=True
+)
+# The ONLY requests a restricted person may make, written out here on their own (never read from
+# `restricted_routes()`): a route added to the allowlist by accident changes the code, not this pin.
+RESTRICTED_ALLOWED = frozenset(
+    {("GET", "/api/health"), ("GET", "/api/auth/me"), ("POST", "/api/auth/logout")}
+)
+
+
+def boundary_scope(app: Any, method: str, template: str) -> dict[str, Any]:
+    """A request for the route, every path parameter filled with one plain value, as the boundary
+    (`AuthGuard`) sees it."""
+    path = re.sub(r"\{[^}]*\}", "v1", template)
+    return {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "root_path": "",
+        "app": app,
+        "headers": [],
+    }
+
+
+def expected_boundary_status(method: str, template: str) -> int:
+    """What the boundary must answer a restricted person, written out here: 0 (let through) for the
+    pinned pairs only, 404 for a route that names an object in its path, 403 for every other."""
+    if (method, template) in RESTRICTED_ALLOWED:
+        return 0
+    return 404 if "{" in template else 403
+
+
+def boundary_walk(app: Any) -> dict[tuple[str, str], int]:
+    """EVERY mounted (method, template) pair of the built app, the plugins' included, through the real
+    `restricted_refusal` (what `AuthGuard` calls for a restricted principal): 0 when it lets the request
+    through, else the refusal's status. Nothing is skipped or assumed. Cached per app (`_WALKS`)."""
+    key = id(app)
+    if key not in _WALKS:
+        _WALKS[key] = {
+            (method, route.path): (
+                0
+                if (refusal := security.restricted_refusal(boundary_scope(app, method, route.path)))
+                is None
+                else refusal.status
+            )
+            for route in iter_api_routes(app)
+            for method in sorted(route.methods or ())
+        }
+    return _WALKS[key]
+
+
+_WALKS: dict[int, dict[tuple[str, str], int]] = {}
+
+
 DOOR_PRINCIPALS: dict[str, tuple[Principal, ...]] = {
     "reader": (WHO["reader"], VIEWER),
     "builder": (WHO["builder"],),
+    "intake_person": (RESTRICTED,),
 }
 
 
@@ -3000,6 +3062,15 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
                         leaks[kind].append((method, route.path, f"{who.id}: {err.code}"))
                 else:
                     leaks[kind].append((method, route.path, who.id))
+    # CL-853 S3: the restricted door is also the request boundary, judged over EVERY mounted route
+    # (reads, previews, own-state writes like a password change or an upload, the plugins' routes),
+    # not only the catalogue's roads: anything it lets through beyond the pin is a leak, and so is
+    # an allowlist that differs from the pin
+    if deps.restricted_routes() != RESTRICTED_ALLOWED:
+        leaks["intake_person"].append(("*", "*", "the allowlist differs from the pin"))
+    for (method, path), status in boundary_walk(app).items():
+        if status != expected_boundary_status(method, path):
+            leaks["intake_person"].append((method, path, f"boundary: {status}"))
     return {kind: tuple(found) for kind, found in leaks.items()}
 
 
@@ -3021,10 +3092,13 @@ def justified(
             action_id not in performed
         )
     if status == "credential_door":
+        # a restricted person holds letters on the PLANNED Intake rows only (they stay
+        # `planned_no_route`): its door is proven over the existing actions
+        existing = [a for a in cat.ACTIONS if kind != "intake_person" or a.status != "planned"]
         return (
             kind in DOOR_PRINCIPALS
             and not leaks[kind]
-            and all(a.ceilings[kind] == "-" for a in cat.ACTIONS)
+            and all(a.ceilings[kind] == "-" for a in existing)
         )
     return status in {"smoke_only", "unprobed"}
 
@@ -3050,7 +3124,14 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
     assert set(PLUGIN_WRITE_ACTIONS) <= {
         (m, r.path) for m, r, _ in app_roads(app)
     }  # in the door proof
-    assert door_leaks(app) == {"reader": (), "builder": ()}
+    assert door_leaks(app) == {"reader": (), "builder": (), "intake_person": ()}
+    # CL-853 S3: the boundary walked every mounted route, a plugin's too, and answered each as written out
+    walked = boundary_walk(app)
+    assert any(path.startswith("/api/plugins/") for _, path in walked)
+    assert {pair for pair, status in walked.items() if status == 0} == RESTRICTED_ALLOWED
+    assert walked == {pair: expected_boundary_status(*pair) for pair in walked}
+    # CL-853 S3: no catalogue road is on the restricted allowlist (it opens no action)
+    assert not {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes()
 
 
 def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
@@ -3065,10 +3146,14 @@ def test_the_door_credentials_are_what_their_labels_say() -> None:
     assert {k: tuple(p.id for p in ps) for k, ps in DOOR_PRINCIPALS.items()} == {
         "reader": ("reader-x", "viewer-x"),
         "builder": ("build-reader",),
+        "intake_person": ("intake-x",),
     }
+    assert permission_check.caller_kinds(RESTRICTED) == ("intake_person",)
     flags = set()
     for kind, principals in DOOR_PRINCIPALS.items():
         for who in principals:
+            if kind == "intake_person":
+                continue  # a person, asserted above
             assert who.kind == "agent"
             assert permission_check.caller_kinds(who) == (kind,), who.id
             flags.add((who.reader, who.viewer, who.builder_reader))
@@ -3094,7 +3179,11 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
     action, and a plugin write route nobody classified."""
     app = world.client.app
     planned, performed = frozenset({"x.planned"}), frozenset({"x.live"})
-    clean: dict[str, tuple[tuple[str, str, str], ...]] = {"reader": (), "builder": ()}
+    clean: dict[str, tuple[tuple[str, str, str], ...]] = {
+        "reader": (),
+        "builder": (),
+        "intake_person": (),
+    }
     assert justified(
         "x.planned", "member", "planned_no_route", performed, clean, planned
     )  # the controls
@@ -3154,6 +3243,25 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
     assert open_door["reader"] and open_door["builder"]
     assert not justified("x.live", "reader", "credential_door", performed, open_door, planned)
     assert not justified("x.live", "builder", "credential_door", performed, open_door, planned)
+    # CL-853 S3: the restricted door, switched open (its second lock gone): the boundary's proof fails
+    every_road = frozenset((m, r.path) for m, r, _ in app_roads(app))
+    monkeypatch.setattr(deps, "restricted_routes", lambda: every_road)
+    open_restricted = door_leaks.__wrapped__(app)
+    assert open_restricted["intake_person"]
+    # ... and an allowlist widened by ONE own-state route (a password change), in the boundary too:
+    # the boundary's walk finds it, whatever the catalogue calls that route
+    widened = RESTRICTED_ALLOWED | {("POST", "/api/auth/password")}
+    monkeypatch.setattr(deps, "restricted_routes", lambda: widened)
+    monkeypatch.setattr(security, "restricted_routes", lambda: widened)
+    _WALKS.clear()  # the walk is cached per app: this one is walked under the widened list
+    try:
+        one_more = door_leaks.__wrapped__(app)["intake_person"]
+    finally:
+        _WALKS.clear()  # and never kept for the tests after this one
+    assert ("POST", "/api/auth/password", "boundary: 0") in one_more
+    assert not justified(
+        "x.live", "intake_person", "credential_door", performed, open_restricted, planned
+    )
 
 
 def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world: World) -> None:
@@ -3167,11 +3275,19 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     assert DOOR_KINDS == (
         "reader",
         "builder",
+        "intake_person",
     )  # a kind is exempt only with a door probe (DOOR_PRINCIPALS)
     assert set(DOOR_PRINCIPALS) == set(DOOR_KINDS)
     performed, leaks = performed_actions(app), door_leaks(app)
-    exempt_kinds = {
-        k for k in DOOR_KINDS if not leaks[k] and all(a.ceilings[k] == "-" for a in cat.ACTIONS)
+    exempt_kinds = {  # a restricted person's letters are on the PLANNED Intake rows only (as in `justified`)
+        k
+        for k in DOOR_KINDS
+        if not leaks[k]
+        and all(
+            a.ceilings[k] == "-"
+            for a in cat.ACTIONS
+            if k != "intake_person" or a.status != "planned"
+        )
     }
     # candidates on their own (no helper the generator uses): every catalogue cell that no probe row sends
     candidates = {(a.id, k) for a in cat.ACTIONS for k in cat.kinds()} - set(ROW_CELLS)

@@ -17,9 +17,16 @@ from crewhub_loops.api.stream import (
     stream_events,
     visible_tail,
 )
-from crewhub_loops.auth.deps import Principal, current_principal, require_user, resolve_principal
+from crewhub_loops.auth.deps import (
+    RESTRICTED_REFUSAL,
+    Principal,
+    current_principal,
+    require_user,
+    resolve_principal,
+)
 from crewhub_loops.auth.device import load_or_create_key
 from crewhub_loops.contracts.events import EVENT_TYPES
+from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.settings import Settings
 
@@ -240,6 +247,11 @@ async def event_stream(
             headers={"Retry-After": "5"},
         )
     try:  # the slot is reserved BEFORE the seed query runs, and given back when anything fails
+        # CL-853 S3: the kick generation is taken before the seed reads: a marking that commits
+        # from here on kicks a newer generation and ends the stream; one that committed earlier
+        # (also during the cursor read above) is seen by the restriction read just before the
+        # stream is admitted (below)
+        opened = limiter.generation(principal.id)
         if resume is not None:
             start = resume
         else:  # live: S = the newest event the caller may see (0 if none in the look-back, never a
@@ -260,10 +272,18 @@ async def event_stream(
             if current.is_operator != principal.is_operator:
                 # the filter was built from the old flag: close, the client reconnects with the new
                 raise ApiError("unauthenticated", "Authentication changed")
+            if current.restricted != principal.restricted:
+                # CL-853 S3: the second lock behind the marking's kick (a restricted person
+                # reaches no stream: the boundary refuses the reconnect)
+                raise ApiError("unauthenticated", "Authentication changed")
 
         # Test seam (see AuthGuard): with `current_principal` overridden there are no credentials
         # to look at, so there is nothing to revalidate.
         overridden = current_principal in request.app.dependency_overrides
+        if principal.kind == "user" and await anyio.to_thread.run_sync(
+            is_restricted, state.db, principal.id
+        ):  # CL-853 S3: marked while the stream was being set up (the boundary's own refusal)
+            raise ApiError("forbidden", RESTRICTED_REFUSAL, status=403)
         return BoundedStream(
             stream_events(
                 state.db,
@@ -273,6 +293,7 @@ async def event_stream(
                 revalidate=None if overridden else revalidate,
                 scan_from=scan_from,
                 box=box,
+                ended=lambda: limiter.generation(principal.id) != opened,
             ),
             media_type="application/x-ndjson",
             headers=STREAM_HEADERS,
