@@ -8,6 +8,7 @@ A refusal in (2) or (3) stops the start before any SDK 2 migration, with one sen
 plugin and the reason word `hooks_invalid`. The dispatcher it returns has every hook in `observe`
 mode; nothing in a request path calls it."""
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
@@ -27,12 +28,13 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
+from crewhub_loops.hooks.jobs import check_job
 from crewhub_loops.hooks.registry import Registration, Registry
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
-from crewhub_loops.plugins.sdk1_adapter import declarations
+from crewhub_loops.plugins.sdk1_adapter import declarations, timer_jobs
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.context import PluginContext
@@ -103,15 +105,31 @@ def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registra
     return Registration(manifest.id, impls, rank=rank)
 
 
+_LOST: set[str] = set()  # the observation lines already logged in this process
+
+
+def observation_lost(what: str) -> None:
+    """A step of observation failed where a start must go on: ONE log line per process for each
+    kind, and the log call itself can never leave (a faulty handler stops nothing)."""
+    if what not in _LOST:
+        _LOST.add(what)
+        try:
+            log.warning("plugins: %s", what)
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
+
+
 def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
     start that worked before (the plugin is then registered with no declarations)."""
     try:
-        return Registration(plugin_id, declared=declarations(ctx), rank=rank)
-    except Exception as exc:  # noqa: BLE001
-        log.warning(
-            "plugin %s: its contributions were not recorded (%s)", plugin_id, type(exc).__name__
-        )
+        jobs = timer_jobs(ctx)
+        for job in jobs:  # the registry's own check, here, where a refusal cannot stop a start
+            check_job(plugin_id, job, core=False)
+        return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=jobs)
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+        failure = type(exc).__name__  # the sentence is built outside the handler's text
+        observation_lost(f"plugin {plugin_id}: its contributions were not recorded ({failure})")
         return Registration(plugin_id, rank=rank)
 
 
@@ -128,6 +146,24 @@ def _automations_observed(event_type: str) -> None:
     """The core's automations as a subscriber of every event, in observation only (nothing is
     ever executed): so a normal start compares the hard-wired automation candidates with the
     dispatcher's view (`Observation.mismatches`) before step 14 lets the dispatcher decide."""
+
+
+def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[str, int]]], None]:
+    """What the loader calls with the timers it started (feature, seconds): the registry's job list
+    is compared with them, in observation. Nothing when the registry is not there."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        return dispatcher.observe_start_list
+    return lambda started: None
+
+
+def unloader(services: Mapping[str, object]) -> Callable[[], int]:
+    """What the loader calls when the server stops, after the SDK 1 undos: every `on_unload` of the
+    registry, one failing never stopping the others. Returns how many failed."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if isinstance(dispatcher, Dispatcher):
+        return dispatcher.unload
+    return lambda: 0
 
 
 def _observe_events(

@@ -15,6 +15,7 @@ ON_UNLOAD = HookSpec(
     "on_unload",
     Kind.COLLECT,
     scope=Scope.INSTALLATION,
+    reverse=True,
     doc="The server is stopping: release what the feature holds.",
 )
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS)
