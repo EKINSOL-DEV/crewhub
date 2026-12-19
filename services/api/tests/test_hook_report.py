@@ -62,10 +62,10 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line() -> 
     # the report: counts by hook, no names, one line
     d = Dispatcher(one, events=[EventDecl("ticket.created", False, True)])
     unit: Any = type("U", (), {"enabled": lambda self, p: frozenset({"aa"})})()
-    for project in ("pr_1", "pr_2"):
+    for project in ("pr_1", "pr_1", "pr_2"):
         d.observe_event(d.session(unit), "ticket.created", project, {})
     assert d.report() == {
-        "calls": {"on_event": 2},
+        "calls": {"on_event": 3},
         "pairs": {"on_event": 2},
         "mismatches": {},
         "undeclared": 0,
@@ -74,4 +74,4 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line() -> 
         "dropped": 0,
     }
     line = d.report_line()
-    assert "\n" not in line and line.startswith("hooks observation: calls: on_event=2;")
+    assert "\n" not in line and line.startswith("hooks observation: calls: on_event=3;")
