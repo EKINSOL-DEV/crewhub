@@ -286,11 +286,13 @@ def scrub_run(command: list[str]) -> int:
         return 2
     child: subprocess.Popen[bytes] | None = None
     stopped = 0
+    delivered = False
 
     def forward(signum: int, _frame: object) -> None:
-        nonlocal stopped
+        nonlocal stopped, delivered
         stopped = signum
         if child is not None and child.poll() is None:
+            delivered = True
             child.send_signal(signum)
 
     signal.signal(signal.SIGTERM, forward)
@@ -304,7 +306,7 @@ def scrub_run(command: list[str]) -> int:
     if stopped:
         return 128 + stopped
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, env=env)  # noqa: S603 - an argv list from the plist, no shell
-    if stopped:  # termination arrived while Popen was starting the child
+    if stopped and not delivered:  # termination arrived while Popen was starting the child, before it could be passed on
         forward(stopped, None)
     assert child.stdout is not None and child.stderr is not None
     try:

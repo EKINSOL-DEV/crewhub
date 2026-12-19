@@ -750,6 +750,9 @@ def open_spool(path: Path, *, once: bool) -> lane_spool.Spool:
         return lane_spool.Spool(path)
     try:
         return lane_spool.Spool(path, wait_for_lock=True)
+    except lane_spool.SpoolDirError:
+        # Its own message names the spool folder: the service log gets a fixed sentence instead.
+        raise ConfigProblem("the lane spool folder or its files are unsafe or changed (not private to this user): refused") from None
     except OSError as exc:
         # The service log must not include a path from the OS exception.
         detail = type(exc).__name__ if exc.errno is None else f"{type(exc).__name__}, errno {exc.errno}"

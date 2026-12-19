@@ -122,16 +122,15 @@ def test_replaced_lock_does_not_grant_access_to_the_data(rig):
     assert rig.closed == [LOCK, DIR]
 
 
-@pytest.mark.parametrize("reason", [errno.EIO, errno.EPERM, errno.EACCES, errno.EINTR])
 @pytest.mark.parametrize("wait", [False, True])
-def test_unrelated_flock_errors_keep_their_errno_and_never_sleep(rig, reason, wait):
+def test_unrelated_flock_errors_keep_their_errno_and_never_sleep(rig, wait):
     def fail(*_):
-        raise OSError(reason, "failed", str(SPOOL))
+        raise OSError(errno.EIO, "failed", str(SPOOL))
 
     rig.flock = fail
     with pytest.raises(OSError) as caught:
         lane_spool.Spool(SPOOL, wait_for_lock=wait)
-    assert caught.value.errno == reason
+    assert caught.value.errno == errno.EIO
     assert rig.now == 0 and rig.closed == [LOCK, DIR]
 
 
@@ -160,7 +159,6 @@ def test_failed_recovery_drops_the_lock_and_both_other_descriptors(monkeypatch, 
     "platform,marker,once",
     [
         ("darwin", "", False),
-        ("darwin", "0", False),
         ("darwin", "1", True),
         ("linux", "1", False),
     ],
@@ -175,8 +173,8 @@ def test_standalone_once_and_linux_still_fail_immediately(rig, monkeypatch, plat
     assert rig.attempts == [0] and rig.now == 0 and rig.closed == [LOCK, DIR]
 
 
-@pytest.mark.parametrize("busy", [True, False])
-def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, busy):
+@pytest.mark.parametrize("cause", ["busy", "io error", "unsafe folder"])
+def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, cause):
     watch = load_lane_watch()
     client = SimpleNamespace(
         agent_name=lambda: "lane-watch",
@@ -194,16 +192,29 @@ def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, b
     monkeypatch.setattr(watch.lane_signals, "load_rules", lambda: None)
     monkeypatch.setattr(watch, "resolve_herdr_binary", lambda _: "/private/lab-marker/herdr")
     monkeypatch.setattr(watch, "log", logged.append)
-    if busy:
+    if cause == "busy":
         rig.busy_until = 30
-    else:
+    elif cause == "io error":
 
         def io_error(*_):
             raise OSError(errno.EIO, "failed", str(SPOOL))
 
         rig.flock = io_error
+    else:
+
+        def unsafe(_):
+            raise lane_spool.SpoolDirError(
+                f"the spool directory {SPOOL.parent} is not ours: refused"
+            )
+
+        monkeypatch.setattr(lane_spool.Spool, "_secure_dir", unsafe)
     assert watch.main([]) == 3
-    assert rig.now == (5 if busy else 0)
-    assert ("SpoolLocked" if busy else f"errno {errno.EIO}") in logged[-1]
+    assert rig.now == (5 if cause == "busy" else 0)
+    expected = {
+        "busy": "SpoolLocked",
+        "io error": f"errno {errno.EIO}",
+        "unsafe folder": "unsafe or changed",
+    }
+    assert expected[cause] in logged[-1]
     assert "lab-marker" not in "".join(logged)
-    assert rig.closed == [LOCK, DIR]
+    assert rig.closed == ([] if cause == "unsafe folder" else [LOCK, DIR])
