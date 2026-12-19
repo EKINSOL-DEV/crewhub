@@ -28,6 +28,7 @@ NEEDS_PLUGINS: frozenset[str] = frozenset(
 # Modules that read like a walk but do not walk an app that loads plugins (why each is exempt):
 WALK_EXEMPT: dict[str, str] = {
     "test_git_search_flow": "walks the routes of its own `PluginContext` router, not an app's",
+    "test_hooks_loading": "its one walk is of an app it builds itself with `plugins_dir=` the real plugins (CL-858 S4): this switch's default never touches it",
     "test_lane_routes_origin": "walks one module's own `router`, not an app's",
     "test_route_pattern_overlap": "extends one module's own `router.routes` for a start that must be refused (CL-606); walks no app's routes",
 }
