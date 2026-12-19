@@ -31,6 +31,7 @@ from crewhub_loops.domain.feature_inventory import (
     evaluate,
 )
 from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
 from crewhub_loops.semver import normalise
 
 
@@ -48,7 +49,8 @@ class Graph:
         rule, `FeatureCycleError`); none for enablement, which only fails closed. Every
         requirement is COPIED (a manifest's own list may change after the plugin loaded; the walk
         order was computed once)."""
-        self.plugin_ids = frozenset(plugins)
+        # CL-859 R1a: a bundled built-in is the built-in: its switch is the feature's
+        self.plugin_ids = frozenset(i for i in plugins if i not in BUNDLED_BUILT_INS)
         self.versions = available_versions({i: normalise(m.version) for i, m in plugins.items()})
         requires: dict[str, Mapping[str, str]] = {
             i: MappingProxyType(dict(b.requires)) for i, b in BUILT_IN.items()

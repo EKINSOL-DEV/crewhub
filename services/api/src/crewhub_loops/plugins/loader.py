@@ -14,7 +14,7 @@ import importlib.util
 import json
 import logging
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,7 +38,7 @@ from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
-from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
 from crewhub_loops.plugins.reviewed import ReviewedManifest
@@ -74,6 +74,8 @@ class PluginRegistry:
     observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
     unload_registered: Callable[[], int] | None = None
     report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
+    # CL-859 R1a: the health list of the bundled built-ins
+    builtins: list["bundled.BuiltinState"] = field(default_factory=list)
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -201,13 +203,20 @@ def _check_sdk2_manifest(manifest: PluginManifest) -> None:
         )
 
 
-def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
+def discover_plugins(
+    directory: Path, removed: Collection[str] = ()
+) -> list[tuple[Path, PluginManifest]]:
+    """`removed`: the bundled built-ins an admin removed on purpose (CL-859 §1.5). Their folder,
+    when it is there, is not read at all (a removed package may be broken and the start stays
+    clean); the package stays on disk."""
     if not directory.is_dir():
         return []
     found: list[tuple[Path, PluginManifest]] = []
     seen: dict[str, Path] = {}
     for folder in sorted(
-        p for p in directory.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
+        p
+        for p in directory.iterdir()
+        if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
         manifest = read_manifest(folder)
         if manifest.id in seen:
@@ -388,7 +397,7 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
         spec.loader.exec_module(module)
     except Exception as exc:  # noqa: BLE001 - a plugin's own import error stops the start, named
         sys.modules.pop(module_name, None)
-        raise PluginError(
+        raise PluginOwnFailure(  # CL-859 R1a: the plugin's own import failed (phase b of §1.3)
             f"plugin {manifest.id}: plugin.py failed to import ({type(exc).__name__}: {exc})",
             reason="import_failed",
             plugin=manifest.id,
@@ -419,6 +428,7 @@ REASONS = frozenset(
         "prefix_overlap",
         "reserved_id",
         "register_failed",
+        "bundled_missing",
         "route_without_project",
         "sdk_removed",
         "symlink",
@@ -450,7 +460,9 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     directory = plugins_dir(state.settings)
     stopped_at = ""
     try:
-        found = discover_plugins(directory)
+        removed = bundled.live_removals(state.db)  # BEFORE the package checks (§1.5)
+        found = discover_plugins(directory, removed.keys())
+        bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
         refuse_recorded_overlap(
             [m.id for _, m in found],
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
@@ -475,6 +487,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 state, secrets, transport, manifest, guards
             ),
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
+            isolated={m.id for f, m in found if bundled.is_bundled(f, m)},  # CL-859 R1a
+        )
+        registry.builtins = bundled.builtin_states(
+            [m.id for f, m in found if bundled.is_bundled(f, m)], removed, prepared.unavailable
         )
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             _migrate_sdk2(state, registry, manifest, folder)
