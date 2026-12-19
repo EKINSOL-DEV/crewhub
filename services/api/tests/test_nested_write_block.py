@@ -332,15 +332,18 @@ def test_the_same_plugin_in_another_task_gets_the_await_sentence() -> None:
     assert [r[0] for r in db.query("SELECT id FROM p_mine_notes")] == [1]
 
 
+@pytest.mark.parametrize(
+    "raised", [RuntimeError, asyncio.CancelledError], ids=["an Exception", "CancelledError"]
+)
 def test_a_failing_logger_never_changes_the_write_it_observes(
-    db: Database, observed: Callable[[], list[str]]
+    db: Database, observed: Callable[[], list[str]], raised: type[BaseException]
 ) -> None:
     """The observation never raises: a logging filter that raises does not turn the observed core block into an
     error; the outer block commits and its after-commit callback runs."""
 
     class Broken(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
-            raise RuntimeError("a broken log filter")
+            raise raised("a broken log filter")
 
     broken = Broken()
     log = logging.getLogger(connection.__name__)
