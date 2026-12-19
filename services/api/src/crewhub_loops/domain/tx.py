@@ -427,6 +427,7 @@ def write_tx(
                 automation_run.run(tx)
             write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
         finally:
+            write_journal.end(tx)  # the journal stops recording on every exit
             tx.ended = True  # whatever follows is the commit or the rollback of this block
     if outcome.get("dropped"):
         return  # rolled back by a commit guard: no after_commit, no bus notification

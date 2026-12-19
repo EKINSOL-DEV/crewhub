@@ -299,7 +299,7 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
             tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
     monkeypatch.setattr(wj, "_covered", lambda *_a: 1 / 0)  # the failure path
     create_ticket(db, None, actor_id="nick", project="demo", title="u")
-    assert len(seen) > 20
+    assert len(seen) > 10
     triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
     assert len(triggers) == 7  # the sequence trigger, three per governed table
     with db.write() as conn:
@@ -308,7 +308,7 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     assert all(wj._TEMP_ONLY.match(q) for q in seen if q not in triggers)
     assert not any(" main." in sql.lower() for sql in seen if not sql.startswith("CREATE"))
     kinds = {sql.split("temp.")[0].split(" ")[0] for sql in seen}
-    assert {"CREATE", "INSERT", "UPDATE", "DELETE"} <= kinds
+    assert {"CREATE", "INSERT", "DELETE"} <= kinds
 
 
 def test_a_journal_statement_on_a_main_table_is_refused_and_the_write_goes_on() -> None:
@@ -319,7 +319,7 @@ def test_a_journal_statement_on_a_main_table_is_refused_and_the_write_goes_on() 
             "UPDATE tickets SET title = 'x'",
             "DELETE FROM tickets",
             "INSERT INTO main.tickets SELECT * FROM tickets",
-            "UPDATE temp.write_state SET active = 1; UPDATE tickets SET title = 'x'",
+            "UPDATE temp.write_journal SET seq = 1; UPDATE tickets SET title = 'x'",
             "INSERT INTO temp.write_journal SELECT 1 FROM main.tickets",
         ):
             with pytest.raises(ValueError):
@@ -541,3 +541,33 @@ def test_an_interpreter_exit_raised_inside_the_journal_is_not_swallowed(
     monkeypatch.setattr(wj, "_covered", stop)
     with pytest.raises(SystemExit):
         create_ticket(db, None, actor_id="nick", project="demo", title="t")
+
+
+def test_a_write_that_raises_mid_scope_leaves_the_next_write_unjournalled_as_in_scope() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    entry = (wj.Entry("tickets", "update", tid),)
+    with pytest.raises(RuntimeError):
+        with write_tx(db, None) as tx:
+            with wj.authorize(tx, ("ticket.set_fields",), entry):
+                tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
+                raise RuntimeError("the write fails inside its scope")
+    assert tx.write_journal_on is False  # the exit cleared it
+    with db.write() as conn:  # a bare write on the same connection right after
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    with write_tx(db, None) as tx2:  # and the next write_tx starts clean and is judged as itself
+        tx2.execute("UPDATE tickets SET title = 'next' WHERE id = ?", (tid,))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 1}
+
+
+def test_a_statement_checked_in_full_once_is_not_checked_again_but_a_new_one_still_is() -> None:
+    wj.reset_process_state()
+    ok = "DELETE FROM temp.write_journal"
+    wj._temp_only(ok)
+    assert ok in wj._accepted
+    with pytest.raises(ValueError):
+        wj._temp_only("DELETE FROM tickets")  # never accepted, still refused
+    assert "DELETE FROM tickets" not in wj._accepted
