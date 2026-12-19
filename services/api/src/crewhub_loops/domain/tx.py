@@ -94,36 +94,51 @@ class Tx:
         name = f"tx_sp_{self._savepoints}"
         max_seq = self.max_seq
         candidates = list(self.automation_candidates)
-        self.conn.execute(f"SAVEPOINT {name}")
+        self._sql(f"SAVEPOINT {name}")
         try:
             yield
         except BaseException:
-            self.conn.execute(f"ROLLBACK TO {name}")
-            self.conn.execute(f"RELEASE {name}")
+            self._sql(f"ROLLBACK TO {name}")
+            self._sql(f"RELEASE {name}")
             self.max_seq = max_seq
             self.automation_candidates[:] = candidates
             self.observer_state = None  # a switch it read may have been rolled back
             raise
-        self.conn.execute(f"RELEASE {name}")
+        self._sql(f"RELEASE {name}")
+
+    def _sql(
+        self,
+        sql: str,
+        params: tuple[object, ...] | dict[str, object] = (),
+        fetch: Callable[[sqlite3.Cursor], Any] | None = None,
+    ) -> Any:
+        """The ONE road every statement of this transaction takes. After it (a fetch of the rows
+        included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
+        ROLLBACK`) the write journal stops at once, so the next write on this connection is not
+        recorded as part of this one."""
+        try:
+            cursor = self.conn.execute(sql, params)
+            return cursor if fetch is None else fetch(cursor)
+        finally:
+            if not self.conn.in_transaction:
+                write_journal.end(self)
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Cursor:
-        try:
-            return self.conn.execute(sql, params)
-        finally:
-            if not self.conn.in_transaction:  # SQLite ended it itself (INSERT OR ROLLBACK)
-                write_journal.end(self)
+        cursor: sqlite3.Cursor = self._sql(sql, params)
+        return cursor
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> list[sqlite3.Row]:
-        return self.conn.execute(sql, params).fetchall()
+        rows: list[sqlite3.Row] = self._sql(sql, params, lambda c: c.fetchall())
+        return rows
 
     def query_one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = self.conn.execute(sql, params).fetchone()
+        row: sqlite3.Row | None = self._sql(sql, params, lambda c: c.fetchone())
         return row
 
     def add_history(
@@ -132,7 +147,7 @@ class Tx:
         """Insert one `ticket_history` row; `old`/`new` are stored as JSON (None = SQL NULL).
         `field` is one of the closed list `HistoryField` (CL-649: checked when the code is
         type-checked; the database's CHECK refuses anything else at write time, as before)."""
-        cur = self.conn.execute(
+        cur: sqlite3.Cursor = self._sql(
             "INSERT INTO ticket_history (ticket_id, actor_id, field, old, new, ts)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -173,7 +188,7 @@ class Tx:
         if project_id is None and ticket_id is not None:
             row = self.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
             project_id = None if row is None else str(row["project_id"])
-        cur = self.conn.execute(
+        cur: sqlite3.Cursor = self._sql(
             "INSERT INTO events (ts, type, project_id, ticket_id, actor_id, payload)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (now_iso(), type_, project_id, ticket_id, actor_id, dumps(payload or {})),
@@ -271,7 +286,7 @@ class Tx:
             raise ValueError(f"unknown event seq {event_seq}")
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
-        inserted = self.conn.execute(
+        inserted = self._sql(
             "INSERT INTO deliveries (id, event_seq, recipient_id, ticket_id, comment_id, reason,"
             " state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
             (delivery_id, event_seq, recipient_id, ticket_id, comment_id, reason, now, now),
@@ -317,7 +332,7 @@ class Tx:
             return None
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
-        self.conn.execute(
+        self._sql(
             "INSERT INTO deliveries (id, event_seq, recipient_id, report_id, report_comment_id,"
             " reason, state, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, 'report_comment', 'pending', ?, ?)",
@@ -353,7 +368,7 @@ class Tx:
             return None
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
-        self.conn.execute(
+        self._sql(
             "INSERT INTO deliveries (id, event_seq, recipient_id, scheduled_run_id, reason, state,"
             " created_at, updated_at) VALUES (?, ?, ?, ?, 'scheduled', 'pending', ?, ?)",
             (delivery_id, event_seq, recipient_id, run_id, now, now),
