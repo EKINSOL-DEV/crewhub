@@ -72,9 +72,13 @@ def _a_failed_observation_never_stops_a_start() -> None:
     dispatcher = services["hooks"]
     assert isinstance(dispatcher, Dispatcher)
     assert dispatcher.registry.table.jobs == ()  # both loaded, registered without jobs
+
     # the dispatcher's own warning is guarded the same way: a log call that raises is not seen
+    def cancelling_log(*args: Any, **kwargs: Any) -> None:
+        raise asyncio.CancelledError  # not an Exception: only a guard of its own stops it
+
     original_dispatch = dispatch_module.log.warning
-    dispatch_module.log.warning = broken_log  # type: ignore[method-assign]
+    dispatch_module.log.warning = cancelling_log  # type: ignore[method-assign]
     try:
         dispatcher.observe_start_list([("zz", 60)])  # a mismatch: it warns, the log raises
     finally:
