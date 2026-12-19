@@ -31,7 +31,7 @@ import live_paths_guard  # noqa: E402
 import no_plugins  # noqa: E402
 import release_env  # noqa: E402
 from caller_env import clear_caller_environment
-from child_env import private_home, set_safe_defaults
+from child_env import set_safe_defaults, unwritable_root
 from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live in tests/order_switch.py; importing them here registers them)
     pytest_addoption,
     pytest_collection_modifyitems,
@@ -655,6 +655,11 @@ def pytest_sessionstart(session: Any) -> None:
     if session.config.pluginmanager.has_plugin("dsession"):
         return
 
+    # CL-836: the one folder every test's safe paths point under (tests/child_env.py `unwritable_root`), made here, before any test: it raises when the folder can be
+    # written all the same (root), and the session stops before any test runs
+    global _never_made
+    _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
+
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -870,23 +875,40 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
         )
 
 
+# CL-836: set by `pytest_sessionstart` in the process that runs the tests
+_never_made: Path | None = None
+
+
 @pytest.fixture(autouse=True)
-def _no_caller_pane_environment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> "Iterator[None]":  # `Iterator` is imported further down this file
+def _no_caller_pane_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """CL-632: every HERDR_* and CREWHUB_* variable of the caller is cleared for each test (tests/caller_env.py); a test that needs one sets it itself.
-    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) is pointed at a path under the
-    test's own temp folder, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only)."""
+    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) and HOME are pointed at a
+    safe path, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only). CL-836: that path is under the worker's
+    never-made folder (`child_env.unwritable_root`): no temp folder and no home is made per test, a read finds nothing, a write fails in the test that tried it. A test that
+    needs a real, empty home asks for `private_home`."""
     clear_caller_environment(monkeypatch)
     monkeypatch.setenv(
         "CHL_OWNER_USER_ID", OWNER_ID
     )  # CL-752: the tests' owner (tests/owner_id.py)
+    if _never_made is None:
+        raise RuntimeError(
+            "CL-836: pytest_sessionstart did not make the never-made folder of this process: the safe paths have nowhere to point"
+        )
+    set_safe_defaults(monkeypatch, _never_made, make_home=False)
+
+
+@pytest.fixture
+def private_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> "Iterator[Path]":  # `Iterator` is imported further down this file
+    """CL-836, opt-in (by name or `@pytest.mark.usefixtures("private_home")`): what every test had before CL-836. The safe paths are under the test's OWN temp folder and HOME
+    is a private, EMPTY home that exists (`child_env.private_home`, a sibling of the temp folder). For a test whose code looks at its home (a lead's folder is the home, a
+    listing of it) or that checks those paths themselves. Returns the home."""
     set_safe_defaults(monkeypatch, tmp_path)
-    yield
+    home = child_env.private_home(tmp_path)
+    yield home
     try:
-        private_home(
-            tmp_path
-        ).rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
+        home.rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
     except OSError:
         pass
 

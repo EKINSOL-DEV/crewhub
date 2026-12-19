@@ -26,6 +26,7 @@ YES_PRESELECTED = (
 )
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_the_yes_preselected_dialog_is_answered_by_one_enter_for_the_vouched_root_only_and_a_not_ready_start_is_not_no_herdr(
     lane: ModuleType,  # noqa: F811
     tmp_path: Path,

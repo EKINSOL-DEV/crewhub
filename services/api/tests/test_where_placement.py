@@ -103,6 +103,7 @@ def test_space_needs_no_anchor_but_split_and_tab_do(
         flag.start(pane=None, where="space", session="-s")
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_the_lead_start_road_takes_where_from_the_lane_and_refuses_another_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

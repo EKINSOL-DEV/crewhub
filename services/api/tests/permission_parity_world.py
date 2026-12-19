@@ -105,9 +105,9 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 #   the event loop's worker pool when the FRAMEWORK runs a sync route or dependency in it
 #   (`starlette.concurrency.run_in_threadpool` through `anyio.to_thread.run_sync`; a server does the
 #   same). A thread the app's own code asks anyio (or anything else) for is recorded.
-# Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), each made for every test of the
-# repo, not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder)
-# and conftest's private home of a test (`child_env.set_safe_defaults`, an empty folder).
+# Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), made for a test that asks for it,
+# not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder) and
+# conftest's opt-in private home of a test (`child_env.set_safe_defaults` through `private_home`, CL-836).
 # - outgoing network made through Python's `socket` module, recorded AND refused before the real call:
 #   - a connection: `socket.socket.connect` and `connect_ex` (an `ssl` socket uses both), and
 #     `socket.create_connection` (sync httpx, `http.client` and `urllib` use it);

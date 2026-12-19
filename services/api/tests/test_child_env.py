@@ -31,6 +31,7 @@ ASK = (
 )
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_a_child_python_that_inherits_the_environment_uses_paths_under_the_tests_temp_folder(
     tmp_path: Path,
 ) -> None:
@@ -58,6 +59,7 @@ def test_a_child_python_that_inherits_the_environment_uses_paths_under_the_tests
         assert not Path(path).exists()  # nothing is made: a connect is refused, a folder is absent
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_every_variable_names_a_path_under_the_temp_folder_and_makes_none(tmp_path: Path) -> None:
     for name in child_env.SAFE_PATHS:
         value = Path(os.environ[name])
@@ -65,6 +67,7 @@ def test_every_variable_names_a_path_under_the_temp_folder_and_makes_none(tmp_pa
         assert not value.exists(), name
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_the_home_is_private_empty_beside_the_temp_folder_and_a_mode_switch_is_removed(
     tmp_path: Path,
 ) -> None:
@@ -82,6 +85,7 @@ def test_the_home_is_private_empty_beside_the_temp_folder_and_a_mode_switch_is_r
         assert "CHL_APP_DATA" not in os.environ
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_no_default_path_of_the_settings_is_absolute_outside_the_temp_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,6 +188,7 @@ def test_the_unset_variables_name_real_settings_once_each_with_its_reason() -> N
     assert all(child_env.UNSET.values()) and all(child_env.UNSET_FOR_THE_RUN_ONLY.values())
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_a_shell_that_exports_the_unset_paths_reaches_no_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

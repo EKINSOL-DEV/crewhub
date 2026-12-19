@@ -302,6 +302,7 @@ class Harness:
         return [c for c in self.calls if c[:2] == ["agent", "prompt"]]
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_a_silent_pane_is_never_ok_however_the_key_moves_the_false_ok(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -321,6 +322,7 @@ def test_a_silent_pane_is_never_ok_however_the_key_moves_the_false_ok(
     assert word == "start_unproven" and "did not answer on its screen" in detail
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_the_reply_on_the_screen_is_the_proof_and_the_key_comes_on_top_for_a_lead_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,6 +354,7 @@ def test_the_reply_on_the_screen_is_the_proof_and_the_key_comes_on_top_for_a_lea
     assert worker.start()[0] == "ok"
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_an_echo_of_the_typed_line_or_the_agents_name_proves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -810,6 +813,7 @@ def test_setup_never_reports_a_bare_ok_for_an_agent_herdr_already_lists(
     )  # nothing was started, nothing proved again
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_the_two_roads_that_cannot_read_a_key_say_what_their_proof_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
