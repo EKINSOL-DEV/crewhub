@@ -107,7 +107,7 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
 
 def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
@@ -143,7 +143,7 @@ def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_
     # the original CL-880 failure: the plugin catches `INSERT OR ROLLBACK` (SQLite ended the transaction, so the
     # connection is NOT in one), then opens another block of the SAME plugin and lets the refusal out of the outer block
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
