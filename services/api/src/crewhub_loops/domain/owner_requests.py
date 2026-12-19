@@ -1062,11 +1062,13 @@ def read_for_login(db: Database, login: Principal, request_id: str) -> dict[str,
 def pending_for_owner(db: Database, user_id: str) -> list[dict[str, Any]]:
     """The cards that wait for the owner; never a request of a retired operation (CL-737), which
     the sweep still ends when it lapses."""
-    rows = db.conn.execute(
-        "SELECT * FROM owner_requests WHERE user_id = ? AND state = 'pending' AND expires_at > ?"
-        " ORDER BY created_at",
-        (user_id, now_iso()),
-    ).fetchall()
+    with db.lock:  # the one connection is shared: no raw use of it outside the lock (CL-877 A)
+        rows = db.conn.execute(
+            "SELECT * FROM owner_requests WHERE user_id = ? AND state = 'pending'"
+            " AND expires_at > ?"
+            " ORDER BY created_at",
+            (user_id, now_iso()),
+        ).fetchall()
     return [view(r) for r in rows if not _retired(r)]
 
 
@@ -1346,21 +1348,24 @@ def record_pane(
 def agent_context(db: Database, name: str) -> dict[str, Any]:
     """What a login may know of an agent: whether it exists, whether it is a plain lead, whether
     it ever had a key, its identity stamp and its lane. Nothing else (no rights, no digests)."""
-    agent = db.query_one("SELECT role FROM agents WHERE principal_id = ?", (name,))
-    if agent is None:
-        return {"name": name, "exists": False}
-    tx = Tx(db.conn)
-    plain = _plain_lead_problem(tx, name) is None
-    lane = _lane(tx, name) if plain else None
-    has_key = db.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (name,)) is not None
+    with db.lock:  # ONE hold across every read, in the order they always ran (CL-877 A)
+        agent = db.query_one("SELECT role FROM agents WHERE principal_id = ?", (name,))
+        if agent is None:
+            return {"name": name, "exists": False}
+        tx = Tx(db.conn)
+        plain = _plain_lead_problem(tx, name) is None
+        lane = _lane(tx, name) if plain else None
+        has_key = db.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (name,)) is not None
+        lane_exists = _lane(tx, name) is not None
+        stamp = _stamp(tx, name) if plain else None
     return {
         "name": name,
         "exists": True,
         "role": str(agent["role"]),
         "plain": plain,
         "ever_keyed": has_key if plain else None,  # unknown (null) for what a login may not see
-        "lane_exists": _lane(tx, name) is not None,
-        "agent_stamp": _stamp(tx, name) if plain else None,
+        "lane_exists": lane_exists,
+        "agent_stamp": stamp,
         "lane": None
         if lane is None
         else {
@@ -1372,12 +1377,14 @@ def agent_context(db: Database, name: str) -> dict[str, Any]:
 
 def key_use_context(db: Database, name: str) -> dict[str, Any]:
     """The last use of a plain lead's own keys: what `lead new` compares to prove a start."""
-    if _plain_lead_problem(Tx(db.conn), name) is not None:
-        raise ApiError("not_found", "No such plain lead")
-    row = db.query_one(
-        "SELECT max(last_used_at) AS last, count(*) AS n FROM agent_keys"
-        " WHERE agent_id = ? AND scope = 'agent' AND revoked_at IS NULL",
-        (name,),
-    )
+    with db.lock:  # one hold for both reads, in their order (CL-877 A)
+        problem = _plain_lead_problem(Tx(db.conn), name)
+        if problem is not None:
+            raise ApiError("not_found", "No such plain lead")
+        row = db.query_one(
+            "SELECT max(last_used_at) AS last, count(*) AS n FROM agent_keys"
+            " WHERE agent_id = ? AND scope = 'agent' AND revoked_at IS NULL",
+            (name,),
+        )
     assert row is not None
     return {"name": name, "last_used_at": row["last"], "live_keys": int(row["n"])}

@@ -223,7 +223,8 @@ def owner_notices(
             named[int(event["seq"])] = (session, name)
     if not named or not is_owner(db, viewer, owner_user_id):
         return {}
-    types, dnd = prefs_of(db.conn, viewer)
+    with db.lock:  # the stream page holds it already; reentrant, and now true here too
+        types, dnd = prefs_of(db.conn, viewer)
     if dnd is not None or not types.get(COORDINATOR_BLOCKED):
         return {}
     coordinator = coordinator_id(db)
