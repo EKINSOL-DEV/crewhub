@@ -151,7 +151,19 @@ def save_prompted(path: Path, ids: frozenset[str] | None) -> None:
 
 
 def log(message: str) -> None:
+    folder = os.environ.get("CREWHUB_SECRETS_DIR", "").rstrip("/")
+    if len(folder) > 1 and folder in message:  # CL-840: the last line of defence: a path into the secrets folder never reaches the log
+        message = message.replace(folder, "<the secrets folder>")
     print(f"postman-watch: {message}", file=sys.stderr, flush=True)
+
+
+def said(exc: Exception) -> str:
+    """CL-840: what the log says of an error: a refused key file's sentence names the file in the secrets folder, so it
+    becomes a fixed sentence with the type; any other error keeps its own."""
+    if getattr(exc, "names_a_secret_path", False):
+        code = getattr(exc, "code", None)
+        return f"the postman's key file was refused ({type(exc).__name__}, exit {code}): run `crewhub service status`"
+    return str(exc)
 
 
 class Nudger:
@@ -415,7 +427,7 @@ def stream_loop(
                     return
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == 3:
-                log(f"{exc}")
+                log(said(exc))
                 stop.set()
                 wake.set()
                 return
@@ -509,7 +521,7 @@ def lane_loop(
             nudger.fast_lane(now)
         except client.CliError as exc:
             if exc.code == client.EXIT_AUTH:
-                log(f"lane wakes: {exc}")
+                log(f"lane wakes: {said(exc)}")
                 stop.set()  # a key problem: the whole watcher stops, as for the other steps
                 return
             nudger.lane_hold_until = now + FAIL_BACKOFF
@@ -560,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
         run(client, api, nudger, wake, stop)
         return 3 if stop.is_set() else 0
     except client.CliError as exc:
-        log(str(exc))
+        log(said(exc))
         return int(exc.code)
     except client.LockUnsafe as exc:
         log(str(exc))
