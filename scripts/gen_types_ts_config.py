@@ -1,6 +1,7 @@
 """CL-592.2: the one hand-written input of scripts/gen_types_ts.py (the set below is measured, see the PR)."""
 
 MIRRORED: tuple[str, ...] = (
+    "AccessRoleRef",
     "ActivityChange",
     "ActivityFeed",
     "ActivityItem",
@@ -74,6 +75,9 @@ MIRRORED: tuple[str, ...] = (
     "CommentOut",
     "CommentResponse",
     "CommentsResponse",
+    "ConversionPreviewRequest",
+    "ConversionRequest",
+    "ConversionRole",
     "CreateCommentRequest",
     "CreateHeldTicketRequest",
     "CreateLabelRequest",
@@ -222,6 +226,9 @@ MIRRORED: tuple[str, ...] = (
     "ObservedSignal",
     "OnboardingResponse",
     "OnboardingStep",
+    "Outstanding",
+    "OutstandingTicket",
+    "OutstandingWork",
     "OwnerRequestOut",
     "Page",
     "PanelPrefs",
@@ -317,6 +324,10 @@ MIRRORED: tuple[str, ...] = (
     "ReportsResponse",
     "ReposResponse",
     "ResolvedTemplateResponse",
+    "RestrictionPreviewProject",
+    "RestrictionPreviewResponse",
+    "RestrictionRequest",
+    "RestrictionResultResponse",
     "RetryLaterRequest",
     "RetryLaterResponse",
     "RevisionRequest",

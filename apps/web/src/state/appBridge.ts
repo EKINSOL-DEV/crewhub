@@ -14,7 +14,7 @@ import type { NotifyType } from "../api/types";
 
 export type AppNotificationState = "unavailable" | "not_asked" | "authorized" | "provisional" | "denied";
 const STATES: readonly string[] = ["unavailable", "not_asked", "authorized", "provisional", "denied"];
-const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired"] as const satisfies readonly NotifyType[];
+const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction"] as const satisfies readonly NotifyType[];
 type KindsCover = Exclude<NotifyType, (typeof KINDS)[number]> extends never ? true : never;
 const kindsCoverEveryNotifyType: KindsCover = true;
 void kindsCoverEveryNotifyType;

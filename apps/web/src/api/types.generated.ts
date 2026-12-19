@@ -52,7 +52,7 @@ export type LeadStartAnswer = 'ok' | 'no_herdr' | 'no_program' | 'not_logged_in'
 
 export type MilestoneState = 'planned' | 'active' | 'done' | 'cancelled'
 
-export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired'
+export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction'
 
 export type ObservedSource = 'probe' | 'started'
 
@@ -185,6 +185,7 @@ export type ApiErrorCode =
   | 'disk_low'
   | 'owner_only'
   | 'owner_protected'
+  | 'convert_first'
   | 'authority_files'
   | 'export_mismatch'
   | 'skill_version_mismatch'
@@ -709,6 +710,8 @@ export interface PrincipalOut {
   /** users, `GET /api/auth/me` only */
   activitySeenSeq?: number | null
   isOwner?: boolean | null
+  /** CL-853 S3: a restricted person (an Intake requester): every route but the restricted allowlist is refused, and the web shows its restricted page. Users only; never for agents. */
+  restricted: boolean | null
 }
 
 export interface LoginResponse {
@@ -737,6 +740,8 @@ export interface UserOut {
   role: UserRole
   disabled: boolean
   hasPassword: boolean
+  /** CL-853 S3: a restricted person (an Intake requester): refused every route but the restricted allowlist until a conversion */
+  restricted: boolean
 }
 
 export interface UsersResponse {
@@ -751,6 +756,8 @@ export interface CreateUserRequest {
   id: string
   displayName: string
   role: UserRole
+  /** CL-853 S3: created restricted, in the account's own transaction (a member, by a human admin in a session) */
+  restricted?: boolean
 }
 
 export interface PatchUserRequest {
@@ -758,6 +765,80 @@ export interface PatchUserRequest {
   role?: UserRole | null
   disabled?: boolean | null
   password?: string | null
+}
+
+/** The marking's confirmation: the hash of the preview it confirms. */
+export interface RestrictionRequest {
+  hash: string
+}
+
+/** A role a conversion gives in a project (none while the installation is unseeded). */
+export interface ConversionRole {
+  project: string
+  role: string
+}
+
+export interface ConversionPreviewRequest {
+  roles?: ConversionRole[]
+}
+
+export interface ConversionRequest {
+  roles?: ConversionRole[]
+  hash: string
+}
+
+export interface AccessRoleRef {
+  role: string
+  source: string
+}
+
+export interface OutstandingTicket {
+  key: string
+  title: string
+}
+
+export interface OutstandingWork {
+  count: number
+  /** at most 50; `count` is exact */
+  tickets: OutstandingTicket[]
+}
+
+/** The work that stays on the tickets after a marking (§2.5): the person can no longer act. */
+export interface Outstanding {
+  assigned: OutstandingWork
+  waitingOn: OutstandingWork
+}
+
+export interface RestrictionPreviewProject {
+  projectId: string
+  slug: string
+  name: string
+  /** the project's newest access revision (0 while unseeded) */
+  revision: number
+  ending: AccessRoleRef[]
+  /** a conversion only */
+  granting: string[]
+  /** a conversion only: an ordinary person reads every project */
+  visible: boolean | null
+}
+
+export interface RestrictionPreviewResponse {
+  kind: 'marking' | 'conversion'
+  principalId: string
+  displayName: string
+  state: 'unseeded' | 'seeded' | 'active'
+  projects: RestrictionPreviewProject[]
+  /** a marking only */
+  outstanding: Outstanding | null
+  hash: string
+}
+
+export interface RestrictionResultResponse {
+  principalId: string
+  seq: number
+  operationId: string
+  /** project slug -> the revision written there */
+  revisions: Record<string, number>
 }
 
 export interface AgentKeyOut {

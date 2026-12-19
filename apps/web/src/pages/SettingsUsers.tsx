@@ -3,7 +3,8 @@ import { useState, type FormEvent } from "react";
 import { useCreateUser, usePatchUser, useUsers } from "../api/users";
 import type { UserOut, UserRole } from "../api/types";
 import { Avatar } from "../components/Avatar";
-import { Button, Card, Field } from "../components/primitives";
+import { Button, Card, Chip, Field } from "../components/primitives";
+import { RestrictionDialog, type RestrictionKind } from "../components/settings/RestrictionDialog";
 import { ConfirmRow, useConfirm } from "../components/settings/confirm";
 import AdminOnly from "../components/settings/AdminOnly";
 import { useToast } from "../components/Toast";
@@ -28,6 +29,7 @@ function UserRow({ user }: { user: UserOut }) {
   const { toast, toastError } = useToast();
   const patch = usePatchUser();
   const [pw, setPw] = useState<string | null>(null);
+  const [access, setAccess] = useState<RestrictionKind | null>(null);
   const confirm = useConfirm();
   const update = (body: Parameters<typeof patch.mutate>[0], done?: () => void) =>
     patch.mutate(body, { onSuccess: () => { toast(t("users.updated", { name: user.displayName })); done?.(); }, onError: toastError });
@@ -41,13 +43,24 @@ function UserRow({ user }: { user: UserOut }) {
         </Field> : <span data-testid={`role-${user.id}`}>{t(`role.${user.role}`)}</span>}
       </td>
       <td>{user.hasPassword ? t("users.hasPassword") : t("users.noPassword")}</td>
-      <td>{user.disabled ? t("users.disabled") : t("users.active")}</td>
+      <td>
+        <span className="cluster">
+          {user.disabled ? t("users.disabled") : t("users.active")}
+          {user.restricted ? <Chip tone="warn" data-testid={`restricted-${user.id}`}>{t("users.restricted")}</Chip> : null}
+        </span>
+      </td>
       <td>
         {!canManage ? (
           <span className="subtle" data-testid={`row-note-${user.id}`}>{t(self ? "users.selfRow" : "users.ownerOnlyRow")}</span>
         ) : pw === null ? (
           <div className="cell-actions">
             <Button size="sm" onClick={() => setPw("")}>{t("users.setPassword")}</Button>
+            {user.role === "member" ? (
+              <Button size="sm" variant={user.restricted ? "default" : "danger"} onClick={() => setAccess(user.restricted ? "conversion" : "marking")} data-testid={`access-${user.id}`}>
+                {t(user.restricted ? "users.convert" : "users.restrict")}
+              </Button>
+            ) : null}
+            {access ? <RestrictionDialog user={user} kind={access} onClose={() => setAccess(null)} /> : null}
             {confirm.open ? (
               <ConfirmRow confirm={confirm} question={t("users.disableConfirm", { name: user.displayName })} onConfirm={() => update({ id: user.id, disabled: true })} />
             ) : (
@@ -74,10 +87,12 @@ function AddUser() {
   const [displayName, setDisplayName] = useState("");
   const { isOwner } = useSession();
   const [role, setRole] = useState<UserRole>("member");
+  const [restricted, setRestricted] = useState(false);
+  const member = !isOwner || role === "member";
   function submit(e: FormEvent) {
     e.preventDefault();
-    create.mutate({ id: id.trim(), displayName: displayName.trim(), role: isOwner ? role : "member" }, {
-      onSuccess: () => { toast(t("users.created", { name: displayName.trim() })); setId(""); setDisplayName(""); },
+    create.mutate({ id: id.trim(), displayName: displayName.trim(), role: isOwner ? role : "member", restricted: member && restricted }, {
+      onSuccess: () => { toast(t("users.created", { name: displayName.trim() })); setId(""); setDisplayName(""); setRestricted(false); },
       onError: toastError,
     });
   }
@@ -88,6 +103,7 @@ function AddUser() {
       {isOwner ? <Field control="select" label={t("users.addRole")} id="add-role" value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
         {USER_ROLES.map((r) => <option key={r} value={r}>{t(`role.${r}`)}</option>)}
       </Field> : <span className="subtle" data-testid="add-member-only">{t("users.addMemberOnly")}</span>}
+      {member ? <Field control="checkbox" label={t("users.addRestricted")} id="add-restricted" hint={t("users.addRestricted.hint")} checked={restricted} onChange={(e) => setRestricted(e.target.checked)} /> : null}
       <div className="form-row-action">
         <Button variant="primary" type="submit" disabled={create.isPending}>{t("users.add")}</Button>
       </div>

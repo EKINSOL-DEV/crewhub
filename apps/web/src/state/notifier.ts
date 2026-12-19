@@ -37,6 +37,8 @@ export interface NotifierEnv {
   openAgents?(): void;
   /** CL-206: the agent's own page. */
   openAgent?(name: string): void;
+  /** CL-853 S3: the people screen (a person was marked restricted or converted back). */
+  openUsers?(): void;
 }
 
 export interface Notifier {
@@ -82,6 +84,20 @@ export function createNotifier(env: NotifierEnv): Notifier {
         const coordinator = typeof e.notifyAgentId === "string" && AGENT_NAME.test(e.notifyAgentId) ? e.notifyAgentId : null;
         const go = () => (coordinator && env.openAgent ? env.openAgent(coordinator) : env.openAgents?.());
         if (env.shouldShow()) env.show({ kind: e.notify, title: name, body, tag: id, onClick: go });
+        return;
+      }
+      /* CL-853 S3: the owner's notice that an admin marked a person restricted or converted them back. It has no ticket: the tag is the
+         restriction event, a click opens the people screen. Only the person's id and the closed event go into the notification. */
+      if (e.type === "restriction.updated" && e.notify === "access_restriction") {
+        const who = e.payload.principalId;
+        const event = e.payload.event;
+        if (typeof who !== "string" || !AGENT_NAME.test(who) || (event !== "set" && event !== "cleared") || e.seq <= last) return;
+        last = e.seq;
+        if (!env.enabled() || !env.background()) return;
+        const tag = `restriction-${e.seq}`;
+        unread.add(tag);
+        env.setUnread(unread.size);
+        if (env.shouldShow()) env.show({ kind: e.notify, title: who, body: translate("en", `notify.access_restriction.${event}`), tag, onClick: () => env.openUsers?.() });
         return;
       }
       if (!e.notify || !e.ticket || e.seq <= last) return;
@@ -255,6 +271,7 @@ export function browserEnv(open: (ticketKey: string) => void, coordinator: Pick<
     open,
     openAgents: () => window.location.assign("/settings/agents"),
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
+    openUsers: () => window.location.assign("/settings/users"),
   };
 }
 
@@ -274,6 +291,7 @@ export function desktopEnv(open: (ticketKey: string) => void): NotifierEnv {
     open,
     openAgents: () => window.location.assign("/settings/agents"),
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
+    openUsers: () => window.location.assign("/settings/users"),
   };
 }
 
@@ -290,5 +308,6 @@ export function chooseEnv(browser: NotifierEnv, desktop: NotifierEnv, inApp: () 
     open: (ticketKey) => pick().open(ticketKey),
     openAgents: () => pick().openAgents?.(),
     openAgent: (name) => pick().openAgent?.(name),
+    openUsers: () => pick().openUsers?.(),
   };
 }

@@ -33,7 +33,7 @@ const THEME_ICON: Record<string, IconName> = { system: "monitor", light: "sun", 
 
 export function AppShell() {
   const { t } = useT();
-  const { status, principal, retry } = useSession();
+  const { status, principal, retry, logout } = useSession();
   const { theme, cycle } = useTheme();
   const location = useLocation();
   const narrow = useNarrow();
@@ -86,6 +86,18 @@ export function AppShell() {
       </div>
     );
   if (!principal) return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
+  /* CL-853 S3: a restricted person (an Intake requester) reaches only their own requests: the server refuses every other page, so
+     none is shown. Signing out is the one thing here. */
+  if (principal.restricted)
+    return (
+      <div className="boot" data-testid="restricted-page">
+        <div className="empty">
+          <h1 className="empty-title">{t("shell.restricted.title")}</h1>
+          <p className="empty-text">{t("shell.restricted.text")}</p>
+          <Button size="sm" onClick={() => void logout().then(() => navigate("/login", { replace: true }))}>{t("shell.restricted.signOut")}</Button>
+        </div>
+      </div>
+    );
 
   const project = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
   const themeLabel = t(`theme.${theme}`);
