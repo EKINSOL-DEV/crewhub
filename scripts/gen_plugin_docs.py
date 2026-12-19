@@ -4,6 +4,7 @@
     cd services/api && uv run python ../../scripts/gen_plugin_docs.py                    # write the files
     cd services/api && uv run python ../../scripts/gen_plugin_docs.py --check            # exit 1: a file stale, a text not reviewed
     cd services/api && uv run python ../../scripts/gen_plugin_docs.py --record-reviewed  # after reading every new text: the ledger
+    cd services/api && uv run python ../../scripts/gen_plugin_docs.py --promote          # a release step: the baseline of G3
 
 - `hook-api.json` is `Dispatcher.describe_api(HOOK_API_VERSION)` on a dispatcher built from CODE only: the declared hook specs, the
   event declarations and the SDK 2 `ctx` names. No plugin is loaded and no installation is read, so the file is the same everywhere.
@@ -21,7 +22,11 @@ Two locks, both run before anything is written or compared:
    names, IP addresses, home folders, lane-shaped agent names, ticket keys and internal build steps, in every mode.
 A finding never prints the text: a key that is not reviewed is shown as its hash, and a stale file is reported without a diff. Files
 in the folder other than these, the deprecation list and the released baseline (check_plugin_api_compat.py) are refused; those two
-are published too, so they are under the same patterns and ledger. The maintainers' private word list is not here (it is not public).
+are published too, so they are under the same patterns and ledger. Every file is read strictly (no duplicate key, no symlink:
+plugin_api_files.py), and a symlink anywhere in the folder stops every mode before anything is read or written. `--promote` runs
+the whole `--check`, reads the candidate bytes once more under the patterns and the ledger, compares them with the current baseline
+(check_plugin_api_compat.py) and only then replaces released/ in one swap of two renames; a refusal leaves released/ unchanged.
+The maintainers' private word list is not here (it is not public).
 
 The crewhub version is not written here: the git tag is the version (a release tag is "stable", develop is "next"). Nothing is
 written by hand except the ledger, through `--record-reviewed`. `check.sh` runs `--check`. Standard library plus the API itself.
@@ -31,6 +36,7 @@ Deterministic: the same code gives the same bytes.
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Iterator
@@ -41,7 +47,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import check_plugin_api_compat as compat  # noqa: E402
 from gen_lib import emit  # noqa: E402
+from plugin_api_files import Refused, links, read_bytes, read_json, strict_loads  # noqa: E402
 
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest  # noqa: E402
 from crewhub_loops.domain.hook_events import event_declarations  # noqa: E402
@@ -59,7 +67,7 @@ GENERATED = ("hook-api.json", "plugin-manifest.schema.json", "index.json")
 # baseline that `--promote` copies. Both are under the same two locks; anything else in the folder, or in released/, is refused.
 HAND_FILES = ("deprecations.json",)
 RELEASED = OUT / "released"
-RELEASED_FILES = ("hook-api.json", "plugin-manifest.schema.json", "deprecations.json")
+RELEASED_FILES = (*compat.FILES, compat.BOOTSTRAP)  # check_plugin_api_compat.py requires exactly the marker or the three files
 KNOWN_FILES = frozenset({*GENERATED, LEDGER.name, *HAND_FILES})
 GEN = "cd services/api && uv run python ../../scripts/gen_plugin_docs.py"
 FIX = f"run `{GEN}` and commit the result (docs.crewhub.dev renders this folder)"
@@ -181,7 +189,7 @@ def render() -> tuple[dict[str, bytes], dict[str, Any]]:
     non-string key, anything the serializer turns into text is checked as the text it becomes), and the same bytes are written."""
     data = {"hook-api.json": hook_api(), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
     blobs = {name: _json(value).encode("utf-8") for name, value in data.items()}
-    return blobs, {name: json.loads(blob) for name, blob in blobs.items()}
+    return blobs, {name: strict_loads(blob, name) for name, blob in blobs.items()}
 
 
 # The lists the hook API must hold. The generator repeats `activate`'s assembly of the dispatcher, whose inputs default to empty: a
@@ -208,9 +216,9 @@ def _all_hashes(files: dict[str, Any]) -> frozenset[str]:
 
 def read_ledger() -> frozenset[str]:
     """The reviewed hashes; no ledger is an empty one (every text is then not reviewed)."""
-    if not LEDGER.exists():
+    if not os.path.lexists(LEDGER):
         return frozenset()
-    data = json.loads(LEDGER.read_text(encoding="utf-8"))
+    data = read_json(LEDGER, LEDGER.name)
     hashes = data.get("sha256") if isinstance(data, dict) and data.get("format") == 1 else None
     if not isinstance(hashes, list) or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
         raise SystemExit(f"{LEDGER.relative_to(ROOT)} is not a ledger (format 1, a list of sha256 hex)")
@@ -220,7 +228,7 @@ def read_ledger() -> frozenset[str]:
 def committed() -> dict[str, Any]:
     """The published files this generator does not write, parsed from their committed bytes (absent ones are left out)."""
     paths = {name: OUT / name for name in HAND_FILES} | {f"released/{name}": RELEASED / name for name in RELEASED_FILES}
-    return {name: json.loads(path.read_bytes()) for name, path in paths.items() if path.is_file()}
+    return {name: read_json(path, name) for name, path in paths.items() if os.path.lexists(path)}  # strict, never through a symlink
 
 
 def orphans() -> list[str]:
@@ -307,12 +315,28 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="exit 1 when a file is stale, a text is not reviewed or a file is unknown")
     mode.add_argument("--record-reviewed", action="store_true", help="add every current text to the ledger, after reading it")
+    mode.add_argument("--promote", action="store_true", help="a release step: the checked files become docs/plugin-api/released/")
     args = parser.parse_args()
     blobs, files = render()  # once: the self-test, the patterns and the ledger read `files`, the parsed `blobs` that are written
     failures = self_test(files)
     if failures:
         print("\n".join(failures))
         return 1
+    found = links(OUT, ROOT)  # before anything is read or written: no file of the folder is followed or written through a symlink
+    if found:
+        print(f"docs/plugin-api/ holds {len(found)} symlinks (none is followed); replace them by files")
+        return 1
+    try:
+        return run(args, blobs, files)
+    except Refused as exc:
+        print(f"refused: {exc}")
+        return 1
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:  # a file of an unexpected shape: no text of it is printed
+        print(f"refused: a file of docs/plugin-api/ does not have the expected shape ({type(exc).__name__})")
+        return 1
+
+
+def run(args: argparse.Namespace, blobs: dict[str, bytes], files: dict[str, Any]) -> int:
     empty = empty_lists(files)
     if empty:
         print("\n".join(empty))
@@ -332,19 +356,63 @@ def main() -> int:
         LEDGER.write_text(_json({"format": 1, "sha256": hashes}), encoding="utf-8")
         print(f"{LEDGER.relative_to(ROOT)}: {len(hashes)} reviewed texts")
         return 0
-    if not args.check:
+    if not (args.check or args.promote):
         OUT.mkdir(parents=True, exist_ok=True)
     stale = sum(
-        emit(OUT / name, blob, check=args.check, fix=FIX, source="from the code", show_diff=False) for name, blob in blobs.items()
+        emit(OUT / name, blob, check=args.check or args.promote, fix=FIX, source="from the code", show_diff=False)
+        for name, blob in blobs.items()
     )
     unreviewed = [f for f in text_finds(published, read_ledger()) if "not reviewed" in f]
     if unreviewed:
         print("\n".join(unreviewed))
         print(f"{len(unreviewed)} published texts are not reviewed: {REVIEW}")
-    unknown = orphans() if args.check else []
+    unknown = orphans() if args.check or args.promote else []
     if unknown:
         print("\n".join(unknown))
-    return 1 if stale or unreviewed or unknown else 0
+    if stale or unreviewed or unknown:
+        if args.promote:
+            print("not promoted: released/ is unchanged")
+        return 1
+    return promote(blobs) if args.promote else 0
+
+
+def promote(blobs: dict[str, bytes]) -> int:
+    """A release step, after the whole --check above passed: the exact candidate bytes (the fresh generated files and the committed
+    deprecation list) are compared with the current baseline BEFORE anything is replaced, then become released/ in one swap."""
+    candidate = {name: blobs[name] for name in compat.FILES if name in blobs}
+    candidate["deprecations.json"] = read_bytes(OUT / "deprecations.json", "deprecations.json")
+    parsed = {name: strict_loads(data, name) for name, data in candidate.items()}
+    finds = text_finds(parsed, read_ledger())  # the bytes read here, not only those --check read: patterns and ledger once more
+    if finds:
+        print("\n".join([*finds, "not promoted: released/ is unchanged"]))
+        return 1
+    previous = compat.load_baseline(RELEASED)
+    own = compat.version(parsed["hook-api.json"]["version"], "hook-api.json")
+    if previous is None:
+        issues, note = compat.deprecation_issues(parsed["deprecations.json"], own, "deprecations.json"), "the first release"
+    else:
+        issues, note = compat.compare(previous, parsed)
+    if issues:
+        print("\n".join([*issues, compat.END, "not promoted: released/ is unchanged"]))
+        return 1
+    new, old = OUT / "released.new", OUT / "released.old"
+    if os.path.lexists(new) or os.path.lexists(old):
+        print("not promoted: released.new or released.old of an earlier run is there; read it and remove it by hand")
+        return 1
+    new.mkdir()
+    for name, data in candidate.items():
+        with open(new / name, "xb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+    os.rename(RELEASED, old)  # the swap: two renames in one folder; a stop between them leaves a folder that --check refuses
+    os.rename(new, RELEASED)
+    for name in RELEASED_FILES:
+        if os.path.lexists(old / name):
+            (old / name).unlink()
+    old.rmdir()
+    print(f"docs/plugin-api/released/ is now hook API {'.'.join(map(str, own))}" + (f" ({note})" if note else ""))
+    return 0
 
 
 if __name__ == "__main__":
