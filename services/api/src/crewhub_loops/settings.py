@@ -186,6 +186,10 @@ class Settings(BaseSettings):
     # Stall watchdog (CL-27, PLAN-crewhub-loops-watchdog §1.5). Minutes and seconds are ints >= 1.
     watchdog_mode: Literal["off", "observe", "nudge"] = "observe"
     watchdog_interval_s: Annotated[int, Field(ge=1)] = 120
+    # CL-859 W3e: the shadow of the `watchdog-nudge` built-in compares its answers with core's and
+    # records the comparison; it never acts. Read ONCE at start. Off until the coordinator's deploy
+    # word; nothing reads it yet.
+    watchdog_shadow: Literal["off", "on"] = "off"
     # W9: a restart whose last committed run is at most this old keeps the continuity (a deploy);
     # 0 = every restart clears it.
     watchdog_restart_grace_s: Annotated[int, Field(ge=0)] = 300

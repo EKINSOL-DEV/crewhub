@@ -1415,3 +1415,39 @@ def test_a_members_own_who_beats_the_inputs_names_and_each_chunk_names_its_own_f
     assert (
         " x blocked" in got[0].text and " y blocked" in got[1].text
     )  # chunk 2 starts at ticket 27 (y)
+
+
+def test_decide_holds_no_module_level_state():
+    """The shadow runs this code on every tick: a module-level list, dict, set or any call result (other than a compiled
+    pattern or a frozenset of constants) would be state kept between ticks. Constants, tuples of constants and defs only."""
+    tree = ast.parse((PACKAGE / "decide.py").read_text())
+
+    def fixed(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant) or (
+            isinstance(node, ast.Attribute) and ast.unparse(node).startswith("re.")
+        ):
+            return True
+        if isinstance(node, ast.Tuple):
+            return all(fixed(e) for e in node.elts)
+        if isinstance(node, ast.Call):
+            callee = ast.unparse(node.func)
+            return callee in {"re.compile", "frozenset"} and all(fixed(a) for a in node.args)
+        return False
+
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            value = node.value
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if (
+                isinstance(target, ast.Name) and target.id == "__all__"
+            ):  # the export list: names only
+                assert isinstance(value, ast.List) and all(fixed(e) for e in value.elts)
+                continue
+            assert value is not None and fixed(value), ast.unparse(node)[:60]
+        else:
+            assert isinstance(
+                node,
+                ast.Import | ast.ImportFrom | ast.FunctionDef | ast.ClassDef | ast.Expr,
+            ), type(node).__name__
+            if isinstance(node, ast.Expr):  # only the docstring
+                assert isinstance(node.value, ast.Constant)
