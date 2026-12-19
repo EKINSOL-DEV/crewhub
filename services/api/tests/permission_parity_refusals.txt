@@ -16,6 +16,9 @@ card.ask admin | 403 forbidden | Only the ticket's assignee, the project lead or
 card.ask agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask member | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.withdraw agent | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
+card.withdraw member | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
+card.withdraw router | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
 comment.delete agent | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete designated_lead | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete member | 403 forbidden | Only the author or an admin can delete a comment

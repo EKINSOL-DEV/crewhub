@@ -122,6 +122,7 @@ STANDINGS: dict[str, str] = {
     ),
     "project_member": "a member of the project",
     "requested_lead": "the release's requested lead",
+    "round_asker": "the agent that asked the round, while still a member of the project or the ticket's assignee",
     "uploader": "the uploader of the attachment",
     "wait_addressed_to_them": "the person the ticket's wait is addressed to",
 }
@@ -1481,6 +1482,21 @@ def _card_ask(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
 
 
+@probe("card.withdraw", states=("round_asker",))
+def _card_withdraw(w: World, who: Any, state: str | None) -> Any:
+    """One round taken back (CL-813): an ordinary agent only as the agent that asked it, while still a member of the
+    project or the ticket's assignee; the lead, an operator and an admin person always, a member person never. The unfavourable state keeps
+    the caller the ticket's assignee: the round is the project lead's, so being the assignee is not enough."""
+    good = state == "round_asker"
+    key = w.ticket()
+    asker = who if good and who.kind == "agent" else WHO["designated_lead"]
+    give(w, key, who if who.kind == "agent" else asker)
+    asked = w.send(asker, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
+    assert asked.status_code == 201, asked.text
+    round_no = max(q["round"] for q in asked.json()["grill"]["questions"])
+    return w.send(who, "POST", f"/api/tickets/{key}/grill/rounds/{round_no}/withdraw")
+
+
 @probe(
     "release.publish",
     standing={
@@ -2008,6 +2024,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "attachment.delete": ("uploader",),
     "automation.propose": ("project_member",),
     "card.ask": ("assignee", "project_lead", "asks_a_person"),
+    "card.withdraw": ("round_asker", "project_lead"),
     "comment.delete": ("author",),
     "comment.edit_own": ("author",),
     "deploy.manage": ("owner",),
@@ -2067,6 +2084,9 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
         "the probe's wait is on a person, the clause's own case; a wait on an agent is not under this clause"
     ),
     ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    ("card.withdraw", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y); the agent and router rows are not the lead"
+    ),
     ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
     ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
     (
@@ -2083,6 +2103,7 @@ CLAUSES_READ: dict[str, str] = {
     "attachment.delete": "dbdfd2884a05",
     "automation.propose": "626aba969f42",
     "card.ask": "30ea61db3e90",
+    "card.withdraw": "f771a0a9734c",
     "comment.delete": "0dc102594982",
     "comment.edit_own": "36e93749111f",
     "deploy.manage": "26a33ff6b1be",

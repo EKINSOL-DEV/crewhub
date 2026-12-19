@@ -36,13 +36,19 @@ class GrillQuestionOut(Response):
         None  # the labels the person chose (a LIST: a label may contain "; ")
     )
     recommended: str | None = None  # the suggested answer (one of the options, or free text)
+    # CL-813: the round was withdrawn before this question was sent: no buttons, no answer, never
+    # sent. Who withdrew it (id and name) and when; all null for a question that still counts.
+    withdrawn_at: str | None = None
+    withdrawn_by: str | None = None
+    withdrawn_by_name: str | None = None
 
 
 class GrillOut(Response):
     questions: list[GrillQuestionOut]
-    total: int
+    total: int  # the questions that still count (a withdrawn one does not)
     answered: int
     unsent: int  # answered, not yet sent to the agent
+    withdrawn: int = 0  # CL-813: the questions of withdrawn rounds (in `questions`, not in `total`)
 
 
 class GrillResponse(Response):
