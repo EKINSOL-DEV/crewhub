@@ -25,6 +25,7 @@ import test_nudge_notice_golden as w2n
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.state import AppState
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import delivery_kinds
 from crewhub_loops.domain import notification_lines as nl
 from crewhub_loops.domain import nudge_text, watchdog
 from crewhub_loops.domain.subtasks import compress_keys
@@ -1089,3 +1090,254 @@ def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob
     on any platform (autocrlf or not) hashes as the inventory says."""
     for path in PACKAGE.iterdir():
         assert b"\r" not in path.read_bytes(), path.name
+
+
+def test_each_lead_of_an_attention_notice_names_its_own_lanes_as_core_does(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    def lead(key: str, name: str) -> v.NoticeMember:
+        return v.NoticeMember(
+            ticket_key=key,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient=name,
+            project="p1",
+            blocked_names=(name,),
+        )
+
+    got = groups(
+        pkg,
+        compose_input(
+            "attention",
+            (lead("CL-1", "lead-a"), lead("CL-2", "lead-b")),
+            recipient="coord",
+            minutes=30,
+        ),
+    )
+    want = [
+        core_text(
+            monkeypatch,
+            "_attention",
+            w2n._row(),
+            payload={"members": [{"name": n, "status": "blocked"}]},
+            tickets=k,
+        )
+        for k, n in (("CL-1", "lead-a"), ("CL-2", "lead-b"))
+    ]
+    assert [g.text for g in got] == want
+    assert "lead-a blocked" in want[0] and "lead-b blocked" in want[1]
+    # the agent fallback is per lead as well
+    agent = [
+        v.NoticeMember(
+            ticket_key=k,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient=k,
+            project="p1",
+            who=w,
+        )
+        for k, w in (("CL-1", "ag-a"), ("CL-2", ""))
+    ]
+    got = groups(pkg, compose_input("attention", tuple(agent), recipient="coord", minutes=30))
+    assert [g.text.split(": ")[2].split(" ")[0] for g in got] == ["ag-a", "lane"]
+
+
+# ---- the parity grid: every kind of line over many leads, projects and tickets ---------------------
+#
+# Each cell builds the SAME situation twice: as the plugin's input, and as the rows and replaced reads of
+# core's own functions (`_stalled_message`, `notification_lines`, `watchdog._pack`, the Planned summaries). The
+# full text and the recipient of EVERY message must be equal. Leads 1-3 x projects 1-2 x one or many
+# tickets per lead/project (one cell of the "many" shapes is long enough to split by the keys budget),
+# the tickets of the leads interleaved, and the three ways an attention notice names its lanes.
+
+GRID_NOW = "2026-12-19T12:00:00.000Z"
+CORE_BUDGET = watchdog.KEYS_BUDGET
+
+
+class Cell(SimpleNamespace):
+    key: str
+    lead: str
+    project: str
+    quiet: str
+    nudges: int
+    names: str  # attention: "names" | "agent" | "lane"
+
+
+def shapes() -> list[tuple[int, int, str]]:
+    return [(n_l, n_p, size) for n_l in (1, 2, 3) for n_p in (1, 2) for size in ("one", "many")]
+
+
+def cells(n_leads: int, n_projects: int, size: str) -> list[Cell]:
+    per = {"one": 1}.get(size, 3)
+    out: list[Cell] = []
+    for n in range(per):  # interleaved: ticket n of every lead/project before ticket n+1
+        for lead_no in range(1, n_leads + 1):
+            for proj_no in range(1, n_projects + 1):
+                count = 30 if (size == "many" and (lead_no, proj_no, n) == (1, 1, 2)) else 1
+                for extra in range(count):  # one cell long enough to split by the keys budget
+                    number = 1000 + 100 * lead_no + 10 * proj_no + n * 40 + extra
+                    out.append(
+                        Cell(
+                            key=f"CL-{number}",
+                            lead=f"lead-{lead_no}",
+                            project=f"p{proj_no}",
+                            quiet=f"2026-12-19T{9 + n % 3:02d}:{(lead_no * 7 + proj_no * 11 + extra * 3) % 60:02d}:00Z",
+                            nudges=1 + (n + extra) % 3,
+                            names=("names", "agent", "lane")[(lead_no + proj_no) % 3],
+                        )
+                    )
+    return out
+
+
+def partitions(items: list[Cell]) -> list[list[Cell]]:
+    order: dict[tuple[str, str], list[Cell]] = {}
+    for c in items:
+        order.setdefault((c.lead, c.project), []).append(c)
+    return list(order.values())
+
+
+def minutes_to(now: str, quiet: str) -> int:
+    done = datetime.fromisoformat(now.replace("Z", "+00:00")) - datetime.fromisoformat(
+        quiet.replace("Z", "+00:00")
+    )
+    return int(done.total_seconds() // 60)
+
+
+def core_stall(monkeypatch: pytest.MonkeyPatch, chunk: list[Cell], own: Cell) -> str:
+    monkeypatch.setattr(
+        delivery_kinds,
+        "stall_live_members",
+        lambda *a, **k: [w2.member(c.key, c.key, c.quiet, c.nudges) for c in chunk],
+    )
+    monkeypatch.setattr(delivery_kinds, "open_children_text", lambda reader, ids: {})
+    payload = {
+        "ticket": own.key,
+        "quietMinutes": minutes_to(GRID_NOW, own.quiet),
+        "quietSince": own.quiet,
+        "nudge": own.nudges,
+    }
+    ticket_id = own.key if [c.key for c in chunk] == [own.key] else "no-such-ticket"
+    row = {"ticket_id": ticket_id, "event_seq": 7, "created_at": "2026-12-19T12:00:00Z"}
+    return delivery_kinds._stalled_message(  # type: ignore[arg-type]
+        w2.FakeReader(payload), row, "postman: [ev 7]", f"{BASE}/{chunk[0].key}"
+    )
+
+
+def blocked(c: Cell) -> tuple[tuple[str, ...], str]:
+    if c.names == "names":
+        return (f"{c.lead}-lane", "x" * 24, "b", "c"), ""
+    return (), (c.lead + "-agent" if c.names == "agent" else "")
+
+
+def core_payload(c: Cell) -> dict[str, Any]:
+    names, agent = blocked(c)
+    if names:
+        return {"members": [{"name": n, "status": "blocked"} for n in names], "agent": "ignored"}
+    return {"agent": agent} if agent else {}
+
+
+def as_member(c: Cell) -> v.NoticeMember:
+    names, agent = blocked(c)
+    return v.NoticeMember(
+        ticket_key=c.key,
+        reminder=c.nudges,
+        quiet_since=c.quiet,
+        subtasks=None,
+        recipient=c.lead,
+        project=c.project,
+        blocked_names=names,
+        who=agent,
+    )
+
+
+@pytest.mark.parametrize(("n_leads", "n_projects", "size"), shapes())
+def test_compose_nudge_agrees_with_core_over_the_grid(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, n_leads: int, n_projects: int, size: str
+):
+    items = cells(n_leads, n_projects, size)
+    members = tuple(as_member(c) for c in items)
+    base = dict(members=members, max_keys_chars=CORE_BUDGET, recipient="coord")
+
+    # stall: one message per lead/project, to that lead, with its own link and numbers. A stall group is
+    # never longer than the keys budget: core defers the excess to the next tick (`group_full`), so
+    # only the first pack of a long partition is a delivery
+    sent = [part[: len(watchdog._pack(part, lambda c: c.key)[0])] for part in partitions(items)]
+    stall_items = [c for part in sent for c in part]
+    own = stall_items[0]
+    want: list[tuple[str, str]] = [
+        (
+            part[0].lead,
+            core_stall(monkeypatch, part, own if part[0] is own and len(part) == 1 else part[0]),
+        )
+        for part in sent
+    ]
+    stall = compose_input(
+        "stall",
+        members=tuple(as_member(c) for c in stall_items),
+        max_keys_chars=CORE_BUDGET,
+        recipient="coord",
+        link=f"{BASE}/{own.key}",
+        minutes=minutes_to(GRID_NOW, own.quiet),
+        created_at=GRID_NOW,
+    )
+    assert [(g.recipient, g.text) for g in groups(pkg, stall)] == want
+
+    # attention: one message per lead/project chunk to the coordinator, each naming ITS lead's lanes
+    want = []
+    for part in partitions(items):
+        for chunk in watchdog._pack(part, lambda c: c.key):
+            want.append(
+                (
+                    "coord",
+                    core_text(
+                        monkeypatch,
+                        "_attention",
+                        w2n._row(),
+                        payload=core_payload(chunk[0]),
+                        tickets=compress_keys([c.key for c in chunk]),
+                    ),
+                )
+            )
+    attention = compose_input("attention", **base | dict(minutes=30))
+    assert [(g.recipient, g.text) for g in groups(pkg, attention)] == want
+
+    # unanswered and the nudge's own alert: ONE message, the longest quiet and the highest count
+    quiet = min(c.quiet for c in items)
+    count = max(c.nudges for c in items)
+    for kind, fn, row in (
+        ("unanswered", "_unanswered", w2n._row()),
+        ("alert", "_nudge_alert", w2n._row(last_error="no_pane")),
+    ):
+        lead = n_leads == 1  # one lead is named; several: none, which core calls "lane"
+        row = {**row, "delivery_recipient_id": "lead-1" if lead else None}
+        expect = core_text(
+            monkeypatch,
+            fn,
+            row,
+            quiet=(quiet, count),
+            tickets=compress_keys([c.key for c in items]),
+        )
+        got = groups(
+            pkg,
+            compose_input(
+                kind,
+                **base
+                | dict(
+                    who="lead-1" if lead else "",
+                    delivery_id="d_1",
+                    code="uncertain",
+                    detail="no_pane",
+                ),
+            ),
+        )
+        assert [(g.recipient, g.text) for g in got] == [("coord", expect)], kind
+
+    # both Planned summaries over the tickets' holders
+    holders = [c.lead for c in items]
+    for code, kind in (
+        ("planned_stale", "planned_agent"),
+        ("planned_stale_late", "planned_coordinator"),
+    ):
+        assert planned_plugin(pkg, kind, holders) == [planned_core(monkeypatch, code, holders)]

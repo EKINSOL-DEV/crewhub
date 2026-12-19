@@ -173,6 +173,10 @@ class NoticeMember:
         None  # who THIS ticket's line goes to by default (the mapping a grouping is held to)
     )
     project: str | None = None  # the project of the ticket: a message never mixes two projects
+    # an attention notice, per ticket (each lead has its own blocked lanes and agent): the blocked
+    # lanes' names, and the agent when none is blocked; unset: the input's own
+    blocked_names: tuple[str, ...] = ()
+    who: str | None = None
 
 
 @dataclass(frozen=True)

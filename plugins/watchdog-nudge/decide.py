@@ -202,15 +202,16 @@ def _minutes(now: str, since: datetime | None) -> int:
     return max(0, int((parse(now) - since).total_seconds() // 60))
 
 
-def _attention_who(i: ComposeInput) -> str:
-    """The lanes a notice names: the first three blocked ones (each clipped), else the agent, else
-    "lane"."""
-    if i.blocked_names:
-        names = [short(n) for n in i.blocked_names]
+def _attention_who(i: ComposeInput, first: NoticeMember) -> str:
+    """The lanes a notice names for one lead: its first three blocked ones (each clipped), else its
+    agent, else "lane". The lead's own names when the member carries them, else the input's."""
+    blocked = first.blocked_names or i.blocked_names
+    if blocked:
+        names = [short(n) for n in blocked]
         return ",".join(names[:MAX_NAMES]) + (
             f",+{len(names) - MAX_NAMES}" if len(names) > MAX_NAMES else ""
         )
-    return short(i.who or "lane")
+    return short((first.who if first.who is not None else i.who) or "lane")
 
 
 def _count(members: Sequence[NoticeMember]) -> int:
@@ -278,7 +279,6 @@ def compose(i: ComposeInput) -> Composition:
     if i.kind == "attention":
         if not i.episode_valid or not i.members:
             return Composition(groups=())
-        who = _attention_who(i)
         parts: dict[tuple[str | None, str | None], list[NoticeMember]] = {}
         for m in i.members:  # one message never mixes two leads or two projects
             parts.setdefault((m.recipient, m.project), []).append(m)
@@ -289,7 +289,7 @@ def compose(i: ComposeInput) -> Composition:
                     ticket_keys=tuple(m.ticket_key for m in chunk),
                     text=text.attention_line(
                         tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
-                        who=who,
+                        who=_attention_who(i, part[0]),
                         minutes=i.minutes,
                     ),
                 )
