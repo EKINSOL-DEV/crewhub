@@ -56,6 +56,14 @@ def prefix_of(plugin_id: str) -> str:
     return f"p_{plugin_id.replace('-', '_')}_"
 
 
+def prefixes_overlap(a: str, b: str) -> bool:
+    """Two DIFFERENT plugin ids whose table prefixes begin one another (`demo` owns `p_demo_...`,
+    which would include `demo-other`'s `p_demo_other_...`). The one rule behind both refusals of
+    the loader (plugins found now; plugins recorded before)."""
+    pa, pb = prefix_of(a), prefix_of(b)
+    return a != b and (pa.startswith(pb) or pb.startswith(pa))
+
+
 def checksum(files: list[tuple[int, Path]]) -> str:
     """sha256 over the applied files in order, each with its number: a changed applied file
     changes it."""

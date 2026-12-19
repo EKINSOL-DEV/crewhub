@@ -228,14 +228,32 @@ def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
 def _refuse_overlap(ids: list[str]) -> None:
     """`demo` owns `p_demo_...`, which would also be `demo-other`'s `p_demo_other_...`: refuse the
     start, before anything is migrated or imported."""
-    for a in ids:
-        for b in ids:
-            if a != b and migrations.prefix_of(b).startswith(migrations.prefix_of(a)):
+    for n, one in enumerate(ids):
+        for other in ids[n + 1 :]:
+            if migrations.prefixes_overlap(one, other):
+                a, b = sorted((one, other), key=len)  # the shorter prefix is the one that owns
                 raise PluginError(
                     f"plugins {a} and {b}: the table names of {a} ({migrations.prefix_of(a)}...)"
                     f" would include those of {b} ({migrations.prefix_of(b)}...): rename one",
                     reason="prefix_overlap",
                     plugin=b,
+                )
+
+
+def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
+    """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A plugin whose table
+    prefix overlaps the prefix of a RECORDED id other than its own would own those kept tables
+    (`demo` and a kept `p_demo_other_notes`): refuse the start, before anything is migrated, naming
+    both. A plugin re-added under its own id keeps its tables."""
+    for a in ids:
+        for r in recorded:
+            if migrations.prefixes_overlap(a, r):
+                pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
+                raise PluginError(
+                    f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
+                    f" a plugin that was installed here before and keeps its tables: rename {a}",
+                    reason="prefix_overlap",
+                    plugin=a,
                 )
 
 
@@ -419,6 +437,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     stopped_at = ""
     try:
         found = discover_plugins(directory)
+        refuse_recorded_overlap(
+            [m.id for _, m in found],
+            [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
+        )
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
                 stopped_at = folder.name
