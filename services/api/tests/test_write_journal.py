@@ -831,12 +831,12 @@ def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_no
     monkeypatch.setattr(wj, "_seen_issuers", set())
     db, _ = world()
     t = ready_ticket(db)
-    wj.reset_process_state()  # a reset never takes the seen issuers away
     move_ticket(
         db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="review",
         after_id=None,
     )  # fmt: skip
     assert wj.counts().get(("tickets", "update", "covered"), 0) > 0  # a scoped (covered) write
+    wj.reset_process_state()  # a reset never takes the seen issuers away
     assert set(wj.seen_issuers()) == {
         "domain/tickets.py::create_ticket_in_tx",  # uncovered in its tests
         "domain/board.py::_apply_move",  # covered
