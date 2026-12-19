@@ -83,6 +83,18 @@ def own_changes(conn: sqlite3.Connection) -> int:
     return own
 
 
+# Connections whose write transaction is open and observed: the triggers' WHEN reads this through
+# `wj_active()`. Set by `begin`, cleared by `observe` and, whatever happens, by `end`.
+_active: set[int] = set()
+
+
+def end(tx: Tx) -> None:
+    """The last thing a write transaction does, in a finally: the triggers stop recording on every
+    exit (commit, rollback, an exception), so a bare write that follows is never journalled."""
+    _active.discard(id(tx.conn))
+    tx.write_journal_on = False
+
+
 def _bump(cid: int) -> int:
     """Called by the generated triggers (the SQL function `wj_own`) after each row they
     write: SQLite keeps a trigger's change in `total_changes` even when the statement that fired it
@@ -96,7 +108,7 @@ def net_changes(conn: sqlite3.Connection) -> int:
     return conn.total_changes - own_changes(conn)
 
 
-_TABLES = "(?:write_state|write_scope_open|write_journal)"
+_TABLES = "(?:write_scope_open|write_journal)"
 _TEMP_ONLY = re.compile(  # noqa: S608 - a pattern, not a query
     rf"^\s*(?:CREATE TEMP TABLE {_TABLES} "  # noqa: S608
     rf"|DROP TABLE IF EXISTS temp\.{_TABLES}$"
@@ -113,13 +125,20 @@ _SEQ_TRIGGER = (
 )
 
 
+_accepted: set[str] = set()  # data and DDL statements already checked in full (never a trigger)
+
+
 def _temp_only(sql: str, generated: frozenset[str] = frozenset()) -> None:
     """The journal's row changes are subtracted from `total_changes` (`net_changes`), so a statement
     of `_run` must never reach a main table: it is one of a closed list of temp-only forms, and a
     data statement names no `main` and holds no second statement. A `CREATE TEMP TRIGGER` is
     accepted only if it is byte-equal to one of the strings the generator built from the
     declaration (`generated`, computed once by `install`). Anything else raises, inside the
-    journal's own guard (the journal switches off; the user's write goes on)."""
+    journal's own guard (the journal switches off; the user's write goes on). The statements the
+    journal runs per write are constants: one already checked in full (an exact string, kept in
+    `_accepted`) is not checked again."""
+    if sql in _accepted:
+        return
     head = sql.lstrip()
     if head.upper().startswith("CREATE TEMP TRIGGER"):
         if sql not in generated:
@@ -131,6 +150,7 @@ def _temp_only(sql: str, generated: frozenset[str] = frozenset()) -> None:
         re.search(r"\bmain\b", sql, re.I) or ";" in sql.rstrip().rstrip(";")
     ):
         raise ValueError("write journal: a data statement that names main or holds two statements")
+    _accepted.add(sql)
 
 
 def _run(
@@ -196,6 +216,7 @@ def _fail(conn: sqlite3.Connection, what: str) -> None:
         first = not _dead
         _dead.append(True)
     _drop(conn)
+    _active.discard(id(conn))
     if first:
         _say("write journal: switched off for this process (%s)", what)
 
@@ -269,7 +290,7 @@ def _trigger_sql(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]
 
     def create(suffix: str, event: str, body: str) -> str:
         head = f"CREATE TEMP TRIGGER wj_{table}_{suffix} AFTER {event} ON main.{table}"
-        return f"{head} WHEN (SELECT active FROM write_state) = 1 BEGIN {body} END"  # noqa: S608
+        return f"{head} WHEN wj_active() = 1 BEGIN {body} END"  # noqa: S608
 
     star = repr("*")
     return [
@@ -288,10 +309,8 @@ def install(conn: sqlite3.Connection) -> bool:
     cid = id(conn)
     _own[cid] = (0, conn.total_changes)  # a new connection never inherits a dead one's count
     conn.create_function("wj_own", 0, lambda: _bump(cid))
+    conn.create_function("wj_active", 0, lambda: 1 if cid in _active else 0)
     statements = [
-        "CREATE TEMP TABLE write_state (one INTEGER PRIMARY KEY CHECK (one = 1),"
-        " active INTEGER NOT NULL) WITHOUT ROWID",
-        "INSERT INTO temp.write_state VALUES (1, 0)",
         "CREATE TEMP TABLE write_scope_open (scope_id INTEGER PRIMARY KEY) WITHOUT ROWID",
         "CREATE TEMP TABLE write_journal (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL,"
         " op TEXT NOT NULL, object_id TEXT, row_key TEXT, cols TEXT NOT NULL, val TEXT,"
@@ -306,7 +325,7 @@ def install(conn: sqlite3.Connection) -> bool:
             _run(conn, sql, generated=generated)
     except (sqlite3.Error, ValueError):
         _drop(conn)
-        for name in ("write_journal", "write_scope_open", "write_state"):
+        for name in ("write_journal", "write_scope_open"):
             conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
         return False
     return True
@@ -339,7 +358,7 @@ def begin(tx: Tx) -> None:
         if left is not None:
             _run(conn, "DELETE FROM temp.write_journal")
             _run(conn, "DELETE FROM temp.write_scope_open")
-        _run(conn, "UPDATE temp.write_state SET active = 1")
+        _active.add(id(conn))  # the triggers record from here until `end`
         tx.write_journal_on = True
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
@@ -425,7 +444,7 @@ def observe(tx: Tx) -> None:
         rows = tx.conn.execute(
             "SELECT tbl, op, object_id, row_key, cols, val, scope_id FROM temp.write_journal"
         ).fetchall()
-        _run(tx.conn, "UPDATE temp.write_state SET active = 0")
+        _active.discard(id(tx.conn))
         if not rows:
             return
         bad: Counter[tuple[str, str]] = Counter()
@@ -469,3 +488,5 @@ def reset_process_state() -> None:
         _off_logged.clear()
         _unsupported.clear()
         _own.clear()
+        _active.clear()
+        _accepted.clear()
