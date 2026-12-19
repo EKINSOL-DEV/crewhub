@@ -20,6 +20,10 @@ PAYLOAD_SCHEMAS: dict[str, str] = {
     "release.deleted": "ReleaseDeletedPayload",
     "ticket.stalled": "TicketStalledPayload",
     "ticket.resumed": "TicketResumedPayload",
+    "project-access.revised": "ProjectAccessRevisedPayload",
+    "project-access.lead_triage": "ProjectAccessLeadTriagePayload",
+    "project-access.definition_saved": "ProjectAccessDefinitionSavedPayload",
+    "restriction.updated": "RestrictionUpdatedPayload",
     **{
         t: "ReportEventPayload"
         for t in EVENT_TYPES

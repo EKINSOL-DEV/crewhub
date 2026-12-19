@@ -216,7 +216,7 @@ Milestone events belong to a project and carry no ticket. Every payload starts w
 | `agent_action.expired` | yes | yes | The server cancelled a confirmed restart or switch that no executor claimed within 30 minutes (CL-204), requested by a person. Served only to the people involved and to admins; the requester's notify stream marks it `agent_action_expired`. | system | `{actionId, laneId, agentId}` | No |
 | `agent-action.updated` | yes | yes | An action changes state. Served only to the people involved and to admins. | user, agent | `{actionId, state, onBehalfOf, delegationId}`; `state` is one of `requested`, `awaiting_confirmation`, `cancelled`, `lane_restarting`, `verified`, `failed`, `ambiguous`, `migrating`, `rolled_back` | No |
 
-### Administration (agents, rights, profiles, policies, features)
+### Administration (agents, rights, profiles, policies, features, project access)
 
 These types are accepted by `types=` and served to human admins only (a member, an agent or an operator agent never
 receives them in `GET /api/events` or the stream); `GET /api/activity` hides them (audit, not feed). Payloads carry ids
@@ -240,6 +240,10 @@ in the log. They concern administration (people and agents with rights), not the
 | `policy.created` | yes | yes | A policy override was created. | as above | `{policyId}` | Admins only. |
 | `feature.updated` | yes | yes | A project feature flag changed. Only written for a delegated agent; an admin's change writes no event. | agent | `{key, revision, onBehalfOf, delegationId}` | Admins only. |
 | `delegation.consumed` | yes | yes | A delegation was used for a write. | agent | `{delegationId, onBehalfOf}` | Admins only. |
+| `project-access.revised` | yes | not yet | A project's access got a new revision (seed, save, restore, conversion, marking, legacy recomputation, Lead triage, definition). Registered ahead of the writers: nothing writes a revision yet. | user (admin, owner), system | `{projectId, revision, planKind, operationId}` | Admins only. |
+| `project-access.lead_triage` | yes | not yet | Lead triage was granted to or ended for a project's designated lead agent. Registered ahead of the writer. | system (in the fact change's transaction) | `{projectId, agentId, change: "granted" \| "ended", trigger}` | Admins only. |
+| `project-access.definition_saved` | yes | not yet | A role's contents or a status rule of a project were saved. Registered ahead of the writer. | user (admin) | `{projectId, revision}` | Admins only. |
+| `restriction.updated` | yes | not yet | A person was marked restricted (`set`) or converted back (`cleared`). Registered ahead of the writer. | user (admin) | `{principalId, event: "set" \| "cleared", seq}` | Admins only. |
 
 ## Changes that emit no event
 

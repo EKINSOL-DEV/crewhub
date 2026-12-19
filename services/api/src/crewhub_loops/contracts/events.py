@@ -97,6 +97,11 @@ EventType = Literal[
     "report.archived",
     "report.restored",
     "scheduled.run",  # CL-497 S4: a scheduled run was started (ids only)
+    # CL-853: project access (ids only); human admins only. Registered at S2, written from S3 on.
+    "project-access.revised",
+    "project-access.lead_triage",
+    "project-access.definition_saved",
+    "restriction.updated",
 ]
 
 # CL-654: the one hand list is the `EventType` Literal above; this tuple is read from it
@@ -115,15 +120,19 @@ ADMIN_EVENT_TYPES: tuple[str, ...] = (
     "policy.created",
     "feature.updated",
     "delegation.consumed",
+    "project-access.revised",
+    "project-access.lead_triage",
+    "project-access.definition_saved",
+    "restriction.updated",
 )
 
 
-# CL-654: the rows of the dashboard activity feed, named: 25 of the 77 event types are
+# CL-654: the rows of the dashboard activity feed, named: 25 of the 81 event types are
 # activity. Everything else is plumbing or audit and lives on its own screen: deliveries, lane
 # and host events, team and onboarding state, owner requests, project, label, repo and
-# milestone administration, agent administration (`ADMIN_EVENT_TYPES`), reports other than a
-# report written or commented, automations, quiet and scheduled runs, and `ticket.progress`
-# (a status line on the ticket's Progress tab).
+# milestone administration, agent administration and project access (`ADMIN_EVENT_TYPES`),
+# reports other than a report written or commented, automations, quiet and scheduled runs, and
+# `ticket.progress` (a status line on the ticket's Progress tab).
 # A NEW event type is NOT a feed row until somebody lists it here (it used to appear in
 # everybody's feed until somebody added it to a deny list). Who may SEE a row is not decided
 # here: that is the visibility rule (`api/stream.py`).
@@ -305,3 +314,41 @@ class TicketResumedPayload(Response):
 class EventsResponse(Response):
     events: list[Envelope]
     last_seq: int
+
+
+class ProjectAccessRevisedPayload(Response):
+    """`project-access.revised` (CL-853): a project's access got a new revision (a seed, a save, a
+    restore, a conversion, a marking, a legacy recomputation, a Lead triage sync, a definition
+    save). Ids only: what changed is read from the revision."""
+
+    project_id: str
+    revision: int
+    plan_kind: str
+    operation_id: str
+
+
+class ProjectAccessLeadTriagePayload(Response):
+    """`project-access.lead_triage` (CL-853 §2.12): Lead triage was granted to or ended for the
+    designated lead agent, by the fact change that `trigger` names."""
+
+    project_id: str
+    agent_id: str
+    change: Literal["granted", "ended"]
+    trigger: str
+
+
+class ProjectAccessDefinitionSavedPayload(Response):
+    """`project-access.definition_saved` (CL-853 §2.13): a role's contents or a status rule of a
+    project were saved, as the revision named."""
+
+    project_id: str
+    revision: int
+
+
+class RestrictionUpdatedPayload(Response):
+    """`restriction.updated` (CL-853 §2.4): a person was marked restricted (`set`) or converted
+    (`cleared`), as the restriction event `seq`."""
+
+    principal_id: str
+    event: Literal["set", "cleared"]
+    seq: int
