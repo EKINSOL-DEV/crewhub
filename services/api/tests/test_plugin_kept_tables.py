@@ -21,12 +21,12 @@ from crewhub_loops.plugins.loader import setup_plugins
 from crewhub_loops.settings import Settings
 
 
-def _plugin(directory: Path, plugin_id: str) -> None:
+def _plugin(directory: Path, plugin_id: str, register: str = "pass") -> None:
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
     manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1}
     (folder / "plugin.json").write_text(json.dumps(manifest))
-    (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
+    (folder / "plugin.py").write_text(f"def register(ctx):\n    {register}\n")
     table = f"p_{plugin_id.replace('-', '_')}_notes"
     (folder / "migrations" / "001_init.sql").write_text(f"CREATE TABLE {table} (id TEXT);")
 
@@ -53,13 +53,24 @@ def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates
     _plugin(tmp_path / "first", kept)
     _load(tmp_path, db, "first")  # the first is installed, then removed: its table and its row stay
     _plugin(tmp_path / "second", new)
-    with pytest.raises(PluginError, match=f"{new}.*{kept}|{kept}.*{new}"):
+    ran = tmp_path / "earlier_registered"
+    _plugin(
+        tmp_path / "second", "aaa", f"open({str(ran)!r}, 'w').close()"
+    )  # sorts before the new one
+    with pytest.raises(PluginError, match=f"{new}.*{kept}|{kept}.*{new}") as refused:
         _load(tmp_path, db, "second")
+    assert refused.value.reason == "prefix_overlap" and refused.value.plugin == new
+    assert not ran.exists()  # the earlier plugin was not registered either
     names = {r[0] for r in db.conn.execute("SELECT name FROM sqlite_master")}
     kept_table, new_table = (f"p_{n.replace('-', '_')}_notes" for n in (kept, new))
-    assert kept_table in names and new_table not in names  # nothing of demo migrated
+    assert kept_table in names and new_table not in names  # nothing of the new plugin migrated
     assert [r[0] for r in db.conn.execute("SELECT plugin_id FROM plugin_schema")] == [kept]
+    assert "p_aaa_notes" not in names  # nor the earlier plugin
     _load(tmp_path, db, "first")  # added back under its own id: its kept tables are its own
+    _plugin(
+        tmp_path / "third", f"{kept}s"
+    )  # a NEAR id (`demos`) does not overlap: `p_demos_` is not `p_demo_`
+    _load(tmp_path, db, "third")
 
 
 def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_inside(

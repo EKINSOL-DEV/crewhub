@@ -38,7 +38,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -235,8 +235,11 @@ class OwnTables:
                 yield
             finally:
                 # this statement may have ended it (the window's lock is still held)
-                if not self._tx.conn.in_transaction:
-                    self._dead = True
+                with suppress(
+                    sqlite3.Error
+                ):  # (a closed connection: the statement's own error stays)
+                    if not self._tx.conn.in_transaction:
+                        self._dead = True
 
     def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)

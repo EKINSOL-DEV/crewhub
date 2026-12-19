@@ -228,9 +228,10 @@ def discover_plugins(directory: Path) -> list[tuple[Path, PluginManifest]]:
 def _refuse_overlap(ids: list[str]) -> None:
     """`demo` owns `p_demo_...`, which would also be `demo-other`'s `p_demo_other_...`: refuse the
     start, before anything is migrated or imported."""
-    for a in ids:
-        for b in ids:
-            if a != b and migrations.prefix_of(b).startswith(migrations.prefix_of(a)):
+    for n, one in enumerate(ids):
+        for other in ids[n + 1 :]:
+            if migrations.prefixes_overlap(one, other):
+                a, b = sorted((one, other), key=len)  # the shorter prefix is the one that owns
                 raise PluginError(
                     f"plugins {a} and {b}: the table names of {a} ({migrations.prefix_of(a)}...)"
                     f" would include those of {b} ({migrations.prefix_of(b)}...): rename one",
@@ -246,8 +247,8 @@ def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
     both. A plugin re-added under its own id keeps its tables."""
     for a in ids:
         for r in recorded:
-            pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
-            if a != r and (pr.startswith(pa) or pa.startswith(pr)):
+            if migrations.prefixes_overlap(a, r):
+                pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
                     f" a plugin that was installed here before and keeps its tables: rename {a}",
