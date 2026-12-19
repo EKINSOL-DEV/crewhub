@@ -101,7 +101,11 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
     assert all("caller" not in spec for spec in api["specs"])
     assert {s["name"]: s["status"] for s in api["specs"]} == {
         "after_event": "called",
+        "compose_nudge": "declared_only",
+        "delivery_check": "declared_only",
         "on_event": "called",
+        "on_observation": "declared_only",
+        "on_planned_scan": "declared_only",
         "on_state_changed": "declared_only",
         "on_unload": "called",
     }

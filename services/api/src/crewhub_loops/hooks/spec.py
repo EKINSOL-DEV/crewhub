@@ -115,3 +115,12 @@ def hookimpl(
         return fn
 
     return mark
+
+
+def spec_key(mark: object) -> str | None:
+    """The hook name a mark asks for, EXACTLY as the registry looks it up (`Registry._impl`): the
+    spec when it is a `str` (a `str`-enum member too: it equals and hashes as its text), else
+    `None`. Whoever must recognise a hook by name uses this, so a name cannot be spelled so that
+    one reader sees it and the other does not."""
+    spec = getattr(mark, "spec", None)
+    return spec if isinstance(spec, str) else None

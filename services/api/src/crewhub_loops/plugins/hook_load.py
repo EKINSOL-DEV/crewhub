@@ -30,6 +30,7 @@ from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.registry import (
     Registration,
     Registry,
@@ -37,7 +38,7 @@ from crewhub_loops.hooks.registry import (
     check_pending,
     check_routes,
 )
-from crewhub_loops.hooks.spec import Mode, hookimpl
+from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.contributions import registration
@@ -128,6 +129,20 @@ def collect(
         raise PluginError(
             f"plugin {manifest.id}: register(ctx) is a plain function that returns nothing"
             " (not async, not a generator)",
+            reason="hooks_invalid",
+            plugin=manifest.id,
+        )
+    taken = sorted(
+        {
+            str.__str__(key)  # the plain text, also of a `str`-enum member
+            for fn in impls
+            if isinstance(mark := getattr(fn, MARK, None), ImplMark)
+            and (key := spec_key(mark)) in DECISION_HOOKS
+        }
+    )
+    if taken:  # however a function was marked: these hooks are not open to a plugin yet (CL-859 W1)
+        raise PluginError(
+            f"plugin {manifest.id}: the hook {taken[0]} is not open to plugins yet",
             reason="hooks_invalid",
             plugin=manifest.id,
         )
