@@ -709,6 +709,43 @@ def unload_plugins(registry: PluginRegistry) -> None:
                 hook_load.observation_lost("the observation report could not run")
 
 
+class PluginLifecycle:
+    """CL-858 S7: the order of the plugins' whole life behind ONE port of two methods, so the
+    lifespan names neither the steps nor their order.
+
+    `open(app, state)`: load every plugin (`setup_plugins`), then start the timers they registered.
+    `close()`: stop the timers (a run in flight ends before the database closes), then run the
+    SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Each step is guarded: one that
+    raises is logged by its class name only and the next one still runs, so a plugin can never keep
+    the rest of the shutdown (the watchdog, the database) from running. `close` is idempotent and a
+    no-op when `open` did not complete.
+
+    The timer starter is injected: the app passes its own module-level `start_plugin_timers`,
+    looked up at call time, so the test worlds that replace that name keep working unedited."""
+
+    def __init__(self, start_timers: Callable[[PluginRegistry], None]) -> None:
+        self._start_timers = start_timers
+        self._registry: PluginRegistry | None = None
+
+    def open(self, app: FastAPI, state: AppState) -> PluginRegistry:
+        self._registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
+        self._start_timers(self._registry)
+        return self._registry
+
+    async def close(self) -> None:
+        registry, self._registry = self._registry, None
+        if registry is None:
+            return
+        try:
+            await stop_plugin_timers(registry)  # a run in flight ends before the db closes
+        except Exception as exc:  # noqa: BLE001 - the rest of the shutdown goes on
+            log.warning("plugins: stopping the timers raised (%s)", type(exc).__name__)
+        try:
+            unload_plugins(registry)  # CL-273: every `ctx.on_unload` undo runs when the app stops
+        except Exception as exc:  # noqa: BLE001 - the rest of the shutdown goes on
+            log.warning("plugins: the undos raised (%s)", type(exc).__name__)
+
+
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
 TIMER_STOP_WAIT_S = 20.0  # how long a stop waits for a callback that is running
 

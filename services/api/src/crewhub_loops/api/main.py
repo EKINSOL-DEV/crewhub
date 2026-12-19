@@ -66,12 +66,7 @@ from crewhub_loops.domain import (
 from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.agent_validation import check_agent_home
 from crewhub_loops.links.service import setup as setup_links
-from crewhub_loops.plugins.loader import (
-    setup_plugins,
-    start_plugin_timers,
-    stop_plugin_timers,
-    unload_plugins,
-)
+from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
@@ -286,7 +281,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provisioner = asyncio.create_task(_provision(state))
         setup_links(state)  # after the seeds: the registry reads the project keys
         # CL-259: the plugin folders: their own tables, their routes (one sentence stops the start)
-        start_plugin_timers(setup_plugins(app, state))  # CL-501 S2: `ctx.every` timers
+        # CL-858 S7: the lifecycle port; its timer starter is THIS module's `start_plugin_timers`,
+        # looked up at call time (the test worlds replace that name)
+        lifecycle = PluginLifecycle(lambda registry: start_plugin_timers(registry))
+        lifecycle.open(app, state)  # CL-501 S2: `ctx.every` timers start inside it
         seed_on_startup(state)
         try:  # CL-851: which projects the feature state table can be trusted for; never stops boot
             state.feature_states.verify_all(state.db)
@@ -329,12 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recorder.stop()
             observer.stop()
             reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
-            plugins = state.services.get("plugins")
-            if plugins is not None:
-                await stop_plugin_timers(plugins)  # a run in flight ends before the db closes
-                unload_plugins(
-                    plugins
-                )  # CL-273: every `ctx.on_unload` undo runs when the app stops
+            await lifecycle.close()  # the timers stop, then the plugins' undos (CL-273)
             watchdog.close()
             uploads.close()  # stops the janitor and kills the decode worker
             state.db.close()
