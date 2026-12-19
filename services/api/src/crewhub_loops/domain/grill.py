@@ -7,7 +7,9 @@ order, and whether the answer was sent. The agent is told ONCE: when the last qu
 or when the person sends the answers so far, the server posts one comment of the person with the
 pairs (the usual comment routing delivers it) and the ticket's wait flips from the person to the
 asking agent. A round may offer choices and a recommended answer per question; a ticket may be
-asked again (a new round) at any time."""
+asked again (a new round) at any time. A round can be withdrawn (CL-813): its questions that were
+not sent yet are marked, lose their buttons, refuse an answer and are never sent; the other rounds
+stay."""
 
 import json
 import sqlite3
@@ -58,8 +60,10 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
     (the agent is told once), not its visibility."""
     ticket = get_ticket(reader, ref)
     rows = reader.query(
-        "SELECT g.*, a.body_text AS answer, a.body_json AS answer_body FROM ticket_grill g"
+        "SELECT g.*, a.body_text AS answer, a.body_json AS answer_body,"
+        " w.display_name AS withdrawn_by_name FROM ticket_grill g"
         " LEFT JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
+        " LEFT JOIN principals w ON w.id = g.withdrawn_by"
         " WHERE g.ticket_id = ? ORDER BY g.position",
         (ticket["id"],),
     )
@@ -78,12 +82,24 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
             "recommended": r["recommended"],
             "multiple": bool(r["multiple"]),
             "chosen": json.loads(r["chosen"]) if r["chosen"] else None,
+            "withdrawn_at": r["withdrawn_at"],
+            "withdrawn_by": r["withdrawn_by"],
+            "withdrawn_by_name": r["withdrawn_by_name"],
         }
         for r in rows
     ]
-    answered = sum(1 for q in questions if q["answer_comment_id"] is not None)
-    unsent = sum(1 for q in questions if q["answer_comment_id"] is not None and not q["sent"])
-    return {"questions": questions, "total": len(rows), "answered": answered, "unsent": unsent}
+    # the counts are of the questions that still count: a withdrawn one (CL-813) is never answered
+    # or sent any more, so it neither holds the round's send back nor waits to be sent
+    live = [q for q in questions if q["withdrawn_at"] is None]
+    answered = sum(1 for q in live if q["answer_comment_id"] is not None)
+    unsent = sum(1 for q in live if q["answer_comment_id"] is not None and not q["sent"])
+    return {
+        "questions": questions,
+        "total": len(live),
+        "answered": answered,
+        "unsent": unsent,
+        "withdrawn": len(questions) - len(live),
+    }
 
 
 def _require_open(ticket: sqlite3.Row) -> None:
@@ -238,6 +254,8 @@ def answer(
         judge.copied = frozenset(json.loads(row["options"]) if row["options"] else ())
         if row["sent_at"] is not None:
             raise ApiError("conflict", "This answer was sent already", status=409)
+        if row["withdrawn_at"] is not None:
+            raise ApiError("conflict", "This question was withdrawn", status=409)
         labels = _chosen_labels(row, chosen)
         if labels:
             # CL-253 2b: the chosen labels first (ONE paragraph, joined for display), then the
@@ -307,17 +325,86 @@ def send(db: Database, bus: Bus | None, ref: str, *, actor_id: str) -> dict[str,
         return read(tx, ref)
 
 
+def withdraw_round(
+    db: Database, bus: Bus | None, ref: str, round_no: int, *, actor_id: str
+) -> dict[str, Any]:
+    """CL-813: take ONE round back. Its questions that were not sent yet are marked withdrawn (who,
+    when): they lose their buttons, an answer to them is refused and they are never sent. A saved
+    answer that was not sent stays a comment of the thread, never sent. The other rounds stay as
+    they are, and so does the ticket's wait, unless no open question is left on the ticket while
+    it waits on a person: then it waits on nobody, as `ticket withdraw` does.
+
+    One comment of the one who withdrew says which round, so the asker and the person asked see it
+    in the thread (`crewhub ticket comments`, the board, the phone). 404 for a round the ticket
+    does not have, 403 for anyone `waits.may_withdraw_round` refuses, 409 when nothing of the
+    round is open any more (all sent, or withdrawn already)."""
+    with write_tx(db, bus) as tx:
+        ticket = get_ticket(tx, ref)
+        require_active_project(tx, str(ticket["project_id"]))
+        _require_open(ticket)
+        rows = tx.query(
+            "SELECT * FROM ticket_grill WHERE ticket_id = ? AND round = ? ORDER BY position",
+            (ticket["id"], round_no),
+        )
+        if not rows:
+            raise ApiError("not_found", "No such round of questions")
+        if not waits.may_withdraw_round(tx, actor_id, ticket, str(rows[0]["asker_id"])):
+            raise ApiError(
+                "forbidden",
+                "Only the one who asked, the project lead, an operator or an admin may withdraw"
+                " a round",
+            )
+        open_rows = [r for r in rows if r["sent_at"] is None and r["withdrawn_at"] is None]
+        if not open_rows:
+            raise ApiError("conflict", f"Nothing of round {round_no} is open any more", status=409)
+        now = now_iso()
+        for r in open_rows:
+            tx.execute(
+                "UPDATE ticket_grill SET withdrawn_at = ?, withdrawn_by = ?"
+                " WHERE question_comment_id = ?",
+                (now, actor_id, r["question_comment_id"]),
+            )
+        first, last = open_rows[0]["position"], open_rows[-1]["position"]
+        which = f"question {first}" if first == last else f"questions {first} to {last}"
+        lines = [f"{which} will not be answered or sent; the other rounds stay as they are."]
+        kept = sum(1 for r in open_rows if r["answer_comment_id"] is not None)
+        if kept:
+            was = (
+                "saved answer of this round was"
+                if kept == 1
+                else "saved answers of this round were"
+            )
+            lines.append(f"{kept} {was} not sent.")
+        body, text = _envelope(_text("\n".join(lines), bold=f"Round {round_no} withdrawn: "))
+        # routed as usual (the asker is told), but it is no reply: a person who withdraws a round
+        # while another one waits on them keeps that wait (`held`)
+        comments.create_comment_in_tx(
+            tx, ref, actor_id=actor_id, body=body, body_text=text, held=True
+        )
+        fresh = get_ticket(tx, str(ticket["id"]))
+        still_open = tx.query_one(
+            "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
+            " AND withdrawn_at IS NULL LIMIT 1",
+            (ticket["id"],),
+        )
+        if still_open is None and waits.is_person(tx, fresh["waiting_on_id"]):
+            waits.clear_withdrawn(tx, fresh, actor_id)
+        return read(tx, ref)
+
+
 def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     rows = tx.query(
         "SELECT g.*, a.body_text AS answer FROM ticket_grill g"
         " JOIN comments a ON a.id = g.answer_comment_id"
-        " WHERE g.ticket_id = ? AND g.sent_at IS NULL ORDER BY g.position",
+        " WHERE g.ticket_id = ? AND g.sent_at IS NULL AND g.withdrawn_at IS NULL"
+        " ORDER BY g.position",
         (ticket["id"],),
     )
     total = int(
-        tx.query_one("SELECT COUNT(*) AS n FROM ticket_grill WHERE ticket_id = ?", (ticket["id"],))[  # type: ignore[index]
-            "n"
-        ]
+        tx.query_one(  # type: ignore[index]
+            "SELECT COUNT(*) AS n FROM ticket_grill WHERE ticket_id = ? AND withdrawn_at IS NULL",
+            (ticket["id"],),
+        )["n"]
     )
     title = SUMMARY_TITLES[0] if ticket["grill"] else SUMMARY_TITLES[1]
     paragraphs = _text(f"{len(rows)} of {total} questions answered", bold=title)

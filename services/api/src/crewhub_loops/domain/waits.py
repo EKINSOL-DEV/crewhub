@@ -341,6 +341,12 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
+    return clear_withdrawn(tx, ticket, actor_id)
+
+
+def clear_withdrawn(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> sqlite3.Row:
+    """The ticket waits on nobody because a question was taken back: the wait, its history row and
+    a `ticket.updated` with `reason: "withdrawn"`. The caller decided that `actor_id` may."""
     ticket_id = str(ticket["id"])
     change_ticket(tx, ticket_id, {"waiting_on_id": None})
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
@@ -351,6 +357,31 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
         payload={"changed": ["waiting_on"], "reason": "withdrawn"},
     )
     return get_ticket(tx, ticket_id)
+
+
+def may_withdraw_round(reader: Reader, actor_id: str, ticket: sqlite3.Row, asker_id: str) -> bool:
+    """CL-813: who takes ONE round of questions back: the agent that asked it while it is still a
+    member of the project or the ticket's assignee, the project's lead, an operator, or an admin
+    person.
+    Not the assignee for a round it did not ask, and not the person asked: they answer, or leave
+    it."""
+    party = load_party(reader, actor_id)
+    if party is None:
+        return False
+    if party.kind == "user":
+        user = reader.query_one(
+            "SELECT role, disabled FROM users WHERE principal_id = ?", (actor_id,)
+        )
+        return user is not None and not user["disabled"] and user["role"] == "admin"
+    if party.kind != "agent" or party.disabled:
+        return False
+    if _is_lead(reader, actor_id, ticket) or _is_operator(reader, actor_id):
+        return True
+    # the asker keeps its standing while it is a member, or still the ticket's assignee (the
+    # assignment itself gives standing, CL-150)
+    return actor_id == asker_id and (
+        actor_id == ticket["assignee_id"] or _is_member_agent(reader, actor_id, ticket)
+    )
 
 
 # -- what a waiting person is asked (CL-142) -------------------------------------------------

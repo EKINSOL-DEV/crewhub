@@ -720,12 +720,14 @@ def summary(
         (agent_id,),
     )
     # CL-772 point 4: a question card this agent put to the person reading that is still open (a
-    # `ticket ask` row with no answer, on an open ticket that waits on that person): the chat's chip
-    # under a queued message points to it. Only the ticket's key: never the question's words.
+    # `ticket ask` row with no answer, not withdrawn (CL-813), on an open ticket that waits on that
+    # person): the chat's chip under a queued message points to it. Only the ticket's key: never the
+    # question's words.
     question = reader.query_one(
         "SELECT t.key FROM ticket_grill g JOIN tickets t ON t.id = g.ticket_id"
         " JOIN projects p ON p.id = t.project_id WHERE g.asker_id = ?"
-        " AND g.answer_comment_id IS NULL AND t.waiting_on_id = ? AND t.status != 'done'"
+        " AND g.answer_comment_id IS NULL AND g.withdrawn_at IS NULL"
+        " AND t.waiting_on_id = ? AND t.status != 'done'"
         " AND t.archived_at IS NULL AND t.held_at IS NULL AND p.archived_at IS NULL"
         " ORDER BY g.rowid DESC LIMIT 1",
         (agent_id, actor_id),
