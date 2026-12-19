@@ -85,6 +85,7 @@ def test_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
     outgoing connection (the test's name is older than the network watch).
     The fixture checks the same at the module's end, after every row and the app's shutdown."""
     assert world.watch.found == []
+    assert world.watch.checks == ["create_app: skipped", "freeze_routes: ran"]
     assert proxy_keys() == []
     assert app_tasks(world.client) == []
     assert list(world.client.app.state.chl.settings.state_dir.iterdir()) == []
