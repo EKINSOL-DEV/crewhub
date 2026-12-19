@@ -52,6 +52,11 @@ def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
     )
     with write_tx(db, None) as tx:  # per connection: the temp schema holds it
         assert tx.query("SELECT 1 FROM temp.sqlite_master WHERE name = 'write_journal'")
+        assert tx.write_journal_on
+        assert (
+            tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0] == 7
+        )
+    assert wj.counts()[("tickets", "insert", "uncovered")] == 1  # it really ran on that write
 
 
 def test_off_installs_nothing_and_the_write_is_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,3 +148,83 @@ def test_compose_passes_the_switch_to_the_api_with_a_default_that_leaves_it_on()
         "environment"
     ]
     assert environment[wj.ENV] == "${CHL_WRITE_JOURNAL:-on}"
+
+
+def test_a_bare_database_write_leaves_no_journal_rows_for_the_next_transaction() -> None:
+    db, _ = world()
+    t = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # the journal is installed
+    wj.reset_process_state()
+    with db.write() as conn:  # not a write_tx: the triggers record nothing
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (t["id"],))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE tickets SET title = 'tx' WHERE id = ?", (t["id"],))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 1}  # its own row only
+
+
+def test_a_failing_journal_never_fails_the_write_and_switches_itself_off_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db, _ = world()
+
+    def broken(*_args: object) -> bool:
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(wj, "_covered", broken)
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        a = create_ticket(db, None, actor_id="nick", project="demo", title="a")
+        b = create_ticket(db, None, actor_id="nick", project="demo", title="b")
+    assert (a["title"], b["title"]) == ("a", "b")  # both writes went through
+    assert [r.getMessage() for r in caplog.records] == [
+        "write journal: switched off for this process (observation)"
+    ]
+    assert not wj.enabled()
+
+
+def test_a_log_handler_that_raises_does_not_reach_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+
+    def broken(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("handler")
+
+    monkeypatch.setattr(wj.log, "warning", broken)
+    created = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # logs an uncovered row
+    assert created["title"] == "t"
+
+
+def test_a_declaration_that_does_not_fit_the_schema_installs_nothing_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from crewhub_loops.auth import write_catalogue as cat
+
+    monkeypatch.setitem(wj.GOVERNED, "tickets", cat.Governed("no_such_column", None, "status"))
+    db, _ = world()
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        created = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    assert created["title"] == "t"
+    with db.write() as conn:
+        assert not conn.execute("SELECT 1 FROM temp.sqlite_master").fetchone()  # nothing made
+    assert [r.getMessage() for r in caplog.records] == [
+        "write journal: switched off for this process (the declaration does not fit the schema)"
+    ]
+
+
+def test_a_scope_with_the_wrong_action_does_not_cover_a_row_that_names_another() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.reset_process_state()
+    entry = wj.Entry("tickets", "update", str(t["id"]), actions=("ticket.mark_ready",))
+    with write_tx(db, None) as tx:
+        with wj.authorize(tx, ("ticket.set_fields",), (entry,)):  # the replaced action
+            tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+        with wj.authorize(
+            tx, (), (wj.Entry("tickets", "update", str(t["id"])),)
+        ):  # no action at all
+            tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (t["id"],))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 2}
