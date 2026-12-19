@@ -43,7 +43,6 @@ domain/releases.py::create_release > domain/ticket_write.py::change_ticket ticke
 domain/releases.py::create_release > domain/tickets.py::create_ticket_in_tx ticket_labels insert | S4b: not scoped yet
 domain/releases.py::create_release > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
 domain/releases.py::delete_release > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
-domain/tickets.py::create_ticket > domain/automation_run.py::_apply ticket_labels insert | S4b: not scoped yet
 domain/tickets.py::create_ticket > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
 domain/tickets.py::create_ticket > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx ticket_labels insert | S4b: not scoped yet
