@@ -555,7 +555,11 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     directory = plugins_dir(state.settings)
     stopped_at = ""
     try:
-        removed = bundled.live_removals(state.db)  # BEFORE the package checks (§1.5)
+        read = bundled.read_removals(state.db)  # BEFORE the package checks (§1.5)
+        removed = read or {}
+        decisions_open = (
+            read is not None
+        )  # unreadable removals: no built-in gets the decision hooks
         found = discover_plugins(directory, removed.keys())
         _serve_bundled_from_source(found)  # before any plugin is imported
         bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
@@ -584,6 +588,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             ),
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
             isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
+            decisions_open=decisions_open,  # W3b: the decision hooks, only when removals were read
             absent=removed.keys(),
         )
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
