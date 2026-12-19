@@ -172,8 +172,19 @@ def finishing(swapped_session_logs: None, monkeypatch: pytest.MonkeyPatch) -> An
     return conftest
 
 
-def _finish(conftest: Any, session: Any) -> Any:
-    conftest.pytest_sessionfinish(session, 0)  # the REGISTERED hook, not the helper behind it
+def _finish(conftest: Any, session: Any, later: int | None = None) -> Any:
+    """The REGISTERED hooks, not the helpers behind them: the controller's session-end hook and
+    the wrapper that publishes the file around it (`later`: an exit status a hook outside
+    them sets afterwards, as pytest's own `--max-warnings` verdict does)."""
+    wrapper = conftest._WjPublisher().pytest_sessionfinish(session, 0)
+    next(wrapper)
+    conftest.pytest_sessionfinish(session, 0)
+    if later is not None:
+        session.exitstatus = later
+    try:
+        next(wrapper)
+    except StopIteration:
+        pass
     return session.exitstatus
 
 
@@ -258,6 +269,43 @@ def test_a_run_that_failed_for_any_reason_never_publishes_complete(
     assert document["args"] == ["tests"]  # names only, never a path of this host
 
 
+def test_the_file_is_published_after_a_later_hook_changed_the_exit_status(
+    finishing: Any, tmp_path: Path
+) -> None:
+    target = tmp_path / "seen.json"
+    assert _finish(finishing, _session(seen=str(target)), later=6) == 6  # --max-warnings' verdict
+    assert _document(target)["complete"] is False
+
+
+def test_the_publisher_is_registered_for_a_full_controller_only(finishing: Any) -> None:
+    import pluggy
+
+    for extra, expected in (({}, True), ({"workerinput": {}}, False)):
+        manager = pluggy.PluginManager("pytest")
+        config = _session().config
+        config.pluginmanager = manager
+        for name, value in extra.items():
+            setattr(config, name, value)
+        finishing.pytest_configure(config)
+        assert (manager.get_plugin("wj_publish") is not None) is expected
+    manager = pluggy.PluginManager("pytest")
+    config = _session(mode="1").config
+    config.pluginmanager = manager
+    finishing.pytest_configure(config)
+    assert manager.get_plugin("wj_publish") is None  # a targeted run writes nothing
+
+
+def test_a_start_time_removal_error_names_the_file_never_its_path(
+    finishing: Any, tmp_path: Path
+) -> None:
+    destination = tmp_path / "seen.json"
+    destination.mkdir()  # cannot be unlinked: not a file
+    with pytest.raises(pytest.UsageError) as raised:
+        finishing.pytest_configure(_session(seen=str(destination)).config)
+    assert "seen.json" in str(raised.value) and str(tmp_path) not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
 def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leaves_none(
     finishing: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -267,6 +315,7 @@ def test_a_leftover_complete_file_is_removed_at_start_and_a_failed_replace_leave
     target = tmp_path / "seen.json"
     target.write_text('{"complete": true}')
     session = _session(seen=str(target))
+    session.config.pluginmanager = __import__("pluggy").PluginManager("pytest")
     finishing.pytest_configure(session.config)
     assert not target.exists()  # an earlier run's file is never read as this run's
     monkeypatch.setattr(
@@ -286,7 +335,7 @@ def test_check_sh_quotes_the_seen_path_inside_its_bash_command() -> None:
         .splitlines()
         if "write_sites_seen" in row
     ]
-    assert len(line) == 1 and 'write_sites_seen=$TMPDIR/write-sites-seen.json\\"' in line[0]
+    assert len(line) == 1 and 'write_sites_seen=\\$TMPDIR/write-sites-seen.json\\"' in line[0]
     assert '-o \\"write_sites_seen=' in line[0]  # quoted for the inner shell: a path with a space
 
 

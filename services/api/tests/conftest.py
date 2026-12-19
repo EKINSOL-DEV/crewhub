@@ -230,7 +230,6 @@ def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
         )
         if session.exitstatus == 0:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    _wj_publish(session)  # CL-853 B2a: last, so `complete` knows every guard above
 
 
 real_migrate = runner.migrate
@@ -1796,6 +1795,9 @@ def pytest_configure(config: Any) -> None:
     if _wj_mode(config) == "full" and not hasattr(config, "workerinput"):
         # CL-853 B2a: a file an earlier run left must never be read as this run's
         _wj_forget_seen_file(config)
+        # ... and the file is written by a wrapper of the session end that runs AFTER every other
+        # hook and wrapper (pytest's own `--max-warnings` verdict included)
+        config.pluginmanager.register(_WjPublisher(), "wj_publish")
 
 
 def pytest_deselected(items: Any) -> None:
@@ -2019,6 +2021,21 @@ def _wj_forget_seen_file(config: Any) -> None:
             os.unlink(path)
         except FileNotFoundError:
             pass
+        except OSError as error:  # never a traceback that carries the path of this host
+            name = os.path.basename(path)
+            raise pytest.UsageError(
+                f"the write-sites file {name} cannot be removed: {error.strerror or 'error'}"
+            ) from None
+
+
+class _WjPublisher:
+    """The outermost wrapper of the session end: the seen file is written after everything else
+    has had its say on the exit status."""
+
+    @pytest.hookimpl(tryfirst=True, wrapper=True)
+    def pytest_sessionfinish(self, session: Any, exitstatus: Any) -> "_Iterator[None]":
+        yield
+        _wj_publish(session)
 
 
 def _wj_publish(session: Any) -> None:
