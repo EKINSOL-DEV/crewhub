@@ -1,6 +1,6 @@
-"""CL-639: the safe defaults of `child_env.py` hold for a CHILD process, and no default path of the settings is a live one. In memory, with ONE started process: a bare Python
-(`-S`: no site import) that imports the stdlib-only client module and reports every variable and the paths the client resolves. That child is the one exception to 'nothing
-starts' in this module (the coordinator decides); nothing else here starts a process."""
+"""CL-639: the safe defaults of `child_env.py` hold for a CHILD process, and no default path of the settings is a live one. In memory, with a started process: a bare Python
+(`-S`: no site import) that imports the stdlib-only client module and reports every variable and the paths the client resolves. That child, and the one of the
+CL-836 test below, are the exceptions to 'nothing starts' in this module (the coordinator decides); nothing else here starts a process."""
 
 import json
 import os
@@ -29,6 +29,47 @@ ASK = (
     "    'client': {'socket': crewhub.socket_path(), 'secrets': crewhub.secrets_dir(), 'cache': str(crewhub.cache_dir()), 'receipts': str(crewhub.receipts_dir())},\n"
     "}))\n"
 )
+
+
+CHILD_WRITES = (
+    "import json, os, sys\n"
+    "try:\n"
+    "    os.mkdir(os.environ['HOME'])\n"
+    "    made = 'made'\n"
+    "except OSError as refused:\n"
+    "    made = type(refused).__name__\n"
+    "print(json.dumps({'env': {n: os.environ.get(n) for n in sys.argv[1:]}, 'mkdir': made}))\n"
+)
+
+
+def test_an_ordinary_test_and_its_child_get_paths_under_the_never_made_folder_and_cannot_write_there(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """CL-836 (review): what EVERY test that does not ask for `private_home` gets from the autouse fixture. HOME, every `SAFE_PATHS` variable and the host config folder are
+    under the worker's read-only `no-home` folder and do not exist; a write there is refused, in this process and in a child that inherits the environment; and a write the
+    code swallows is still recorded (the recorder fails the test that made it at its teardown; this test takes its own record out)."""
+    import conftest
+
+    no_home = tmp_path_factory.getbasetemp() / "no-home"
+    names = [*sorted(child_env.SAFE_PATHS), "HOME", "CHL_HOST_CONFIG_DIR"]
+    for name in names:
+        value = Path(os.environ[name])
+        assert value.is_relative_to(no_home), (name, value)
+        assert not value.exists(), name
+    home = Path(os.environ["HOME"])
+    assert Path.home() == home
+    with pytest.raises(PermissionError):
+        home.mkdir()  # refused, and recorded although this test catches it
+    assert conftest._stray_writes == [f"os.mkdir {home}"]
+    conftest._stray_writes.clear()
+    done = subprocess.run(  # noqa: S603 - the test's own interpreter, a fixed program
+        [sys.executable, "-S", "-c", CHILD_WRITES, *names],
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr[-300:]
+    seen = json.loads(done.stdout)
+    assert seen["env"] == {name: os.environ[name] for name in names}
+    assert seen["mkdir"] == "PermissionError" and not home.exists()
 
 
 @pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
