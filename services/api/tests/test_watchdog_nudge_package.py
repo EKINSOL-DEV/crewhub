@@ -1604,6 +1604,26 @@ def planned_world(db: Database, *tickets: tuple[str, ...]) -> None:
             )
 
 
+def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_shadow(
+    tmp_path: Path,
+):
+    from crewhub_loops.domain import watchdog
+
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    results, notes = [], []
+    for name, sink in (("a", []), ("b", None)):  # a shadow collecting, and none
+        db = Database(tmp_path / f"{name}.db")
+        migrated(db)
+        planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+        with write_tx(db, None) as tx:
+            results.append(watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink))
+        columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
+        sql = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
+        notes.append([tuple(r) for r in db.query(sql)])
+    assert results[0] == results[1] == (1, 1)
+    assert notes[0] == notes[1] != []
+
+
 def test_the_planned_pass_and_the_built_in_make_the_same_notices(
     tmp_path: Path,
     pkg: SimpleNamespace,
@@ -1621,14 +1641,6 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
         made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
     assert made == (1, 1)
     (first,) = sink
-    plain = Database(tmp_path / "q.db")  # the same pass without the shadow writes the same
-    migrated(plain)
-    planned_world(plain, ("CL-1", "2026-12-19T09:00:00.000Z"))
-    with write_tx(plain, None) as tx:
-        assert watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}) == made
-    columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
-    notes = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
-    assert [tuple(r) for r in db.query(notes)] == [tuple(r) for r in plain.query(notes)]
     item = shadow_setup.planned_item(first)
     got = planned(item.facts["batch"])
     assert [(i.ticket_key, i.level) for i in item.core.items] == [
@@ -1668,12 +1680,8 @@ PLANNED_STAMP = "2026-12-19T08:00:00Z"
 # ---- W3e-2c: the lines core renders, handed to the shadow and asked of the built-in ------------------
 
 
-def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_the_same(
-    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-):
-    from crewhub_loops.domain import shadow_tap
-
-    compose = pkg.hooks["compose_nudge"]
+def render_core_lines(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Core's 17 golden lines, through the real functions, in a fixed order: what a person is told."""
     payload = {
         "ticket": "CL-21",
         "quietMinutes": 47,
@@ -1690,44 +1698,61 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     keyed.keys = ("CL-1", "CL-2")
     named = {"members": [{"name": "lane-a", "status": "blocked"}, {"name": "b", "status": "idle"}]}
     row = w2n._row
+    to = {"recipient_id": "lead-1"}
+    out: list[str | None] = [
+        w2._text(monkeypatch, lone, {}, payload, to),
+        w2._text(monkeypatch, [], {"t1": "2 of 5"}, {**payload, "nudge": 2}, to),
+        w2._text(monkeypatch, many, {"t2": "1 open"}, payload, to),
+        w2._text(monkeypatch, other, {}, payload, to),
+    ]
+    for fake, kind in (
+        (dict(payload=named, tickets=keyed), "_attention"),
+        (dict(payload={"agent": "lead-z"}, tickets=keyed), "_attention"),
+        (dict(tickets=keyed), "_attention"),
+        (dict(tickets=keyed), "_unanswered"),
+        (dict(tickets=keyed, quiet=("2026-12-19T10:29:00Z", 250)), "_unanswered"),
+        (dict(tickets=keyed, quiet=(None, 1)), "_unanswered"),
+        (dict(tickets=keyed), "_nudge_alert"),
+    ):
+        w2n._fake(monkeypatch, **fake)
+        out.append(getattr(nl, kind)(None, row(last_error="no_pane"), w2n.NOW))
+    out.append(nl._attention(None, row(dedupe_key="x"), w2n.NOW))  # not a stall's episode
+    out.append(nl._nudge_alert(None, row(delivery_reason="lane"), w2n.NOW))  # not a stall's
+    for code, n in (("planned_stale", 1), ("planned_stale", 7), ("planned_stale_late", 4)):
+        out.append(planned_core(monkeypatch, code, [f"agent{i}" for i in range(n)]))
+    out.append(planned_core(monkeypatch, "planned_stale", []))  # nothing qualifies
+    return out
 
-    def render() -> list[str | None]:
-        """Core's 17 lines, in a fixed order: what a person is told."""
-        to = {"recipient_id": "lead-1"}
-        out: list[str | None] = [
-            w2._text(monkeypatch, lone, {}, payload, to),
-            w2._text(monkeypatch, [], {"t1": "2 of 5"}, {**payload, "nudge": 2}, to),
-            w2._text(monkeypatch, many, {"t2": "1 open"}, payload, to),
-            w2._text(monkeypatch, other, {}, payload, to),
-        ]
-        for fake, kind in (
-            (dict(payload=named, tickets=keyed), "_attention"),
-            (dict(payload={"agent": "lead-z"}, tickets=keyed), "_attention"),
-            (dict(tickets=keyed), "_attention"),
-            (dict(tickets=keyed), "_unanswered"),
-            (dict(tickets=keyed, quiet=("2026-12-19T10:29:00Z", 250)), "_unanswered"),
-            (dict(tickets=keyed, quiet=(None, 1)), "_unanswered"),
-            (dict(tickets=keyed), "_nudge_alert"),
-        ):
-            w2n._fake(monkeypatch, **fake)
-            out.append(getattr(nl, kind)(None, row(last_error="no_pane"), w2n.NOW))
-        out.append(nl._attention(None, row(dedupe_key="x"), w2n.NOW))  # not a stall's episode
-        out.append(nl._nudge_alert(None, row(delivery_reason="lane"), w2n.NOW))  # not a stall's
-        for code, n in (("planned_stale", 1), ("planned_stale", 7), ("planned_stale_late", 4)):
-            out.append(planned_core(monkeypatch, code, [f"agent{i}" for i in range(n)]))
-        out.append(planned_core(monkeypatch, "planned_stale", []))  # nothing qualifies
-        return out
 
-    plain = render()  # no shadow armed: the lines as they are today
+def test_identity_compose_nudge_the_lines_are_the_same_with_and_without_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import shadow_tap
+
+    plain = render_core_lines(monkeypatch)  # no shadow armed: the lines as they are today
     assert len(plain) == 17
+    shadow_tap.arm(lambda raw: None)
+    try:
+        armed = render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    assert armed == plain  # byte for byte, all 17 (None included)
+    assert all(x is None or type(x) is str for x in armed)  # a plain str, never the subclass
+
+
+def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_the_same(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    from crewhub_loops.domain import shadow_tap
+
+    compose = pkg.hooks["compose_nudge"]
+    plain = render_core_lines(monkeypatch)
     raws: list[Any] = []
     shadow_tap.arm(raws.append)
     try:
-        armed = render()
+        render_core_lines(monkeypatch)
     finally:
         shadow_tap.disarm()
-    assert armed == plain  # the identity: with the tap armed core's text is byte for byte the same
-    assert all(x is None or type(x) is str for x in armed)  # and a plain str, never the subclass
     assert len(raws) == 17
     differing = []
     for raw in raws:
@@ -1741,12 +1766,7 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     shadow_tap.offer(lambda: pytest.fail("built with no shadow"))
 
 
-def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in_and_core_is_unchanged(
-    tmp_path: Path, pkg: SimpleNamespace
-):
-    from crewhub_loops.domain import deliveries, shadow_tap
-
-    check = pkg.hooks["delivery_check"]
+def delivery_world(tmp_path: Path) -> tuple[Database, dict[str, str]]:
     db = Database(tmp_path / "d.db")
     migrated(db)
     planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
@@ -1756,7 +1776,43 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in_and_core_is_u
             " VALUES ('pr_1', 'watchdog_nudge', 'true', 1, ?, 'lead')",
             (PLANNED_STAMP,),
         )
-    row = {"id": "n1", "recipient_id": "lead", "ticket_id": "t_CL-1", "code": "planned_stale"}
+    return db, {"id": "n1", "recipient_id": "lead", "ticket_id": "t_CL-1", "code": "planned_stale"}
+
+
+def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shadow(
+    tmp_path: Path,
+):
+    from crewhub_loops.domain import deliveries, shadow_tap
+
+    db, row = delivery_world(tmp_path)
+    for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
+        cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
+
+        def answers(cfg: Any = cfg) -> list[bool]:
+            with write_tx(db, None) as tx:
+                return [
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg),
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg, "attention"),
+                    deliveries._planned_still_due(tx, row, cfg),  # type: ignore[arg-type]
+                ]
+
+        plain = answers()
+        shadow_tap.arm(lambda raw: None)
+        try:
+            armed = answers()
+        finally:
+            shadow_tap.disarm()
+        assert armed == plain
+        assert plain[0] is want and plain[1] is want
+
+
+def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(
+    tmp_path: Path, pkg: SimpleNamespace
+):
+    from crewhub_loops.domain import deliveries, shadow_tap
+
+    check = pkg.hooks["delivery_check"]
+    db, row = delivery_world(tmp_path)
 
     def asked(mode: str | None) -> tuple[list[Any], list[bool]]:
         cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
@@ -1774,11 +1830,7 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in_and_core_is_u
 
     for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
         raws, said = asked(mode)
-        assert said[0] is want  # core's own answers, armed or not
-        plain = deliveries.nudging_allowed(
-            db, "t_CL-1", None if mode is None else WatchdogConfig(mode=mode)
-        )  # type: ignore[arg-type]
-        assert plain is want
+        assert said[0] is want
         assert len(raws) == (0 if mode is None else 2)
         for raw in raws:
             item = shadow_setup.delivery_item(raw)

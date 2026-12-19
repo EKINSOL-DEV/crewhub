@@ -754,7 +754,7 @@ def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
     return out
 
 
-def test_a_tick_with_the_shadow_collecting_writes_exactly_what_a_tick_without_it_writes(
+def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow(
     tmp_path: Path,
 ):
     from crewhub_loops.domain import watchdog
