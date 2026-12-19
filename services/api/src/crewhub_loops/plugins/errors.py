@@ -1,3 +1,14 @@
+from contextvars import ContextVar
+
+# CL-859 R1a: while a plugin's `register(ctx)` runs (`hook_load.collect`), every `PluginError`
+# core makes
+# (a refusal of the registration: a timer under the minimum, a command it did not declare, a
+# host it did not name, a database name used too early) is recorded here WHEN IT IS MADE, so a
+# built-in's own code cannot hide it by catching it and raising something else: the refusal still
+# stops the start. A plugin raises its own errors, never a `PluginError`.
+REFUSALS: "ContextVar[list[PluginError] | None]" = ContextVar("plugin_refusals", default=None)
+
+
 class PluginError(Exception):
     """A plugin that cannot be installed or started: the message is ONE plain sentence for the
     person who deploys (it stops the start of the API, naming the plugin).
@@ -11,13 +22,17 @@ class PluginError(Exception):
         super().__init__(message)
         self.reason = reason
         self.plugin = plugin
+        seen = REFUSALS.get()
+        if seen is not None:
+            seen.append(self)
 
 
 class CoreRefusal(PluginError):  # noqa: N818 - a refusal is a decision, as CommandRefused
     """CL-859 R1a: a refusal raised by CORE's own `ctx` code (a safety refusal of the registration
     itself, such as a database name used while `register(ctx)` runs). It is told apart by this TYPE,
     never by its reason text: it stays FATAL even for a bundled built-in. A plugin cannot construct
-    it through any SDK name (an SDK 2 plugin may not name the server's internals)."""
+    it through the SDK; code that imports this module on purpose could forge one, which only makes a
+    failure fatal."""
 
 
 class PluginOwnFailure(PluginError):  # noqa: N818 - names a phase of a failure, not an error type

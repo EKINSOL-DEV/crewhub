@@ -44,7 +44,7 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
     program = tmp_path / "program"
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
     shas = {i: make(program, i) for i in ("release-report", "watchdog-nudge", "releases")}
-    inventory(program, shas)  # `releases` is listed too: a third reserved id is not on the list
+    inventory(program, {i: sha for i, sha in shas.items() if i != "releases"})  # not on the list
     with pytest.raises(PluginError) as caught:
         discover_plugins(program)
     assert caught.value.reason == "reserved_id" and "releases" in str(caught.value)
@@ -66,3 +66,33 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
     (program / "watchdog-nudge" / "plugin.json").write_text(manifest_text("watchdog-nudge") + " ")
     with pytest.raises(PluginError, match="watchdog-nudge"):
         discover_plugins(program)
+
+
+def test_a_malformed_duplicate_or_symlinked_inventory_trusts_nothing(tmp_path, monkeypatch):
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    sha = make(program, "release-report")
+    good = {"id": "release-report", "version": "0.1.0", "sdk": 2, "package_sha256": sha}
+    path = program / "bundled.json"
+    for plugins in ([good, good], [good, {"id": "x"}], [good, "junk"], [{**good, "sdk": 1}]):
+        path.write_text(json.dumps({"format": 1, "plugins": plugins}))
+        assert bundled.inventory(program) == {}
+    path.write_text(json.dumps({"format": 1, "plugins": [good]}))
+    assert set(bundled.inventory(program)) == {"release-report"}
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(elsewhere)  # another installation's inventory is never followed
+    assert bundled.trusted_root() is None
+    path.unlink()
+    elsewhere.rename(path)
+    assert bundled.trusted_root() == program
+
+
+def test_a_symlinked_plugins_folder_is_not_a_trusted_root(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    make(real, "release-report")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: link)
+    assert bundled.trusted_root() is None

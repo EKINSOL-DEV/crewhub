@@ -2,6 +2,7 @@
 
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -146,3 +147,57 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
         }
     ]
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
+
+
+def _start_with(tmp_path, monkeypatch, source: str, id_: str = "release-report"):
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, id_)
+    (program / id_ / "plugin.py").write_text(source)
+    inventory(program, {id_: str(bundled.package_sha256(program / id_))})
+    return app_for(tmp_path, program)
+
+
+def test_a_core_refusal_hidden_by_the_builtins_own_code_still_stops_the_start(
+    tmp_path, monkeypatch
+):
+    """The timer minimum is core's refusal. The plugin catches it and raises its own error, or
+    swallows it: either way the start stops (a plugin cannot turn a refusal into its own failure)."""
+    for n, source in enumerate(
+        (
+            "def register(ctx):\n    try:\n        ctx.every(1, lambda: None)\n"
+            "    except Exception:\n        raise ValueError('hidden')\n",
+            "def register(ctx):\n    try:\n        ctx.every(1, lambda: None)\n"
+            "    except Exception:\n        pass\n",
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        app = _start_with(tmp_path / str(n), monkeypatch, source)
+        with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
+            pass
+
+
+def test_a_bad_route_is_not_masked_by_the_builtins_own_failure(tmp_path, monkeypatch):
+    """A route without a project in its path stops the start, even when the same register(ctx)
+    goes on to fail by itself afterwards (the discard checks what it registered first)."""
+    source = (
+        "def register(ctx):\n    @ctx.router.get('/nothing')\n    def nothing():\n"
+        "        return {}\n    raise ValueError('own failure')\n"
+    )
+    app = _start_with(tmp_path, monkeypatch, source)
+    with pytest.raises(PluginError, match="names no project"), TestClient(app):
+        pass
+
+
+def test_a_discarded_builtin_is_released_and_is_not_available_to_the_graph(tmp_path, monkeypatch):
+    app = _start_with(
+        tmp_path, monkeypatch, "def register(ctx):\n    raise ValueError('own failure')\n"
+    )
+    with TestClient(app):
+        assert "crewhub_plugin_release_report" not in sys.modules
+        graph = app.state.chl.services["plugins"]
+        assert graph.get("release-report") is None
+    from crewhub_loops.domain.feature_inventory import available_versions
+
+    assert "release-report" in available_versions({})
+    assert "release-report" not in available_versions({}, {"release-report"})

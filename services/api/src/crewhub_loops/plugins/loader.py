@@ -10,6 +10,7 @@ migration that touches
 a table that is not the plugin's own: the start stops with ONE plain sentence naming the plugin."""
 
 import asyncio
+import importlib.machinery
 import importlib.util
 import json
 import logging
@@ -33,7 +34,7 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
+from crewhub_loops.domain.feature_inventory import default_of, refuse_reserved_ids
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
@@ -203,15 +204,21 @@ def _check_sdk2_manifest(manifest: PluginManifest) -> None:
         )
 
 
-def discover_plugins(
-    directory: Path, removed: Collection[str] = ()
-) -> list[tuple[Path, PluginManifest]]:
+class Found(list[tuple[Path, PluginManifest]]):
+    """What `discover_plugins` found, with ONE verdict on which of it is a genuine bundled built-in
+    (CL-859 R1a): decided once here, and every later step (admission, isolation, health) uses this
+    answer, never a second reading of the package."""
+
+    genuine: frozenset[str] = frozenset()
+
+
+def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
     """`removed`: the bundled built-ins an admin removed on purpose (CL-859 §1.5). Their folder,
     when it is there, is not read at all (a removed package may be broken and the start stays
     clean); the package stays on disk."""
     if not directory.is_dir():
-        return []
-    found: list[tuple[Path, PluginManifest]] = []
+        return Found()
+    found = Found()
     seen: dict[str, Path] = {}
     for folder in sorted(
         p
@@ -229,7 +236,8 @@ def discover_plugins(
         seen[manifest.id] = folder
         found.append((folder, manifest))
     _refuse_overlap([m.id for _, m in found])
-    _refuse_reserved(found)
+    found.genuine = frozenset(m.id for f, m in found if bundled.is_bundled(f, m))
+    _refuse_reserved(found, found.genuine)
     return found
 
 
@@ -265,13 +273,13 @@ def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
                 )
 
 
-def _refuse_reserved(found: list[tuple[Path, PluginManifest]]) -> None:
+def _refuse_reserved(found: list[tuple[Path, PluginManifest]], genuine: Collection[str]) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
     plugin's: two entries of one scope would share it. Stop the start, naming the plugin.
     CL-859 R1a: the one exemption is a genuine bundled built-in (`plugins/bundled.py`: the closed
     list of two names, the program's own folder, the reviewed inventory); everything else is
     judged as ever."""
-    taken = refuse_reserved_ids([m.id for folder, m in found if not bundled.is_bundled(folder, m)])
+    taken = refuse_reserved_ids([m.id for _, m in found if m.id not in genuine])
     if taken is not None:
         raise PluginError(
             f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
@@ -336,6 +344,9 @@ def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
     state that cannot be read is off: the route answers 409 `plugin_off`, never "on"."""
     try:
+        if plugin_id in bundled.BUNDLED_BUILT_INS:  # CL-859 R1a: the built-in's own switch
+            found = state.feature_states.get(state.db, project_id, plugin_id)
+            return found.enabled if found is not None else default_of(plugin_id)
         found = state.feature_states.plugin_switch(state.db, project_id, plugin_id)
     except Exception as exc:  # noqa: BLE001
         _warn_once(plugin_id, type(exc).__name__)
@@ -364,6 +375,29 @@ def _refuse_routes_without_a_project(
         )
 
 
+class _SourceOnly(importlib.machinery.SourceFileLoader):
+    """Imports from the source bytes it reads, never from a cached `.pyc`: the package hash covers
+    the source, so only the source may run (CL-859 R1a)."""
+
+    def get_code(self, fullname: str):  # type: ignore[no-untyped-def]
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+def _loader(manifest: PluginManifest, folder: Path, path: Path, module_name: str):  # type: ignore[no-untyped-def]
+    """A bundled built-in is read again right before it runs (a package that changed since
+    discovery stops the start) and imported from source only; every other plugin as ever."""
+    if manifest.id not in bundled.BUNDLED_BUILT_INS:
+        return None
+    if not bundled.is_bundled(folder, manifest):
+        raise PluginError(
+            f"plugin {manifest.id}: its package changed while the program started",
+            reason="bundled_changed",
+            plugin=manifest.id,
+        )
+    return _SourceOnly(module_name, str(path))
+
+
 def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
     path = folder / "plugin.py"
     if not path.is_file():
@@ -381,8 +415,10 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
                 reason="hooks_invalid",
                 plugin=manifest.id,
             )
-    module_name = f"crewhub_plugin_{manifest.id.replace('-', '_')}"
-    spec = importlib.util.spec_from_file_location(module_name, path)
+    module_name = loader_state.module_name(manifest.id)
+    spec = importlib.util.spec_from_file_location(
+        module_name, path, loader=_loader(manifest, folder, path, module_name)
+    )
     if spec is None or spec.loader is None:
         raise PluginError(
             f"plugin {manifest.id}: plugin.py cannot be loaded",
@@ -418,6 +454,7 @@ REASONS = frozenset(
         "duplicate_id",
         "hooks_invalid",
         "import_failed",
+        "bundled_changed",
         "invalid_folder_name",
         "invalid_manifest",
         "missing_manifest",
@@ -485,11 +522,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 state, secrets, transport, manifest, guards
             ),
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
-            isolated={m.id for f, m in found if bundled.is_bundled(f, m)},  # CL-859 R1a
+            isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
+            absent=removed.keys(),
         )
-        registry.builtins = bundled.builtin_states(
-            [m.id for f, m in found if bundled.is_bundled(f, m)], removed, prepared.unavailable
-        )
+        registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through

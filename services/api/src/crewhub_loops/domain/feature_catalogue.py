@@ -163,7 +163,8 @@ def _sdks(registry: PluginRegistry) -> dict[str, int]:
 
 def _available(registry: PluginRegistry) -> Mapping[str, str]:
     return available_versions(
-        {i.manifest.id: normalise(i.manifest.version) for i in registry.list()}
+        {i.manifest.id: normalise(i.manifest.version) for i in registry.list()},
+        {b.id for b in registry.builtins if b.state != "ok"},
     )
 
 

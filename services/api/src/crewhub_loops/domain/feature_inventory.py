@@ -14,7 +14,7 @@ Two checks, both a refusal at start (a plain error naming the ID):
   already uses, because two entries of one scope would share it and a dependency on it would be
   ambiguous."""
 
-from collections.abc import Container, Mapping
+from collections.abc import Collection, Container, Mapping
 from dataclasses import dataclass, field
 
 from crewhub_loops.contracts.feature_catalogue import (
@@ -165,7 +165,9 @@ def evaluate(requires: Mapping[str, str], available: Mapping[str, str]) -> list[
     ]
 
 
-def available_versions(plugin_versions: Mapping[str, str]) -> dict[str, str]:
+def available_versions(
+    plugin_versions: Mapping[str, str], absent: Collection[str] = ()
+) -> dict[str, str]:
     """Every feature ID this installation has, with its version: the built-ins, then the plugins
     (`plugin_versions`: ID -> normalised version). An ID that a plugin shares with a built-in is
     ambiguous (the loader refuses it at start): it counts as available for nobody, so no
@@ -176,7 +178,9 @@ def available_versions(plugin_versions: Mapping[str, str]) -> dict[str, str]:
     clash = out.keys() & plugin_versions.keys()
     out = {i: v for i, v in out.items() if i not in clash}
     out.update({i: v for i, v in plugin_versions.items() if i not in clash})
-    return out
+    # CL-859 R1a: a bundled built-in that is unavailable or was removed has no implementation to
+    # satisfy a requirement, though its catalogue entry and saved switch stay
+    return {i: v for i, v in out.items() if i not in absent}
 
 
 def built_in_meta(

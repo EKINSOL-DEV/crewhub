@@ -43,7 +43,10 @@ class Graph:
     never effective."""
 
     def __init__(
-        self, plugins: Mapping[str, PluginManifest], refuse_for: Collection[str] = ()
+        self,
+        plugins: Mapping[str, PluginManifest],
+        refuse_for: Collection[str] = (),
+        absent: Collection[str] = (),
     ) -> None:
         """`refuse_for`: the plugin IDs whose requirement cycle stops the start (the loader's
         rule, `FeatureCycleError`); none for enablement, which only fails closed. Every
@@ -51,7 +54,12 @@ class Graph:
         order was computed once)."""
         # CL-859 R1a: a bundled built-in is the built-in: its switch is the feature's
         self.plugin_ids = frozenset(i for i in plugins if i not in BUNDLED_BUILT_INS)
-        self.versions = available_versions({i: normalise(m.version) for i, m in plugins.items()})
+        # `absent` (CL-859 R1a): the bundled built-ins that are unavailable or removed: they keep
+        # their entry and saved switch but are never effective and satisfy no requirement
+        self.absent = frozenset(absent)
+        self.versions = available_versions(
+            {i: normalise(m.version) for i, m in plugins.items()}, self.absent
+        )
         requires: dict[str, Mapping[str, str]] = {
             i: MappingProxyType(dict(b.requires)) for i, b in BUILT_IN.items()
         }
@@ -89,9 +97,13 @@ def effective_ids(
     for entry_id in graph.order:
         state = states.get(entry_id)
         on = state.enabled if state is not None else default_of(entry_id)
-        if on and all(
-            d.satisfied and d.id in effective
-            for d in evaluate(graph.requires[entry_id], graph.versions)
+        if (
+            entry_id not in graph.absent
+            and on
+            and all(
+                d.satisfied and d.id in effective
+                for d in evaluate(graph.requires[entry_id], graph.versions)
+            )
         ):
             effective.add(entry_id)
     return frozenset(effective)
@@ -107,7 +119,21 @@ def enabled_in(
     reader: Reader, store: FeatureStateStore, plugin_id: str, limit: int
 ) -> list[EnabledIn]:
     """The live projects a plugin is switched ON for, by project ID, at most `limit`, with who
-    switched it (the answer `PluginContext.enabled_projects` always gave)."""
+    switched it (the answer `PluginContext.enabled_projects` always gave). CL-859 R1a: a bundled
+    built-in is the built-in feature, so its switch is the feature's (`read`), never a
+    `project_plugins` row."""
+    if plugin_id in BUNDLED_BUILT_INS:
+        out: list[EnabledIn] = []
+        if limit == 0:
+            return out
+        for row in reader.query("SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id"):
+            state = store.get(reader, str(row["id"]), plugin_id)
+            on = state.enabled if state is not None else default_of(plugin_id)
+            if on:
+                out.append(EnabledIn(str(row["id"]), state.updated_by if state else ""))
+                if len(out) == limit:
+                    break
+        return out
     return [EnabledIn(p, s.updated_by) for p, s in store.enabled_in(reader, plugin_id, limit)]
 
 
@@ -115,7 +141,11 @@ def enabled_by(
     reader: Reader, store: FeatureStateStore, project_id: str, plugin_id: str
 ) -> str | None:
     """Who switched the plugin on (or last changed it) for the project, enabled or not; None when
-    it was never set there."""
+    it was never set there. A bundled built-in reads the feature's own switch (CL-859 R1a)."""
+    if plugin_id in BUNDLED_BUILT_INS:
+        return (lambda s: None if s is None else s.updated_by)(
+            store.get(reader, project_id, plugin_id)
+        )
     state = store.plugin_switch(reader, project_id, plugin_id)
     return None if state is None else state.updated_by
 

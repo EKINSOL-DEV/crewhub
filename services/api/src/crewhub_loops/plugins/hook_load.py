@@ -11,6 +11,7 @@ the start before any SDK 2 migration, with one sentence naming the plugin."""
 import asyncio
 import inspect
 import logging
+import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,7 +42,7 @@ from crewhub_loops.hooks.spec import Mode, hookimpl
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.contributions import registration
-from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
+from crewhub_loops.plugins.errors import REFUSALS, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.sdk1_adapter import undo_declarations
@@ -73,12 +74,16 @@ def _cycle_refused(cycle: feature_graph.FeatureCycleError) -> PluginError:
     )
 
 
-def _graph(manifests: Sequence[PluginManifest], sdk2_ids: Collection[str]) -> Graph:
+def _graph(
+    manifests: Sequence[PluginManifest],
+    sdk2_ids: Collection[str],
+    absent: Collection[str] = (),
+) -> Graph:
     """The ONE graph of plugins and built-ins (hook ranks here, enablement in the observer), a
     cycle of an SDK 2 plugin as a `PluginError` that stops the start."""
     cycle: feature_graph.FeatureCycleError | None = None
     try:
-        return Graph({m.id: m for m in manifests}, refuse_for=sdk2_ids)
+        return Graph({m.id: m for m in manifests}, refuse_for=sdk2_ids, absent=absent)
     except feature_graph.FeatureCycleError as exc:
         cycle = exc
     raise _cycle_refused(cycle)
@@ -108,18 +113,22 @@ def collect(
     manifest (`contributions.registration`). `register` is a plain function that returns nothing:
     an `async def` or a generator would return an object and run no code, which would look like
     "registered nothing"."""
+    refusals: list[PluginError] = []
+    token = REFUSALS.set(refusals)  # every refusal core makes while the window is open
     try:
-        with loader_state.of(ctx).control.register():  # the loader's window
-            returned = module.register(ctx)
-    except CoreRefusal as exc:
-        exc.plugin = manifest.id  # core's own refusal of the registration: never isolated (CL-859)
-        raise
+        try:
+            with loader_state.of(ctx).control.register():  # the loader's window
+                returned = module.register(ctx)
+        finally:
+            REFUSALS.reset(token)
     except PluginError as exc:
-        # CL-859 R1a: the plugin's own `PluginError` (whatever its reason says) is a failure of its
-        # own `register(ctx)`: the same sentence, reason and plugin as before, now of a class that
-        # says where it happened
-        raise PluginOwnFailure(str(exc), reason=exc.reason, plugin=manifest.id) from exc
+        # a refusal of the registration by core's own `ctx` code: never isolated (CL-859)
+        exc.plugin = manifest.id
+        raise
     except Exception as exc:  # noqa: BLE001
+        if refusals:  # core refused something and the plugin's own code hid it behind its own error
+            refusals[0].plugin = manifest.id
+            raise refusals[0] from None
         raise PluginOwnFailure(
             f"plugin {manifest.id}: register(ctx) failed ({type(exc).__name__}: {exc})",
             reason="register_failed",
@@ -127,6 +136,9 @@ def collect(
         ) from None
     finally:
         impls = ctx.hooks.close()  # also when it raised: a kept `ctx` cannot register later
+    if refusals:  # caught and ignored by the plugin: the refusal still stops the start
+        refusals[0].plugin = manifest.id
+        raise refusals[0]
     if returned is not None:
         if inspect.iscoroutine(returned) or inspect.isgenerator(returned):
             returned.close()  # nothing of the plugin ran: do not leave it un-awaited
@@ -290,6 +302,7 @@ def prepare(
     make_context: Callable[[PluginManifest], Sdk2Context] = lambda m: _no_sdk2(),
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
+    absent: Collection[str] = (),
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -314,7 +327,7 @@ def prepare(
             reason="hooks_invalid",
         )
     sdk2_ids = {m.id for _, m in sdk2}
-    graph = _graph(manifests, sdk2_ids)  # the ONE ranking
+    graph = _graph(manifests, sdk2_ids, absent)  # the ONE ranking
     ranks = graph.ranks
     by_id = {m.id: m for m in manifests}
     regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
@@ -333,11 +346,13 @@ def prepare(
             unavailable[manifest.id] = phase
             # never silent: the id and the loader's fixed word, nothing the plugin wrote
             log.error("plugins: bundled built-in %s discarded: %s", manifest.id, phase)
-            del contexts[manifest.id]  # its router is never mounted, its routes never checked
+            _discard(manifest, contexts.pop(manifest.id), ranks[manifest.id], refuse_routes)
     if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
         ordered = [(f, m) for f, m in ordered if m.id not in unavailable]
         graph = _graph(
-            [m for m in manifests if m.id not in unavailable], sdk2_ids - set(unavailable)
+            [m for m in manifests if m.id not in unavailable],
+            sdk2_ids - set(unavailable),
+            set(absent) | set(unavailable),
         )
     for _, manifest in ordered:  # every route check, before anything is published or migrated
         ctx = contexts[manifest.id]
@@ -359,6 +374,41 @@ def prepare(
             plugin=who or "",
         )
     return Prepared(registry, graph, ordered, contexts, unavailable)
+
+
+def _discard(
+    manifest: PluginManifest,
+    ctx: Sdk2Context,
+    rank: int,
+    refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None],
+) -> None:
+    """Discard a bundled built-in that failed in its own import or `register(ctx)` (CL-859 R1a).
+
+    First what it DID register is held to the rules a fatal failure would have stopped the start
+    for: its routes (the route checks) and its hook contributions (a scratch publication). A fatal
+    one is never masked by the plugin's own failure. Then everything the loader holds for it is
+    released: the context's entry (and with it the router and its handlers), and the module."""
+    reviewed = loader_state.of(ctx).reviewed
+    refuse_routes(reviewed, ctx)
+    scratch = Registry(SPECS)
+    refused: HookRegistrationError | None = None
+    try:
+        scratch.publish(
+            [
+                registration(ctx, reviewed, rank, impls=ctx.hooks.close()),
+                Registration(AUTOMATIONS_ID, (_automations_observed,), 0),
+            ]
+        )
+    except HookRegistrationError as exc:
+        refused = exc
+    if refused is not None:
+        raise PluginError(
+            f"plugin {manifest.id}: its hooks are not valid ({refused})",
+            reason="hooks_invalid",
+            plugin=manifest.id,
+        )
+    loader_state.forget(ctx)
+    sys.modules.pop(loader_state.module_name(manifest.id), None)
 
 
 def _no_sdk2() -> Sdk2Context:

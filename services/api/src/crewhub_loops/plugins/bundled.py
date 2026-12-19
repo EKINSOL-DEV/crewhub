@@ -21,6 +21,7 @@ exempts nothing (fail closed). The threat model is honest mistakes, not hostile 
 import hashlib
 import json
 import logging
+import sys
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,9 +35,9 @@ log = logging.getLogger(__name__)
 
 BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge"})
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
-# broken release and stops the start). Empty until the packages ship: R2 sets it to
-# `BUNDLED_BUILT_INS` in the PR that adds them, so nothing is demanded of a program that does not
-# carry them yet.
+# broken release and stops the start). Empty until the packages ship: each PR that adds a
+# package adds its id here (R2 `release-report`, W3 `watchdog-nudge`), so nothing is demanded of a
+# program that does not carry it yet.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
@@ -45,14 +46,29 @@ MAX_PACKAGE_BYTES = 4 * 1024 * 1024
 
 
 def program_plugins_dir() -> Path:
-    """The program's own `plugins/` folder: the image's, else the source tree's."""
-    image = Path("/app/plugins")
-    return image if image.is_dir() else Path(__file__).resolve().parents[5] / "plugins"
+    """The program's own `plugins/` folder, from where the program itself runs: the desktop bundle's
+    `resources/plugins` when frozen, else the `plugins/` next to the source tree (that is
+    `/app/plugins` in the image, because the program runs from `/app` there). Never a folder chosen
+    by what else happens to exist on the machine."""
+    frozen = getattr(sys, "_MEIPASS", None)
+    if frozen:
+        return Path(frozen) / "resources" / "plugins"
+    return Path(__file__).resolve().parents[5] / "plugins"
 
 
-def trusted_root() -> Path:
-    """The one folder a bundled built-in may live in, resolved (no symlink in the way)."""
-    return program_plugins_dir().resolve()
+def trusted_root() -> Path | None:
+    """The one folder a bundled built-in may live in, or None when there is none to trust: the
+    program's plugins folder and its inventory must be real (a symlink is followed nowhere, so
+    another installation's packages and inventory are never accepted)."""
+    folder = program_plugins_dir()
+    try:
+        if folder.is_symlink() or not folder.is_dir() or folder.resolve() != folder.absolute():
+            return None
+        if (folder / INVENTORY_FILE).is_symlink():
+            return None
+    except OSError:
+        return None
+    return folder
 
 
 def inventory(root: Path) -> dict[str, dict[str, Any]]:
@@ -60,7 +76,7 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
     file is missing, too big, not JSON, or not of the expected shape."""
     path = root / INVENTORY_FILE
     try:
-        if path.stat().st_size > MAX_INVENTORY_BYTES:
+        if path.is_symlink() or path.stat().st_size > MAX_INVENTORY_BYTES:
             return {}
         data = json.loads(path.read_bytes())
     except (OSError, ValueError):
@@ -70,11 +86,17 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
         return {}
     found: dict[str, dict[str, Any]] = {}
     for entry in entries:
-        if not isinstance(entry, dict):
-            return {}  # one bad entry and the whole file is not trusted
-        plugin_id = entry.get("id")
-        if isinstance(plugin_id, str) and plugin_id in BUNDLED_BUILT_INS:
-            found[plugin_id] = entry
+        plugin_id = entry.get("id") if isinstance(entry, dict) else None
+        if (
+            not isinstance(plugin_id, str)
+            or plugin_id not in BUNDLED_BUILT_INS
+            or plugin_id in found
+            or not isinstance(entry.get("version"), str)
+            or entry.get("sdk") != 2
+            or not isinstance(entry.get("package_sha256"), str)
+        ):
+            return {}  # one bad, unknown, duplicate or incomplete entry: the file is not trusted
+        found[plugin_id] = entry
     return found
 
 
@@ -115,7 +137,7 @@ def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     if folder.name != manifest.id or folder.is_symlink():
         return False
     root = trusted_root()
-    if folder.resolve() != root / manifest.id:
+    if root is None or folder.resolve() != root / manifest.id:
         return False
     entry = inventory(root).get(manifest.id)
     if entry is None or entry.get("version") != manifest.version or entry.get("sdk") != 2:
