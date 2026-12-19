@@ -18,6 +18,9 @@ from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 
 ROOT = Path(__file__).resolve().parents[3]
+pytestmark = pytest.mark.usefixtures(
+    "bitbucket_only_schema"
+)  # CL-875: its apps load only the bitbucket plugin; conftest builds that route set's schema once per worker, in the setup
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 MEMBER = Principal(
     id="member-a", kind="user", display_name="Member A", via="session", role="member"

@@ -126,6 +126,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     """CL-635 (C): the whole run of one test (setup with its module fixtures, call, teardown) is wrapped: no plugins for an app of a module that does not use one, and the setting is put
     back when the test is over, whatever happened. A wrapper of the protocol (not of the setup hook) so that a test that calls a hook by hand with a stand-in item cannot leave it set."""
     module = getattr(getattr(item, "module", None), "__name__", None)
+    _current_item[0] = item  # CL-875: `_cached_openapi` asks which test is running
     no_plugins.arm(module)
     caller_env.plant_sentinels(
         module
@@ -133,6 +134,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     try:
         return (yield)
     finally:
+        _current_item[0] = None
         try:
             caller_env.take_out_sentinels()
         finally:  # CL-633 (review): the plugin switch is put back whatever the sentinels' cleanup does
@@ -512,9 +514,31 @@ from crewhub_loops.api.security import iter_api_routes  # noqa: E402
 
 _real_openapi = FastAPI.openapi
 _schemas: dict[frozenset[tuple[str, tuple[str, ...]]], dict[str, Any]] = {}
+# CL-875: the bitbucket-only route set (an app whose ONLY plugin is bitbucket) is built by the session fixture `bitbucket_only_schema`, in the worker of a module that asks for
+# it, not on every worker at the session start. A test that reaches that schema without asking for the fixture is an error at that first use, whether the schema happens to
+# be cached in its worker or not (never a silent build in the test's own time, CL-425).
+BITBUCKET_ONLY = "bitbucket_only_schema"
+_building_bitbucket_only = [False]
+_current_item: list[Any] = [
+    None
+]  # the test being run (`pytest_runtest_protocol`), None outside one
+
+
+def _plugin_ids(app: FastAPI) -> frozenset[str] | None:
+    try:
+        return frozenset(app.state.chl.services["plugins"].installed)
+    except (AttributeError, KeyError, TypeError):
+        return None
 
 
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
+    if _plugin_ids(self) == {"bitbucket"} and not _building_bitbucket_only[0]:
+        item = _current_item[0]
+        if item is None or BITBUCKET_ONLY not in getattr(item, "fixturenames", ()):
+            raise RuntimeError(
+                f"CL-875: {getattr(item, 'nodeid', 'outside a test')} reaches the schema of the bitbucket-only route set without asking for the `{BITBUCKET_ONLY}` fixture: "
+                f'give its module `pytestmark = pytest.mark.usefixtures("{BITBUCKET_ONLY}")` (conftest builds it once per worker, in the setup)'
+            )
     if self.openapi_schema is not None:
         return self.openapi_schema
     key = frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(self))
@@ -525,6 +549,44 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
 
 
 FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
+
+
+def _warm_route_set(state: Path, plugins_dir: Path | None) -> None:
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins)."""
+    from fastapi.testclient import TestClient
+
+    from crewhub_loops.api.main import create_app
+    from crewhub_loops.settings import Settings
+
+    repo = Path(__file__).resolve().parents[3]
+    settings = Settings(
+        state_dir=state,
+        db_path=Path(":memory:"),
+        uploads_dir=state / "uploads",
+        config_dir=repo / "config",
+        watchdog_mode="off",
+        owner_user_id=OWNER_ID,
+        **({} if plugins_dir is None else {"plugins_dir": plugins_dir}),
+    )
+    with TestClient(create_app(settings), base_url="http://localhost") as client:
+        client.app.openapi()  # type: ignore[attr-defined]
+
+
+@pytest.fixture(scope="session")
+def bitbucket_only_schema() -> None:
+    """CL-875: the schema of an app whose only plugin is bitbucket, built once per worker in the setup of the first test that asks (by name or the module's `usefixtures`),
+    so no test carries the build in its own time (CL-425). A test that reaches that schema without asking is an error (`_cached_openapi`)."""
+    import tempfile
+
+    repo = Path(__file__).resolve().parents[3]
+    _building_bitbucket_only[0] = True
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(repo / "plugins" / "bitbucket", root / "plugins" / "bitbucket")
+            _warm_route_set(root / "state", root / "plugins")
+    finally:
+        _building_bitbucket_only[0] = False
 
 
 # CL-328: FastAPI works out the dependency tree of a route (signature, parameters, sub-dependencies) at every app start: ~100 apps x ~700 routes, a third of the
@@ -660,32 +722,12 @@ def pytest_sessionstart(session: Any) -> None:
     global _never_made
     _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
 
-    from fastapi.testclient import TestClient
-
-    from crewhub_loops.api.main import create_app
-    from crewhub_loops.settings import Settings
-
-    repo = Path(__file__).resolve().parents[3]
+    # CL-875: the bitbucket-only route set is no longer built here, on every worker: only a worker that runs a module asking for `bitbucket_only_schema` builds it
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
-        shutil.copytree(repo / "plugins" / "bitbucket", root / "bitbucket-only" / "bitbucket")
-        for name, extra in (
-            ("default", {}),
-            ("no-plugins", {"plugins_dir": root / "no-plugins"}),
-            ("bitbucket-only", {"plugins_dir": root / "bitbucket-only"}),
-        ):
-            settings = Settings(
-                state_dir=root / name,
-                db_path=Path(":memory:"),
-                uploads_dir=root / name / "uploads",
-                config_dir=repo / "config",
-                watchdog_mode="off",
-                owner_user_id=OWNER_ID,
-                **extra,
-            )
-            with TestClient(create_app(settings), base_url="http://localhost") as client:
-                client.app.openapi()  # type: ignore[attr-defined]
+        _warm_route_set(root / "default", None)
+        _warm_route_set(root / "no-plugins-state", root / "no-plugins")
 
     # The objects every test shares (the modules, the route sets and schemas built above) are moved out of the collector's reach, and the collector does not run
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
