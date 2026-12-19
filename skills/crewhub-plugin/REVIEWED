@@ -1,6 +1,6 @@
 # The reviewed skill text (CL-273). scripts/check_skills.py (check.sh) fails while this pin and the served files disagree.
 # Update it only deliberately, in the same PR as the text change, after the text was read again.
 version: 8
-skill_md_sha256: 0881d2b3721d127232fe0ca841ef0017b296fff6a53667dacc9b697f47b09a41
-served_sha256: fd472b5e64cfd80cbc8539854bad5be1e12de954bff132f5f63a8d77403aa64b
+skill_md_sha256: 6a7225ef6147854fee7921abd4d034e5c1ed3fe8eeb6b2d34e4fc6e68004b181
+served_sha256: dae7340e827498c135426f5772aed37f5d9ea019e1e1be01a1a27bbf01284efb
 reviewed_by: PENDING: the CL-858 S10a text (SDK 1 deprecated; both owner answers on CL-852 decided) is read again before this line is filled

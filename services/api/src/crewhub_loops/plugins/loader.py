@@ -310,19 +310,14 @@ def _warn_once(plugin_id: str, kind: str) -> None:
         log.warning("plugin %s: its project switch could not be read (%s)", plugin_id, kind)
 
 
-_SDK1_WARNED: set[str] = set()
-
-
 def _warn_sdk1_deprecated(plugin_id: str) -> None:
-    """CL-858 S10a: SDK 1 is deprecated. One line per plugin id and process, at load: the id only,
-    nothing of the plugin's own text. It loads exactly as before."""
-    if plugin_id not in _SDK1_WARNED:
-        _SDK1_WARNED.add(plugin_id)
-        log.warning(
-            "plugin %s: sdk 1 is deprecated from the first release that ships this notice and is"
-            " removed one full release after that; move it to sdk 2 (docs/plugins.md, section 12)",
-            plugin_id,
-        )
+    """CL-858 S10a: SDK 1 is deprecated. One line per SDK 1 plugin at every start (discovery
+    already refuses a duplicate id): the id only, nothing of the plugin's own text. It loads
+    exactly as before."""
+    log.warning(
+        "plugin %s: sdk 1 is deprecated; see docs/plugins.md, section 12",
+        plugin_id,
+    )
 
 
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
