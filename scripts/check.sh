@@ -98,7 +98,7 @@ if [ -n "${CHL_API_TEST_WORKERS+set}" ]; then
   esac
 fi
 if [ "$api_workers_ok" -eq 1 ]; then
-  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -n $api_workers --dist loadfile tests"
+  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -n $api_workers --dist loadfile tests"
 else
   step "api: tests (in memory, loadfile)"
   echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to pick the workers from the core count)"
@@ -385,6 +385,7 @@ case $mods_rc in
 esac
 
 run "write road: GOVERNED_TABLES and its bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
+run "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
 
 step "skills: each skill's served text is the reviewed text (scripts/check_skills.py)"
 python3 scripts/check_skills.py . || mark "skills: a skill text and its REVIEWED record disagree"

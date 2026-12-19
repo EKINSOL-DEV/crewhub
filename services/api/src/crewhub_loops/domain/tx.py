@@ -12,13 +12,17 @@ After commit the bus is notified with the highest seq written.
         tx.add_delivery(seq, recipient_id, ticket_id, "assigned")
 """
 
+import contextlib
 import json
 import logging
+import os
 import sqlite3
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import crewhub_loops
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
@@ -81,6 +85,10 @@ class Tx:
         # each scope its body opened, by scope id
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
+        # strict test mode only: (first seq, last seq, group key) per statement with journal rows
+        self.db_id = 0  # strict test mode only: the database instance (a test's sandbox)
+        self.opener = ""  # strict test mode only: the product frame that opened this transaction
+        self.attrib: list[tuple[int, int, str]] = []
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -94,12 +102,14 @@ class Tx:
         name = f"tx_sp_{self._savepoints}"
         max_seq = self.max_seq
         candidates = list(self.automation_candidates)
+        attributed = len(self.attrib)
         self._sql(f"SAVEPOINT {name}")
         try:
             yield
         except BaseException:
             self._sql(f"ROLLBACK TO {name}")
             self._sql(f"RELEASE {name}")
+            del self.attrib[attributed:]  # its journal rows are gone and their numbers are reused
             self.max_seq = max_seq
             self.automation_candidates[:] = candidates
             self.observer_state = None  # a switch it read may have been rolled back
@@ -118,12 +128,18 @@ class Tx:
         included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
         ROLLBACK`) the write journal stops at once, so the next write on this connection is not
         recorded as part of this one."""
+        strict = self.write_journal_on and write_journal.strict_on()
+        before = write_journal.last_seq(self.conn) if strict else 0
         try:
             cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
                 write_journal.end(self)
+            elif strict:  # the rows this statement made (and its triggers) belong to its issuer
+                after = write_journal.last_seq(self.conn)
+                if after > before:
+                    self.attrib.append((before, after, _group_site(self.opener)))
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -425,6 +441,99 @@ def _attribution_of(payload: str | None) -> dict[str, Any]:
     }
 
 
+_PACKAGE = (
+    os.path.realpath(os.path.dirname(crewhub_loops.__file__)) + os.sep
+)  # the product's own directory
+# The transaction plumbing: frames that are never the issuer or the opener. The journal and the
+# database module are plumbing as a whole; of this file only the functions a statement or a
+# transaction passes through, so a business method added to `Tx` names itself.
+_PLUMBING_FILES = ("domain/write_journal.py", "db/connection.py")
+_TX_FILE = "domain/tx.py"
+_TX_PLUMBING = frozenset(
+    {
+        "Tx.execute",
+        "Tx.executemany",
+        "Tx.query",
+        "Tx.query_one",
+        "Tx._sql",
+        "Tx.savepoint",
+        "write_tx",
+        "_product_frames",
+        "_group_site",
+        "_opener",
+    }
+)
+_rel_cache: dict[str, str | None] = {}
+
+
+def _package_relative(filename: str) -> str | None:
+    """The package-relative path (with `/`) of a file inside the package directory, else None.
+    Paths are resolved before they are compared, so a link or a checkout name never matters."""
+    if filename not in _rel_cache:
+        real = os.path.realpath(filename)
+        _rel_cache[filename] = (
+            real[len(_PACKAGE) :].replace(os.sep, "/") if real.startswith(_PACKAGE) else None
+        )
+    return _rel_cache[filename]
+
+
+def _product_id(frame: Any) -> str | None:
+    """`path::qualified function name` of a frame of the PRODUCT (a file inside the package
+    directory, package-relative with `/`, never a line, never a home folder), else None. The
+    transaction plumbing is not the product."""
+    rel = _package_relative(frame.f_code.co_filename)
+    if rel is None or rel in _PLUMBING_FILES:
+        return None
+    qualname = frame.f_code.co_qualname
+    if rel == _TX_FILE and qualname in _TX_PLUMBING:
+        return None
+    return f"{rel}::{qualname}"
+
+
+def _product_frames() -> list[str]:
+    """Strict test mode only: the product frames on the stack, innermost first."""
+    frames: list[str] = []
+    frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
+    while frame is not None:
+        found = _product_id(frame)
+        if found is not None:
+            frames.append(found)
+        frame = frame.f_back
+    return frames
+
+
+def _opener() -> str:
+    """Strict test mode only: who opened this write transaction when that is a product frame (the
+    first frame that is not transaction plumbing or `contextlib`), else `""` (a test opened it)."""
+    frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
+    while frame is not None:
+        if frame.f_code.co_filename == contextlib.__file__:
+            frame = frame.f_back
+            continue
+        rel = _package_relative(frame.f_code.co_filename)
+        plumbing = rel in _PLUMBING_FILES or (
+            rel == _TX_FILE and frame.f_code.co_qualname in _TX_PLUMBING
+        )
+        if not plumbing:
+            return _product_id(frame) or ""
+        frame = frame.f_back
+    return ""
+
+
+def _group_site(opener: str) -> str:
+    """Strict test mode only: the group key of the statement being run: `opener > issuer`. The
+    issuer is the innermost product frame (the function that ran the statement). The opener is the
+    transaction's own opener when that is a product frame, else `test-entry:` and the OUTERMOST
+    product frame (the entry a test called). `""` is a test's own raw SQL: the statement went
+    through this class and no product frame is on its stack, in a transaction a test opened. A
+    product opener with no product frame on the statement's stack (a thread, an executor) is
+    `opener > (no product frame)`: judged, never raw."""
+    frames = _product_frames()
+    if not frames:
+        return f"{opener} > (no product frame)" if opener else ""
+    return f"{opener or 'test-entry:' + frames[-1]} > {frames[0]}"
+
+
 @contextmanager
 def write_tx(
     db: Database, bus: Bus | None = None, *, after_commit: Callable[[], None] | None = None
@@ -441,6 +550,9 @@ def write_tx(
     with db.write(outcome) as conn:
         tx = Tx(conn)
         tx.observer = db.event_observer
+        if write_journal.strict_on():
+            tx.db_id = id(db)
+            tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:
             yield tx

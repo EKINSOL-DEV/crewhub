@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.auth.write_catalogue import GOVERNED, Governed
 
@@ -52,6 +52,13 @@ INSERT, UPDATE, DELETE = "insert", "update", "delete"
 
 _lock = threading.Lock()
 _logged: set[str] = set()  # tables already named in the log, this process (tests clear it)
+# Strict test mode (CL-853 B1), switched on ONLY by the test session (`force_strict`, from pytest's
+# own configuration): the product reads no environment variable for it. Three append-only logs the
+# judge reads through its own cursors, so a test that inspects them or an observation reset can
+# never drain what the judge still has to see.
+_strict_log: list[tuple[str, str, str | None, str]] = []  # (table, op, object, "opener > issuer")
+_strict_off: list[str] = []  # a write transaction ran while the journal was off or failed
+_cursors = {"judge": 0, "off": 0, "inspect": 0}
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
 _dead: list[bool] = []  # a failure switched the journal off for this process
 _off_logged: list[bool] = []  # the off line is said once per process
@@ -210,13 +217,21 @@ def _drop(conn: sqlite3.Connection) -> None:
         pass
 
 
-def _fail(conn: sqlite3.Connection, what: str) -> None:
+def _fail(tx: Tx, what: str) -> None:
     """The journal failed: off for the process, once, one line; never an error for the write."""
+    conn = tx.conn
     with _lock:
         first = not _dead
         _dead.append(True)
     _drop(conn)
+    for name in ("write_journal", "write_scope_open"):  # a later install starts from nothing
+        try:
+            conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
+        except BaseException as exc:  # noqa: BLE001, S110 - best effort, as `_drop`
+            _let_through(exc)
     _active.discard(id(conn))
+    if strict_on():
+        _off_log(tx).append(f"failed ({what})")
     if first:
         _say("write journal: switched off for this process (%s)", what)
 
@@ -340,6 +355,8 @@ def begin(tx: Tx) -> None:
     tx.write_journal_on = False
     try:
         if not enabled():
+            if strict_on():
+                _off_log(tx).append("dead" if _dead else f"{ENV}=off")
             if not _dead and not _off_logged:  # how an operator sees it is off: one line
                 _off_logged.append(True)
                 _say("write journal: switched off by %s=off", ENV)
@@ -354,7 +371,7 @@ def begin(tx: Tx) -> None:
             sqlite3.OperationalError
         ):  # the first write of this connection, or a rolled-back install
             if not install(conn):
-                _fail(conn, "the declaration does not fit the schema")
+                _fail(tx, "the declaration does not fit the schema")
                 return
             left = None
         if left is not None:
@@ -365,7 +382,7 @@ def begin(tx: Tx) -> None:
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
         tx.write_journal_on = False
-        _fail(tx.conn, "start")
+        _fail(tx, "start")
 
 
 @contextmanager
@@ -392,7 +409,7 @@ def authorize(
     except BaseException as exc:  # noqa: BLE001
         _let_through(exc)
         tx.write_journal_on = False
-        _fail(tx.conn, "scope")
+        _fail(tx, "scope")
         scope_id = 0
     try:
         yield
@@ -406,7 +423,7 @@ def authorize(
             except BaseException as exc:  # noqa: BLE001
                 _let_through(exc)
                 tx.write_journal_on = False
-                _fail(tx.conn, "scope")
+                _fail(tx, "scope")
 
 
 def _covered(
@@ -444,19 +461,21 @@ def observe(tx: Tx) -> None:
     try:
         scopes = tx.write_scopes
         rows = tx.conn.execute(
-            "SELECT tbl, op, object_id, row_key, cols, val, scope_id FROM temp.write_journal"
+            "SELECT tbl, op, object_id, row_key, cols, val, scope_id, seq FROM temp.write_journal"
         ).fetchall()
         _active.discard(id(tx.conn))
         if not rows:
             return
         bad: Counter[tuple[str, str]] = Counter()
         with _lock:
-            for table, op, obj, key, cols, val, scope_id in rows:
+            for table, op, obj, key, cols, val, scope_id, seq in rows:
                 if _covered(scopes.get(scope_id), table, op, obj, key, cols, val):
                     _counts[(table, op, "covered")] += 1
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
+                    if strict_on():
+                        _row_log(tx).append((table, op, obj, _issuer_of(tx, seq)))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
@@ -472,7 +491,107 @@ def observe(tx: Tx) -> None:
                 )
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
-        _fail(tx.conn, "observation")
+        _fail(tx, "observation")
+
+
+# A test that makes SYNTHETIC records on purpose (a statement no range covers, a journal it breaks)
+# gives its own database instance a sandbox: only that database's records go to the sandbox logs
+# the test reads. Every other database, a background write included, reaches the session judge.
+_sandboxed: set[int] = set()
+_sandbox_log: list[tuple[str, str, str | None, str]] = []
+_sandbox_off: list[str] = []
+
+
+def sandbox(db: object) -> None:
+    """Tests: this database instance's strict records go to the sandbox logs (`sandbox_take`)."""
+    _sandboxed.add(id(db))
+
+
+def sandbox_clear() -> None:
+    _sandboxed.clear()
+    _sandbox_log.clear()
+    _sandbox_off.clear()
+
+
+def sandbox_take() -> tuple[list[tuple[str, str, str | None, str]], list[str]]:
+    """Tests: the sandbox's rows and off records since the last call."""
+    taken = (list(_sandbox_log), list(_sandbox_off))
+    _sandbox_log.clear()
+    _sandbox_off.clear()
+    return taken
+
+
+def _row_log(tx: Tx) -> list[tuple[str, str, str | None, str]]:
+    return _sandbox_log if tx.db_id in _sandboxed else _strict_log
+
+
+def _off_log(tx: Tx) -> list[str]:
+    return _sandbox_off if tx.db_id in _sandboxed else _strict_off
+
+
+_strict_forced: list[bool] = []  # set by the test session for this process only
+
+
+def force_strict(on: bool) -> None:
+    """Tests: the session turns strict mode on for this process (nothing else can)."""
+    _strict_forced[:] = [True] if on else []
+
+
+def strict_on() -> bool:
+    """Tests: strict mode, as the test session set it."""
+    return bool(_strict_forced)
+
+
+def revive() -> None:
+    """Tests: a journal an earlier test switched off for the process is on again (strict mode
+    judges every test with a live journal, whatever ran before it in the same worker). The
+    counts and the own-change state stay."""
+    with _lock:
+        _dead.clear()
+        _off_logged.clear()
+
+
+def last_seq(conn: sqlite3.Connection) -> int:
+    """Strict test mode: the highest journal sequence number so far (0: none, or no journal)."""
+    try:
+        return int(
+            conn.execute("SELECT COALESCE(MAX(seq), 0) FROM temp.write_journal").fetchone()[0]
+        )
+    except sqlite3.Error:
+        return 0
+
+
+def _issuer_of(tx: Tx, seq: int) -> str:
+    """The group key of journal row `seq`: that of the LATEST statement whose range holds it (a
+    savepoint rollback reuses sequence numbers). `""` is a test's own raw SQL: a range exists, and
+    it has no product frame. A row NO range covers (a helper writing through `tx.conn`, a reused
+    cursor) is never raw: it is its own group, `opener > (unattributed)`, judged like any."""
+    for first, last, key in reversed(tx.attrib):
+        if first < seq <= last:
+            return key
+    return f"{tx.opener or 'test-entry:(unknown)'} > (unattributed)"
+
+
+def _take(cursor: str, log: list[Any]) -> list[Any]:
+    with _lock:
+        taken = log[_cursors[cursor] :]
+        _cursors[cursor] = len(log)
+    return taken
+
+
+def strict_judge_take() -> list[tuple[str, str, str | None, str]]:
+    """The judge's: the uncovered rows it has not read yet (a test's own look never moves it)."""
+    return _take("judge", _strict_log)
+
+
+def strict_off_take() -> list[str]:
+    """The judge's: the write transactions that ran while the journal was off or failed."""
+    return _take("off", _strict_off)
+
+
+def strict_take() -> list[tuple[str, str, str | None, str]]:
+    """A test's own look: the uncovered rows since its last look (the judge is not affected)."""
+    return _take("inspect", _strict_log)
 
 
 def counts() -> dict[tuple[str, str, str], int]:
@@ -486,6 +605,7 @@ def reset_process_state() -> None:
     with _lock:
         _logged.clear()
         _counts.clear()
+        _cursors["inspect"] = len(_strict_log)  # a test's look starts here; the judge's does not
         _dead.clear()
         _off_logged.clear()
         _unsupported.clear()

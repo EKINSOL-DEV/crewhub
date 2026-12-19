@@ -1,0 +1,65 @@
+# CL-853 B1: the product groups that still write a governed table (tickets, ticket_labels) outside an authorized scope.
+# One line per group: `opener > issuer table operation | reason` (opener: the product function that opened the transaction, or `test-entry:` and the outermost product function a test called; issuer: the product function that ran the statement). The strict run of check.sh (-o write_journal_strict=full)
+# fails a test whose uncovered write comes from a group NOT listed, a line no test reached (stale), a line without a reason.
+# This list can only SHRINK: a slice that scopes a writer deletes its lines in the same PR. A row with no product frame on the stack (a test's own raw
+# SQL) is counted in the run summary and is not a group; no marker exists, so there is no back door.
+api/routers/tickets.py::add_ticket_progress > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+api/routers/tickets.py::add_ticket_progress > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+api/routers/tickets.py::withdraw_wait > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/agents.py::set_membership > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
+domain/agents.py::set_membership > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/archive.py::archive_done > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/archive.py::archive_one > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/archive.py::unarchive > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/automation_quiet.py::tick > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
+domain/automation_quiet.py::tick > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/board.py::move_ticket > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/comments.py::create_comment > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+domain/comments.py::create_comment > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/comments.py::create_comment > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+domain/grill.py::answer > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+domain/grill.py::answer > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/grill.py::post_questions > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+domain/grill.py::post_questions > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/grill.py::post_questions > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+domain/grill.py::send > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+domain/grill.py::send > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/grill.py::withdraw_round > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+domain/grill.py::withdraw_round > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/milestone_handoff.py::hand_off > domain/milestone_handoff.py::_hand_off_ticket tickets update | S4b: not scoped yet
+domain/milestone_handoff.py::withdraw > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/milestone_members.py::attach_tickets > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/milestone_members.py::create_held_ticket > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
+domain/milestone_members.py::detach_tickets > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/park.py::park > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/park.py::unpark > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/ready_for_deploy.py::set_ready > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/relations.py::add_block > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/relations.py::remove_block > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/release_actions.py::patch_release > domain/release_actions.py::_sync_carrier tickets update | S4b: not scoped yet
+domain/release_actions.py::patch_release > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/release_actions.py::publish_release > domain/release_actions.py::_to_review tickets update | S4b: not scoped yet
+domain/releases.py::create_release > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/releases.py::create_release > domain/tickets.py::create_ticket_in_tx ticket_labels insert | S4b: not scoped yet
+domain/releases.py::create_release > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
+domain/releases.py::delete_release > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/tickets.py::create_ticket > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
+domain/tickets.py::create_ticket > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx ticket_labels insert | S4b: not scoped yet
+domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
+domain/tickets.py::create_ticket > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+domain/tickets.py::update_ticket > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
+domain/tickets.py::update_ticket > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+domain/tickets.py::update_ticket > domain/tickets.py::update_ticket tickets update | S4b: not scoped yet
+domain/tickets.py::update_ticket > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+test-entry:domain/automation_run.py::_apply_ask > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+test-entry:domain/automation_run.py::_apply_ask_person > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+test-entry:domain/automation_run.py::_apply_ask_person > domain/waits.py::record_asker tickets update | S4b: not scoped yet
+test-entry:domain/automation_run.py::_apply_send_to > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+test-entry:domain/automation_run.py::run > domain/automation_run.py::_apply_add_label ticket_labels insert | S4b: not scoped yet
+test-entry:domain/automation_run.py::run > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+test-entry:domain/body_revisions.py::replace_body > domain/body_revisions.py::replace_body tickets update | S4b: not scoped yet
+test-entry:domain/membership_handoff.py::reassign_open_tickets > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
+test-entry:domain/tickets.py::create_ticket_in_tx > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
+test-entry:hooks/commands.py::Commands.execute > domain/comments.py::create_comment_in_tx tickets update | S4b: not scoped yet
+test-entry:hooks/commands.py::Commands.execute > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet

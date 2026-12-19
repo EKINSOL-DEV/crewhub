@@ -693,3 +693,141 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
         if str(path.relative_to(src)) not in allowed and direct.search(path.read_text())
     )
     assert found == []
+
+
+def test_strict_mode_names_the_opener_and_the_issuer_of_an_uncovered_write(
+    strict_on: None,
+) -> None:
+    """THE RULE: the key is `opener > issuer`. The issuer is the product function that ran the
+    statement; the opener is the product function that opened the transaction, or `test-entry:`
+    and the outermost product function a test called. A transaction a TEST opens is judged by its
+    product writes; only a row with no product frame (the test's own raw SQL) is anonymous."""
+    from crewhub_loops.domain.tickets import create_ticket_in_tx
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    assert {r[3] for r in wj.strict_take()} == {
+        "domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx"
+    }  # a product opener names itself
+    with write_tx(db, None) as tx:  # opened by this TEST
+        create_ticket_in_tx(tx, actor_id="nick", project="demo", title="product write")
+    entry = "test-entry:domain/tickets.py::create_ticket_in_tx"
+    assert {r[3] for r in wj.strict_take()} == {f"{entry} > domain/tickets.py::create_ticket_in_tx"}
+    with write_tx(db, None) as tx:  # the test's own raw SQL: no product frame
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
+    assert [(r[0], r[1], r[2], r[3]) for r in wj.strict_take()] == [("tickets", "update", tid, "")]
+    with write_tx(db, None) as tx:  # the same raw write inside its scope
+        with wj.authorize(tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", tid),)):
+            tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (tid,))
+    assert wj.strict_take() == []
+
+
+def test_a_rolled_back_savepoint_does_not_lend_its_group_to_the_next_statement(
+    strict_on: None,
+) -> None:
+    """SQLite reuses the numbers of the journal rows a savepoint rollback removed: the next
+    statement must not be filed under the rolled-back statement's group."""
+    from crewhub_loops.domain.tickets import create_ticket_in_tx
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.strict_take()
+    with write_tx(db, None) as tx:
+        try:
+            with tx.savepoint():
+                create_ticket_in_tx(tx, actor_id="nick", project="demo", title="rolled back")
+                raise ValueError("refused")
+        except ValueError:
+            pass
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert [(r[0], r[1], r[3]) for r in wj.strict_take()] == [("tickets", "update", "")]
+
+
+def test_a_write_no_statement_range_covers_is_its_own_group_never_raw_sql(
+    strict_on: None,
+) -> None:
+    """A helper writing through `tx.conn` (or a reused cursor) is attributed to nothing: it is
+    judged as `opener > (unattributed)`, so it fails unless baselined."""
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.sandbox(db)  # a group no baseline lists: kept for this test, not for the session judge
+    with write_tx(db, None) as tx:
+        tx.conn.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert [r[3] for r in wj.sandbox_take()[0]] == ["test-entry:(unknown) > (unattributed)"]
+
+
+def test_a_statement_with_no_product_frame_under_a_product_opener_is_judged_not_raw() -> None:
+    """A thread or executor drops the product frames: with a product opener the key says so."""
+    import threading
+
+    from crewhub_loops.domain import tx as tx_mod
+
+    seen: list[str] = []
+    thread = threading.Thread(target=lambda: seen.append(tx_mod._group_site("domain/x.py::open")))
+    thread.start()
+    thread.join()
+    assert seen == ["domain/x.py::open > (no product frame)"]
+    assert tx_mod._group_site("") == ""  # a test-opened transaction: a test's own raw SQL
+
+
+def test_a_write_transaction_run_while_the_journal_is_off_is_recorded(
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, _ = world()
+    wj.sandbox(db)  # the deliberate off record is this test's, not the session judge's
+    monkeypatch.setenv(wj.ENV, "off")
+    create_ticket(db, None, actor_id="nick", project="demo", title="unwatched")
+    assert wj.sandbox_take()[1] == [f"{wj.ENV}=off"]
+
+
+def test_a_business_method_added_to_tx_names_itself_not_the_plumbing(
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the transaction plumbing of tx.py is skipped when the issuer is looked for: a new
+    method on `Tx` that issues a statement is the issuer of it (it must not borrow its caller's)."""
+    from crewhub_loops.domain import tx as tx_mod
+
+    source = (
+        "class Tx:\n    def touch_ticket(self, tid):\n"
+        "        return self.execute(\"UPDATE tickets SET title = 'z' WHERE id = ?\", (tid,))\n"
+    )
+    scope: dict[str, object] = {}
+    exec(compile(source, tx_mod.__file__, "exec"), scope)  # a function that lives in tx.py
+    monkeypatch.setattr(tx_mod.Tx, "touch_ticket", scope["Tx"].touch_ticket, raising=False)  # type: ignore[attr-defined]
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.sandbox(db)
+    with write_tx(db, None) as tx:
+        tx.touch_ticket(str(t["id"]))  # type: ignore[attr-defined]
+    assert [r[3] for r in wj.sandbox_take()[0]] == [
+        "test-entry:domain/tx.py::Tx.touch_ticket > domain/tx.py::Tx.touch_ticket"
+    ]
+
+
+def test_a_journal_that_failed_is_rebuilt_on_the_same_connection_not_trusted_half_dropped(
+    strict_on: None,
+) -> None:
+    """After a failure the triggers are gone; the tables must go with them, or the next install
+    would see tables, skip, and leave the connection unwatched."""
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.sandbox(db)
+    with write_tx(db, None) as tx:
+        wj._fail(tx, "a test breaks it")
+    wj.revive()
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    rows, off = wj.sandbox_take()
+    assert off[0] == "failed (a test breaks it)"
+    assert [(r[0], r[1]) for r in rows] == [("tickets", "update")]  # watched again
+
+
+def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wj, "_strict_forced", [])  # the session may have it on (check.sh)
+    monkeypatch.setattr(wj, "_strict_log", [])
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert wj.strict_take() == []
