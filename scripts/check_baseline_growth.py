@@ -38,7 +38,7 @@ FILES = (
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
-BASE_REF = "origin/develop"
+BASE_REF = "refs/remotes/origin/develop"  # never the short name: a local branch can shadow it
 
 
 def added_lines(diff: str) -> list[str]:
@@ -66,14 +66,26 @@ def read_worded(path: str) -> set[str]:
     info = os.stat(path)  # raises when it is missing
     if not stat.S_ISREG(info.st_mode):
         raise OSError("not a plain file")
-    with open(path, encoding="utf-8") as handle:
-        return {line.rstrip("\n") for line in handle}
+    with open(path, "rb") as handle:
+        text = handle.read().decode("utf-8")
+    return set(text.split("\n")) - {""}  # LF only, as the merge tool's `grep -Fx` reads it
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository root
-# git's own configuration must not change what the diff says (colour, binary threshold, an external
-# diff, a diff algorithm); the user's and the system's config files are not read at all
-GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_PAGER": "cat"}
+# git's own configuration must not change what the diff says. Every GIT_* variable of the caller is
+# dropped (GIT_DIR, GIT_LITERAL_PATHSPECS, GIT_EXTERNAL_DIFF, GIT_CONFIG_COUNT...), so `-C ROOT`
+# decides which repository this is; the config FILES stay readable (safe.directory may live in the
+# global one) and the few settings that change a diff are forced with -c below.
+FORCED_CONFIG = (
+    "color.ui=never",
+    "core.quotePath=false",
+    "diff.relative=false",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.wsErrorHighlight=none",
+    "diff.suppressBlankEmpty=false",
+    "diff.ignoreSubmodules=none",
+)
 DIFF_FLAGS = (
     "--no-color",
     "--text",
@@ -86,22 +98,34 @@ DIFF_FLAGS = (
 
 
 class BaseUnavailable(Exception):
-    """The base revision does not exist here (no origin/develop, no shared history)."""
+    """The base revision does not exist here (no remote-tracking develop, no shared history)."""
+
+
+class GitError(RuntimeError):
+    def __init__(self, returncode: int, stderr: str) -> None:
+        super().__init__(stderr or f"git exited {returncode}")
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def _env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_PAGER": "cat"}
 
 
 def _git(*args: str) -> str:
-    """git, run from the repository root whatever the caller's directory is."""
-    env = {**os.environ, **GIT_ENV}
+    """git, run from the repository root whatever the caller's directory is, with the caller's
+    GIT_* variables dropped. Output is read as BYTES and decoded as UTF-8 without any newline
+    conversion (a pasted CR stays inside its record)."""
+    config = [part for item in FORCED_CONFIG for part in ("-c", item)]
     done = subprocess.run(
-        ["git", "-C", ROOT, "-c", "color.ui=never", "-c", "core.quotePath=false", *args],
+        ["git", "-C", ROOT, *config, *args],
         capture_output=True,
-        text=True,
         check=False,
-        env=env,
+        env=_env(),
     )
     if done.returncode != 0:
-        raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
-    return done.stdout
+        raise GitError(done.returncode, done.stderr.decode("utf-8", errors="replace").strip())
+    return done.stdout.decode("utf-8")  # strict: an undecodable diff fails the check
 
 
 def _tool_base() -> str | None:
@@ -143,9 +167,12 @@ def _base() -> str:
     if vouched is not None:
         return vouched
     try:
+        _git("rev-parse", "--verify", "--quiet", f"{BASE_REF}^{{commit}}")
         return _git("merge-base", BASE_REF, "HEAD").strip()
-    except RuntimeError as error:
-        raise BaseUnavailable(str(error)) from error
+    except GitError as error:
+        if error.returncode == 1 and not error.stderr:  # the ref is absent / no shared history
+            raise BaseUnavailable(str(error)) from error
+        raise  # any other git error is a failure, in CI too
 
 
 def main() -> int:
@@ -172,12 +199,12 @@ def main() -> int:
             "and run again. This check never guesses a base."
         )
         return 1
-    except RuntimeError as error:
+    except (RuntimeError, UnicodeDecodeError) as error:
         print(f"FAIL: the base cannot be established: {error}")
         return 1
     try:
         diff = _git("diff", *DIFF_FLAGS, base, "HEAD", "--", *(f":(top,literal){f}" for f in FILES))
-    except RuntimeError as error:  # every diff failure fails, in CI too
+    except (RuntimeError, UnicodeDecodeError) as error:  # every diff failure fails, in CI too
         print(f"FAIL: the diff of the baseline files against {base[:12]} failed: {error}")
         return 1
     bad = refused(added_lines(diff), worded)

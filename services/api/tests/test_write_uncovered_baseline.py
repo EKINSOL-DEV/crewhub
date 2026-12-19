@@ -305,14 +305,22 @@ def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
     assert any(site == "" for _t, _o, _b, site in rows)  # the raw UPDATE: counted, not a group
 
 
+_GROWTH: list[Any] = []
+
+
 def _growth() -> Any:
+    """The growth script as ONE module object for the whole test file (its exception classes
+    must be the ones its code catches)."""
     import importlib.util
 
+    if _GROWTH:
+        return _GROWTH[0]
     path = Path(__file__).resolve().parents[3] / "scripts" / "check_baseline_growth.py"
     spec = importlib.util.spec_from_file_location("check_baseline_growth", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _GROWTH.append(module)
     return module
 
 
@@ -327,21 +335,31 @@ SHA_HEAD, SHA_DEV = "a" * 40, "b" * 40
 class FakeGit:
     """A stand-in for `check_baseline_growth._git`: records every call."""
 
-    def __init__(self, *, merge_base: str | None = "c" * 40, diff: str | None = DIFF) -> None:
+    def __init__(
+        self,
+        *,
+        merge_base: str | None = "c" * 40,
+        diff: str | None = DIFF,
+        ref_missing: bool = False,
+    ) -> None:
         self.calls: list[tuple[str, ...]] = []
-        self.merge_base, self.diff = merge_base, diff
+        self.merge_base, self.diff, self.ref_missing = merge_base, diff, ref_missing
 
     def __call__(self, *args: str) -> str:
         self.calls.append(args)
+        if args[0] == "rev-parse" and args[1] == "--verify":
+            if self.ref_missing:
+                raise _growth().GitError(1, "")
+            return "c" * 40
         if args[0] == "rev-parse":
             return {"HEAD": SHA_HEAD, "HEAD^1": SHA_DEV}[args[1]]
         if args[0] == "merge-base":
             if self.merge_base is None:
-                raise RuntimeError("no merge base")
+                raise _growth().GitError(1, "")  # no shared history
             return self.merge_base
         if args[0] == "diff":
             if self.diff is None:
-                raise RuntimeError("bad diff algorithm")
+                raise _growth().GitError(128, "fatal: bad diff algorithm")
             return self.diff
         raise AssertionError(args)
 
@@ -388,16 +406,14 @@ def test_the_git_calls_are_independent_of_the_callers_directory_and_of_git_confi
 
     def fake_run(argv: list[str], **kwargs: Any) -> Any:
         seen.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.undo()
     monkeypatch.setattr(growth.subprocess, "run", fake_run)
     growth._git("status")
     argv, kwargs = seen[0]
     assert argv[:3] == ["git", "-C", growth.ROOT]  # the repository root, whatever the cwd
-    assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"  # the user's git config is not read
-    assert kwargs["env"]["GIT_CONFIG_SYSTEM"] == "/dev/null"
-    assert ["-c", "color.ui=never"] == argv[3:5]
+    assert "-c" in argv and "color.ui=never" in argv  # the settings that change a diff are forced
 
 
 def _tool_file(tmp_path: Path, content: str, mode: int = 0o600) -> Path:
@@ -475,3 +491,83 @@ def test_an_unavailable_base_fails_locally_and_is_only_a_note_in_ci_and_every_di
     assert growth.main() == 1  # CI, base readable, the diff itself failed: a failure
     monkeypatch.setattr(growth, "_git", FakeGit())
     assert growth.main() == 1  # CI with a readable base: checked, and the added lines fail
+
+
+def test_git_runs_without_the_callers_git_variables_and_keeps_its_config_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    growth = _growth()
+    for name in (
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_CONFIG_COUNT",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_CONFIG_GLOBAL",
+    ):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("HOME", "/home/someone")
+    seen: list[Any] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        seen.append(kwargs["env"])
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(growth.subprocess, "run", fake_run)
+    growth._git("status")
+    env = seen[0]
+    assert [name for name in env if name.startswith("GIT_") and name != "GIT_PAGER"] == []
+    assert env["HOME"] == "/home/someone"  # a global safe.directory keeps working
+
+
+def test_the_base_is_the_remote_tracking_ref_never_the_short_name() -> None:
+    growth = _growth()
+    assert growth.BASE_REF == "refs/remotes/origin/develop"
+    fake = FakeGit()
+    growth_calls = fake
+    import contextlib
+
+    with contextlib.ExitStack() as stack:
+        mp = stack.enter_context(pytest.MonkeyPatch.context())
+        mp.setattr(growth, "_git", growth_calls)
+        mp.delenv(growth.WORD_ENV, raising=False)
+        growth._base()
+    assert ("merge-base", "refs/remotes/origin/develop", "HEAD") in fake.calls
+
+
+def test_the_ci_note_is_only_for_a_missing_ref_or_history_never_another_git_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    growth = _growth()
+    monkeypatch.delenv(growth.WORD_ENV, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(growth, "_git", FakeGit(ref_missing=True))
+    assert growth.main() == 0  # no remote-tracking develop: a note
+    monkeypatch.setattr(growth, "_git", FakeGit(merge_base=None))
+    assert growth.main() == 0  # no shared history: a note
+
+    def broken(*args: str) -> str:
+        raise growth.GitError(128, "fatal: detected dubious ownership in repository")
+
+    monkeypatch.setattr(growth, "_git", broken)
+    assert growth.main() == 1  # any other git error fails, in CI too
+
+
+def test_git_output_and_the_word_file_are_read_without_newline_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    growth = _growth()
+    raw = b"@@ -1,0 +1,1 @@\n+\rentry\r\n"  # a pasted CR before and after the entry
+
+    monkeypatch.setattr(
+        growth.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=raw, stderr=b""),
+    )
+    out = growth._git("diff")
+    assert out == raw.decode() and "\r" in out  # not turned into LF
+    assert growth.added_lines(out) == ["\rentry\r"]  # still an added, non-blank record
+    word = tmp_path / "word.txt"
+    word.write_bytes(b"one\r\ntwo\n")
+    assert growth.read_worded(str(word)) == {"one\r", "two"}  # LF only
