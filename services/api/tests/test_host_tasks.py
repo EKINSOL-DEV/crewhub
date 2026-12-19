@@ -10,19 +10,24 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins
+from crewhub_loops.plugins.hook_context import Sdk2Context
+from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_manifest
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from test_report_system import _world
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -171,6 +176,55 @@ def test_a_folders_only_host_key_reads_and_answers_nothing_of_it(world: World) -
         world.answer("ht_" + "0" * 12, {"word": "failed", "version": 1}, folders, key).status_code
         == 403
     )
+
+
+def test_the_real_bitbucket_sdk2_context_asks_only_what_it_declared_for_a_person_on_a_known_host() -> (
+    None
+):
+    """CL-858 (S5): the SDK 2 context of the real bitbucket manifest (`host_task.ask`, one task). It
+    asks its own task; every other task is refused (another plugin's, one the core does not know, a
+    core-only one); an agent is refused, an unknown host is refused, and another plugin's result is
+    not readable. A context here is built and opened by hand, as the loader leaves it."""
+    db = _world()
+    HostKeys(db).enroll("mac-a", host_key_digest(KEY_A), local=True)
+
+    def context(manifest: PluginManifest) -> Sdk2Context:
+        ctx = Sdk2Context(manifest, db, Bus(), APIRouter(), lambda _name: None)
+        control = loader_state.of(ctx).control  # a test plays the loader's window
+        with control.register():
+            pass
+        control.open()
+        return ctx
+
+    bb = context(read_manifest(ROOT / "plugins" / "bitbucket"))
+    other = context(
+        PluginManifest.model_validate(
+            {
+                "id": "other",
+                "version": "0.1.0",
+                "title": "Other",
+                "sdk": 2,
+                "requires": {"hooks": ">=2.1.0 <3.0.0"},
+                "commands": ["host_task.ask"],
+                "hostTasks": ["git.gh.commits"],
+            }
+        )
+    )
+    values = {"workspace": "ws", "repo": "repo"}
+    person = Principal(id="lead", kind="user", display_name="L", via="session", role="admin")
+    asked = bb.host_task(TASK, values, asked_by=person)  # this computer, a person: asked
+    assert asked["values"] == values and bb.host_task_result(asked["id"]) is not None
+    assert other.host_task_result(asked["id"]) is None  # another plugin's result is not its own
+    for task in ("git.gh.commits", "twg.jira.issues", "git.clone"):
+        with pytest.raises(PluginError, match="not a host task it declares"):
+            bb.host_task(task, {}, asked_by=person)
+    with pytest.raises(PluginError, match="not a host task it declares"):
+        other.host_task(TASK, values, asked_by=person)  # the other plugin did not declare it
+    with pytest.raises(ApiError) as agent:
+        bb.host_task(TASK, values, asked_by=LEAD)
+    assert agent.value.status == 403
+    with pytest.raises(ApiError):
+        bb.host_task(TASK, values, "hs_" + "0" * 12, asked_by=person)  # no such host
 
 
 def test_only_a_declared_task_of_the_closed_list_a_person_and_checked_values(

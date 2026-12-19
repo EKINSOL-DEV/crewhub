@@ -183,14 +183,21 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
     """The registry snapshot: what the real loader recorded of the repository's own three plugins
-    (their routes, timer and undos), read from the app's `services`. The plugin files are not
-    edited; this is what the adapter reads of them."""
+    (their routes, timer, undos and capabilities), read from the app's `services`. bitbucket is on
+    SDK 2 (it may ask its one host task); git and hello are still SDK 1 and hold none."""
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
         installed = registry.describe_installed()
         seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
         assert installed["declared"] == []  # none of the three registers an undo
+        assert installed["capabilities"] == [  # S5: bitbucket's one command and its one task
+            {
+                "feature": "bitbucket",
+                "commands": ["host_task.ask"],
+                "host_tasks": ["twg.bitbucket.prs"],
+            }
+        ]
         jobs = [
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
