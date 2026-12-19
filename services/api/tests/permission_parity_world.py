@@ -13,7 +13,9 @@ import asyncio
 import builtins
 import contextlib
 import io
+import ipaddress
 import os
+import socket
 import sqlite3
 import sys
 import sysconfig
@@ -106,7 +108,13 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 # Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), each made for every test of the
 # repo, not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder)
 # and conftest's private home of a test (`child_env.set_safe_defaults`, an empty folder).
-# Not watched: sockets, child processes (conftest guards those per module) and an anonymous memory file.
+# - outgoing network: `socket.socket.connect`, `connect_ex` and `socket.create_connection` to an address
+#   that is not local. Local is a loopback address (127.0.0.0/8, ::1), the name `localhost` and a unix
+#   socket; any other address, a host name included (it is never resolved: that would be a lookup on the
+#   network), is recorded AND refused before anything is sent (`ConnectionRefusedError`), so no row can
+#   reach the outside even when its own fake is missing. The test client needs none of these: it calls the
+#   app in the process, without a socket.
+# Not watched: child processes (conftest guards those per module) and an anonymous memory file.
 ALLOWED_DISK = (
     ("/_pytest/pathlib.py", "make_numbered_dir"),
     ("/tests/child_env.py", "set_safe_defaults"),
@@ -171,6 +179,19 @@ class Watch:
         )
 
 
+def local_address(family: int, address: Any) -> bool:
+    """A unix socket, `localhost` or a loopback IP: the only addresses the world may connect to."""
+    if family == getattr(socket, "AF_UNIX", None) or isinstance(address, (str, bytes)):
+        return True
+    host = address[0] if isinstance(address, tuple) and address else None
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(str(host)).is_loopback
+    except ValueError:
+        return False  # a host name other than localhost, or no host: not local
+
+
 def in_memory_sqlite(database: Any, uri: bool) -> bool:
     """`:memory:`, or a `file:` URI opened with `uri=True` whose query's `mode` is exactly `memory`."""
     name = str(database)
@@ -187,6 +208,12 @@ def in_memory_sqlite(database: Any, uri: bool) -> bool:
 def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     real_open, real_os_open, real_mkdir = builtins.open, os.open, os.mkdir
     real_connect, real_start = sqlite3.connect, threading.Thread.start
+    real_sock_connect, real_sock_connect_ex = socket.socket.connect, socket.socket.connect_ex
+    real_create_connection = socket.create_connection
+
+    def outside(what: str, address: Any) -> None:
+        watch.note(f"{what}({address!r}): outgoing network", watch.chain())
+        raise ConnectionRefusedError(f"the parity world refuses outgoing network: {address!r}")
 
     def w_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
         if not isinstance(file, int) and any(c in mode for c in "wax+"):
@@ -211,9 +238,34 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
         watch.thread(thread)
         real_start(thread)
 
+    def w_sock_connect(sock: socket.socket, address: Any) -> None:
+        if not local_address(sock.family, address):
+            outside("socket.connect", address)
+        real_sock_connect(sock, address)
+
+    def w_sock_connect_ex(sock: socket.socket, address: Any) -> int:
+        if not local_address(sock.family, address):
+            outside("socket.connect_ex", address)
+        return real_sock_connect_ex(sock, address)
+
+    def w_create_connection(address: Any, *a: Any, **k: Any) -> socket.socket:
+        if not local_address(socket.AF_INET, address):
+            outside("socket.create_connection", address)
+        return real_create_connection(address, *a, **k)
+
     watch.wrappers.update(
         f.__code__
-        for f in (w_open, w_os_open, w_mkdir, w_connect, w_start)
+        for f in (
+            w_open,
+            w_os_open,
+            w_mkdir,
+            w_connect,
+            w_start,
+            w_sock_connect,
+            w_sock_connect_ex,
+            w_create_connection,
+            outside,
+        )
         + (Watch.chain, Watch.note, Watch.disk, Watch.thread)
     )
     mp.setattr(builtins, "open", w_open)
@@ -222,6 +274,9 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(os, "mkdir", w_mkdir)
     mp.setattr(sqlite3, "connect", w_connect)
     mp.setattr(threading.Thread, "start", w_start)
+    mp.setattr(socket.socket, "connect", w_sock_connect)
+    mp.setattr(socket.socket, "connect_ex", w_sock_connect_ex)
+    mp.setattr(socket, "create_connection", w_create_connection)
 
 
 def app_tasks(client: TestClient) -> list[str]:
