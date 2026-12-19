@@ -829,5 +829,68 @@ else:
                 self.assertEqual(downloaded, not accepted)
 
 
+class SourceFetchTests(unittest.TestCase):
+    """The checkout and --service choices, with shell stand-ins and no build."""
+
+    commit = "1" * 40
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.install = self.root / "install"
+        self.calls = self.root / "calls"
+        programs = {
+            # git init --quiet DIR; git -C DIR ... (fetch, checkout, rev-parse, status)
+            "git": """
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+case "$1" in
+  init) exec mkdir -p "$3/.git" ;;
+  -C) case " $* " in *" fetch "*) [ -z "${TEST_FETCH_FAIL:-}" ] || exit 128 ;; esac
+      [ "$3" != rev-parse ] || printf '%s\\n' "$TEST_COMMIT" ;;
+  *) exit 7 ;;
+esac
+""",
+            # No uv on PATH: its download is where these runs stop, before any build.
+            "curl": "exit 22",
+            "uname": 'case "$1" in -s) echo "${TEST_OS:-Linux}" ;; *) echo x86_64 ;; esac',
+        }
+        for name, body in programs.items():
+            (self.bin / name).write_text("#!/bin/sh\n" + body)
+            (self.bin / name).chmod(0o700)
+        for name in ("tar", "sha256sum", "mkdir", "mktemp", "wc", "tr", "rm", "rmdir", "mv"):
+            found = shutil.which(name)
+            if found:
+                (self.bin / name).symlink_to(found)
+        self.env = {
+            "HOME": str(self.root),
+            "PATH": str(self.bin),
+            "TEST_CALLS": str(self.calls),
+            "TEST_COMMIT": self.commit,
+        }
+
+    def run_install(self, *args, **env):
+        return subprocess.run(
+            ["/bin/bash", str(REPO / "scripts/install-source.sh"), "--dir", str(self.install), *args],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_interrupted_commit_fetch_publishes_no_partial_checkout(self):
+        # With no source/ left behind, a rerun takes the fresh-fetch path again
+        # instead of refusing a checkout that never reached the commit.
+        failed = self.run_install("--commit", self.commit, "--no-start", TEST_FETCH_FAIL="1")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(" fetch ", self.calls.read_text())
+        self.assertFalse((self.install / "source").exists())
+        self.assertEqual(list(self.install.glob(".downloads.*")), [])
+        self.assertFalse((self.install / ".install-lock").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

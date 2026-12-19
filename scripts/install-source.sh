@@ -160,20 +160,29 @@ github_base=https://github.com
 origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
   [ ! -e "$install_dir/source" ] || fail 'source directory is incomplete; move it aside and rerun (keep config.json and data)'
+  # Download and verify in the private download folder (same volume), then
+  # publish with one rename: an interrupted download leaves no partial source.
+  staged=$downloads/source
   if [ -n "$commit" ]; then
     printf 'Downloading CrewHub commit %s…\n' "$commit"
-    git init --quiet "$install_dir/source"
-    git -C "$install_dir/source" remote add origin "$origin"
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$install_dir/source" \
+    git init --quiet "$staged"
+    git -C "$staged" remote add origin "$origin"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$staged" \
       -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false \
       fetch --depth 1 origin "$commit"
-    git -C "$install_dir/source" checkout --detach --quiet FETCH_HEAD
+    git -C "$staged" checkout --detach --quiet FETCH_HEAD
+    [ "$(git -C "$staged" rev-parse HEAD)" = "$commit" ] || fail 'downloaded source does not match the pinned commit'
   else
     printf 'Downloading CrewHub (%s)…\n' "$ref"
-    git clone --depth 1 --branch "$ref" "$origin" "$install_dir/source"
+    git clone --depth 1 --branch "$ref" "$origin" "$staged"
   fi
+  # We hold .install-lock; still never move into or over an existing path.
+  [ ! -e "$install_dir/source" ] && [ ! -L "$install_dir/source" ] || fail 'source directory appeared during download; nothing was replaced'
+  mv "$staged" "$install_dir/source"
 else
   [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
+  # An older installer fetched in place; an interrupted fetch left no commit.
+  git -C "$install_dir/source" rev-parse --verify --quiet HEAD >/dev/null || fail 'source checkout is incomplete; move it aside and rerun (keep config.json and data)'
   printf 'Resuming the existing checkout; --ref, --owner and --port do not replace saved choices.\n'
 fi
 if [ -n "$commit" ]; then
