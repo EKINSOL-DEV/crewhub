@@ -63,14 +63,23 @@ class AuthorizerBusyError(RuntimeError):
 class _WriteBlock:
     """CL-885: the one write-block state of a connection. Held by reference next to the connection
     and the lock, so a copy of the Database (`copy.copy` shares both) shares it too: a twin can
-    neither open a block the guard must refuse nor keep a stale one open."""
+    neither open a block the guard must refuse nor keep a stale one open.
 
-    __slots__ = ("open", "owner", "site")
+    EVERY open block is kept, per owner (its asyncio task, or None outside a loop), with where it
+    was opened: a block ends only its own entry, so when one ends while another (an observed core
+    block of another task) is still open, the state stays open."""
+
+    __slots__ = ("sites",)
 
     def __init__(self) -> None:
-        self.open = False
-        self.owner: object = None
-        self.site = ""  # where the open block was opened (`_call_site`), for the observation
+        self.sites: dict[object, list[str]] = {}  # owner -> the sites of its open blocks, in order
+
+    def outer_site(self, owner: object) -> str:
+        """Where the block this one is opened inside was opened: the owner's own last, else any."""
+        own = self.sites.get(owner)
+        if own:
+            return own[-1]
+        return next(iter(self.sites.values()))[-1]
 
 
 def block_owner() -> object:
@@ -89,7 +98,8 @@ def block_owner() -> object:
 # showed no observation.
 plugin_writer: ContextVar[str | None] = ContextVar("plugin_writer", default=None)
 OBSERVED_WORD = "nested_write_observed"
-_observed: set[tuple[str, str, bool]] = set()  # the (outer site, inner site, other task) logged
+_observed: set[tuple[str, str]] = set()  # the (outer site, inner site) pairs already logged
+_observed_lock = threading.Lock()  # one process-wide check-and-add (each Database has its own lock)
 _SKIP_FILES = frozenset({__file__, contextlib.__file__})
 _TX_FILE = os.path.join("domain", "tx.py")
 
@@ -112,22 +122,36 @@ def _call_site() -> str:
     return f"{name}:{frame.f_lineno}"
 
 
+def _safe_site() -> str:
+    """`_call_site`, never raising: a write must not fail for a diagnostic."""
+    try:
+        return _call_site()
+    except Exception:  # noqa: BLE001 - the observation never changes what the write does
+        return "?"
+
+
 def _observe(outer: str, other_task: bool) -> None:
-    """CL-885: one WARNING line per process for each pair of call sites (and kind)."""
-    inner = _call_site()
-    key = (outer, inner, other_task)
-    if key in _observed:
-        return
-    _observed.add(key)
-    kind = "another task's block held across an await" if other_task else "a nested block"
-    logger.warning(
-        "%s: a write block was opened while another of the same database is open on this thread"
-        " (%s; outer opened at %s, inner at %s); it goes on as before, not refused yet (CL-885)",
-        OBSERVED_WORD,
-        kind,
-        outer,
-        inner,
-    )
+    """CL-885: one WARNING line per process for each pair of call sites. NEVER raises: a failing
+    logger (a handler or a filter that raises) must not turn the write it observes into an error,
+    let alone roll back a block that would commit."""
+    try:
+        inner = _call_site()
+        with _observed_lock:
+            if (outer, inner) in _observed:
+                return
+            _observed.add((outer, inner))
+        kind = "another task's block held across an await" if other_task else "a nested block"
+        logger.warning(
+            "%s: a write block was opened while another of the same database is open on this"
+            " thread (%s; outer opened at %s, inner at %s); it goes on as before, not refused yet"
+            " (CL-885)",
+            OBSERVED_WORD,
+            kind,
+            outer,
+            inner,
+        )
+    except Exception:  # noqa: BLE001, S110 - the observation never changes what the write does
+        pass
 
 
 NESTED_SENTENCE = (
@@ -277,14 +301,14 @@ class Database:
             # `in_transaction` says (SQLite may have rolled the open block back already: a BEGIN
             # would then commit the inner write on its own)
             block = self._write_block
-            nested = block.open
-            if nested:
-                other_task = block.owner is not block_owner()
+            owner = block_owner()
+            if block.sites:  # a block of this connection is open on this thread
+                other_task = owner not in block.sites  # every open block is another task's
                 if plugin_writer.get() is not None:  # a plugin: refused before BEGIN
                     raise NestedWriteBlockError(other_task=other_task)
-                _observe(block.site, other_task)  # core: observed only, goes on as before
-            else:
-                block.open, block.owner, block.site = True, block_owner(), _call_site()
+                _observe(block.outer_site(owner), other_task)  # core: observed, goes on as before
+            mine = block.sites.setdefault(owner, [])
+            mine.append(_safe_site())
             try:
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
@@ -320,5 +344,6 @@ class Database:
                         ) from exc
                     raise
             finally:
-                if not nested:  # only the block that opened it ends it
-                    block.open, block.owner, block.site = False, None, ""
+                mine.pop()  # this block ends its own entry only
+                if not mine:
+                    del block.sites[owner]
