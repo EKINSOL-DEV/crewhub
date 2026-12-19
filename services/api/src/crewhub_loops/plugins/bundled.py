@@ -48,6 +48,10 @@ BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge
 # package adds its id here (R2 `release-report`, W3 `watchdog-nudge`), so nothing is demanded of a
 # program that does not carry it yet.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
+# The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
+# it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
+# are pinned by a test. A closed list: it grows with the package that ships.
+SHIPPED_BUNDLED: frozenset[str] = frozenset({"watchdog-nudge"})
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200
@@ -333,3 +337,29 @@ def builtin_states(
         elif plugin_id in genuine:
             states.append(BuiltinState(plugin_id, "ok"))
     return states
+
+
+def report_shipped(
+    directory: Path,
+    genuine: Collection[str],
+    removed: Collection[str],
+    unavailable: Collection[str],
+) -> None:
+    """ONE line per shipped built-in at the end of a start (logger `crewhub_loops.plugins.bundled`):
+    INFO `built-in plugin <id>: ok (genuine)`, ERROR `built-in plugin <id>: missing
+    (kind=bundled_missing)` or `built-in plugin <id>: unavailable (kind=discarded)`, INFO
+    `built-in plugin <id>: removed (kind=removed)` when an admin removed it. The id and a fixed kind
+    word only, no plugin text. Said only when the plugins folder IS the program's own: a test app or
+    an operator's override folder is not the shipped release and stays quiet. (A package that is
+    present but not genuine never gets here: it stopped the start with its own loader line.)"""
+    if directory != program_plugins_dir():
+        return
+    for plugin_id in sorted(SHIPPED_BUNDLED):
+        if plugin_id in removed:
+            log.info("built-in plugin %s: removed (kind=removed)", plugin_id)
+        elif plugin_id in unavailable:
+            log.error("built-in plugin %s: unavailable (kind=discarded)", plugin_id)
+        elif plugin_id in genuine:
+            log.info("built-in plugin %s: ok (genuine)", plugin_id)
+        else:
+            log.error("built-in plugin %s: missing (kind=bundled_missing)", plugin_id)

@@ -68,7 +68,7 @@ run "api: lint (ruff)" bash -c "cd $API && $UV run ruff check . ../../plugins &&
 run "api: typecheck (mypy strict)" bash -c "cd $API && $UV run mypy src"
 # CL-273: the Python of every plugin, one file per run (two files called plugin.py clash in one mypy run). Strict, except the decorators: `register(ctx: Any)`
 # is the plugin contract (a plugin imports no server module for it), so `@ctx.router.get(...)` is untyped by design.
-run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $API && for f in ../../plugins/*/plugin.py; do $UV run mypy --allow-untyped-decorators \"\$f\" || exit 1; done"
+run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $API && UV=$UV bash ../../scripts/typecheck_plugins.sh"  # a package with sibling modules is checked as a package (CL-859 W3d)
 # the tests (the owner, 6/10: few, in memory, under 30 s; one per bug he saw on prod): none yet outside services/api/tests. CL-635 (the coordinator): pytest-xdist workers, one
 # test FILE at a time per worker (`--dist loadfile`, so a module's shared fixtures live in one process). The nightly's serial reversed and seeded runs are separate
 # (`pytest -p no:xdist` run directly, not through this script): they catch the order bugs that parallel workers can hide.

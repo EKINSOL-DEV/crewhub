@@ -30,6 +30,7 @@ from crewhub_loops.api.security import (
     freeze_routes,
     route_kind_problems,
 )
+from crewhub_loops.plugins import bundled
 from crewhub_loops.settings import Settings
 from test_automations import CONFIG
 from test_real_door_desktop import SETTINGS as DOOR_SETTINGS
@@ -277,7 +278,8 @@ def test_todays_app_starts_and_freezes_every_routing_collection(
     with TestClient(
         app, base_url="http://localhost"
     ) as client:  # the lifespan: plugins, final checks, freeze
-        assert len(app.state.chl.services["plugins"].installed) == 3
+        installed = app.state.chl.services["plugins"].installed
+        assert len(set(installed) - bundled.BUNDLED_BUILT_INS) == 3  # the built-ins are not plugins
         routers = security._routers(app)  # noqa: SLF001
         assert len(routers) > 70
         for router in routers:  # BOTH collections at EVERY level, the empty ones too
