@@ -1,6 +1,6 @@
 # The reviewed skill text (CL-273). scripts/check_skills.py (check.sh) fails while this pin and the served files disagree.
 # Update it only deliberately, in the same PR as the text change, after the text was read again.
-version: 6
-skill_md_sha256: 679e7eebc25b9231762e71d168a160109ab565f444a5a9e8623e2b0ad0c5302d
-served_sha256: cac9860ab28add49d241ddd4fc71fb467a6b2341aaeec0c9da6d747e1d1d14a7
-reviewed_by: the lead, 15/12/2026, the CL-790 edit of section 8 (one line removed: it pointed to a rules file that is not in the public copy), read in full
+version: 7
+skill_md_sha256: 199b1c8008f880f97614f8ff3ff896fc8bf207383dcc9400b356a0808f7638fa
+served_sha256: 87234e1de5f42a80f6c9b6f305596a32d68b06db8e07947dff171dae81527e6f
+reviewed_by: the lead, 19/12/2026, the CL-858 S9 text (SDK 2 manifest and refusals, the lifecycle port, on_unload and its named risk, the six host tasks, the recipe's four checks, no hook from a plugin file yet), read in full; two external reviews, the second read passed by one and its P1s folded
