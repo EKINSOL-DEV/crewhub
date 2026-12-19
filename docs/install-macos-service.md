@@ -49,8 +49,10 @@ and data and requires the same clean source commit. The installer refuses a
 On macOS, `scripts/install-source.sh` also accepts `--service` directly.
 It cannot be combined with `--no-start` or `--ref`, and a new checkout needs
 `--commit` with a full SHA: a service never builds a moving branch. A rerun
-of an existing checkout builds that checkout. An interrupted download leaves no
-partial checkout; rerun the same command.
+of an existing checkout builds that checkout. The installer downloads and
+verifies the commit, including a clean status, in a private folder before it
+publishes `source/`. An interrupted download leaves no partial checkout; rerun
+the same command.
 
 ## Lifecycle
 
@@ -77,7 +79,7 @@ LaunchAgent first, then move and reinstall it.
 
 Logs are in `<install>/logs/service.log`, with directory mode `0700` and file mode
 `0600`. Existing owned log paths are tightened to these modes. A log file with
-more than one hard link is refused before its mode changes.
+more than one hard link is refused before any launchctl call or mode change.
 They are not automatically rotated yet. `status` succeeds only when launchd has
 a running process and the local health endpoint answers successfully. An error
 from launchd is not interpreted as a stopped service. Failed startup reports an
@@ -86,7 +88,8 @@ INT/TERM/HUP interruption also removes its new, verified autostart plist, even
 if unloading fails. When unloading fails, the installer keeps a copy of that
 plist as `<install>/.service-orphan.plist`, so `status`, `stop` and `uninstall`
 can still verify and unload the running job; `install` and `start` refuse until
-`uninstall` has removed it. SIGKILL or power loss cannot run cleanup: inspect
+`uninstall` has removed it. If that copy cannot be written, the plist itself is
+kept, autostart included, so the job stays manageable. SIGKILL or power loss cannot run cleanup: inspect
 service status and uninstall before retrying after an abrupt termination.
 
 ## Updates and removal
@@ -123,10 +126,15 @@ its `install` child with `--no-start`, then run
 installed Python. Use a disposable HOME and an unused port. The script refuses
 existing state, uploads, runtime files, logs, a LaunchAgent plist or a loaded
 service before issuing a setup code or mutating the installation. Its service
-commands carry a claim (`CREWHUB_SERVICE_CLAIM`, its process ID and a random
-value): its install creates a new service exclusively and records the claim in
-`<install>/.service-claim`, and its cleanup uninstalls only a service that holds
-its own claim. While that process runs, ordinary service commands for the
-installation are refused. After it exits, the next ordinary command removes the
-leftover claim, and the service it left behaves as an ordinary one. Remove
-only the allocated temporary parent after the check.
+commands carry a random claim (`CREWHUB_SERVICE_CLAIM`). Its install only
+creates: an existing or newly appearing plist or job is refused, never adopted,
+replaced or stopped. The install records the claim in `<install>/.service-claim`.
+The smoke stops, without removing anything, when its install did not record its
+claim (a launcher without claim support), and its cleanup uninstalls only a
+service that holds its own claim. For its whole run it holds a `flock(2)` lock
+on `<install>/.service-claim.lock`; while that lock is held, ordinary service
+commands for the installation are refused. Once the process is gone, even
+killed, the lock is released, and the next ordinary command removes the
+leftover claim, even an empty or malformed one; the service it left behaves as
+an ordinary one. The claim guards against honest races between commands, not
+against hostile code. Remove only the allocated temporary parent after the check.
