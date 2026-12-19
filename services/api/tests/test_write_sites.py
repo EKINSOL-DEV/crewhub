@@ -111,6 +111,13 @@ def test_what_the_scanner_cannot_read_it_says() -> None:
     assert not (f["a.py::not_sql"].unresolved or f["a.py::not_sql"].forwards)
 
 
+def test_a_temp_table_is_the_journals_own_and_a_main_table_is_not() -> None:
+    s = scan(
+        a="def f(c):\n    c.execute('DELETE FROM temp.write_journal')\n    c.execute('DELETE FROM main.tickets')\n"
+    )
+    assert s.funcs["a.py::f"].writes == {"tickets"}
+
+
 def test_a_nested_function_counts_for_the_function_that_holds_it_as_the_journal_names_it() -> None:
     s = scan(
         a="def outer(tx):\n    def inner():\n        tx.execute('DELETE FROM tickets')\n    inner()\n"
@@ -203,8 +210,11 @@ def test_a_generic_executor_needs_a_listed_function_that_holds_such_a_statement_
     )
     nothing = cws.Generic("a.py::run", "why", "guard", "tests/test_x.py::test_missing")
     assert "does not exist" in judge(s, seen, tmp_path, generic=[nothing])[0]
-    odd = cws.Generic("a.py::run", "why", "guard", "../x.py::test_it")
-    assert "does not exist" in judge(s, seen, tmp_path, generic=[odd])[0]
+    for odd_ref in ("../x.py::test_it", "tests/../tests/test_x.py::test_it", "tests/test_x.py::it"):
+        odd = cws.Generic(
+            "a.py::run", "why", "guard", odd_ref
+        )  # a ref that exists but is no plain one
+        assert "does not exist" in judge(s, seen, tmp_path, generic=[odd])[0], odd_ref
     lines = cws.parse_generic(["a | b | c", "a | b | c | d"])
     assert len(lines[0]) == 1 and len(lines[1]) == 1
 
