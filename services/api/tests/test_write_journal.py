@@ -854,9 +854,12 @@ def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_no
     wj.sandbox(other)
     create_ticket(other, None, actor_id="nick", project="demo", title="synthetic")
     assert wj.seen_issuers() == []  # a sandbox adds none
-    monkeypatch.setattr(wj, "_strict_forced", [])
-    create_ticket(db, None, actor_id="nick", project="demo", title="strict is off")
-    assert wj.seen_issuers() == []  # strict mode off records nothing
+    before = list(wj._strict_forced)
+    with monkeypatch.context() as mp:  # undone here, not at the end of the test's fixtures
+        mp.setattr(wj, "_strict_forced", [])
+        create_ticket(db, None, actor_id="nick", project="demo", title="strict is off")
+        assert wj.seen_issuers() == []  # strict mode off records nothing
+    assert wj._strict_forced == before  # and nothing leaks into the tests that follow
 
 
 def test_the_production_path_checks_strict_mode_once_per_transaction_not_per_row(
