@@ -373,3 +373,34 @@ def test_a_reorder_inside_done_that_renumbers_is_covered() -> None:
     )  # fmt: skip
     assert wj.counts().get(("tickets", "update", "covered"), 0) >= 4, wj.counts()  # it renumbered
     assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()
+
+
+def test_a_move_and_a_reorder_on_an_old_schema_pass_with_the_journal_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The schema as it was before migration 050: no park columns, triggers or index."""
+    monkeypatch.setenv(wj.ENV, "off")
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="a")
+    u = create_ticket(db, None, actor_id="nick", project="demo", title="b")
+    with db.write() as conn:
+        for trigger in (
+            "trg_tickets_park_whole",
+            "trg_tickets_park_to_parker",
+            "trg_tickets_park_clear",
+        ):
+            conn.execute(f"DROP TRIGGER {trigger}")
+        conn.execute("DROP INDEX idx_tickets_parked")
+        for col in ("until", "reason", "by", "at", "kept_at", "kept_for"):
+            conn.execute(f"ALTER TABLE tickets DROP COLUMN parked_{col}")
+        assert not [r for r in conn.execute("PRAGMA table_info(tickets)") if "parked" in r[1]]
+    moved = move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_progress",
+        after_id=None,
+    )  # fmt: skip
+    assert moved["status"] == "in_progress"
+    reordered = move_ticket(
+        db, None, str(u["id"]), actor_id="nick", version=int(u["version"]), status="in_progress",
+        after_id=str(t["id"]),
+    )  # fmt: skip
+    assert reordered["status"] == "in_progress"
