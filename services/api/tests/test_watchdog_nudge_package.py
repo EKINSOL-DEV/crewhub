@@ -25,9 +25,8 @@ import test_nudge_notice_golden as w2n
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.state import AppState
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delivery_kinds
+from crewhub_loops.domain import delivery_kinds, nudge_text, watchdog
 from crewhub_loops.domain import notification_lines as nl
-from crewhub_loops.domain import nudge_text, watchdog
 from crewhub_loops.domain.subtasks import compress_keys
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
 from crewhub_loops.hooks import nudge_views as v
