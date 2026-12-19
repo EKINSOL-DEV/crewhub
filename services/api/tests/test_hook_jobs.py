@@ -64,7 +64,6 @@ def _a_failed_observation_never_stops_a_start() -> None:
             sdk1_contexts=contexts,
             sdk2=[],
             load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-            migrate=lambda m, f: None,
             services=services,
         )
     finally:
@@ -101,7 +100,6 @@ def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() ->
         sdk1_contexts=contexts,
         sdk2=[],
         load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-        migrate=lambda m, f: None,
         services=services,
     )
     dispatcher = services["hooks"]

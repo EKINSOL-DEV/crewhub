@@ -87,8 +87,11 @@ class Dispatcher:
         observation: Observation | None = None,
         commands: Mapping[str, Callable[..., Any]] | None = None,
         events: Iterable[EventDecl] = (),
+        ctx_names: Iterable[str] = (),
     ) -> None:
         self.registry = registry
+        # the names an SDK 2 plugin may use on its `ctx` (the server's, handed in once)
+        self._ctx_names = tuple(sorted(ctx_names))
         # the core's command wrappers, handed in ONCE: a read-only copy that must hold exactly the
         # closed names; without it every command is refused
         if commands is not None and set(commands) != COMMAND_NAMES:
@@ -157,14 +160,14 @@ class Dispatcher:
                 self.record_lost()
             return 0
 
-    def describe_api(self, version: str, ctx_names: Iterable[str] = ()) -> dict[str, Any]:
+    def describe_api(self, version: str) -> dict[str, Any]:
         """The hook API for a generated page: the registry's specs, commands and job limits, plus
-        the version and the names an SDK 2 plugin may use on its `ctx` (both the caller's: this
-        package imports nothing of the server) and every declared event type. Code only; never
-        what was loaded."""
+        the version (the caller's: this package imports nothing of the server), the names an SDK 2
+        plugin may use on its `ctx` (handed to the dispatcher by the loader) and every declared
+        event type. Code only; never what was loaded."""
         data = self.registry.describe_api()
         data["version"] = version
-        data["ctx"] = sorted(ctx_names)
+        data["ctx"] = list(self._ctx_names)
         data["events"] = [
             {
                 "type": e.type,

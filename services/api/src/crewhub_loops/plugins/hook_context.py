@@ -78,7 +78,11 @@ SDK2_CTX_NAMES: tuple[str, ...] = (
 
 
 class Sdk2Context(ContextBase):
-    _SHUT_UNTIL_OPENED = True
+    """What the plugin sees as `ctx.manifest` is its OWN deep copy: a change to it changes nothing
+    the loader or the context decides with. The reviewed lists are taken from the manifest the
+    loader holds, when the context is built, before any plugin code runs: the commands as the
+    original tuple (the registry checks it for duplicates), the host tasks and the hosts as tuples.
+    `ctx.router` is the loader's router: it cannot be replaced."""
 
     def __init__(
         self,
@@ -90,11 +94,29 @@ class Sdk2Context(ContextBase):
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
     ) -> None:
-        super().__init__(manifest, db, bus, router, secret, transport, feature_states)
+        super().__init__(
+            manifest.model_copy(deep=True),
+            db,
+            bus,
+            router,
+            secret,
+            transport,
+            feature_states,
+        )
         self.hooks = HookCollector(manifest.id)
-        # the reviewed permissions, taken now and never read from the manifest again
-        self._commands: frozenset[str] = frozenset(manifest.commands)
+        self._commands: tuple[str, ...] = tuple(manifest.commands)
         self._host_tasks: tuple[str, ...] = tuple(manifest.host_tasks)
+        self._hosts: tuple[str, ...] = tuple(manifest.hosts)
+
+    def _set_router(self, router: APIRouter) -> None:
+        self._router = router
+
+    @property
+    def router(self) -> APIRouter:  # type: ignore[override]
+        return self._router
+
+    def _allowed_hosts(self) -> list[str]:
+        return list(self._hosts)
 
     def _require(self, command: str) -> None:
         if command not in self._commands:

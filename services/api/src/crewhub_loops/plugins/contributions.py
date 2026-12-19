@@ -22,7 +22,9 @@ from crewhub_loops.hooks.registry import Declaration, Registration, Route
 class Contributor(Protocol):
     """What a context shows after `register(ctx)`: the plugin's router and its timers."""
 
-    router: APIRouter
+    @property
+    def router(self) -> APIRouter: ...
+
     timers: list[tuple[int, Callable[[], None]]]
 
 

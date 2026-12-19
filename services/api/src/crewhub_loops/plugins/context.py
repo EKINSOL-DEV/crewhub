@@ -33,7 +33,6 @@ unloaded.
 
 A plugin is TRUSTED Python: these are rules the loader and review check, not a wall."""
 
-import enum
 import logging
 import re
 import sqlite3
@@ -60,6 +59,7 @@ from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
+from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -171,26 +171,15 @@ class OwnTables:
         return self._tx.query_one(sql, params)
 
 
-class Window(enum.Enum):
-    """The ONE state of a context's registration window, moved only by the loader and only forward:
-    BUILT, then REGISTERING (inside `register(ctx)`), then REGISTERED (it returned or failed: the
-    plugin is not yet validated and migrated), then OPEN (the loader opened the database)."""
-
-    BUILT = "built"
-    REGISTERING = "registering"
-    REGISTERED = "registered"
-    OPEN = "open"
-
-
 class ContextBase:
     """What a plugin context gives under every SDK: the router, the readers and writers, the
     helpers, the timers and the secret handle. When it may touch the database is ONE state
-    (`Window`), moved only by the loader (`_register_window()` around `register(ctx)`, closed in a
-    `finally`; `_open_database()` after the plugin was validated and its migrations ran) and never
-    by a plugin's own call. `_SHUT_UNTIL_OPENED` is the policy of a class: a context that registers
-    BEFORE its migrations ran (the SDK 2 contexts) refuses every database road, `ctx.secret`
-    included, until the window is OPEN. An SDK 1 context never refuses: its migrations ran before
-    `register`."""
+    (`window.Window`), moved only by the loader through the control it holds (`_control`: the
+    window around `register(ctx)`, then the opening after validation and migrations), never by a
+    plugin's own call. `_SHUT_UNTIL_OPENED` is the policy of a class (read from the class): a
+    context that registers BEFORE its migrations ran (the SDK 2 contexts) refuses every database
+    road, `ctx.secret` included, until the window is OPEN. An SDK 1 context never refuses: its
+    migrations ran before `register`."""
 
     _SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) never is
 
@@ -213,41 +202,28 @@ class ContextBase:
         self._secret = secret
         self._transport = transport
         self.manifest = manifest
-        self.router = router
+        self._set_router(router)
         self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
-        self._window = Window.BUILT
+        self._control = WindowControl()
         self._warned: set[str] = set()
+
+    def _set_router(self, router: APIRouter) -> None:
+        self.router = router
+
+    def _allowed_hosts(self) -> list[str]:
+        return self.manifest.hosts
 
     @property
     def _in_register(self) -> bool:
-        return self._window is Window.REGISTERING
-
-    @contextmanager
-    def _register_window(self) -> Iterator[None]:
-        """The loader's: open for exactly the call of `register(ctx)`, closed in a `finally`
-        whatever happens inside. Once per context: a second call (a plugin's own) is refused."""
-        if self._window is not Window.BUILT:
-            raise RuntimeError("the registration window is the loader's, and opens once")
-        self._window = Window.REGISTERING
-        try:
-            yield
-        finally:
-            self._window = Window.REGISTERED
-
-    def _open_database(self) -> None:
-        """The loader's, once the plugin was validated and its migrations ran: only from
-        REGISTERED. Nothing a plugin does reaches this, and it is not one of the SDK's names."""
-        if self._window is not Window.REGISTERED:
-            raise RuntimeError("the database is opened once, after the registration window closed")
-        self._window = Window.OPEN
+        return self._control.state is Window.REGISTERING
 
     def _gate(self) -> None:
         """Called before EVERY use of the database. While the database is shut it refuses here, in
         one place, for every name present and future (a plugin that registered before its tables
         exist must not touch the database, so the start stops with `hooks_invalid`)."""
-        if self._SHUT_UNTIL_OPENED and self._window is not Window.OPEN:
+        if type(self)._SHUT_UNTIL_OPENED and self._control.state is not Window.OPEN:
             raise PluginError(
                 f"plugin {self.id}: the database is not open yet: use it in a route or a timer,"
                 " not while register(ctx) runs",
@@ -436,7 +412,7 @@ class ContextBase:
 
     def http(self) -> httpx.Client:
         """An HTTP client that reaches only the hosts declared in plugin.json."""
-        return plugin_client(self.id, self.manifest.hosts, self._transport)
+        return plugin_client(self.id, self._allowed_hosts(), self._transport)
 
     def every(self, seconds: int, fn: Callable[[], None]) -> None:
         """Run `fn()` every `seconds` (60 to 86400), called from `register(ctx)`. The timer is

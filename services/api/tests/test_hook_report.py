@@ -48,7 +48,6 @@ def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check(
             sdk1_contexts={},
             sdk2=[],
             load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-            migrate=lambda m, f: None,
             services={},
         )
     assert stopped.value.reason == "hooks_invalid"
