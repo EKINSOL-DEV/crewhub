@@ -28,6 +28,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delivery_kinds, nudge_text, watchdog
 from crewhub_loops.domain import notification_lines as nl
 from crewhub_loops.domain.subtasks import compress_keys
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
@@ -35,6 +36,7 @@ from crewhub_loops.plugins import bundled, hook_load
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
 from crewhub_loops.settings import Settings
+from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -1562,3 +1564,82 @@ def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
         "def register(ctx):\n    seen = []\n    ctx.add(lambda x: seen)",
     ):
         assert state_problems(source), source
+
+
+# -- W3e-2b: the Planned pass ---------------------------------------------------------------------
+
+
+def planned_world(db: Database, *tickets: tuple[str, str]) -> None:
+    with write_tx(db, None) as tx:
+        for pid in ("lead", "coord"):
+            tx.execute(
+                "INSERT OR IGNORE INTO principals (id, kind, display_name, created_at)"
+                " VALUES (?, 'agent', ?, ?)",
+                (pid, pid, PLANNED_STAMP),
+            )
+            tx.execute(
+                "INSERT OR IGNORE INTO agents (principal_id, herdr_session, role, is_coordinator)"
+                " VALUES (?, 's', 'lead', ?)",
+                (pid, int(pid == "coord")),
+            )
+        tx.execute(
+            "INSERT OR IGNORE INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP),
+        )
+        for n, (key, since) in enumerate(tickets, 1):
+            tx.execute(
+                "INSERT INTO tickets (id, key, project_id, number, title, kind, status,"
+                " assignee_id, created_by, created_at, updated_at, status_changed_at)"
+                " VALUES (?, ?, 'pr_1', ?, 'T', 'task', 'planned', 'lead', 'lead', ?, ?, ?)",
+                (f"t_{key}", key, n + int(key[-1]) * 10, since, since, since),
+            )
+
+
+def test_the_planned_pass_and_the_built_in_make_the_same_notices(
+    tmp_path: Path,
+    pkg: SimpleNamespace,
+):
+    from crewhub_loops.domain import watchdog
+
+    planned = pkg.hooks["on_planned_scan"]
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    db = Database(tmp_path / "p.db")
+    migrated(db)
+    sink: list[Any] = []
+    # CL-1 has waited 3 h (both notices), CL-2 only 40 min (the agent's, later)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:
+        made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    assert made == (1, 1)
+    (first,) = sink
+    plain = Database(tmp_path / "q.db")  # the same pass without the shadow writes the same
+    migrated(plain)
+    planned_world(plain, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(plain, None) as tx:
+        assert watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}) == made
+    columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
+    notes = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
+    assert [tuple(r) for r in db.query(notes)] == [tuple(r) for r in plain.query(notes)]
+    item = shadow_setup.planned_item(first)
+    got = planned(item.facts["batch"])
+    assert [(i.ticket_key, i.level) for i in item.core.items] == [
+        ("CL-1", "agent"),
+        ("CL-1", "coordinator"),
+    ]
+    assert got == item.core  # the built-in would have made the same two notices
+    # a second ticket falls due while the first notices hold the window: core makes none, nor does it
+    with write_tx(db, None) as tx:  # the drain claimed them: they hold the window from then on
+        tx.execute("UPDATE notifications SET claimed_at = created_at, sent_at = created_at")
+    planned_world(db, ("CL-2", "2026-12-19T11:00:00.000Z"))
+    sink.clear()
+    with write_tx(db, None) as tx:
+        again = watchdog.planned_pass(
+            tx, now=NOW + timedelta(minutes=10), cfg=cfg, nudging={"pr_1"}, sink=sink
+        )
+    assert again == (0, 0)
+    item = shadow_setup.planned_item(sink[0])
+    assert item.core.items == () and planned(item.facts["batch"]) == item.core
+
+
+PLANNED_STAMP = "2026-12-19T08:00:00Z"

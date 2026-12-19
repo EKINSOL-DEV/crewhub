@@ -15,12 +15,12 @@ from datetime import datetime
 from typing import Any, Final
 
 from crewhub_loops.domain.feature_enablement import ReaderContext
-from crewhub_loops.domain.watchdog import ShadowRaw, WatchdogConfig
+from crewhub_loops.domain.watchdog import ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.dispatch import Dispatcher, Session
 from crewhub_loops.settings import Settings
-from crewhub_loops.timeutil import to_iso
+from crewhub_loops.timeutil import parse_iso, to_iso
 
 log = logging.getLogger(__name__)
 # where the loader keeps the dispatcher (`hook_load.HOOKS_SERVICE_KEY`; a test pins they agree)
@@ -114,7 +114,44 @@ def normalise(answer: object) -> object:
     return answer
 
 
-def to_item(raw: ShadowRaw, cfg: WatchdogConfig) -> Item:
+def planned_item(raw: ShadowPlanned) -> Item:
+    """The question `on_planned_scan` is asked for one Planned pass, installation wide, and core's
+    own answer: the (ticket, notice) pairs it made a notice for. The candidates are the tickets
+    core found due and tellable (its SQL and the `told` records are core's, not the built-in's);
+    the built-in decides the threshold, the window and the one-per-recipient reservation."""
+    cands: list[v.PlannedCandidate] = []
+    for level, rows, threshold in (
+        ("agent", raw.agent, raw.agent_min),
+        ("coordinator", raw.coordinator, raw.coordinator_min),
+    ):
+        for key, since, recipient in rows:
+            at, waiting = raw.windows.get(recipient, (None, False))
+            cands.append(
+                v.PlannedCandidate(
+                    ticket_key=key,
+                    level=level,  # type: ignore[arg-type]
+                    recipient=recipient,
+                    waiting_min=int((raw.now - parse_iso(since)).total_seconds() // 60),
+                    threshold_min=threshold,
+                    window_min=raw.window_min,
+                    last_notice_at=at,
+                    notice_waiting=waiting,
+                )
+            )
+    made = [
+        v.EligibleItem(ticket_key=c.ticket_key, level=c.level)
+        for c in cands
+        if (c.recipient in raw.made_agents if c.level == "agent" else raw.made_coordinator)
+    ]
+    return Item(
+        hook="on_planned_scan",
+        kind="planned",
+        facts={"batch": v.PlannedBatch(now=to_iso(raw.now), candidates=tuple(cands))},
+        core=v.Eligibility(items=tuple(made)),
+    )
+
+
+def to_item(raw: ShadowRaw | ShadowPlanned, cfg: WatchdogConfig) -> Item:
     """The question `on_observation` is asked for one ticket, and core's own answer.
 
     The built-in is asked what it would do given what core CLAIMED (`observed` = core's action),
@@ -122,6 +159,8 @@ def to_item(raw: ShadowRaw, cfg: WatchdogConfig) -> Item:
     shares an onset) or a decline. `onset_attention` is its own case: core opens the attention
     state and, in mode nudge, tells the coordinator whatever `may_nudge` says, so the answer to
     compare is a decline; the notice's words are `compose_nudge`'s case (W3e-2c)."""
+    if isinstance(raw, ShadowPlanned):
+        return planned_item(raw)
     f, g, action = raw.facts, raw.gate, raw.decision.action
     last = g["last_stall_nudge_at"]
     gate = v.SendGate(
@@ -171,7 +210,7 @@ def to_item(raw: ShadowRaw, cfg: WatchdogConfig) -> Item:
     )
 
 
-def items_of(sink: list[ShadowRaw], cfg: WatchdogConfig) -> list[Item]:
+def items_of(sink: list[Any], cfg: WatchdogConfig) -> list[Item]:
     """The tick's raw list as the shadow's items; one that cannot be built is dropped."""
     out: list[Item] = []
     for raw in sink:
