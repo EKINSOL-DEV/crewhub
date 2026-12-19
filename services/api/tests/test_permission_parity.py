@@ -2731,6 +2731,10 @@ def probed_cells() -> set[tuple[str, str]]:
 
 def why_unprobed(action_id: str, kind: str) -> str:
     """The reason KEY (`verification.REASONS`) of a cell the probes do not verify."""
+    if kind == "intake_person":
+        # CL-853 S1 adds the kind dormant: no principal of it exists before S3, so no probe can send
+        # one. `unprobed` keeps the gate shut; S3 turns every such cell into a probed status.
+        return "no_principal"
     if (action_id, kind) in SKIPPED:
         return SKIPPED[(action_id, kind)]
     if (action_id, kind) in set(CENTRAL_CELLS):
