@@ -1392,11 +1392,13 @@ def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
 
 
 def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    """A milestone and a ticket of its project: `who` may organise it (favourable: its owner agent, in PROJECT) or may
-    not (the other project's, which no agent of the world leads). The two states change the project AND the
-    ownership; that is sound for the kinds sent here (agent, operator), which lead neither project, and their pin is
-    the guard's own sentence. It is not for the designated lead, whose cells are listed (`disagrees`)."""
-    slug = PROJECT if good else OTHER
+    """A milestone and a fresh, unassigned ticket of its project. Favourable: `who` owns the milestone (a lead agent
+    only), in PROJECT. Unfavourable: an unowned milestone, of the other project (which no agent of the world leads) for
+    every kind but the designated lead. The two states change the project AND the ownership; that is sound for the
+    kinds sent here (agent, operator), which lead neither project, and their pin is the guard's own sentence. The
+    designated lead stays in its own project in both states, so only the ownership changes: the project's own lead
+    always passes, and its row shows `Y` (the owner's answer A on CL-850)."""
+    slug = PROJECT if good or who.id == PROJECT_LEAD else OTHER
     leads = (
         good and who.kind == "agent" and who.agent_role == "lead"
     )  # only a lead agent can own one
@@ -1420,12 +1422,17 @@ def _milestone_delete(w: World, who: Any, state: str | None) -> Any:
 def _milestone_members(w: World, who: Any, state: str | None) -> Any:
     good = state == "milestone_owner"
     ms, t = organiser_state(w, who, good)
-    return w.send(
+    got = w.send(
         who,
         "POST",
         f"/api/milestones/{ms['key']}/attach",
         json={"revision": ms["revision"], "tickets": [{"id": t["id"], "version": t["version"]}]},
     )
+    if (
+        got.status_code < 300
+    ):  # allowed: the ticket is attached, not a no-op (it was in no milestone)
+        assert [a["id"] for a in got.json()["attached"]] == [t["id"]], got.text
+    return got
 
 
 @probe(
@@ -1435,10 +1442,14 @@ def _milestone_members(w: World, who: Any, state: str | None) -> Any:
 def _ticket_milestone(w: World, who: Any, state: str | None) -> Any:
     good = state == "milestone_owner"
     ms, t = organiser_state(w, who, good)
-    if who.kind == "agent":
+    if who.kind == "agent" and who.id != PROJECT_LEAD:
+        # the designated lead's ticket stays unassigned: its row shows the lead's standing, no assignment beside it
         give(w, t["key"], who)
         w.changed(t["key"])
-    return w.patch(t["key"], who, milestoneId=ms["id"])
+    got = w.patch(t["key"], who, milestoneId=ms["id"])
+    if got.status_code < 300:  # allowed: the ticket now holds the milestone
+        assert got.json()["ticket"]["milestone"]["id"] == ms["id"], got.text
+    return got
 
 
 @probe("ticket.release_held")
@@ -1474,11 +1485,19 @@ def _card_ask(w: World, who: Any, state: str | None) -> Any:
         if who.kind == "agent":
             give(w, key, who)  # the assignee may ask (the project's lead too, an operator anywhere)
     else:  # a ticket of the other project, assigned to nobody: only an operator may ask there
-        # (the project changes with the assignment: sound for agent and router, which lead neither project)
-        made = w.admin("POST", "/api/tickets", json={"project": OTHER, "title": "Q"})
+        # (the project changes with the assignment: sound for agent and router, which lead neither project);
+        # the designated lead keeps its own project, so only the assignment changes: it may always ask there
+        lead = who.id == PROJECT_LEAD
+        made = w.admin(
+            "POST", "/api/tickets", json={"project": PROJECT if lead else OTHER, "title": "Q"}
+        )
         assert made.status_code == 201, made.text
         key = str(made.json()["ticket"]["key"])
-    return w.send(who, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
+    asked = f"Why {next(COUNTER)}?"
+    got = w.send(who, "POST", f"/api/tickets/{key}/grill", json={"questions": [asked]})
+    if got.status_code < 300:  # allowed: the round holds this question
+        assert asked in [q["question"] for q in got.json()["grill"]["questions"]], got.text
+    return got
 
 
 @probe(
@@ -1800,14 +1819,9 @@ PROJECT_ADMIN_ACTIONS = (
     "project.repos",
     "project.repo_admin",
 )
-# Cells moved to the unprobed list, each with its reason.
-SKIPPED: dict[tuple[str, str], str] = {
-    # the catalogue letter C against the guard's Y: the project's own lead always passes (may_organise, may_ask);
-    # with the lead kept and the state isolated the guard gives Y (an owner question on CL-850)
-    ("card.ask", "designated_lead"): "disagrees",
-    ("milestone.members", "designated_lead"): "disagrees",
-    ("ticket.milestone", "designated_lead"): "disagrees",
-}
+# Cells moved to the unprobed list, each with its reason. None since S5: the three designated-lead cells the guard and
+# the catalogue disagreed on (the project's own lead always passes) are `Y` by the owner's answer A on CL-850.
+SKIPPED: dict[tuple[str, str], str] = {}
 # The admin-key rows: the crewhub lead's key in its favourable state, the key sent naming no message (or, for
 # project.lead, an ordinary admin key) in the unfavourable one.
 DELEGATED_ACTIONS = (
@@ -2003,7 +2017,6 @@ def test_every_probe_names_its_states_and_the_standing_of_each_conditional_kind(
 # The clauses a conditional row's catalogue note names, written out independently of the probes (the PR 47 and PR 51
 # architecture reviews): each is shown by a probe's standing or listed here with why not. A clause the note names that no
 # probe isolates is visible here instead of passing for verified.
-DISAGREES = "the catalogue letter against the guard: an owner question (CL-850)"
 CLAUSES: dict[str, tuple[str, ...]] = {
     "attachment.delete": ("uploader",),
     "automation.propose": ("project_member",),
@@ -2066,9 +2079,15 @@ CLAUSES_LISTED: dict[tuple[str, str], str] = {
     ("ticket.set_wait", "asks_a_person"): (
         "the probe's wait is on a person, the clause's own case; a wait on an agent is not under this clause"
     ),
-    ("card.ask", "project_lead"): DISAGREES + ": the project's own lead always passes",
-    ("milestone.members", "project_lead"): DISAGREES + ": the project's own lead always passes",
-    ("ticket.milestone", "project_lead"): DISAGREES + ": the project's own lead always passes",
+    ("card.ask", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y): it may ask on an unassigned ticket of its project"
+    ),
+    ("milestone.members", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y): it may organise an unowned milestone of its project"
+    ),
+    ("ticket.milestone", "project_lead"): (
+        "the lead is shown by the designated lead's own row (Y): it may organise an unowned milestone of its project"
+    ),
     (
         "ticket.edit_text",
         "creator",
