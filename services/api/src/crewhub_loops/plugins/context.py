@@ -55,7 +55,7 @@ from crewhub_loops.db.connection import (
     block_owner,
     plugin_writer,
 )
-from crewhub_loops.domain import comments, feature_enablement, host_tasks
+from crewhub_loops.domain import comments, feature_enablement, host_tasks, write_journal
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.hosts import working_host
@@ -233,6 +233,7 @@ class OwnTables:
         # stay refused.
         if self._dead or not self._tx.conn.in_transaction:
             self._dead = True
+            write_journal.end(self._tx)
             raise PluginError(
                 f"plugin {self._plugin_id}: this write transaction was ended by SQLite (a"
                 " ROLLBACK): nothing more can be written in it"
@@ -247,6 +248,7 @@ class OwnTables:
                 ):  # (a closed connection: the statement's own error stays)
                     if not self._tx.conn.in_transaction:
                         self._dead = True
+                        write_journal.end(self._tx)
 
     def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)

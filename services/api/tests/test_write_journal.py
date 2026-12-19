@@ -623,3 +623,55 @@ def test_a_rolled_back_transaction_does_not_reset_the_own_count_of_a_live_connec
                 pass
     finally:
         delegated_in_flight.reset(token)
+
+
+def test_a_rollback_in_a_query_with_returning_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    with pytest.raises(sqlite3.IntegrityError):
+        with write_tx(db, None) as tx:
+            try:
+                tx.query(
+                    "INSERT OR ROLLBACK INTO principals (id, kind, display_name, created_at)"
+                    " VALUES ('nick', 'user', 'N', 'x') RETURNING id"
+                )
+            finally:
+                assert tx.write_journal_on is False
+    with db.write() as conn:
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
+
+
+def test_a_plugin_write_that_sqlite_rolled_back_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    from fastapi import APIRouter
+
+    from crewhub_loops.contracts.plugins import PluginManifest
+    from crewhub_loops.plugins.context import PluginContext
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+        w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    wj.reset_process_state()
+    with pytest.raises(sqlite3.OperationalError, match="no transaction"):
+        with ctx.write() as own:
+            with pytest.raises(sqlite3.IntegrityError):
+                own.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+            assert own._tx.write_journal_on is False  # ended in the block, before its exit
+    with db.write() as conn:
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
