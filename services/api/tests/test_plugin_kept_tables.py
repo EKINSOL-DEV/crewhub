@@ -44,21 +44,21 @@ def _load(tmp_path: Path, db: Database, folder: str) -> None:
     )
 
 
+@pytest.mark.parametrize(("kept", "new"), [("demo-other", "demo"), ("demo", "demo-other")])
 def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates(
-    tmp_path: Path,
+    tmp_path: Path, kept: str, new: str
 ) -> None:
     db = Database(":memory:")
     migrate(db.conn)
-    _plugin(tmp_path / "first", "demo-other")
-    _load(
-        tmp_path, db, "first"
-    )  # demo-other is installed, then removed: its table and its row stay
-    _plugin(tmp_path / "second", "demo")
-    with pytest.raises(PluginError, match="demo.*demo-other"):
+    _plugin(tmp_path / "first", kept)
+    _load(tmp_path, db, "first")  # the first is installed, then removed: its table and its row stay
+    _plugin(tmp_path / "second", new)
+    with pytest.raises(PluginError, match=f"{new}.*{kept}|{kept}.*{new}"):
         _load(tmp_path, db, "second")
     names = {r[0] for r in db.conn.execute("SELECT name FROM sqlite_master")}
-    assert "p_demo_other_notes" in names and "p_demo_notes" not in names  # nothing of demo migrated
-    assert [r[0] for r in db.conn.execute("SELECT plugin_id FROM plugin_schema")] == ["demo-other"]
+    kept_table, new_table = (f"p_{n.replace('-', '_')}_notes" for n in (kept, new))
+    assert kept_table in names and new_table not in names  # nothing of demo migrated
+    assert [r[0] for r in db.conn.execute("SELECT plugin_id FROM plugin_schema")] == [kept]
     _load(tmp_path, db, "first")  # added back under its own id: its kept tables are its own
 
 
