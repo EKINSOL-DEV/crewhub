@@ -185,6 +185,21 @@ def _check_resolution(status: str, resolution: str | None, reason: str | None) -
     return cleaned
 
 
+def resolution_after_move(
+    from_status: str,
+    stored: tuple[str | None, str | None],
+    status: str,
+    requested: tuple[str | None, str | None],
+) -> tuple[str | None, str | None]:
+    """The (resolution, reason) a move leaves, from the stored one and the requested one (already
+    passed through `_check_resolution`). CL-89: a reorder inside Done keeps how the ticket closed
+    when the request leaves the resolution out; any other move sets or clears it. Pure: the move
+    and the generated transition table (`auth/permission_transitions.py`) both use it."""
+    if requested[0] == KEEP_RESOLUTION:
+        return stored if status == "done" and from_status == "done" else (None, None)
+    return requested
+
+
 def move_ticket_in_tx(
     tx: Tx,
     ref: str,
@@ -258,12 +273,12 @@ def move_ticket_in_tx(
         raise ApiError("carrier_ticket", "A release's carrier ticket cannot be rejected")
     now = now_iso()
     changed = ticket["status"] != status
-    # CL-89: a reorder inside Done keeps how the ticket closed; any other move sets or clears it
-    if resolution == KEEP_RESOLUTION:
-        if status == "done" and ticket["status"] == "done":
-            resolution, reason = ticket["resolution"], ticket["resolution_reason"]
-        else:
-            resolution, reason = None, None
+    resolution, reason = resolution_after_move(
+        str(ticket["status"]),
+        (ticket["resolution"], ticket["resolution_reason"]),
+        status,
+        (resolution, reason),
+    )
     # a person's move to Done is their "it's OK": the wait on them goes (CL-28)
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
     with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
