@@ -1348,16 +1348,16 @@ def record_pane(
 def agent_context(db: Database, name: str) -> dict[str, Any]:
     """What a login may know of an agent: whether it exists, whether it is a plain lead, whether
     it ever had a key, its identity stamp and its lane. Nothing else (no rights, no digests)."""
-    agent = db.query_one("SELECT role FROM agents WHERE principal_id = ?", (name,))
-    if agent is None:
-        return {"name": name, "exists": False}
-    with db.lock:  # one hold for the whole read: no raw use of the shared connection outside it
+    with db.lock:  # ONE hold across every read, in the order they always ran (CL-877 A)
+        agent = db.query_one("SELECT role FROM agents WHERE principal_id = ?", (name,))
+        if agent is None:
+            return {"name": name, "exists": False}
         tx = Tx(db.conn)
         plain = _plain_lead_problem(tx, name) is None
         lane = _lane(tx, name) if plain else None
+        has_key = db.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (name,)) is not None
         lane_exists = _lane(tx, name) is not None
         stamp = _stamp(tx, name) if plain else None
-    has_key = db.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (name,)) is not None
     return {
         "name": name,
         "exists": True,
@@ -1377,14 +1377,14 @@ def agent_context(db: Database, name: str) -> dict[str, Any]:
 
 def key_use_context(db: Database, name: str) -> dict[str, Any]:
     """The last use of a plain lead's own keys: what `lead new` compares to prove a start."""
-    with db.lock:  # no raw use of the shared connection outside the lock (CL-877 A)
+    with db.lock:  # one hold for both reads, in their order (CL-877 A)
         problem = _plain_lead_problem(Tx(db.conn), name)
-    if problem is not None:
-        raise ApiError("not_found", "No such plain lead")
-    row = db.query_one(
-        "SELECT max(last_used_at) AS last, count(*) AS n FROM agent_keys"
-        " WHERE agent_id = ? AND scope = 'agent' AND revoked_at IS NULL",
-        (name,),
-    )
+        if problem is not None:
+            raise ApiError("not_found", "No such plain lead")
+        row = db.query_one(
+            "SELECT max(last_used_at) AS last, count(*) AS n FROM agent_keys"
+            " WHERE agent_id = ? AND scope = 'agent' AND revoked_at IS NULL",
+            (name,),
+        )
     assert row is not None
     return {"name": name, "last_used_at": row["last"], "live_keys": int(row["n"])}
