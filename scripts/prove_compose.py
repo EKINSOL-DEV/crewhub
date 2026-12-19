@@ -10,7 +10,8 @@ Docker must be LOCAL: the endpoint of the Docker context in use (`docker context
 must be a `unix://` socket, because the temporary folder and the port are checked on this machine. Every docker call runs with
 the same environment: the caller's, without its `COMPOSE_*` and `CHL_*` variables (a shell variable would win over the env file).
 
-What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and left in place for reading):
+What it does, in ONE new temporary folder (`mktemp -d`, printed at the start; removed after PROOF PASSED, kept for reading
+after a failure):
 - clones the repository at its HEAD commit (`git clone --no-local`; uncommitted changes are NOT in the proof);
 - writes `compose.env` from `.env.local.example`: a free loopback port (the argument, default 18791; a busy one is refused),
   `CHL_STATE_HOME` and `CHL_AGENT_HOME` inside the temporary folder, a throwaway owner id, origins only on that port;
@@ -18,7 +19,9 @@ What it does, in ONE new temporary folder (`mktemp -d`, printed at the start and
 It refuses to run as root, and on Linux unless the caller's uid is 1000 (the containers run as uid 1000 and write those folders).
 
 The project name is new for every run, `crewhub-prove-compose-<8 hex>`, and printed at the start (to find what a run left
-behind); an existing project of that exact name is refused. Every Compose call goes through `Run.compose()`: always that
+behind). Anything already carrying that name is refused: a Compose project of it (`docker compose ls -a`), and an image, a
+network or a volume with the label `com.docker.compose.project=<project>` (a project that left no container is not in
+`compose ls`), or an image named `<project>-*` (`leftovers`). Every Compose call goes through `Run.compose()`: always that
 `--project-name`, `--project-directory <clone>`, `--env-file <temporary folder>/compose.env` and both files of the clone.
 Before any build, `compose config --format json` must show (`judge_config`): the project name; exactly one published port,
 `127.0.0.1:<port>`; every bind source inside the temporary folder; no service with its own `image`, `container_name` or
@@ -33,6 +36,10 @@ terminal's Ctrl-C does not reach them): on a failure FIRST the api and web logs 
 (state, exit code, health log) into a 0600 file in the temporary folder, whose path is printed; then `down -v --rmi local` of
 this project, with the same files. When that `down` fails, the exact command to run by hand is printed and the run fails.
 Nothing is pruned or removed by pattern.
+
+After PROOF PASSED the temporary folder (the clone and the state folders, some 40 MB) is removed: only the exact path this run
+made. When that removal fails, the last line still starts with PROOF PASSED and names the folder to remove by hand. After a
+failure it stays, with failure.txt when the project was started.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -55,6 +63,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT_PREFIX = "crewhub-prove-compose"
 FORBIDDEN_PREFIX = "crewhub-loops"
+LABEL = "com.docker.compose.project"  # Compose puts it on what a project makes: containers, built images, networks, volumes
 DEFAULT_PORT = 18791
 WAIT_S = 180
 BUILD_TIMEOUT_S = 3600
@@ -172,6 +181,40 @@ class Run:
         return done
 
 
+def leftovers(run: Run) -> list[str]:
+    """What already carries this run's project name: a Compose project, an image, a network or a volume. Read only."""
+    found: list[str] = []
+    listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
+    if listed.returncode != 0:
+        raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
+    if any(p.get("Name") == run.project for p in json.loads(listed.stdout or "[]")):
+        found.append(f"a Compose project {run.project}")
+    queries = {
+        "image": ["docker", "image", "ls", "--quiet", "--filter", f"label={LABEL}={run.project}"],
+        "image name": ["docker", "image", "ls", "--quiet", "--filter", f"reference={run.project}-*"],
+        "network": ["docker", "network", "ls", "--quiet", "--filter", f"label={LABEL}={run.project}"],
+        "volume": ["docker", "volume", "ls", "--quiet", "--filter", f"label={LABEL}={run.project}"],
+    }
+    for kind, argv in queries.items():
+        done = run.docker(argv)
+        if done.returncode != 0:
+            raise Failed(f"docker {argv[1]} ls exited {done.returncode}: {done.stderr.strip()[-400:]}")
+        if done.stdout.split():
+            found.append(f"{len(set(done.stdout.split()))} {kind}(s) of {run.project}")
+    return found
+
+
+def remove_folder(folder: str) -> str | None:
+    """Remove the temporary folder this run made (that exact path); None when it is gone, else why not."""
+    if not os.path.basename(folder).startswith(f"{PROJECT_PREFIX}."):
+        return f"{folder} is not a folder this proof made"
+    try:
+        shutil.rmtree(folder)
+    except OSError as error:
+        return f"{type(error).__name__}: {error}"
+    return None
+
+
 def _port_busy(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
@@ -251,11 +294,9 @@ def prove(run: Run) -> None:
         raise Failed(
             f"the temporary folder {run.folder} is under {refused}, which the api refuses as a home; set TMPDIR to a folder under your home"
         )
-    listed = run.docker(["docker", "compose", "ls", "-a", "--format", "json"])
-    if listed.returncode != 0:
-        raise Failed(f"docker compose ls exited {listed.returncode}: {listed.stderr.strip()[-400:]}")
-    if any(p.get("Name") == run.project for p in json.loads(listed.stdout or "[]")):
-        raise Failed(f"a Compose project {run.project} exists already: look at it and take it down yourself first")
+    found = leftovers(run)
+    if found:
+        raise Failed(f"{', '.join(found)} exist(s) already: look at them and remove them yourself first")
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # noqa: S603,S607
     subprocess.run(["git", "clone", "--quiet", "--no-local", str(ROOT), run.clone], check=True)  # noqa: S603,S607
     subprocess.run(["git", "-C", run.clone, "checkout", "--quiet", "--detach", head], check=True)  # noqa: S603,S607
@@ -343,6 +384,10 @@ def main(argv: list[str]) -> int:
     if failure is not None:
         print(f"PROOF FAILED: {failure}")
         return 1
+    not_removed = remove_folder(folder)
+    if not_removed is not None:
+        print(f"PROOF PASSED; the temporary folder was not removed ({not_removed}): remove {folder} by hand")
+        return 0
     print("PROOF PASSED")
     return 0
 
