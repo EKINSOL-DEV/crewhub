@@ -718,6 +718,17 @@ class AuthService:
                     disabled=disabled,
                     password=password is not None,
                 )
+            elif role == "admin" and current.role != "admin":
+                # CL-853 S3: the host's own road (crewhub-users) answers the API's refusal too,
+                # not the database trigger's raw abort
+                from crewhub_loops.domain.project_access import is_restricted
+
+                if is_restricted(Tx(conn), current.id):
+                    raise ApiError(
+                        "convert_first",
+                        "Convert this person first: a restricted person is no admin",
+                        status=409,
+                    )
 
         def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record

@@ -163,8 +163,10 @@ A **human admin holds no project role**: it keeps its ceiling (its installation 
 explicit grant for an explicit-only action, like every other kind. The keys and services (`admin_key`, `builder`, `reader`, `service`) hold
 no role either and keep their ceiling. An `intake_person` (a restricted person) gets the intake role only by an explicit grant.
 
-**A restricted person (CL-853 S3).** An admin marks a member restricted (Settings, Users: Restrict), or creates one restricted; both are
-previewed first and confirmed with the preview's hash, so a change in between answers `stale`. From the next request on, the restricted
+**A restricted person (CL-853 S3).** An admin marks a member restricted (Settings, Users: Restrict), previewed first and confirmed
+with the preview's hash: a change in between, or a whole restrict and convert cycle, answers `stale`. An admin can also create a member
+restricted (`POST /api/users` with `restricted: true`, from an admin's own session): that is the ordinary account creation, not previewed,
+and its `set` event is written in the account's own transaction. From the next request on, the restricted
 person reaches only the routes of ACCESS kind `restricted`: `GET /api/health` (cut to the signed-in state), `GET /api/auth/me` and
 `POST /api/auth/logout`. Every other route answers 404 when it names an object in its path, 403 otherwise; the boundary is in `AuthGuard`,
 before any route runs, and `current_principal` checks it a second time. Their open live streams end at the commit, and a notification

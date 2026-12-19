@@ -294,7 +294,7 @@ def restricted_routes() -> frozenset[tuple[str, str]]:
     return frozenset((method, path) for method, path in access_tables()["restricted"])
 
 
-RESTRICTED_REFUSAL = "A restricted account reaches its own requests only"
+RESTRICTED_REFUSAL = "This account has limited access"
 
 
 def _login_reads_here(request: Request) -> bool:

@@ -71,6 +71,8 @@ export interface FollowOptions {
   onStatus?: (s: StreamStatus) => void;
   /* Called when the server no longer has our cursor (410): the caller should refetch everything. */
   onResync?: () => void;
+  /** CL-853 S3: the stream answered 403 (a person marked restricted since: the server refuses the stream). The caller reloads who is signed in. */
+  onForbidden?: () => void;
   after?: number | null;
   url?: string;
   fetchFn?: typeof fetch;
@@ -167,6 +169,7 @@ export async function followStream(opts: FollowOptions): Promise<void> {
       });
       if (res.status === 410) return "gone";
       if (res.status === 401) sessionLost();
+      if (res.status === 403) opts.onForbidden?.();
       if (res.status === 401 || res.status === 403 || res.status === 404) return "unavailable";
       if (!res.ok || !res.body) return "error";
       received = false;

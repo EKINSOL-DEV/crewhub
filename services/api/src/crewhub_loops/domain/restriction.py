@@ -41,6 +41,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import LEAD_AGENT, ORDINARY_ROLES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, project_access
+from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -86,7 +87,10 @@ def write_event(
 
 
 def _target(reader: Reader, principal_id: str, actor_id: str, owner_user_id: str | None) -> Any:
-    """The person to mark or convert, after the WHO rules that do not depend on the kind."""
+    """The person to mark or convert, after the WHO rules that do not depend on the kind. The actor
+    is read again too: a write runs the preview inside its own transaction, so an admin demoted or
+    disabled after the request was authenticated is refused there (as `user_access` does)."""
+    require_human_admin(reader, actor_id)
     row = reader.query_one(
         "SELECT p.id, p.display_name, u.role FROM users u JOIN principals p"
         " ON p.id = u.principal_id WHERE p.id = ?",
@@ -143,9 +147,13 @@ def _outstanding(reader: Reader, principal_id: str) -> dict[str, Any]:
     return {"assigned": listed("assignee_id"), "waitingOn": listed("waiting_on_id")}
 
 
-def _hash(body: dict[str, Any]) -> str:
+def _hash(reader: Reader, body: dict[str, Any]) -> str:
+    """The preview's hash: its body plus the person's newest restriction-event seq, so a preview
+    taken before a whole restrict/convert cycle never confirms after it (the body alone can be the
+    same again)."""
+    hashed = {**body, "restrictionSeq": project_access.restriction_seq(reader, body["principalId"])}
     return hashlib.sha256(
-        json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
@@ -179,7 +187,7 @@ def preview_marking(
         "projects": projects,
         "outstanding": _outstanding(reader, principal_id),
     }
-    return {**body, "hash": _hash(body)}
+    return {**body, "hash": _hash(reader, body)}
 
 
 def preview_conversion(
@@ -239,7 +247,7 @@ def preview_conversion(
             for p in projects
         ],
     }
-    return {**body, "hash": _hash(body)}
+    return {**body, "hash": _hash(reader, body)}
 
 
 def _revise(

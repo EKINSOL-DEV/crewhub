@@ -19,7 +19,7 @@ from crewhub_loops.contracts.auth import (
     UsersResponse,
 )
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.project_access import is_restricted
+from crewhub_loops.domain.project_access import is_restricted, restricted_ids
 
 MOUNT_ORDER = 210  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -38,14 +38,15 @@ router = APIRouter(prefix="/api")
 Admin = Annotated[Principal, Depends(require_admin)]
 
 
-def user_out(user: UserRow, db: Reader) -> UserOut:
+def user_out(user: UserRow, db: Reader, restricted: bool | None = None) -> UserOut:
+    """`restricted`: already known (the list reads every restricted id in one query)."""
     return UserOut(
         id=user.id,
         display_name=user.display_name,
         role=user.role,  # type: ignore[arg-type]
         disabled=user.disabled,
         has_password=user.has_password,
-        restricted=is_restricted(db, user.id),  # CL-853 S3
+        restricted=is_restricted(db, user.id) if restricted is None else restricted,  # CL-853 S3
     )
 
 
@@ -54,7 +55,8 @@ def list_users(
     _: Admin, service: AuthDep, state: Annotated[AppState, Depends(get_state)]
 ) -> dict[str, object]:
     users = service.store.list_users()
-    return UsersResponse(users=[user_out(u, state.db) for u in users]).dump()
+    restricted = set(restricted_ids(state.db))
+    return UsersResponse(users=[user_out(u, state.db, u.id in restricted) for u in users]).dump()
 
 
 @router.post("/users", status_code=201)

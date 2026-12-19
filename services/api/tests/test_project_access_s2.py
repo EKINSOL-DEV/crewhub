@@ -310,3 +310,42 @@ def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
         "restricted": [],
         "lastRestrictionSeq": 0,
     }
+
+
+def test_the_database_holds_a_restricted_person_in_place(project_db: Any) -> None:
+    """Migration 117, below the API: only a member is marked, a restricted person is never made an
+    admin, and gets no project role but `intake`."""
+    who = "INSERT INTO restriction_events VALUES (?, ?, 'set', 'op1', 'ada', 't')"
+    role = (
+        "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+        " VALUES ('pr_1', 'm-1', ?, 'conversion', 1)"
+    )
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('m-1', 'user', 'm', 't')"
+        )
+        conn.execute(
+            "INSERT INTO users (principal_id, role, updated_at) VALUES ('m-1', 'member', 't')"
+        )
+        for sql, args in ((SEED.format(""), ()), (REV.format(""), (1, "seed1", "seed"))):
+            assert _error(conn, sql, args) == "written", sql
+        got = {
+            "an admin marked": _error(conn, who, (1, "ada")),
+            "an agent marked": _error(conn, who, (1, "leader")),
+            "an unknown id marked": _error(conn, who, (1, "nobody")),
+            "a member marked": _error(conn, who, (1, "m-1")),
+            "promoted": _error(
+                conn, "UPDATE users SET role = 'admin' WHERE principal_id = 'm-1'", ()
+            ),
+            "an ordinary role": _error(conn, role, ("contributor",)),
+            "the intake role": _error(conn, role, ("intake",)),
+        }
+    assert got == {
+        "an admin marked": "restriction_not_a_member",
+        "an agent marked": "restriction_not_a_member",
+        "an unknown id marked": "restriction_not_a_member",
+        "a member marked": "written",
+        "promoted": "convert_first",
+        "an ordinary role": "restricted_intake_only",
+        "the intake role": "written",
+    }

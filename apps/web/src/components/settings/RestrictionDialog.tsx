@@ -25,9 +25,21 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   const confirm = kind === "marking" ? restrict : convert;
   const [plan, setPlan] = useState<RestrictionPreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /* The server's code as one of the app's sentences (`error.<code>`), never its English message. */
+  const sentence = (e: unknown) => {
+    const key = e instanceof ApiError && e.code !== "network" ? `error.${e.code}` : "";
+    const known = key ? t(key) : "";
+    return known && known !== key ? known : t("restriction.err.other");
+  };
+  const [checking, setChecking] = useState(true);
   const load = () => {
     setPlan(null);
-    preview.mutate(user.id, { onSuccess: setPlan, onError: (e) => setError(e instanceof ApiError ? e.message : t("restriction.err.other")) });
+    setChecking(true);
+    preview.mutate(user.id, {
+      onSuccess: setPlan,
+      onError: (e) => setError(sentence(e)),
+      onSettled: () => setChecking(false),
+    });
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- one preview when the dialog opens
   useEffect(load, []);
@@ -45,7 +57,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
           if (e instanceof ApiError && e.code === "stale") {
             setError(t("restriction.err.stale"));
             load();
-          } else setError(e instanceof ApiError ? e.message : t("restriction.err.other"));
+          } else setError(sentence(e));
         },
       },
     );
@@ -60,14 +72,14 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
           <div className="stack">
             <p className="muted">{t(kind === "marking" ? "restriction.what.marking" : "restriction.what.conversion")}</p>
             {plan === null ? (
-              <p className="muted">{t("restriction.checking")}</p>
+              checking ? <p className="muted">{t("restriction.checking")}</p> : null
             ) : (
               <div className="stack" data-testid="restriction-plan">
                 {plan.state === "unseeded" ? <p>{t(kind === "marking" ? "restriction.unseeded.marking" : "restriction.unseeded.conversion")}</p> : null}
                 {ending.length > 0 ? (
                   <section>
                     <h3 className="help-group-title">{t("restriction.ending")}</h3>
-                    <ul>{ending.map((p) => <li key={p.projectId}>{p.name}: {p.ending.map((e) => e.role).join(", ")}</li>)}</ul>
+                    <ul>{ending.map((p) => <li key={p.projectId}>{p.name}: {p.ending.map((e) => t(`accessRole.${e.role}`)).join(", ")}</li>)}</ul>
                   </section>
                 ) : null}
                 {kind === "conversion" ? <p>{t("restriction.visible", { count: plan.projects.length })}</p> : null}
@@ -75,7 +87,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
                   <section data-testid="restriction-outstanding">
                     <h3 className="help-group-title">{t("restriction.outstanding")}</h3>
                     <p className="muted">{t("restriction.outstanding.hint", { assigned: out.assigned.count, waiting: out.waitingOn.count })}</p>
-                    <ul>{[...out.assigned.tickets, ...out.waitingOn.tickets].map((ticket) => <li key={ticket.key}><span className="cell-mono">{ticket.key}</span> {ticket.title}</li>)}</ul>
+                    <ul>{[...new Map([...out.assigned.tickets, ...out.waitingOn.tickets].map((ticket) => [ticket.key, ticket])).values()].map((ticket) => <li key={ticket.key}><span className="cell-mono">{ticket.key}</span> {ticket.title}</li>)}</ul>
                   </section>
                 ) : null}
               </div>

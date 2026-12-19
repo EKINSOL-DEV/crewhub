@@ -18,6 +18,10 @@ const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "sta
 type KindsCover = Exclude<NotifyType, (typeof KINDS)[number]> extends never ? true : never;
 const kindsCoverEveryNotifyType: KindsCover = true;
 void kindsCoverEveryNotifyType;
+/* CL-853 S3: kinds the desktop app's receiver does not take (apps/desktop/src-tauri/src/apprequest.rs `KINDS`): never sent there, so the
+   app never answers `bad-kind`; inside the app the notice shows in the page's own list (the bell), with no system notification. The app
+   learns the kind in its own change (a cargo build). */
+const NOT_IN_APP: readonly NotifyType[] = ["access_restriction"];
 export const APP_CALLBACK = "__crewhubApp";
 const TAG = /^[A-Za-z0-9_-]{1,40}$/;
 const NONCE = /^[0-9a-f]{32}$/;
@@ -105,7 +109,7 @@ export function askApp(verb: "state" | "ask" | "test"): boolean {
 
 /** Ask the app to post the notification of one event; `onClick` runs when the person clicks it (the app tells the page). False outside the app, for a kind that is not on the closed list, or for a tag the app would refuse. */
 export function notifyApp(kind: NotifyType, tag: string, onClick: () => void): boolean {
-  if (!inApp() || !(KINDS as readonly string[]).includes(kind) || !TAG.test(tag)) return false;
+  if (!inApp() || !(KINDS as readonly string[]).includes(kind) || NOT_IN_APP.includes(kind) || !TAG.test(tag)) return false;
   const now = Date.now();
   for (const [key, handler] of clicks) if (now - handler.at > CLICK_TTL_MS) clicks.delete(key);
   if (clicks.size >= MAX_CLICKS && !clicks.has(tag)) {

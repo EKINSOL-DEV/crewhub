@@ -673,6 +673,12 @@ OPTIONAL: dict[str, tuple[tuple[str, ...], str]] = {
 
 # A field whose contract type is looser than the web needs (a bare dict, a str, Any): the web's own exact type, written by hand, per class: field -> (TypeScript, why).
 OVERRIDE: dict[str, dict[str, tuple[str, str]]] = {
+    "PrincipalOut": {  # CL-853 S3
+        "restricted?": (
+            "boolean",
+            "a person's answer carries it; `/auth/me` drops it for an agent, so the web reads it as absent there, never null",
+        ),
+    },
     "OwnerRequestOut": {  # CL-610.2
         "operation": (
             "string",

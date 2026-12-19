@@ -117,9 +117,10 @@ export const useLiveStatus = () => useContext(LiveContext);
 
 export function EventsProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
-  const { status } = useSession();
+  const { status, principal } = useSession();
   const [live, setLive] = useState<StreamStatus>("polling");
-  const authed = status === "authed";
+  /* CL-853 S3: a restricted person reaches no stream (the server refuses it): none is opened, and nothing polls. */
+  const authed = status === "authed" && !principal?.restricted;
 
   useEffect(() => {
     if (!authed) return;
@@ -189,6 +190,8 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         setLive(s);
       },
       onResync: () => invalidateAll(qc),
+      /* CL-853 S3: a 403 on the stream is a person marked restricted since: reload /me, and the shell shows the restricted page */
+      onForbidden: () => void qc.invalidateQueries({ queryKey: keys.me }),
       onControl: (c) => (stream = c),
     });
     return () => {

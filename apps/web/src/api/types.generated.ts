@@ -711,7 +711,7 @@ export interface PrincipalOut {
   activitySeenSeq?: number | null
   isOwner?: boolean | null
   /** CL-853 S3: a restricted person (an Intake requester): every route but the restricted allowlist is refused, and the web shows its restricted page. Users only; never for agents. */
-  restricted: boolean | null
+  restricted?: boolean
 }
 
 export interface LoginResponse {

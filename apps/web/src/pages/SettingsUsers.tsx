@@ -24,7 +24,7 @@ function UserRow({ user }: { user: UserOut }) {
   // admin are the owner's, an ordinary admin manages members, nobody changes their own role here, and an account's own
   // password changes in its profile (it asks for the current one).
   const self = principal?.id === user.id;
-  const canRole = isOwner && !self;
+  const canRole = isOwner && !self && !user.restricted; // CL-853 S3: a restricted person is converted back first
   const canManage = !self && (isOwner || user.role !== "admin");
   const { toast, toastError } = useToast();
   const patch = usePatchUser();

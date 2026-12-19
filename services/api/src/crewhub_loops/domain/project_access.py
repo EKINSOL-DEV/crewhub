@@ -93,6 +93,16 @@ def is_restricted(reader: Reader, principal_id: str) -> bool:
     return row is not None and row["event"] == "set"
 
 
+def restriction_seq(reader: Reader, principal_id: str) -> int:
+    """The seq of the person's newest restriction event (0 with none): a preview's hash carries it,
+    so a confirmation made before a whole restrict/convert cycle never applies after it."""
+    row = reader.query_one(
+        "SELECT seq FROM restriction_events WHERE principal_id = ? ORDER BY seq DESC LIMIT 1",
+        (principal_id,),
+    )
+    return 0 if row is None else int(row["seq"])
+
+
 def revisions(reader: Reader, project_id: str) -> list[Revision]:
     """The project's access revisions, oldest first (none while unseeded)."""
     return [

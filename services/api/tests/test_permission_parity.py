@@ -30,8 +30,10 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from starlette.requests import Request
+from starlette.routing import Match
 
 from conftest import record_in_memory_for_module_app
+from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import deps, permission_check
@@ -2879,6 +2881,27 @@ VIEWER = Principal(
 RESTRICTED = Principal(
     id="intake-x", kind="user", display_name="i", via="session", role="member", restricted=True
 )
+# The ONLY requests a restricted person may make, written out here on their own (never read from
+# `restricted_routes()`): a route added to the allowlist by accident changes the code, not this pin.
+RESTRICTED_ALLOWED = frozenset(
+    {("GET", "/api/health"), ("GET", "/api/auth/me"), ("POST", "/api/auth/logout")}
+)
+
+
+def boundary_scope(app: Any, method: str, template: str) -> dict[str, Any]:
+    """A request for the route, every path parameter filled with one plain value, as the boundary
+    (`AuthGuard`) sees it."""
+    path = re.sub(r"\{[^}]*\}", "v1", template)
+    return {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "root_path": "",
+        "app": app,
+        "headers": [],
+    }
+
+
 DOOR_PRINCIPALS: dict[str, tuple[Principal, ...]] = {
     "reader": (WHO["reader"], VIEWER),
     "builder": (WHO["builder"],),
@@ -3010,6 +3033,25 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
                         leaks[kind].append((method, route.path, f"{who.id}: {err.code}"))
                 else:
                     leaks[kind].append((method, route.path, who.id))
+    # CL-853 S3: the restricted door is also the request boundary, judged over EVERY mounted route
+    # (reads, previews, own-state writes like a password change or an upload, the plugins' routes),
+    # not only the catalogue's roads: anything it lets through beyond the pin is a leak, and so is
+    # an allowlist that differs from the pin
+    if deps.restricted_routes() != RESTRICTED_ALLOWED:
+        leaks["intake_person"].append(("*", "*", "the allowlist differs from the pin"))
+    # One pass: the boundary lets a request through only when its first FULL match is a listed
+    # route, so a request no listed route matches FULL is refused without the boundary's scan of
+    # the whole table; a request a listed route does match goes through the real boundary.
+    listed = security.restricted_routes()
+    gates = [r for r in iter_api_routes(app) if any((m, r.path) in listed for m in r.methods or ())]
+    for route in iter_api_routes(app):
+        for method in sorted(route.methods or ()):
+            scope = boundary_scope(app, method, route.path)
+            if not any(gate.matches(scope)[0] is Match.FULL for gate in gates):
+                continue  # no listed route takes it: the boundary refuses it
+            passed = security.restricted_refusal(scope) is None
+            if passed and (method, route.path) not in RESTRICTED_ALLOWED:
+                leaks["intake_person"].append((method, route.path, "boundary"))
     return {kind: tuple(found) for kind, found in leaks.items()}
 
 
@@ -3182,6 +3224,13 @@ def test_a_status_moved_without_its_proof_fails_the_suite(
     monkeypatch.setattr(deps, "restricted_routes", lambda: every_road)
     open_restricted = door_leaks.__wrapped__(app)
     assert open_restricted["intake_person"]
+    # ... and an allowlist widened by ONE own-state route (a password change), in the boundary too:
+    # the boundary's walk finds it, whatever the catalogue calls that route
+    widened = RESTRICTED_ALLOWED | {("POST", "/api/auth/password")}
+    monkeypatch.setattr(deps, "restricted_routes", lambda: widened)
+    monkeypatch.setattr(security, "restricted_routes", lambda: widened)
+    one_more = door_leaks.__wrapped__(app)["intake_person"]
+    assert ("POST", "/api/auth/password", "boundary") in one_more
     assert not justified(
         "x.live", "intake_person", "credential_door", performed, open_restricted, planned
     )
