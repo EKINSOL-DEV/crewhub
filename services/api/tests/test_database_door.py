@@ -335,14 +335,28 @@ def door_misuse(text: str, rel: str) -> list[str]:
             return False
         up = parent.get(id(n))
         where = method_of(n)
-        if rel == CONNECTION and where == ("Database", "__init__"):
-            return isinstance(n.ctx, ast.Store) and ast.unparse(n.value) == "self"
-        if rel == CONNECTION and where == ("Database", "lock_held"):
-            return isinstance(up, ast.Attribute) and up.attr == "_is_owned"
+        if rel == CONNECTION and where == ("Database", "__init__"):  # that exact assignment
+            return (
+                isinstance(up, ast.Assign)
+                and up.targets == [n]
+                and ast.unparse(up) == "self.lock = threading.RLock()"
+            )
+        if rel == CONNECTION and where == ("Database", "lock_held"):  # that exact call
+            call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
+            return isinstance(call, ast.Call) and ast.unparse(call) == "self.lock._is_owned()"
         return False
 
     found: list[str] = []
     for n in ast.walk(tree):
+        if isinstance(n, ast.With | ast.AsyncWith):  # what a door's `as` binds is a plain name
+            for item in n.items:
+                e = item.context_expr
+                called = isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute)
+                is_door = (called and e.func.attr in _DOORS) or (  # type: ignore[union-attr]
+                    isinstance(e, ast.Attribute) and e.attr in _DOORS
+                )
+                if is_door and item.optional_vars and not isinstance(item.optional_vars, ast.Name):
+                    found.append(f"{rel}:{n.lineno}: a door's `as` is not a plain name")
         door = (
             (isinstance(n, ast.Attribute) and n.attr in _DOORS and n.attr != NAME)
             or (isinstance(n, ast.Name) and n.id in _DOORS and n.id != NAME)
@@ -351,6 +365,79 @@ def door_misuse(text: str, rel: str) -> list[str]:
         if door and id(n) not in allowed and not named_use(n):
             found.append(f"{rel}:{n.lineno}: a lock door outside the manager of a `with`")
     return found
+
+
+READING = "db/reading.py"
+# Every statement of `db/reading.py` that names the read window's connection or a name bound from it, IN ORDER:
+# nothing lazy leaves a method (a cursor, an iterator) because each result is consumed in its statement.
+READ_PINNED = [
+    ('ReadTx.__init__', 'self.__conn: sqlite3.Connection | None = conn'),
+    ('ReadTx._end', 'self.__conn = None'),
+    ('ReadTx.__use', 'conn = self.__conn'),
+    ('ReadTx.__use', 'conn is None'),
+    ('ReadTx.__use', 'return conn'),
+    ('ReadTx.query', 'return self.__use().execute(sql, params).fetchall()'),
+    ('ReadTx.query_one', 'row: sqlite3.Row | None = self.__use().execute(sql, params).fetchone()'),
+    ('ReadTx.query_one', 'return row'),
+    ('ReadTx.query_tuples', 'cur = self.__use().cursor()'),
+    ('ReadTx.query_tuples', 'cur.row_factory = None'),
+    ('ReadTx.query_tuples', 'rows: list[tuple[Any, ...]] = cur.execute(sql, params).fetchall()'),
+    ('ReadTx.query_tuples', 'cur.close()'),
+    ('ReadTx.query_tuples', 'return rows'),
+]  # fmt: skip
+
+
+_LAZY = {"_ReadTx__use", "__use", "__conn", "_ReadTx__conn"}
+
+
+def reading_sites(text: str) -> list[tuple[str, str]]:
+    """`ReadTx` (db/reading.py): the statements IN SOURCE ORDER as (class.method, text). Every statement
+    of any method of the module that names `__use` or `__conn`, or a name bound from either (a cursor),
+    is listed, so nothing lazy (an iterator, a cursor, a generator) can leave a method unseen: every
+    result is consumed in the statement that makes it, and each such statement is pinned."""
+
+    def shallow(
+        st: ast.AST,
+    ) -> Iterator[ast.AST]:  # the nodes of a statement, not of its sub-statements
+        stack = [st]
+        while stack:
+            n = stack.pop()
+            yield n
+            stack += [c for c in ast.iter_child_nodes(n) if not isinstance(c, ast.stmt)]
+
+    sites: list[tuple[int, str, str]] = []
+    for cls in ast.parse(text).body:
+        for fn in ast.walk(cls):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            names: set[str] = set()
+            grown = True
+            while grown:
+                grown = False
+                for n in ast.walk(fn):
+                    if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None:
+                        carries = any(
+                            (isinstance(x, ast.Attribute) and x.attr in _LAZY)
+                            or (isinstance(x, ast.Name) and x.id in names)
+                            for x in ast.walk(n.value)
+                        )
+                        for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                            if carries and isinstance(t, ast.Name) and t.id not in names:
+                                names.add(t.id)
+                                grown = True
+            where = f"{getattr(cls, 'name', '')}.{fn.name}"
+            for st in ast.walk(fn):
+                if (
+                    isinstance(st, ast.stmt)
+                    and st is not fn
+                    and any(
+                        (isinstance(x, ast.Attribute) and x.attr in _LAZY)
+                        or (isinstance(x, ast.Name) and x.id in names)
+                        for x in shallow(st)
+                    )
+                ):
+                    sites.append((st.lineno, where, _site_text(st)))
+    return [(w, t) for _n, w, t in sorted(set(sites))]
 
 
 def touching(text: str, rel: str) -> set[tuple[str, str, str]]:
@@ -484,6 +571,7 @@ def test_inside_db_only_reviewed_methods_name_the_shared_connection_as_pinned() 
         )
     )
     assert touched == set(REVIEWED)
+    assert reading_sites((base / READING).read_text(encoding="utf-8")) == READ_PINNED
 
 
 def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_reviewed_method() -> (
@@ -523,6 +611,8 @@ def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_revie
         "a cursor made in exclusive() and read after it": "with self.exclusive('tuple query') as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
         "a cursor made in write() and read after it": "with self.write() as conn:\n    cursor = conn.execute(sql, params)\nreturn cursor.fetchall()",
         "a manager stored first": "access = self.exclusive('tuple query')\nwith access as conn:\n    cursor = conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
+        "a door's as bound to an attribute": "with self.exclusive('tuple query') as self._batch_conn:\n    cursor = self._batch_conn.cursor()\n    cursor.execute(sql, params)\nreturn cursor.fetchall()",
+        "a door's as bound to a subscript": "with self.exclusive('tuple query') as self.__dict__['c']:\n    pass\nreturn []",
         "a door call passed as an argument": "return _query_tuples(self.exclusive('tuple query'), sql, params)",
         "a door in a return": "return self.exclusive('tuple query')",
         "a door in a lambda": "return lambda: self.write()",
@@ -616,12 +706,35 @@ def test_the_guard_of_the_lock_refuses_a_new_method_that_touches_a_door() -> Non
     )
 
 
-def test_the_guard_of_the_lock_refuses_a_door_outside_a_with_and_a_new_home() -> None:
+def test_the_guard_of_the_lock_refuses_a_changed_lock_creation_or_owner_test() -> None:
+    real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
+    assert _refused(real.replace("threading.RLock()", "threading.Lock()"))
+    assert _refused(real.replace("self.lock._is_owned()", "self.lock._is_owned"))
+
+
+def test_the_guard_of_the_lock_refuses_a_lock_door_in_a_new_home() -> None:
     real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
     assert _refused(real + "\n    def lockless(self):\n        return self.lock\n")
     assert _refused(real, "db/sub/x.py")
     assert _refused(real.replace("class Database:", "class Other:"))
     assert _refused(real + "\n\ndef f(db):\n    return db._shared_conn\n")
+
+
+def test_the_guard_of_the_lock_refuses_a_lazy_read_out_of_the_read_window() -> None:
+    real = (API / "src" / "crewhub_loops" / READING).read_text(encoding="utf-8")
+    assert reading_sites(real) == READ_PINNED
+    for what, new in {
+        "an iterator out of a window": real
+        + "\n    def iter_rows(self, sql):\n        return iter(self.__use().execute(sql))\n",
+        "a cursor out of query()": real.replace(
+            "return self.__use().execute(sql, params).fetchall()",
+            "return self.__use().execute(sql, params)",
+        ),
+        "a generator": real
+        + "\n    def rows(self, sql):\n        yield from self.__use().execute(sql)\n",
+        "a cursor kept": real.replace("            cur.close()", "            pass"),
+    }.items():
+        assert reading_sites(new) != READ_PINNED, what
 
 
 def test_no_module_outside_the_database_package_names_the_shared_connection() -> None:
