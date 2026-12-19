@@ -271,9 +271,7 @@ def _refuse_reserved(found: list[tuple[Path, PluginManifest]]) -> None:
     CL-859 R1a: the one exemption is a genuine bundled built-in (`plugins/bundled.py`: the closed
     list of two names, the program's own folder, the reviewed inventory); everything else is
     judged as ever."""
-    taken = refuse_reserved_ids(
-        [m.id for folder, m in found if not bundled.is_bundled(folder, m)]
-    )
+    taken = refuse_reserved_ids([m.id for folder, m in found if not bundled.is_bundled(folder, m)])
     if taken is not None:
         raise PluginError(
             f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"

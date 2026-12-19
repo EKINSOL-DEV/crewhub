@@ -13,14 +13,14 @@ class PluginError(Exception):
         self.plugin = plugin
 
 
-class CoreRefusal(PluginError):
+class CoreRefusal(PluginError):  # noqa: N818 - a refusal is a decision, as CommandRefused
     """CL-859 R1a: a refusal raised by CORE's own `ctx` code (a safety refusal of the registration
     itself, such as a database name used while `register(ctx)` runs). It is told apart by this TYPE,
     never by its reason text: it stays FATAL even for a bundled built-in. A plugin cannot construct
     it through any SDK name (an SDK 2 plugin may not name the server's internals)."""
 
 
-class PluginOwnFailure(PluginError):
+class PluginOwnFailure(PluginError):  # noqa: N818 - names a phase of a failure, not an error type
     """CL-859 R1a: what the LOADER makes of an exception the plugin's OWN code raised, at exactly
     two places: while its module is imported (`_load_module`) and while its `register(ctx)` runs
     (`hook_load.collect`). The class says WHERE it happened (a phase the loader controls), so the

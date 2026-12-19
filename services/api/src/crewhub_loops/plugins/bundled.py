@@ -164,13 +164,13 @@ def live_removals(db: Database) -> dict[str, Removal]:
 def require_present(
     found_ids: Collection[str],
     removed: Collection[str],
-    enforced: Collection[str] = ENFORCED_BUNDLED,
+    enforced: Collection[str] | None = None,
 ) -> None:
     """L5 (§1.3) with the owner's exception (§1.5): an ENFORCED bundled built-in that was not found,
     with NO live removal record, is a broken release: stop the start naming it. A record makes
     absence a clean start. (A package that is present but broken already stopped the start in
     `discover_plugins`.)"""
-    for plugin_id in sorted(enforced):
+    for plugin_id in sorted(ENFORCED_BUNDLED if enforced is None else enforced):
         if plugin_id not in found_ids and plugin_id not in removed:
             raise PluginError(
                 f"plugin {plugin_id}: this program ships it, and it is not there: a broken release",
