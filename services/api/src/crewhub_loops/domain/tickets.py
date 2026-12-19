@@ -37,6 +37,7 @@ from crewhub_loops.domain.routing import (
 )
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import new_ticket_id, parse_ticket_ref
 from crewhub_loops.timeutil import now_iso, to_iso
 
@@ -399,6 +400,37 @@ def require_may_edit_text(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     )
 
 
+def _write_labels(tx: Tx, ticket_id: str, wanted: list[str]) -> None:
+    """CL-853 S4 (§2.7 item 1, case 3): the label set changes by DIFFERENCE, so an unchanged row
+    (the Ready for Deploy label of a ticket whose ordinary labels are edited) is never written, and
+    the journal shows only what changed. Adding or removing Ready itself is `ticket.mark_ready`'s
+    change, any other label `ticket.set_fields`'s."""
+    have = {
+        str(r["label_id"])
+        for r in tx.query("SELECT label_id FROM ticket_labels WHERE ticket_id = ?", (ticket_id,))
+    }
+    want = set(wanted)
+
+    def entry(operation: str, label_id: str) -> Entry:
+        needed = "ticket.mark_ready" if label_id == AWAITING_DEPLOY_ID else "ticket.set_fields"
+        return Entry("ticket_labels", operation, ticket_id, key=label_id, actions=(needed,))
+
+    entries = [entry("delete", i) for i in sorted(have - want)]
+    entries += [entry("insert", i) for i in sorted(want - have)]
+    actions = tuple(sorted({a for e in entries for a in (e.actions or ())}))
+    with authorize(tx, actions, tuple(entries)):
+        for label_id in sorted(have - want):
+            tx.execute(
+                "DELETE FROM ticket_labels WHERE ticket_id = ? AND label_id = ?",
+                (ticket_id, label_id),
+            )
+        for label_id in sorted(want - have):
+            tx.execute(
+                "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
+                (ticket_id, label_id),
+            )
+
+
 def update_ticket(
     db: Database,
     bus: Bus | None,
@@ -578,12 +610,7 @@ def update_ticket(
 
                 waits.record_asker(tx, ticket_id, actor_id)
         if label_change is not None:
-            tx.execute("DELETE FROM ticket_labels WHERE ticket_id = ?", (ticket_id,))
-            for label in label_change:
-                tx.execute(
-                    "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
-                    (ticket_id, label["id"]),
-                )
+            _write_labels(tx, ticket_id, [str(label["id"]) for label in label_change])
         change_ticket(tx, ticket_id, now=now)
         if body_revision:
             from crewhub_loops.domain import body_revisions  # noqa: PLC0415 - import cycle

@@ -24,6 +24,7 @@ services:
       # THE OPERATOR'S EMERGENCY BRAKE (brake #1, docs/lane-wakes.md): 1 stops ALL lane wakes whatever the owner's switch says (the switch is kept); empty = off. Needs an api recreate.
       CHL_LANE_WAKES_FORCE_OFF: ${CHL_LANE_WAKES_FORCE_OFF:-}
       CHL_SCHEDULED_TASKS_FORCE_OFF: ${CHL_SCHEDULED_TASKS_FORCE_OFF:-}
+      CHL_WRITE_JOURNAL: ${CHL_WRITE_JOURNAL:-on}   # off skips the write journal (docs/permissions-observer.md); read at the next start
       CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
       CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091}
       CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:8091}

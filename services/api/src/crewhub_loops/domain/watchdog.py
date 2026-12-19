@@ -1563,7 +1563,7 @@ def _planned_notice(
         return 0
     stamp = to_iso(now)
     tx.execute("UPDATE notifications SET created_at = ? WHERE id = ?", (stamp, note))
-    tx.conn.executemany(
+    tx.executemany(
         "INSERT OR IGNORE INTO planned_notice"
         " (ticket_id, since, level, recipient_id, notification_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?)",

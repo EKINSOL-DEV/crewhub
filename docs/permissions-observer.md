@@ -96,3 +96,20 @@ health of the observer and the counts per project, per principal and per action,
 The observer is a leaf. It is **deleted one observation window after the step 8 switch**: once the roles enforce, "what today's guard did" and "what the
 roles would say" are the same function and the comparison tells nothing. `decide_by_roles` stays; the middleware, the worker, the route, the route-access
 line, this note and the state file go.
+
+## The write journal and its off switch (CL-853 S4)
+
+Like the observer, the write journal only WATCHES. It records which rows of the governed tables (today `tickets` and `ticket_labels`) a write
+changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
+sees changes. It lives in the connection's TEMP schema, never in the database file.
+
+**Turning it off (no new image).** Set `CHL_WRITE_JOURNAL=off` for the API (`compose.yaml` passes it on: put it in the env file or the shell
+that starts compose, then recreate the api service). Any other value, or none, leaves it on. It is read at every write, but a running container
+keeps the environment it was created with, so in practice it takes effect at the **next start** of the api container.
+
+**What off skips.** The journal tables and triggers are not created, no scope is judged, nothing is counted or logged: every write does exactly
+what it did before the journal existed. Nothing is removed from the database, so switching it back on needs nothing but a restart.
+
+**How to see that it is off.** The first write after the start logs one line: `write journal: switched off by CHL_WRITE_JOURNAL=off`.
+When it is on, the first write that no scope covers logs one line per table, per process: the table, the operation and a row count, never a
+value or a name.

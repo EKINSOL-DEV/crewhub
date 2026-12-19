@@ -6,12 +6,14 @@ gap to the next ticket is under 1e-6 the target column is renumbered in the same
 """
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
+from crewhub_loops.auth.permission_transitions import actions_for_move
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import waits
@@ -26,7 +28,11 @@ from crewhub_loops.domain.common import (
     require_party,
 )
 from crewhub_loops.domain.features import DEPLOY, feature_enabled
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.labels import (
+    AWAITING_DEPLOY_ID,
+    AWAITING_DEPLOY_NAME,
+    clear_awaiting_deploy,
+)
 from crewhub_loops.domain.move_resolution import (  # the move's resolution rule (a leaf)
     KEEP_RESOLUTION,
     resolution_after_move,
@@ -55,6 +61,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
 from crewhub_loops.timeutil import now_iso, utcnow
 
 MIN_GAP = 1e-6
@@ -84,6 +91,7 @@ def _renumber(
     ticket_id: str,
     anchor_id: str,
     parent_id: str | None = None,
+    scope_for: Callable[[list[str]], AbstractContextManager[None]] | None = None,
 ) -> float:
     """Renumber the column (versions untouched) with `ticket_id` right after `anchor_id`."""
     ids = [
@@ -95,8 +103,9 @@ def _renumber(
         )
     ]
     ids.insert(ids.index(anchor_id) + 1, ticket_id)
-    for index, tid in enumerate(ids, start=1):
-        tx.execute("UPDATE tickets SET position = ? WHERE id = ?", (index * POSITION_GAP, tid))
+    with scope_for(ids) if scope_for is not None else nullcontext():
+        for index, tid in enumerate(ids, start=1):
+            tx.execute("UPDATE tickets SET position = ? WHERE id = ?", (index * POSITION_GAP, tid))
     return len(ids) and (ids.index(ticket_id) + 1) * POSITION_GAP
 
 
@@ -204,6 +213,7 @@ def move_ticket_in_tx(
         require_parent_open(tx, ticket)  # ... and a closed subtask of a closed parent stays closed
         require_room_to_reopen(tx, ticket)  # a reopened subtask is open work: the limit holds
     renumbered = False
+    renumber_after: str | None = None
     if after_id is None:
         position = top_position(tx, project_id, status, parent_id)
         # the ticket itself may be the current top: it then stays where it is
@@ -224,7 +234,8 @@ def move_ticket_in_tx(
         if nxt is None or nxt["p"] is None:
             position = float(anchor["position"]) + POSITION_GAP
         elif float(nxt["p"]) - float(anchor["position"]) < MIN_GAP:
-            position = _renumber(tx, project_id, status, ticket_id, str(anchor["id"]), parent_id)
+            renumber_after = str(anchor["id"])  # done below, once the stored resolution is known
+            position = 0.0
             renumbered = True
         else:
             position = (float(anchor["position"]) + float(nxt["p"])) / 2
@@ -242,35 +253,105 @@ def move_ticket_in_tx(
         status,
         (resolution, reason),
     )
+    if renumber_after is not None:  # the column's tickets get new positions: its own scope
+        position = _renumber(
+            tx,
+            project_id,
+            status,
+            ticket_id,
+            renumber_after,
+            parent_id,
+            lambda ids: _renumber_scope(tx, ticket, status, (resolution, reason), ids),
+        )
     # a person's move to Done is their "it's OK": the wait on them goes (CL-28)
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
-    with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
-        seq = _apply_move(
-            tx,
-            ticket,
-            actor_id,
-            status,
-            position,
-            now,
-            changed,
-            clears_wait,
-            renumbered,
-            route=route,
-            extra=extra,
-            resolution=(resolution, reason),
-        )
-    if changed:  # a reorder inside a column does not claim the ticket
-        if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
-            note_change(  # the claim is an assignment: the parent hears of it too
+    with _move_scope(
+        tx, ticket, status, (resolution, reason)
+    ):  # CL-853 S4: observe mode, no refusal
+        with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
+            seq = _apply_move(
                 tx,
+                ticket,
                 actor_id,
-                str(ticket["parent_id"]),
-                str(ticket["key"]),
-                "assigned",
-                None,
-                actor_id,
+                status,
+                position,
+                now,
+                changed,
+                clears_wait,
+                renumbered,
+                route=route,
+                extra=extra,
+                resolution=(resolution, reason),
             )
+        if changed:  # a reorder inside a column does not claim the ticket
+            if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
+                note_change(  # the claim is an assignment: the parent hears of it too
+                    tx,
+                    actor_id,
+                    str(ticket["parent_id"]),
+                    str(ticket["key"]),
+                    "assigned",
+                    None,
+                    actor_id,
+                )
     return get_ticket(tx, ticket_id), seq
+
+
+def _move_actions(
+    ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+) -> tuple[str, ...]:
+    """What S1's table says the move needs. A move the table has no row for gets NO action, so its
+    writes are counted uncovered (and said once): it is never covered by an empty list."""
+    old = str(ticket["status"])
+    try:
+        return actions_for_move(
+            old, status, (ticket["resolution"], ticket["resolution_reason"]), result
+        )
+    except (KeyError, ValueError):
+        note_unsupported(f"{old}->{status}")
+        return ()
+
+
+def _move_scope(
+    tx: Tx, ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+) -> AbstractContextManager[None]:
+    """CL-853 S4 (§2.7 item 1): the scope of one move. Its footprint is the ticket's own row with
+    the NEW status (its `park` group only when the ticket is parked: a status change clears a park,
+    migration 109's trigger), and, when the move leaves In progress, the removal of the
+    awaiting-deploy label of that ticket (never an insert: an explicit Ready change is another
+    action). A journal that is off reads nothing of the ticket (an old schema may lack columns)."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    tid, old = str(ticket["id"]), str(ticket["status"])
+    actions = _move_actions(ticket, status, result)
+    groups = {"bookkeeping", "move", "position", "wait", "assign"}
+    if ticket["parked_until"] is not None:
+        groups.add("park")
+    footprint = [
+        Entry("tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions)
+    ]
+    if old == "in_progress" and status != "in_progress":
+        footprint.append(
+            Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID, actions=actions)
+        )
+    return authorize(tx, actions, tuple(footprint))
+
+
+def _renumber_scope(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    ids: list[str],
+) -> AbstractContextManager[None]:
+    """The renumbering of a column: the `position` column of exactly the tickets renumbered."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = _move_actions(ticket, status, result)
+    entries = tuple(
+        Entry("tickets", "update", i, columns=frozenset({"position"}), actions=actions) for i in ids
+    )
+    return authorize(tx, actions, entries)
 
 
 def _apply_move(

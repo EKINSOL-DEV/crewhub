@@ -23,6 +23,7 @@ from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 
 COLUMN = "ready_for_deploy"
 
@@ -88,11 +89,24 @@ def set_ready(
                 status=409,
             )
         ticket_id = str(ticket["id"])
-        changed = (
-            set_awaiting_deploy(tx, ticket_id, actor_id)
-            if ready
-            else clear_awaiting_deploy(tx, ticket_id, actor_id)
-        )
+        with authorize(  # CL-853 S4: an explicit Ready change is `ticket.mark_ready`'s alone (§2.7)
+            tx,
+            ("ticket.mark_ready",),
+            (
+                Entry(
+                    "ticket_labels",
+                    "insert" if ready else "delete",
+                    ticket_id,
+                    key=AWAITING_DEPLOY_ID,
+                    actions=("ticket.mark_ready",),
+                ),
+            ),
+        ):
+            changed = (
+                set_awaiting_deploy(tx, ticket_id, actor_id)
+                if ready
+                else clear_awaiting_deploy(tx, ticket_id, actor_id)
+            )
         if not changed:
             return ticket
         change_ticket(tx, ticket_id)

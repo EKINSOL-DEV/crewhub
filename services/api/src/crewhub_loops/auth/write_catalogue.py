@@ -1,0 +1,319 @@
+"""CL-853 S4 (§2.7): what the write journal governs, and the lists the three generated checks read.
+
+DORMANT AND OBSERVING: nothing here refuses a write. `domain/write_journal.py` journals the rows of
+the GOVERNED tables and, at COMMIT, only LOGS the rows no authorized scope covers (observe mode).
+The lists below are checked against the migrated schema (the plugins' migrations included) by
+`scripts/check_write_inventory.py` (GOVERNED_TABLES, with its bites). The two code-reading checks
+(WRITE_INVENTORY, SYSTEM_ACTIONS) are a later PR.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Governed:
+    """A governed table: the column that names the object a row belongs to, the column that is the
+    row's key inside that object (None: the row is the object), and the column whose NEW value the
+    journal records (a status write carries its value, §2.7)."""
+
+    object_col: str
+    key_col: str | None
+    value_col: str | None
+    # the column groups a scope names (every column in exactly one group, checked against the
+    # schema); a table without groups has one group per column
+    groups: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class Exempt:
+    """A table that is not governed: why, and the columns it holds (checked against the schema, so a
+    column added later is seen)."""
+
+    reason: str
+    columns: tuple[str, ...]
+
+
+# THE governed tables. A table joins here in the slice that wraps ALL its writers in a scope.
+GOVERNED: dict[str, Governed] = {
+    "tickets": Governed(
+        "id",
+        None,
+        "status",
+        (
+            ("bookkeeping", ("version", "updated_at")),
+            (
+                "move",
+                (
+                    "status",
+                    "status_changed_at",
+                    "closed_at",
+                    "resolution",
+                    "resolution_reason",
+                ),
+            ),
+            ("position", ("position",)),
+            ("wait", ("waiting_on_id", "waiting_asker_id")),
+            ("assign", ("assignee_id",)),
+            ("text", ("title", "body_json", "body_text", "kind", "priority", "grill")),
+            (
+                "park",
+                (
+                    "parked_until",
+                    "parked_reason",
+                    "parked_by",
+                    "parked_at",
+                    "parked_kept_at",
+                    "parked_kept_for",
+                ),
+            ),
+            (
+                "structure",
+                ("parent_id", "sub_number", "milestone_id", "held_at", "archived_at", "seed_id"),
+            ),
+            ("identity", ("id", "key", "project_id", "number", "created_by", "created_at")),
+        ),
+    ),
+    "ticket_labels": Governed("ticket_id", "label_id", None),
+}
+
+# Not governed, with the reason (the event log and the rows derived from it, §2.7 item 7).
+EXEMPT: dict[str, Exempt] = {
+    "sqlite_sequence": Exempt("SQLite's own counter table", ("name", "seq")),
+    "events": Exempt(
+        "the event log: written only by `Tx.emit`, never a decision of a person",
+        ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),
+    ),
+    "ticket_history": Exempt(
+        "the ticket's audit trail, written beside the change it records",
+        ("id", "ticket_id", "actor_id", "field", "old", "new", "ts"),
+    ),
+    "deliveries": Exempt(
+        "derived from events by `Tx.add_delivery`",
+        (
+            "id", "event_seq", "recipient_id", "ticket_id", "comment_id", "reason", "state",
+            "attempts", "attempt_id", "attempt_started_at", "lease_until", "next_attempt_at",
+            "last_error", "gman_notified_at", "seen_at", "created_at", "updated_at",
+            "attempted_session", "dm_message_id", "lane_alert_id", "report_id",
+            "report_comment_id", "scheduled_run_id",
+        ),
+    ),
+}  # fmt: skip
+
+# A plugin's own tables (the migrations of `plugins/<id>/migrations`): each is named `p_<id>_...`
+# (the plugin's own prefix, which `plugins/migrations.py` enforces), is written only through the
+# plugin SDK's `OwnTables`, and is declared here with its columns. A new plugin table, or a new
+# column of one, is a new line here.
+PLUGIN_TABLES: dict[str, Exempt] = {
+    "p_bitbucket_repos": Exempt(
+        "plugin bitbucket: written only through OwnTables",
+        (
+            "project_id",
+            "workspace",
+            "repo",
+            "updated_at",
+            "updated_by",
+        ),
+    ),
+    "p_bitbucket_machine": Exempt(
+        "plugin bitbucket: written only through OwnTables",
+        (
+            "id",
+            "host_id",
+            "updated_at",
+            "updated_by",
+        ),
+    ),
+    "p_bitbucket_last": Exempt(
+        "plugin bitbucket: written only through OwnTables",
+        (
+            "project_id",
+            "task_id",
+            "asked_at",
+            "kept_result",
+            "kept_at",
+            "last_word",
+            "last_word_at",
+        ),
+    ),
+    "p_git_last": Exempt(
+        "plugin git: written only through OwnTables",
+        (
+            "project_id",
+            "kind",
+            "page",
+            "repo_key",
+            "task_id",
+            "asked_at",
+            "kept_result",
+            "kept_at",
+            "last_word",
+            "last_word_at",
+            "fails",
+        ),
+    ),
+    "p_git_rate": Exempt(
+        "plugin git: written only through OwnTables",
+        (
+            "host_id",
+            "core_remaining",
+            "core_reset",
+            "graphql_remaining",
+            "graphql_reset",
+            "read_at",
+            "task_id",
+            "asked_at",
+            "last_word",
+            "last_word_at",
+        ),
+    ),
+    "p_git_search": Exempt(
+        "plugin git: written only through OwnTables",
+        (
+            "project_id",
+            "ticket_key",
+            "repo_key",
+            "task_id",
+            "asked_at",
+            "kept_result",
+            "kept_at",
+            "last_word",
+            "last_word_at",
+        ),
+    ),
+    "p_hello_greetings": Exempt(
+        "plugin hello: written only through OwnTables",
+        (
+            "project_id",
+            "text",
+            "updated_at",
+            "updated_by",
+        ),
+    ),
+}
+
+# Every other table of the schema: governed by a later slice (S4b onward), listed so none is
+# forgotten.
+PENDING: frozenset[str] = frozenset(
+    {
+        "agent_actions",
+        "agent_keys",
+        "agent_lanes",
+        "agent_login_state",
+        "agent_observed",
+        "agent_profiles",
+        "agent_projects",
+        "agent_rights",
+        "agents",
+        "attachments",
+        "audit_entries",
+        "automation_layouts",
+        "automation_revisions",
+        "automation_runs",
+        "automation_settings",
+        "automation_when_types",
+        "automations",
+        "bundled_removals",
+        "claude_account_checks",
+        "claude_accounts",
+        "cli_login_codes",
+        "cli_login_failures",
+        "cli_logins",
+        "comments",
+        "delegations",
+        "delivery_reasons",
+        "deploy_tickets",
+        "deploys",
+        "dm_messages",
+        "dm_reads",
+        "dm_threads",
+        "export_generations",
+        "global_features",
+        "grill_summaries",
+        "host_folder_checks",
+        "host_keys",
+        "host_reports",
+        "host_tasks",
+        "host_tools",
+        "hosts",
+        "import_ledger",
+        "inventory_files",
+        "labels",
+        "lane_alerts",
+        "lane_inputs",
+        "lane_marks",
+        "lane_observations",
+        "lane_watch_health",
+        "lane_watch_sessions",
+        "lead_start_requests",
+        "links",
+        "meta",
+        "milestone_handoff_tickets",
+        "milestone_handoffs",
+        "milestone_members_log",
+        "milestone_progress_days",
+        "milestones",
+        "nameplate_entries",
+        "notifications",
+        "onboarding_steps",
+        "owner_request_operations",
+        "owner_requests",
+        "planned_notice",
+        "plugin_schema",
+        "plugin_secrets",
+        "policy_overrides",
+        "principals",
+        "project_feature_state",
+        "project_access_revisions",
+        "project_access_seed",
+        "project_features",
+        "project_links",
+        "project_plugins",
+        "project_roles",
+        "project_repos",
+        "project_starts",
+        "project_type_revisions",
+        "project_types_made",
+        "projects",
+        "reader_reads",
+        "release_tickets",
+        "releases",
+        "remote_sessions",
+        "restriction_events",
+        "report_comments",
+        "report_revisions",
+        "reports",
+        "scheduled_run_outputs",
+        "scheduled_task_revisions",
+        "scheduled_task_runs",
+        "scheduled_tasks",
+        "scheduled_tasks_settings",
+        "service_key_files",
+        "sessions",
+        "team_snapshot",
+        "ticket_body_revisions",
+        "ticket_checklist_items",
+        "ticket_checklists",
+        "ticket_grill",
+        "ticket_history_fields",
+        "ticket_progress",
+        "ticket_reads",
+        "ticket_relations",
+        "ticket_rule_overrides",
+        "ticket_template_assignments",
+        "ticket_template_revisions",
+        "ticket_template_type_marks",
+        "ticket_template_use",
+        "ticket_templates",
+        "ticket_watch",
+        "tutorial_run_tickets",
+        "tutorial_runs",
+        "user_panel_prefs",
+        "user_project_prefs",
+        "users",
+        "watchdog_reset_pending",
+        "watchdog_restart",
+        "watchdog_runs",
+    }
+)

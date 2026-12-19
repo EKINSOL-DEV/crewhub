@@ -313,24 +313,21 @@ def _move_snapshot(tx: Tx, row: sqlite3.Row) -> tuple[int, int]:
         ):
             skipped += 1
             continue
-        tx.conn.execute("SAVEPOINT deploy_move")
         try:
-            move_ticket_in_tx(
-                tx,
-                str(ticket["id"]),
-                actor_id=owner,
-                version=int(ticket["version"]),
-                status="review",
-                after_id=None,
-                extra={"code": "deployed", "deployId": str(row["id"])},
-            )
+            with tx.savepoint():  # Tx's own road: a refused move leaves nothing of itself behind
+                move_ticket_in_tx(
+                    tx,
+                    str(ticket["id"]),
+                    actor_id=owner,
+                    version=int(ticket["version"]),
+                    status="review",
+                    after_id=None,
+                    extra={"code": "deployed", "deployId": str(row["id"])},
+                )
         except ApiError:
-            tx.conn.execute("ROLLBACK TO SAVEPOINT deploy_move")
             skipped += 1
         else:
             moved += 1
-        finally:
-            tx.conn.execute("RELEASE SAVEPOINT deploy_move")
     return moved, skipped
 
 

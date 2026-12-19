@@ -1,0 +1,695 @@
+"""CL-853 S4 (§2.7): the write journal is a per-connection TEMP object, can be switched off, only
+observes (counts and logs table + operation + rows, once per table), and a move or a label edit that
+opens its scope is covered. In memory, the real domain functions."""
+
+import logging
+from pathlib import Path
+
+import pytest
+
+from crewhub_loops.domain import write_journal as wj
+from crewhub_loops.domain.board import move_ticket
+from crewhub_loops.domain.tickets import create_ticket, update_ticket
+from crewhub_loops.domain.tx import write_tx
+from test_park_kept_every_writer import world
+
+READY = "lb_awaiting_deploy"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(wj.ENV, raising=False)
+    wj.reset_process_state()
+
+
+def ready_ticket(db):  # noqa: ANN001, ANN201
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="secret title")
+    t = move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_progress",
+        after_id=None,
+    )  # fmt: skip
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)", (t["id"], READY)
+        )
+    wj.reset_process_state()
+    return t
+
+
+def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
+    db, _ = world()
+    before = (
+        db.query("PRAGMA main.schema_version"),
+        db.query("SELECT sql FROM main.sqlite_master"),
+    )
+    create_ticket(db, None, actor_id="nick", project="demo", title="t")  # installs and uses it
+    after = (db.query("PRAGMA main.schema_version"), db.query("SELECT sql FROM main.sqlite_master"))
+    assert [[tuple(r) for r in part] for part in after] == [
+        [tuple(r) for r in part] for part in before
+    ]
+    assert not db.query(
+        "SELECT 1 FROM main.sqlite_master WHERE name LIKE 'wj_%' OR name LIKE 'write_%'"
+    )
+    with write_tx(db, None) as tx:  # per connection: the temp schema holds it
+        assert tx.query("SELECT 1 FROM temp.sqlite_master WHERE name = 'write_journal'")
+        assert tx.write_journal_on
+        assert (
+            tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0] == 7
+        )
+    assert wj.counts()[("tickets", "insert", "uncovered")] == 1  # it really ran on that write
+
+
+def test_off_installs_nothing_and_the_write_is_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(wj.ENV, "OFF")
+    db, _ = world()
+    created = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    assert created["title"] == "t"
+    with write_tx(db, None) as tx:
+        assert not tx.query("SELECT 1 FROM temp.sqlite_master WHERE name LIKE 'wj_%'")
+        assert not tx.write_journal_on
+    assert wj.counts() == {}
+
+
+def test_off_says_so_once_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(wj.ENV, "off")
+    db, _ = world()
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        create_ticket(db, None, actor_id="nick", project="demo", title="t")
+        create_ticket(db, None, actor_id="nick", project="demo", title="u")
+    assert [r.getMessage() for r in caplog.records] == [
+        "write journal: switched off by CHL_WRITE_JOURNAL=off"
+    ]
+
+
+def test_a_write_outside_a_scope_is_logged_once_per_table_with_no_row_values(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    db, _ = world()
+    wj.reset_process_state()
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        create_ticket(db, None, actor_id="nick", project="demo", title="secret title")
+        create_ticket(db, None, actor_id="nick", project="demo", title="secret title 2")
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["write journal: table tickets, insert: 1 row(s) outside an authorized scope"]
+    assert wj.counts()[("tickets", "insert", "uncovered")] == 2
+
+
+def test_a_move_that_drops_ready_is_covered_by_its_own_footprint() -> None:
+    db, _ = world()
+    t = ready_ticket(db)
+    move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="review",
+        after_id=None,
+    )  # fmt: skip
+    assert wj.counts() == {
+        ("tickets", "update", "covered"): 1,
+        ("ticket_labels", "delete", "covered"): 1,
+    }
+
+
+def test_an_ordinary_label_edit_on_a_ready_ticket_journals_no_ready_row() -> None:
+    db, _ = world()
+    t = ready_ticket(db)
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO labels (id, project_id, name, color, created_at)"
+            " VALUES ('lb_x', NULL, 'x', 'coral', '2026-01-01T00:00:00Z')"
+        )
+    wj.reset_process_state()
+    update_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]),
+        changes={"labels": [READY, "lb_x"]},
+    )  # fmt: skip
+    got = {k: v for k, v in wj.counts().items() if k[0] == "ticket_labels"}
+    assert got == {("ticket_labels", "insert", "covered"): 1}
+
+
+def test_a_move_that_writes_another_status_than_its_footprint_is_counted_uncovered() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.reset_process_state()
+    with write_tx(db, None) as tx:  # a scope that says "planned", a write that says "review"
+        with wj.authorize(
+            tx,
+            ("ticket.move_plan",),
+            (wj.Entry("tickets", "update", str(t["id"]), value="planned"),),
+        ):
+            tx.execute("UPDATE tickets SET status = 'review' WHERE id = ?", (t["id"],))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 1}
+
+
+def test_compose_passes_the_switch_to_the_api_with_a_default_that_leaves_it_on() -> None:
+    import yaml
+
+    compose = Path(__file__).resolve().parents[3] / "compose.yaml"
+    environment = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["api"][
+        "environment"
+    ]
+    assert environment[wj.ENV] == "${CHL_WRITE_JOURNAL:-on}"
+
+
+def test_a_bare_database_write_leaves_no_journal_rows_for_the_next_transaction() -> None:
+    db, _ = world()
+    t = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # the journal is installed
+    wj.reset_process_state()
+    with db.write() as conn:  # not a write_tx: the triggers record nothing
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (t["id"],))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE tickets SET title = 'tx' WHERE id = ?", (t["id"],))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 1}  # its own row only
+
+
+def test_a_failing_journal_never_fails_the_write_and_switches_itself_off_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db, _ = world()
+
+    def broken(*_args: object) -> bool:
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(wj, "_covered", broken)
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        a = create_ticket(db, None, actor_id="nick", project="demo", title="a")
+        b = create_ticket(db, None, actor_id="nick", project="demo", title="b")
+    assert (a["title"], b["title"]) == ("a", "b")  # both writes went through
+    assert [r.getMessage() for r in caplog.records] == [
+        "write journal: switched off for this process (observation)"
+    ]
+    assert not wj.enabled()
+
+
+def test_a_log_handler_that_raises_does_not_reach_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+
+    def broken(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("handler")
+
+    monkeypatch.setattr(wj.log, "warning", broken)
+    created = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # logs an uncovered row
+    assert created["title"] == "t"
+
+
+def test_a_declaration_that_does_not_fit_the_schema_installs_nothing_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from crewhub_loops.auth import write_catalogue as cat
+
+    monkeypatch.setitem(wj.GOVERNED, "tickets", cat.Governed("no_such_column", None, "status"))
+    db, _ = world()
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        created = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    assert created["title"] == "t"
+    with db.write() as conn:
+        assert not conn.execute("SELECT 1 FROM temp.sqlite_master").fetchone()  # nothing made
+    assert [r.getMessage() for r in caplog.records] == [
+        "write journal: switched off for this process (the declaration does not fit the schema)"
+    ]
+
+
+def test_a_scope_with_the_wrong_action_does_not_cover_a_row_that_names_another() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    wj.reset_process_state()
+    entry = wj.Entry("tickets", "update", str(t["id"]), actions=("ticket.mark_ready",))
+    with write_tx(db, None) as tx:
+        with wj.authorize(tx, ("ticket.set_fields",), (entry,)):  # the replaced action
+            tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+        with wj.authorize(
+            tx, (), (wj.Entry("tickets", "update", str(t["id"])),)
+        ):  # no action at all
+            tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (t["id"],))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 2}
+
+
+def test_a_no_op_delegated_write_inside_a_scope_still_passes_the_consume_guard() -> None:
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    create_ticket(db, None, actor_id="nick", project="demo", title="t")  # the journal is installed
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # changes no row of its own: only the journal writes (temp)
+            with wj.authorize(tx, ("ticket.set_fields",), ()):
+                pass
+    finally:
+        delegated_in_flight.reset(token)
+
+
+def test_the_consume_guard_still_refuses_a_real_change_that_does_not_consume() -> None:
+    from crewhub_loops.api.errors import ApiError
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with pytest.raises(ApiError) as refused:
+            with write_tx(db, None) as tx:  # a MAIN-table change, the request not consumed
+                with wj.authorize(tx, ("ticket.set_fields",), ()):
+                    tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+    finally:
+        delegated_in_flight.reset(token)
+    assert refused.value.code == "delegation_not_consumed"
+    assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"
+
+
+def test_a_move_that_renumbers_the_column_covers_the_other_tickets_position() -> None:
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "abc"]
+    ids = [str(t["id"]) for t in made]
+    with write_tx(db, None) as tx:  # squeeze two positions to under 1e-6 apart
+        tx.execute("UPDATE tickets SET position = 1 WHERE id = ?", (ids[0],))
+        tx.execute("UPDATE tickets SET position = 1.0000001 WHERE id = ?", (ids[1],))
+    wj.reset_process_state()
+    move_ticket(
+        db, None, ids[2], actor_id="nick", version=int(made[2]["version"]),
+        status=str(made[2]["status"]), after_id=ids[0],
+    )  # fmt: skip
+    assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()
+
+
+def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    real = wj._temp_only
+
+    def record(sql: str, generated: frozenset[str] = frozenset()) -> None:
+        seen.append(sql)
+        real(sql, generated)
+
+    monkeypatch.setattr(wj, "_temp_only", record)
+    db, _ = world()
+    t = create_ticket(
+        db, None, actor_id="nick", project="demo", title="t"
+    )  # install, begin, observe
+    with write_tx(db, None) as tx:  # a scope
+        with wj.authorize(
+            tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", str(t["id"])),)
+        ):
+            tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+    monkeypatch.setattr(wj, "_covered", lambda *_a: 1 / 0)  # the failure path
+    create_ticket(db, None, actor_id="nick", project="demo", title="u")
+    assert len(seen) > 10
+    triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
+    assert len(triggers) == 7  # the sequence trigger, three per governed table
+    with db.write() as conn:
+        generated = {q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)}
+    assert set(triggers) == generated | {wj._SEQ_TRIGGER}  # byte-equal to what the generator builds
+    assert all(wj._TEMP_ONLY.match(q) for q in seen if q not in triggers)
+    assert not any(" main." in sql.lower() for sql in seen if not sql.startswith("CREATE"))
+    kinds = {sql.split("temp.")[0].split(" ")[0] for sql in seen}
+    assert {"CREATE", "INSERT", "DELETE"} <= kinds
+
+
+def test_a_journal_statement_on_a_main_table_is_refused_and_the_write_goes_on() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    with db.write() as conn:
+        for sql in (
+            "UPDATE tickets SET title = 'x'",
+            "DELETE FROM tickets",
+            "INSERT INTO main.tickets SELECT * FROM tickets",
+            "UPDATE temp.write_journal SET seq = 1; UPDATE tickets SET title = 'x'",
+            "INSERT INTO temp.write_journal SELECT 1 FROM main.tickets",
+        ):
+            with pytest.raises(ValueError):
+                wj._run(conn, sql)
+    assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"
+
+
+def test_a_move_with_the_journal_off_reads_nothing_journal_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crewhub_loops.domain import board
+
+    monkeypatch.setenv(wj.ENV, "off")
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    narrow = db.query_one("SELECT id, status FROM tickets WHERE id = ?", (t["id"],))
+    with write_tx(db, None) as tx:  # an old schema's row: no park, resolution or subtask columns
+        board._move_scope(tx, narrow, "in_progress", (None, None))  # no IndexError
+        board._renumber_scope(tx, narrow, "in_progress", (None, None), [str(t["id"])])
+    moved = move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_progress",
+        after_id=None,
+    )  # fmt: skip
+    assert moved["status"] == "in_progress"
+
+
+def test_an_unsupported_move_is_counted_uncovered_and_said_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from crewhub_loops.domain import board
+
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "ab"]
+    row = db.query_one("SELECT * FROM tickets WHERE id = ?", (made[0]["id"],))
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        with write_tx(db, None):
+            assert board._move_actions(row, "no_such_status", (None, None)) == ()
+            board._move_actions(row, "no_such_status", (None, None))
+    assert len([r for r in caplog.records if "no row for" in r.getMessage()]) == 1
+
+
+def test_a_reorder_inside_done_that_renumbers_is_covered() -> None:
+    db, _ = world()
+    made = [create_ticket(db, None, actor_id="nick", project="demo", title=n) for n in "abc"]
+    ids = [str(t["id"]) for t in made]
+    for t in made:  # all three to Done
+        move_ticket(db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="done", after_id=None)  # fmt: skip
+    with write_tx(db, None) as tx:  # squeeze two positions to under 1e-6 apart
+        tx.execute("UPDATE tickets SET position = 1 WHERE id = ?", (ids[0],))
+        tx.execute("UPDATE tickets SET position = 1.0000001 WHERE id = ?", (ids[1],))
+    wj.reset_process_state()
+    fresh = db.query_one("SELECT version FROM tickets WHERE id = ?", (ids[2],))
+    move_ticket(
+        db, None, ids[2], actor_id="nick", version=int(fresh["version"]), status="done",
+        after_id=ids[0],
+    )  # fmt: skip
+    assert wj.counts().get(("tickets", "update", "covered"), 0) >= 4, wj.counts()  # it renumbered
+    assert not any(k[2] == "uncovered" for k in wj.counts() if k[0] == "tickets"), wj.counts()
+
+
+def test_a_move_and_a_reorder_on_an_old_schema_pass_with_the_journal_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The schema as it was before migration 050: no park columns, triggers or index."""
+    monkeypatch.setenv(wj.ENV, "off")
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="a")
+    u = create_ticket(db, None, actor_id="nick", project="demo", title="b")
+    with db.write() as conn:
+        for trigger in (
+            "trg_tickets_park_whole",
+            "trg_tickets_park_to_parker",
+            "trg_tickets_park_clear",
+        ):
+            conn.execute(f"DROP TRIGGER {trigger}")
+        conn.execute("DROP INDEX idx_tickets_parked")
+        for col in ("until", "reason", "by", "at", "kept_at", "kept_for"):
+            conn.execute(f"ALTER TABLE tickets DROP COLUMN parked_{col}")
+        assert not [r for r in conn.execute("PRAGMA table_info(tickets)") if "parked" in r[1]]
+    moved = move_ticket(
+        db, None, str(t["id"]), actor_id="nick", version=int(t["version"]), status="in_progress",
+        after_id=None,
+    )  # fmt: skip
+    assert moved["status"] == "in_progress"
+    reordered = move_ticket(
+        db, None, str(u["id"]), actor_id="nick", version=int(u["version"]), status="in_progress",
+        after_id=str(t["id"]),
+    )  # fmt: skip
+    assert reordered["status"] == "in_progress"
+
+
+def test_only_the_generated_trigger_strings_are_accepted() -> None:
+    db, _ = world()
+    with db.write() as conn:
+        good = frozenset(q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)) | {
+            wj._SEQ_TRIGGER
+        }
+    for q in good:
+        wj._temp_only(q, good)
+    first = next(q for q in good if "wj_tickets_i " in q)
+    for bad in (
+        first.replace("main.tickets", "main.labels"),
+        first.replace("SELECT wj_own();", "UPDATE tickets SET title = 'x'; SELECT wj_own();"),
+        first.replace("= 1 BEGIN", "= 1  BEGIN"),  # one space of a generated trigger
+        wj._SEQ_TRIGGER.replace("RAISE(ABORT", "RAISE(IGNORE"),
+        "CREATE TEMP TRIGGER wj_x AFTER INSERT ON main.tickets BEGIN DELETE FROM tickets; END",
+    ):
+        assert bad not in good
+        with pytest.raises(ValueError):
+            wj._temp_only(bad, good)
+    with pytest.raises(ValueError):
+        wj._temp_only(first)  # no generated set: no trigger at all
+
+
+def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None:
+    """A slip in the generator (a column a delete trigger cannot read) fails here, not in a user's
+    write: for each governed table the three operations succeed and each leaves its journal row."""
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")  # installs the journal
+    tid = str(t["id"])
+    with db.write() as conn:
+        names = [r[1] for r in conn.execute("PRAGMA table_info(tickets)")]
+        conn.execute(
+            "INSERT INTO labels (id, project_id, name, color, created_at)"
+            " VALUES ('lb_x', NULL, 'x', 'coral', '2026-01-01T00:00:00Z')"
+        )
+    swap = {"id": "'tk_zz'", "number": "9999", "key": "'DM-9999'"}
+    copy_sql = (  # a copy of the ticket under a new id, number and key
+        f"INSERT INTO tickets ({', '.join(names)}) SELECT "
+        f"{', '.join(swap.get(n, n) for n in names)} FROM tickets WHERE id = ?"
+    )
+    steps = {
+        "tickets": (
+            ("insert", copy_sql),
+            ("update", "UPDATE tickets SET title = 'zz' WHERE id = 'tk_zz'"),
+            ("delete", "DELETE FROM tickets WHERE id = 'tk_zz'"),
+        ),
+        "ticket_labels": (
+            ("insert", "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, 'lb_awaiting_deploy')"),
+            ("update", "UPDATE ticket_labels SET label_id = 'lb_x' WHERE ticket_id = ?"),
+            ("delete", "DELETE FROM ticket_labels WHERE ticket_id = ?"),
+        ),
+    }  # fmt: skip
+    assert set(steps) == set(wj.GOVERNED), "a governed table needs its three steps here"
+    for table, ops in steps.items():
+        for op, sql in ops:
+            with write_tx(db, None) as tx:
+                tx.execute(sql, (tid,) if "?" in sql else ())
+                rows = tx.query("SELECT tbl, op FROM temp.write_journal")
+                assert [(r["tbl"], r["op"]) for r in rows] == [(table, op)], (table, op)
+
+
+def test_a_reused_connection_id_never_inherits_the_old_count() -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE t (a)")
+    wj._own[id(conn)] = (5, 100)  # a dead connection's entry, left under the id this one reuses
+    assert wj.own_changes(conn) == 0  # its total_changes is below the stored one: reset
+    conn.executemany(
+        "INSERT INTO t VALUES (?)", [(i,) for i in range(150)]
+    )  # crosses the old total
+    assert wj.net_changes(conn) == 150
+    wj._own[id(conn)] = (7, conn.total_changes)  # a live connection's count stays
+    assert wj.own_changes(conn) == 7
+
+
+def test_a_failed_statement_after_a_journal_row_does_not_look_like_a_change() -> None:
+    import sqlite3
+
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = ready_ticket(db)  # the journal is installed; the label row exists
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # the 2nd row repeats the 1st: the statement rolls back
+            with pytest.raises(sqlite3.IntegrityError):
+                tx.execute(
+                    "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?), (?, ?)",
+                    (t["id"], "lb_x", t["id"], "lb_x"),
+                )
+    finally:
+        delegated_in_flight.reset(token)  # no delegation_not_consumed: nothing changed
+
+
+def test_a_cancellation_raised_by_a_log_filter_never_reaches_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    class Broken(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            raise asyncio.CancelledError("a broken log filter")
+
+    db, _ = world()
+    broken = Broken()
+    wj.log.addFilter(broken)
+    try:
+        created = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    finally:
+        wj.log.removeFilter(broken)
+    assert (
+        created["title"] == "t"
+    )  # the write committed (an uncovered row was logged by the filter)
+    assert db.query_one("SELECT 1 FROM tickets WHERE id = ?", (created["id"],)) is not None
+    assert not wj.enabled()  # the journal switched itself off
+
+
+def test_an_interpreter_exit_raised_inside_the_journal_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+
+    def stop(*_a: object) -> bool:
+        raise SystemExit(3)
+
+    monkeypatch.setattr(wj, "_covered", stop)
+    with pytest.raises(SystemExit):
+        create_ticket(db, None, actor_id="nick", project="demo", title="t")
+
+
+def test_a_write_that_raises_mid_scope_leaves_the_next_write_unjournalled_as_in_scope() -> None:
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    entry = (wj.Entry("tickets", "update", tid),)
+    with pytest.raises(RuntimeError):
+        with write_tx(db, None) as tx:
+            with wj.authorize(tx, ("ticket.set_fields",), entry):
+                tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
+                raise RuntimeError("the write fails inside its scope")
+    assert tx.write_journal_on is False  # the exit cleared it
+    with db.write() as conn:  # a bare write on the same connection right after
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    with write_tx(db, None) as tx2:  # and the next write_tx starts clean and is judged as itself
+        tx2.execute("UPDATE tickets SET title = 'next' WHERE id = ?", (tid,))
+    assert wj.counts() == {("tickets", "update", "uncovered"): 1}
+
+
+def test_a_statement_checked_in_full_once_is_not_checked_again_but_a_new_one_still_is() -> None:
+    wj.reset_process_state()
+    ok = "DELETE FROM temp.write_journal"
+    wj._temp_only(ok)
+    assert ok in wj._accepted
+    with pytest.raises(ValueError):
+        wj._temp_only("DELETE FROM tickets")  # never accepted, still refused
+    assert "DELETE FROM tickets" not in wj._accepted
+
+
+def test_a_rollback_sqlite_does_itself_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    seen: list[bool] = []
+    with pytest.raises(
+        sqlite3.IntegrityError
+    ):  # the error leaves the block, as a real write's does
+        with write_tx(db, None) as tx:
+            try:
+                tx.execute(
+                    "INSERT OR ROLLBACK INTO principals (id, kind, display_name, created_at)"
+                    " VALUES ('nick', 'user', 'N', 'x')"
+                )
+            finally:
+                seen.append(tx.write_journal_on)  # SQLite ended the transaction: the flag is off
+            raise AssertionError("unreachable")
+    assert seen == [False]
+    with db.write() as conn:  # a bare write on the same connection right after
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
+
+
+def test_a_rolled_back_transaction_does_not_reset_the_own_count_of_a_live_connection() -> None:
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    entry = (wj.Entry("tickets", "update", str(t["id"])),)
+    with db.write() as conn:  # the journal is not installed: tx 1 installs it, then rolls back
+        wj._drop(conn)
+        for name in ("write_journal", "write_scope_open"):
+            conn.execute(f"DROP TABLE temp.{name}")
+    with pytest.raises(RuntimeError):  # tx 1: a scope is opened, the transaction rolls back
+        with write_tx(db, None) as tx:
+            with wj.authorize(tx, ("ticket.set_fields",), entry):
+                tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+                raise RuntimeError("rolled back")
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # tx 2: a no-op delegated write: nothing user-made changed
+            with wj.authorize(tx, ("ticket.set_fields",), ()):
+                pass
+    finally:
+        delegated_in_flight.reset(token)
+
+
+def test_a_rollback_in_a_query_with_returning_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.reset_process_state()
+    with pytest.raises(sqlite3.IntegrityError):
+        with write_tx(db, None) as tx:
+            try:
+                tx.query(
+                    "INSERT OR ROLLBACK INTO principals (id, kind, display_name, created_at)"
+                    " VALUES ('nick', 'user', 'N', 'x') RETURNING id"
+                )
+            finally:
+                assert tx.write_journal_on is False
+    with db.write() as conn:
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
+
+
+def test_a_plugin_write_that_sqlite_rolled_back_ends_the_journal_for_the_next_bare_write() -> None:
+    import sqlite3
+
+    from fastapi import APIRouter
+
+    from crewhub_loops.contracts.plugins import PluginManifest
+    from crewhub_loops.plugins.context import PluginContext
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    with db.write() as w:
+        w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+        w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    wj.reset_process_state()
+    with pytest.raises(sqlite3.OperationalError, match="no transaction"):
+        with ctx.write() as own:
+            with pytest.raises(sqlite3.IntegrityError):
+                own.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+            assert own._tx.write_journal_on is False  # ended in the block, before its exit
+    with db.write() as conn:
+        conn.execute("UPDATE tickets SET title = 'bare' WHERE id = ?", (tid,))
+        assert conn.execute("SELECT count(*) FROM temp.write_journal").fetchone()[0] == 0
+    assert wj.counts() == {}
+
+
+def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
+    """A write that reaches the connection of a `Tx` directly would escape the check that ends the
+    journal after a rollback SQLite did itself. Allowed: `tx.py` (the road), the journal's own
+    statements, and `inventory.py`'s `_Rows` (a reader of its own, not a `Tx`)."""
+    import re
+    from pathlib import Path
+
+    src = Path(wj.__file__).resolve().parents[1]
+    allowed = {"domain/tx.py", "domain/write_journal.py", "domain/inventory.py"}
+    direct = re.compile(r"\.conn\.execute(?:many)?\(")
+    found = sorted(
+        str(path.relative_to(src))
+        for path in src.rglob("*.py")
+        if str(path.relative_to(src)) not in allowed and direct.search(path.read_text())
+    )
+    assert found == []
