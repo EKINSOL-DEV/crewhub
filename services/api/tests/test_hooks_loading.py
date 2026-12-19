@@ -220,6 +220,7 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
+        assert [i for i in installed["impls"] if i["feature"] == "git"] == []  # git adds no hook
         # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order CAN differ
         # from the sorted one (from S5 on it does). That is harmless because every route lives under
         # its own plugin's prefix: each route ACTUALLY mounted on the app is one the registry says
@@ -328,6 +329,7 @@ def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
     schema_sql = "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?"
     for folder, manifest in moved:
         applied = migrations.apply(db, manifest.id, folder)  # what its SDK 1 days left behind
+        assert applied == {"bitbucket": 1, "git": 2, "hello": 1}[manifest.id]  # pinned, not derived
         rows = []
         for insert, select in seeds[manifest.id]:
             with db.write() as conn:

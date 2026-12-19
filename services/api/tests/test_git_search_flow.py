@@ -181,3 +181,30 @@ def test_git_never_takes_the_folders_only_key_as_this_computer_and_asks_the_hand
     assert [r["host_id"] for r in db.query("SELECT host_id FROM p_git_rate")] == [mac], (
         "one allowance row in use, this computer's"
     )
+
+    # the rate answer comes (this computer's own watch pass takes the tasks and answers the rate one):
+    # the next tick settles it and, the allowance being open, asks the three project tasks
+    claimed = host_tasks.claim_for_host(db, mac)
+    rate_task = next(t for t in claimed if t["task"] == "git.gh.rate")
+    window = {"remaining": 5000, "reset": "2099-01-01T00:00:00Z"}
+    host_tasks.answer(db, None, mac, rate_task["id"], "ok", 1, {"core": window, "graphql": window})
+    tick()
+    asked = db.query(
+        "SELECT host_id, task FROM host_tasks WHERE task <> 'git.gh.search' ORDER BY task"
+    )
+    assert [(r["host_id"], r["task"]) for r in asked] == [
+        (mac, "git.gh.commits"),
+        (mac, "git.gh.issues"),
+        (mac, "git.gh.prs"),
+        (mac, "git.gh.rate"),
+    ]
+    kept = db.query("SELECT kind, task_id, page FROM p_git_last ORDER BY kind")
+    assert [(r["kind"], r["page"], r["task_id"] is not None) for r in kept] == [
+        ("commits", 1, True),
+        ("issues", 1, True),
+        ("prs", 1, True),
+    ], "each of the three tasks has its own p_git_last row, waiting for its answer"
+    rate = db.query_one("SELECT core_remaining, graphql_remaining, task_id FROM p_git_rate")
+    assert rate is not None and rate["task_id"] is None and rate["core_remaining"] < 5000, (
+        "the rate answer was settled, and the dispatch spent against it"
+    )
