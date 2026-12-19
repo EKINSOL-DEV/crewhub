@@ -5,7 +5,7 @@ changes, and nothing here is ever called by the registry. (The catalogue metadat
 which lives on, is `domain/feature_catalogue.manifest_meta`.)
 
 A timer is named in ONE place, `timer_jobs` (`every 60s`, then `every 60s #2`): `declarations`
-does not repeat it, and `describe()` lists timers from the registry's job table."""
+does not repeat it, and `describe_installed()` lists timers from the registry's job table."""
 
 from typing import TYPE_CHECKING
 
@@ -18,8 +18,8 @@ if TYPE_CHECKING:  # the context pulls in the whole write path; the adapter only
 
 def timer_jobs(ctx: "PluginContext") -> tuple[Job, ...]:
     """The `ctx.every` timers as jobs, for the start-list comparison only (the handler is the
-    plugin's own function and is never called through the registry). Named as `declarations`
-    names them: `every 60s`, then `every 60s #2`."""
+    plugin's own function and is never called through the registry). The ONE place a timer is
+    named: `every 60s`, then `every 60s #2`."""
     seen: dict[int, int] = {}
     out: list[Job] = []
     for raw, fn in ctx.timers:

@@ -203,9 +203,11 @@ A plugin panel on Settings > Plugins (a plugin's settings live in its own tab fo
 
 This section describes what exists in the code today. It is not yet in the skill (`skills/crewhub-plugin/SKILL.md`): a skill text change needs its own reviewed record. If this page and the code differ, the code wins. No plugin uses SDK 2 yet: git, bitbucket and hello are SDK 1 and load exactly as before.
 
-**What step 7 does and does not do.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did, and calls nobody. No hook executes in step 7 (the mode switch and its `execute` path are built and tested, and a later step turns on one hook at a time). What was recorded is in memory and is written as one INFO log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors). There is no table and no route for it.
+**What step 7 does and does not do.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did, and calls nobody. No hook executes in step 7 (the mode switch and its `execute` path are built and tested, and a later step turns on one hook at a time). What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed.
 
-**An SDK 2 plugin** says `"sdk": 2` and `"requires": {"hooks": ">=2.0.0 <3.0.0"}` in `plugin.json` (the server's hook API is `2.0.0`; a manifest whose range does not hold stops the start with `hooks_invalid`). Its `register(ctx)` returns the functions marked with `@hookimpl("<hook name>")`. Registration is checked as a whole before the start goes on: an unknown hook, an argument the hook does not pass, a coroutine, a generator, a duplicate, a phase or a wrapper (core only) stops the start with one sentence naming the feature.
+**When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
+
+**An SDK 2 plugin** says `"sdk": 2` and `"requires": {"hooks": ">=2.0.0 <3.0.0"}` in `plugin.json`. The server's hook API is `2.0.0`: an SDK 2 manifest with no range stops the start with `hooks_invalid`, and one whose range does not hold with `invalid_manifest`. Its `register(ctx)` is a plain synchronous function that returns nothing: inside it the plugin hands each function marked with `@hookimpl("<hook name>")` to `ctx.hooks.register(fn)` (a returned value, an `async def` or a generator stops the start with `hooks_invalid`). Registration is checked as a whole before the start goes on: an unknown hook, an argument the hook does not pass, a coroutine, a duplicate, a phase or a wrapper (core only) stops the start with one sentence naming the feature.
 
 **The hooks that exist:**
 
@@ -213,20 +215,20 @@ This section describes what exists in the code today. It is not yet in the skill
 | --- | --- | --- | --- |
 | `on_state_changed` | isolate | a feature was switched on or off for a project | not yet: declared only |
 | `on_unload` | collect | the server is stopping | observed at shutdown (dependents before what they need) |
-| `on_event` | isolate | an event was emitted, in its transaction, before the commit | observed on every event |
+| `on_event` | isolate | an event was emitted, in its transaction, before the commit | observed on every event of a project |
 | `after_event` | deferred | the same event, after the commit | observed; the durable worker comes in a later step |
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 
 **Events** are declared once, from the server's closed event lists (type, whether it is on the admin list, whether it is an activity-feed row, and the name of its payload schema where `contracts/events.py` has one). Who may SEE an event stays decided by the visibility rule, not by the declaration.
 
-**Jobs** (`Job(id, cadence, handler, budget)`): a cadence from 60 to 86400 seconds, as `ctx.every`; only the core's own registrations may go down to 20 seconds. The timers of an SDK 1 plugin are listed as jobs, and the loader's start list is compared with the registry's job list (a difference is counted and logged once). The loader still starts its own timers.
+**Jobs** (`Job(id, cadence, handler, budget)`) are an internal facility awaiting plugin integration: an SDK 2 plugin cannot register a job yet (the loader passes none). The rules are in place: a cadence from 60 to 86400 seconds, as `ctx.every`, and only the core's own registrations may go down to 20 seconds. The timers of an SDK 1 plugin are listed as jobs, and the loader's start list is compared with the registry's job list (a difference is counted and logged once). The loader still starts its own timers.
 
-**Commands** a feature may ask the server for are a closed list (`comment.create`, `host_task.ask`, `audit.record`), each only if the feature declared it, and each as the caller's own principal through the write functions the routes use.
+**Commands** a feature may ask the server for are a closed list (`comment.create`, `host_task.ask`, `audit.record`) and an internal facility awaiting plugin integration: an SDK 2 plugin cannot declare or use a command yet (the loader passes none). When it can, each command needs the feature's declaration and acts as the caller's own principal through the write functions the routes use.
 
-**The boot check.** Every hook has either a known call site or is marked `declared_only`; a hook with neither stops the start.
+**The boot check.** Every hook has exactly one of a known call site (an observing site counts) and `declared_only`; a hook with neither, or with both, stops the start.
 
-**`describe()`** of the registry (specs, implementations, declarations, jobs, capabilities) is plain, sorted data and the input of the generated docs of a later step.
+**The description of the API** (`describe_api`: the version, the hooks with their kind, arguments and whether the server calls them, the declared event types, the closed command names and the job limits) is plain, sorted data that depends on code only, and is the input of the generated docs of a later step. What THIS installation registered (`describe_installed`: implementations, declarations, jobs, capabilities) is separate and changes with every plugin installed.
 
 ### Policy: pending the owner's decision
 

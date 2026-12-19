@@ -3,14 +3,19 @@ two tests."""
 
 import importlib
 import json
+import logging
 from typing import Any
+
+import pytest
 
 from crewhub_loops.hooks import Dispatcher, Registration, Registry, hookimpl
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import Job
-from crewhub_loops.hooks.registry import check_pending
+from crewhub_loops.hooks.registry import DECLARATION_SPEC, check_pending
 from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins import hook_load, loader
+from crewhub_loops.plugins.errors import PluginError
 
 
 def noop() -> None: ...
@@ -20,7 +25,9 @@ def noop() -> None: ...
 def _on_event(event_type: str) -> None: ...
 
 
-def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check() -> None:
+def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     forgotten = HookSpec("forgotten", Kind.COLLECT)  # declared, nobody calls it, nobody said so
     both = HookSpec(
         "both", Kind.COLLECT, caller="hooks.dispatch.Dispatcher.unload", declared_only=True
@@ -33,9 +40,23 @@ def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check() -
             *module, owner, name = spec.caller.split(".")
             holder = getattr(importlib.import_module("crewhub_loops." + ".".join(module)), owner)
             assert callable(getattr(holder, name)), spec.caller
+    # the check is in `load()`: a hook with neither stops the start, with a sentence naming it
+    monkeypatch.setattr(hook_load, "SPECS", (*SPECS, forgotten))
+    with pytest.raises(PluginError, match="forgotten: each names exactly one") as stopped:
+        hook_load.load(
+            manifests=[],
+            sdk1_contexts={},
+            sdk2=[],
+            load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
+            migrate=lambda m, f: None,
+            services={},
+        )
+    assert stopped.value.reason == "hooks_invalid"
 
 
-def test_describe_is_stable_and_the_observation_report_is_one_bounded_line() -> None:
+def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     regs = [
         Registration("aa", (_on_event,), rank=0, jobs=(Job("b", 120, noop), Job("a", 60, noop))),
         Registration("bb", rank=1, jobs=(Job("c", 300, noop),)),
@@ -47,20 +68,38 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line() -> 
         return registry
 
     one, two = built(regs), built(regs[::-1])
-    assert one.describe() == two.describe()  # registration order never shows
-    text = json.dumps(one.describe(), sort_keys=True)
-    assert json.loads(text) == one.describe()  # plain data all the way down
-    described = one.describe()
-    assert sorted(described) == ["capabilities", "declared", "impls", "jobs", "specs"]
-    assert [j["id"] for j in described["jobs"]] == ["a", "b", "c"]  # by rank, feature, job id
-    assert {s["name"]: s["caller"] or "declared only" for s in described["specs"]} == {
-        "after_event": "hooks.dispatch.Dispatcher.observe_event",
-        "on_event": "hooks.dispatch.Dispatcher.observe_event",
-        "on_state_changed": "declared only",
-        "on_unload": "hooks.dispatch.Dispatcher.unload",
+    assert one.describe_installed() == two.describe_installed()  # registration order never shows
+    d = Dispatcher(one, events=[EventDecl("ticket.created", False, True, "SomePayload")])
+    api = d.describe_api("2.0.0")
+    assert api == Dispatcher(
+        two, events=[EventDecl("ticket.created", False, True, "SomePayload")]
+    ).describe_api("2.0.0")
+    assert json.loads(json.dumps(api)) == api  # plain data all the way down
+    assert sorted(api) == ["commands", "events", "job_limits", "specs", "version"]  # pinned
+    assert sorted(d.describe_installed()) == ["capabilities", "declared", "impls", "jobs"]
+    assert api["job_limits"] == {"min": 60, "core_min": 20, "max": 86400}
+    assert api["events"] == [
+        {
+            "type": "ticket.created",
+            "in_admin_list": False,
+            "in_feed": True,
+            "payload": "SomePayload",
+        }
+    ]
+    # the API part is code only: it never changes with what is installed, and names no internal path
+    assert api == Dispatcher(
+        Registry(SPECS), events=[EventDecl("ticket.created", False, True, "SomePayload")]
+    ).describe_api("2.0.0")
+    assert all("caller" not in spec for spec in api["specs"])
+    assert {s["name"]: s["status"] for s in api["specs"]} == {
+        "after_event": "called",
+        "on_event": "called",
+        "on_state_changed": "declared_only",
+        "on_unload": "called",
     }
+    assert [j["id"] for j in d.describe_installed()["jobs"]] == ["a", "b", "c"]  # rank, feature, id
+    assert {v for v in DECLARATION_SPEC.values() if v} <= {s.name for s in SPECS}  # real spec names
     # the report: counts by hook, no names, one line
-    d = Dispatcher(one, events=[EventDecl("ticket.created", False, True)])
     unit: Any = type("U", (), {"enabled": lambda self, p: frozenset({"aa"})})()
     for project in ("pr_1", "pr_1", "pr_2"):
         d.observe_event(d.session(unit), "ticket.created", project, {})
@@ -75,3 +114,19 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line() -> 
     }
     line = d.report_line()
     assert "\n" not in line and line.startswith("hooks observation: calls: on_event=3;")
+    # at shutdown the loader logs it ONCE; a raising log call or a broken report stops nothing
+    services: dict[str, object] = {"hooks": d}
+    plugins = loader.PluginRegistry(report_observation=hook_load.report_observer(services))
+    with caplog.at_level(logging.INFO, logger=hook_load.log.name):
+        loader.unload_plugins(plugins)
+    assert [r.getMessage() for r in caplog.records if r.name == hook_load.log.name] == [line]
+
+    def raising(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the log call fails")
+
+    monkeypatch.setattr(hook_load.log, "info", raising)
+    loader.unload_plugins(plugins)  # a raising logger: the shutdown goes on
+    monkeypatch.setattr(d, "report_line", raising)
+    hook_load._LOST.clear()
+    loader.unload_plugins(plugins)  # a broken report: one trace, the shutdown goes on
+    assert "the observation report could not be built" in hook_load._LOST

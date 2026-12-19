@@ -154,11 +154,17 @@ def report_observer(services: Mapping[str, object]) -> Callable[[], None]:
     dispatcher = services.get(HOOKS_SERVICE_KEY)
 
     def report() -> None:
-        if isinstance(dispatcher, Dispatcher):
-            try:
-                log.info("%s", dispatcher.report_line())
-            except BaseException:  # noqa: BLE001, S110 - a report never stops a shutdown
-                pass
+        if not isinstance(dispatcher, Dispatcher):
+            return
+        try:
+            line = dispatcher.report_line()
+        except Exception:  # noqa: BLE001 - a bug in the report leaves ONE trace, never a stop
+            observation_lost("the observation report could not be built")
+            return
+        try:
+            log.info("%s", line)
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
 
     return report
 
@@ -232,7 +238,7 @@ def load(
     pending = check_pending(SPECS)  # the boot check: no hook declared and forgotten
     if pending:
         raise PluginError(
-            f"hooks {', '.join(pending)} have neither a call site nor declared_only",
+            f"hooks {', '.join(pending)}: each names exactly one of a call site and declared_only",
             reason="hooks_invalid",
         )
     sdk2_ids = {m.id for _, m in sdk2}

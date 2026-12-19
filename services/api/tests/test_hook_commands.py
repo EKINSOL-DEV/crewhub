@@ -118,7 +118,7 @@ def test_a_feature_reaches_only_the_commands_it_declared_here_and_while_the_unit
         with pytest.raises(HookRegistrationError) as refused:
             dispatcher(bad)
         assert refused.value.feature_id == "xx"
-    data = d.registry.describe()
+    data = d.registry.describe_installed()
     assert json.loads(json.dumps(data)) == data
     assert data["capabilities"] == [
         {"feature": "aa", "commands": ["audit.record"], "host_tasks": []}

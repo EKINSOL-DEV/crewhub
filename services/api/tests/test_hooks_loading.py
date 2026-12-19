@@ -139,8 +139,12 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
-        seen = [(d["feature"], d["kind"], d["name"]) for d in registry.describe()["declared"]]
-        jobs = [(j["feature"], j["id"], j["cadence"]) for j in registry.describe()["jobs"]]
+        seen = [
+            (d["feature"], d["kind"], d["name"]) for d in registry.describe_installed()["declared"]
+        ]
+        jobs = [
+            (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
+        ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
     assert seen == [
         ("bitbucket", "route", "GET /projects/{slug}/machine"),
@@ -209,7 +213,7 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
         assert {s.name: dispatcher.mode(s.name) for s in SPECS} == {
             s.name: Mode.OBSERVE for s in SPECS
         }
-        data = dispatcher.registry.describe()
+        data = dispatcher.registry.describe_installed()
         # it requires `old` (SDK 1): the rank comes from the whole graph, so it is 1
         assert [(i["feature"], i["spec"], i["rank"]) for i in data["impls"]] == [
             ("automations", "on_event", 0),  # the core's own, in observation (S5)

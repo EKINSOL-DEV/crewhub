@@ -1,7 +1,7 @@
 """CL-852 (S1): what a hook IS: its name, its failure policy and its arguments.
 
 The policy follows the analysis (CL-844 §3, "Failure rules"). A spec is plain data, so the
-generated docs of a later step can list every hook from `Registry.describe()`.
+generated docs of a later step can list every hook from `Registry.describe_api()`.
 
 * `veto`: a mandatory guard or effect. Any exception from an implementation stops the call and
   reaches the caller unchanged; the caller's transaction rolls back.
@@ -68,7 +68,8 @@ class HookSpec:
     # the order is exactly the feature rank, highest first.
     reverse: bool = False
     # S7, the boot check: WHERE the server calls this hook (a dotted path to the function, below
-    # `crewhub_loops`), or `declared_only=True` when no call site exists yet. A spec with neither,
+    # `crewhub_loops`; an OBSERVING site counts, nothing need execute it yet), or
+    # `declared_only=True` when no call site exists yet. A spec with neither,
     # or with both, stops the start (`registry.check_pending`): no hook is declared and forgotten.
     caller: str = ""
     declared_only: bool = False

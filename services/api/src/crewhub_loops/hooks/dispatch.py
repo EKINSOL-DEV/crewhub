@@ -157,6 +157,27 @@ class Dispatcher:
                 self.record_lost()
             return 0
 
+    def describe_api(self, version: str) -> dict[str, Any]:
+        """The hook API for a generated page: the registry's specs, commands and job limits, plus
+        the version (the caller's: this package imports nothing of the server) and every declared
+        event type. Code only; never what was loaded."""
+        data = self.registry.describe_api()
+        data["version"] = version
+        data["events"] = [
+            {
+                "type": e.type,
+                "in_admin_list": e.in_admin_list,
+                "in_feed": e.in_feed,
+                "payload": e.payload,
+            }
+            for e in self._events.values()
+        ]
+        return dict(sorted(data.items()))
+
+    def describe_installed(self) -> dict[str, Any]:
+        """What this installation registered (`Registry.describe_installed`)."""
+        return self.registry.describe_installed()
+
     def report(self) -> dict[str, object]:
         """The observation as plain, bounded data (the input of the one INFO line at shutdown):
         what WOULD have been called, by hook (calls, and how many different feature/project
