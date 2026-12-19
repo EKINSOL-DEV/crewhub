@@ -97,6 +97,75 @@ def test_the_guard_sees_every_spelling_and_leaves_the_own_handles_alone() -> Non
         assert not violations(fine), fine
 
 
+# Inside `db/` every use of `_shared_conn` sits lexically in a `with self.lock:` block, except these
+# reviewed sites: (file, function) -> (how many sites, why no other thread can be in the connection).
+# An entry that does not match EXACTLY that many sites fails (a stale or a grown entry).
+UNLOCKED = {
+    ("connection.py", "__init__"): (
+        8,
+        "the object is being built: no other thread has it yet (and a failed open closes it)",
+    ),
+    ("connection.py", "authorizer_open"): (1, "only the id() of the object: no statement"),
+    ("connection.py", "owns"): (1, "an identity comparison: no statement"),
+    ("connection.py", "authorizing"): (
+        1,
+        "a local alias taken just before the `with self.lock:`; every use of it is inside",
+    ),
+}
+
+
+def unlocked_uses(text: str) -> list[str]:
+    """The functions that name `_shared_conn` outside a `with self.lock:` block (one entry per site).
+    A function defined inside a lock block runs later, so its body starts outside the lock."""
+    out: list[str] = []
+
+    def is_lock(item: ast.withitem) -> bool:
+        e = item.context_expr
+        return (
+            isinstance(e, ast.Attribute)
+            and e.attr == "lock"
+            and isinstance(e.value, ast.Name)
+            and e.value.id == "self"
+        )
+
+    def walk(node: ast.AST, fn: str, locked: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                walk(child, child.name, False)
+            elif isinstance(child, ast.With | ast.AsyncWith):
+                held = locked or any(is_lock(i) for i in child.items)
+                for item in child.items:  # the lock expression itself is outside what it guards
+                    walk(item, fn, locked)
+                for stmt in child.body:
+                    walk(ast.Module(body=[stmt], type_ignores=[]), fn, held)
+            else:
+                if (isinstance(child, ast.Attribute) and child.attr == NAME) and not locked:
+                    out.append(fn)
+                walk(child, fn, locked)
+
+    walk(ast.parse(text), "<module>", False)
+    return out
+
+
+def test_the_guard_of_the_lock_sees_a_use_outside_it_and_a_stale_entry() -> None:
+    assert unlocked_uses("class D:\n    def f(self):\n        return self._shared_conn\n") == ["f"]
+    inside = "class D:\n    def f(self):\n        with self.lock:\n            return self._shared_conn\n"
+    assert unlocked_uses(inside) == []
+    later = (
+        "class D:\n    def f(self):\n        with self.lock:\n"
+        "            def g():\n                return self._shared_conn\n"
+    )
+    assert unlocked_uses(later) == ["g"]  # a function defined in the block runs outside it
+
+
+def test_every_use_of_the_shared_connection_in_db_sits_inside_the_lock_or_is_reviewed() -> None:
+    found: dict[tuple[str, str], int] = {}
+    for p in sorted((API / "src" / "crewhub_loops" / "db").glob("*.py")):
+        for fn in unlocked_uses(p.read_text(encoding="utf-8")):
+            found[(p.name, fn)] = found.get((p.name, fn), 0) + 1
+    assert found == {key: count for key, (count, _why) in UNLOCKED.items()}
+
+
 def test_no_module_outside_the_database_package_names_the_shared_connection() -> None:
     src = API / "src" / "crewhub_loops"
     found = [
