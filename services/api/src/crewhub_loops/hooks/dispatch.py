@@ -148,10 +148,13 @@ class Dispatcher:
         other hook. In `observe` mode (the default, all of step 7) it records what WOULD be called,
         dependents before what they need, and calls nothing; in `execute` mode every
         implementation runs in that order and one failing never stops the others (a collect
-        hook). Returns how many failed. An SDK 1 plugin's `ctx.on_unload` undos are the loader's
-        own and unchanged. Never raises into a shutdown."""
+        hook). Returns how many failed. An implementation that raised is logged ONCE per feature, by
+        the exception class only (`hooks: on_unload: <feature> raised (<Class>)`). An SDK 1 plugin's
+        `ctx.on_unload` undos are the loader's own and unchanged. Never raises into a shutdown."""
         try:
             outcome = Session(self, _InstallationUnit()).call(ON_UNLOAD.name)
+            for failure in outcome.failures:
+                self.warn_once(ON_UNLOAD.name, f"{failure.feature_id} raised ({failure.error})")
             return len(outcome.failures)
         except Exception:  # noqa: BLE001 - observation-grade: nothing here stops a shutdown
             try:

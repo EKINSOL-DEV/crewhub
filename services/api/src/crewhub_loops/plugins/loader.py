@@ -713,7 +713,8 @@ class PluginLifecycle:
     """CL-858 S7: the order of the plugins' whole life behind ONE port of two methods, so the
     lifespan names neither the steps nor their order.
 
-    `open(app, state)`: load every plugin (`setup_plugins`), then start the timers they registered.
+    `open(app, state)`: load every plugin (`setup_plugins`), switch `on_unload` to execute (S8: the
+    one hook that is not in observe), then start the timers they registered.
     `close()`: stop the timers (a run in flight ends before the database closes), then run the
     SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Exactly the calls the lifespan
     made before, in the same order, with the same errors: an exception from a step propagates and
@@ -729,6 +730,9 @@ class PluginLifecycle:
 
     def open(self, app: FastAPI, state: AppState) -> PluginRegistry:
         registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
+        hook_load.execute_unloads(
+            state.services
+        )  # S8: `on_unload` runs at the stop (the only hook)
         self._start_timers(registry)
         self._registry = registry  # set only when the whole start went through
         return registry
