@@ -129,12 +129,20 @@ class Table:
     jobs: tuple[JobEntry, ...] = ()
 
 
-def _routes(reg: Registration) -> tuple[Route, ...]:
-    if not isinstance(reg.routes, tuple) or not all(
-        isinstance(r, Route) and r.method and r.path for r in reg.routes
+def check_routes(feature_id: str, routes: tuple[Route, ...]) -> tuple[Route, ...]:
+    """A feature's routes as a tuple of `Route`, each with a method and a path that are text.
+    The registry applies it at publication (strict, for an SDK 2 feature); the loader applies it
+    to an SDK 1 plugin's routes where a refusal must not stop a start that worked before."""
+    if not isinstance(routes, tuple) or not all(
+        isinstance(r, Route)
+        and isinstance(r.method, str)
+        and isinstance(r.path, str)
+        and r.method
+        and r.path
+        for r in routes
     ):
-        raise HookRegistrationError(f"feature {reg.feature_id}: routes are a tuple of routes")
-    return reg.routes
+        raise HookRegistrationError(f"feature {feature_id}: routes are a tuple of routes")
+    return routes
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -178,7 +186,7 @@ class Registry:
                     raise HookRegistrationError(f"feature {reg.feature_id}: core is True or False")
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
-                routes.extend((reg.feature_id, r) for r in _routes(reg))
+                routes.extend((reg.feature_id, r) for r in check_routes(reg.feature_id, reg.routes))
                 declared.extend((reg.feature_id, d) for d in _declarations(reg))
                 caps = check_capabilities(reg.feature_id, reg.commands, reg.host_tasks)
                 if caps.commands:
@@ -426,7 +434,9 @@ __all__ = [
     "JobEntry",
     "Registration",
     "Registry",
+    "Route",
     "Table",
     "check_capabilities",
     "check_pending",
+    "check_routes",
 ]

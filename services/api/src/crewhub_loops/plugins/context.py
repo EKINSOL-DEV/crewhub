@@ -171,6 +171,17 @@ class OwnTables:
 
 
 class ContextBase:
+    """What a plugin context gives under every SDK: the router, the readers and writers, the
+    helpers, the timers and the secret handle. Two private facts about WHEN, both set by the loader
+    and never by a plugin's own call: the registration window (`registering()`: `in_register` is
+    true only inside it, and it closes in a `finally`), and whether the database is open yet.
+    `SHUT_UNTIL_OPENED` is the policy of a class: a context that starts with the database shut
+    (the SDK 2 contexts of S3: they register BEFORE their migrations ran) refuses every database
+    road, `ctx.secret` included, until the loader calls `_open_database()` after the plugin was
+    validated and migrated. An SDK 1 context starts open: its migrations ran before `register`."""
+
+    SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) starts open
+
     def __init__(
         self,
         manifest: PluginManifest,
@@ -185,20 +196,58 @@ class ContextBase:
         # CL-852 (S3): who is switched on where is read through the feature state store; a context
         # built without the app's own (a test) gets one of its own, which checks as it reads
         self._states = feature_states if feature_states is not None else FeatureStateStore()
-        self.secret = secret  # bound at load to this plugin's id and declared names (secrets.py)
+        # bound at load to this plugin's id and declared names (secrets.py); it reads the secret
+        # store's own database handle, so `ctx.secret` goes through the same gate as every road
+        self._secret = secret
         self._transport = transport
         self.manifest = manifest
         self.router = router
         self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
-        self.in_register = False  # set by the loader while `register(ctx)` runs (CL-768)
+        self._registering = False  # true only inside `registering()` (CL-768's `in_register`)
+        self._shut = self.SHUT_UNTIL_OPENED
         self._warned: set[str] = set()
 
+    @property
+    def in_register(self) -> bool:
+        """True while the loader runs this plugin's `register(ctx)` (CL-768: a name the SDK removed
+        refuses with `sdk_removed` there). Read-only: the window is the loader's."""
+        return self._registering
+
+    @contextmanager
+    def registering(self) -> Iterator[None]:
+        """The loader's registration window: open for exactly the call of `register(ctx)`, closed
+        in a `finally` whatever happens inside."""
+        self._registering = True
+        try:
+            yield
+        finally:
+            self._registering = False
+
+    def _open_database(self) -> None:
+        """The loader's, once the plugin was validated and its migrations ran (S3). Nothing a
+        plugin does reaches this: it is not part of the SDK's names."""
+        self._shut = False
+
     def _gate(self) -> None:
-        """Called before EVERY use of the database. A context that must keep the database shut at
-        some moment (an SDK 2 plugin while its `register` runs, CL-858 S3) refuses here, in one
-        place, for every name present and future. This one never refuses."""
+        """Called before EVERY use of the database. While the database is shut it refuses here, in
+        one place, for every name present and future (a plugin that registered before its tables
+        exist must not touch the database, so the start stops with `hooks_invalid`)."""
+        if self._shut:
+            raise PluginError(
+                f"plugin {self.id}: the database is not open yet: use it in a route or a timer,"
+                " not while register(ctx) runs",
+                reason="hooks_invalid",
+                plugin=self.id,
+            )
+
+    def secret(self, name: str) -> str | None:
+        """The value of a secret this plugin declares (a human admin set it on the Settings
+        screen), None when it is not set or cannot be opened; any other name is refused. It reads
+        the secret store, so it passes the same gate as every database road."""
+        self._gate()
+        return self._secret(name)
 
     @property
     def _db(self) -> Database:
@@ -392,7 +441,9 @@ class ContextBase:
 class PluginContext(ContextBase):
     """The SDK 1 context: everything `ContextBase` gives, plus `ctx.on_unload` and the names CL-768
     removed (a refusal in words, for a plugin made for the older SDK). Its behaviour is exactly what
-    `PluginContext` was before it was split."""
+    `PluginContext` was before it was split. Its database is open from the start."""
+
+    SHUT_UNTIL_OPENED = False
 
     def __init__(
         self,

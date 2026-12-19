@@ -6,9 +6,11 @@ import ast
 import json
 import types
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
@@ -16,9 +18,10 @@ from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain.feature_catalogue import manifest_meta
 from crewhub_loops.hooks import Mode
 from crewhub_loops.hooks.errors import HookRegistrationError
-from crewhub_loops.hooks.registry import Registry
+from crewhub_loops.hooks.registry import Registry, Route
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
+from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
 from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
@@ -170,20 +173,59 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
 
 
 def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
-    """CL-858 (S2): every database touch of a plugin context goes through `_db`, whose `_gate` is
-    the one place a context can keep the database shut (an SDK 2 plugin while it registers). So a
-    name added later is gated too. The source is read: `_database` is named in `__init__` (the
-    assignment) and in `_db` (the gate) and nowhere else; a method that reads it directly fails."""
-    path = ROOT / "services/api/src/crewhub_loops/plugins/context.py"
-    tree = ast.parse(path.read_text())
+    """CL-858 (S2): every database road of a plugin context, `ctx.secret` included, goes through
+    `_db` and its `_gate`; the loader alone opens it. The source of every `plugins/*.py` is read
+    (`async def` too): `_database` is named in `__init__` (the assignment) and in `_db` only. And
+    the gate BITES: a context that starts shut refuses before it reaches the database, an SDK 1
+    context starts open, the registration window closes on failure and cannot be set by a plugin."""
     users = {
-        fn.name
-        for fn in ast.walk(tree)
-        if isinstance(fn, ast.FunctionDef)
+        (path.name, fn.name)
+        for path in sorted((ROOT / "services/api/src/crewhub_loops/plugins").glob("*.py"))
+        for fn in ast.walk(ast.parse(path.read_text()))
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
         for node in ast.walk(fn)
         if isinstance(node, ast.Attribute) and node.attr == "_database"
     }
-    assert users == {"__init__", "_db"}
+    assert users == {("context.py", "__init__"), ("context.py", "_db")}
+    manifest = PluginManifest.model_validate(
+        {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 1}
+    )
+    database: Any = object()  # never reached while the gate is shut
+    shut = ContextBase(manifest, database, None, APIRouter(), lambda name: "secret")  # type: ignore[arg-type]
+    for road in (lambda: shut.read, lambda: shut.secret("x"), lambda: shut.project("a")):
+        with pytest.raises(PluginError) as refused:
+            road()
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "probe")
+    shut._open_database()  # noqa: SLF001  (the loader's call)
+    assert shut.read is database and shut.secret("x") == "secret"
+    old = PluginContext(manifest, database, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    assert old.read is database  # SDK 1: open from the start
+    with pytest.raises(RuntimeError), old.registering():
+        assert old.in_register
+        raise RuntimeError
+    assert not old.in_register  # closed in a finally
+    with pytest.raises(AttributeError):
+        old.in_register = True  # type: ignore[misc]
+
+
+def test_an_sdk1_route_with_a_malformed_method_never_stops_a_start() -> None:
+    """CL-858 (S2): what an SDK 1 plugin contributes is observation; a route the registry would
+    refuse (a method that is an empty string, which loaded fine before) is dropped from the record
+    inside `_declared`'s fallback, and the plugin is registered with nothing. A good one is read."""
+    manifest = PluginManifest.model_validate(
+        {"id": "old", "version": "1.0.0", "title": "Old", "sdk": 1}
+    )
+
+    def contributes(methods: list[str]) -> Any:
+        router = APIRouter(prefix="/api/plugins/old")
+        router.add_api_route("/projects/{slug}/x", lambda slug: {}, methods=methods)
+        return SimpleNamespace(router=router, timers=[], undo=[])
+
+    bad = hook_load._declared(manifest, contributes(["GET", ""]), 0)  # noqa: SLF001
+    assert bad.routes == () and bad.feature_id == "old"
+    Registry(SPECS).publish([bad])  # and it publishes
+    good = hook_load._declared(manifest, contributes(["GET"]), 0)  # noqa: SLF001
+    assert good.routes == (Route("GET", "/projects/{slug}/x"),)
 
 
 def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(

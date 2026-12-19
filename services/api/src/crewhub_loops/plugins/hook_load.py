@@ -34,6 +34,7 @@ from crewhub_loops.hooks.registry import (
     Registry,
     check_capabilities,
     check_pending,
+    check_routes,
 )
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
@@ -148,12 +149,17 @@ def observation_lost(what: str) -> None:
             pass
 
 
-def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
+def _declared(manifest: PluginManifest, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
-    start that worked before (the plugin is then registered with no declarations)."""
+    start that worked before (the plugin is then registered with no declarations). The registry's
+    own checks of its routes and jobs are made HERE, inside this fallback, so a malformed route (a
+    method that is an empty string) can never stop a start that worked; they are strict at
+    publication only for an SDK 2 plugin."""
+    plugin_id = manifest.id
     try:
-        reg = registration(ctx, plugin_id, rank, declared=undo_declarations(ctx))
-        for job in reg.jobs:  # the registry's own check, here, where a refusal cannot stop a start
+        reg = registration(ctx, manifest, rank, declared=undo_declarations(ctx))
+        check_routes(plugin_id, reg.routes)
+        for job in reg.jobs:
             check_job(plugin_id, job, core=False)
         return reg
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
@@ -273,7 +279,8 @@ def load(
     sdk2_ids = {m.id for _, m in sdk2}
     graph = _graph(manifests, sdk2_ids)  # the ONE ranking
     ranks = graph.ranks
-    regs = [_declared(pid, ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
+    by_id = {m.id: m for m in manifests}
+    regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
     for folder, manifest in ordered:
         regs.append(collect(manifest, load_module(manifest, folder), ranks[manifest.id]))
