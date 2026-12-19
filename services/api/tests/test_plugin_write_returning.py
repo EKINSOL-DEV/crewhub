@@ -182,7 +182,14 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
     # cursor-shaped over the fetched rows: iteration, fetchmany, description (a self-hoster's `for row in tx.execute(...)`)
     many = tx.execute("UPDATE p_mine_notes SET text = 'm' RETURNING id, text")
     assert [c[0] for c in many.description] == ["id", "text"] and many.rowcount == 2
-    assert [r["id"] for r in many.fetchmany(1)] == [1] and [r["id"] for r in many] == [5]
+    assert [r["id"] for r in many.fetchmany(1)] == [1] and [r["id"] for r in many.fetchmany(5)] == [
+        5
+    ]
+    assert many.fetchall() == [] and many.fetchone() is None  # a cursor reads on from where it was
+    assert [r["id"] for r in tx.execute("UPDATE p_mine_notes SET text = 'i' RETURNING id")] == [
+        1,
+        5,
+    ]
     assert not any(
         hasattr(many, n) for n in ("execute", "executemany", "executescript", "connection")
     )
