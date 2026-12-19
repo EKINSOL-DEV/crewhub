@@ -102,6 +102,9 @@ UNWATCHED_MAX = 20  # CL-735: the server names at most this many unwatched sessi
 
 
 def log(message: str) -> None:
+    folder = os.environ.get("CREWHUB_SECRETS_DIR", "").rstrip("/")
+    if len(folder) > 1 and folder in message:  # CL-840: the last line of defence: a path into the secrets folder never reaches the log
+        message = message.replace(folder, "<the secrets folder>")
     print(f"lane-watch: {message}", file=sys.stderr, flush=True)
 
 
@@ -744,6 +747,21 @@ def follow_wanted(env: dict[str, str] | None = None) -> bool:
     raise ConfigProblem(f"{FOLLOW_SETTING} is empty (watch only CHL_LANE_SESSIONS) or server (also watch the sessions the server knows)")
 
 
+def open_spool(path: Path, *, once: bool) -> lane_spool.Spool:
+    """Only a macOS service restart gets a grace period for its predecessor to close the spool."""
+    if once or sys.platform != "darwin" or os.environ.get("CHL_LANE_SERVICE_START") != "1":
+        return lane_spool.Spool(path)
+    try:
+        return lane_spool.Spool(path, wait_for_lock=True, on_wait=lambda: log("waiting for the previous spool writer to finish"))
+    except lane_spool.SpoolDirError:
+        # Its own message names the spool folder: the service log gets a fixed sentence instead.
+        raise ConfigProblem("the lane spool folder or its files are unsafe or changed (not private to this user): refused") from None
+    except OSError as exc:
+        # The service log must not include a path from the OS exception.
+        detail = type(exc).__name__ if exc.errno is None else f"{type(exc).__name__}, errno {exc.errno}"
+        raise ConfigProblem(f"cannot open the lane spool ({detail})") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="lane-watch", description=__doc__.split("\n\n")[0])
     parser.add_argument("--once", action="store_true", help="sweep once, deliver, exit")
@@ -757,16 +775,21 @@ def main(argv: list[str] | None = None) -> int:
         herdr_path = resolve_herdr_binary(client.hostpath)
         if herdr_path is None:
             raise ConfigProblem("herdr is not on the PATH")
-        log(f"herdr: {herdr_path}")
+        log("herdr is available")
         api = client.Api(client.agent_name())
         client.read_key(api.agent)  # fail at start, not at the first PUT
-        spool = lane_spool.Spool(spool_path)
+        spool = open_spool(spool_path, once=args.once)
     except (ConfigProblem, lane_signals.ConfigError, lane_spool.SpoolLocked, lane_spool.SpoolDirError, OSError) as exc:
         log(f"configuration: {type(exc).__name__}: {exc}")
         return 3
     except client.CliError as exc:
-        log(str(exc))
+        if getattr(exc, "names_a_secret_path", False):  # CL-840: a refused key file's sentence names it: a fixed one instead
+            log(f"the lane watcher's key file was refused ({type(exc).__name__}, exit {int(exc.code)}): run `crewhub service status`")
+        else:
+            log(str(exc))
         return int(exc.code)
+    except KeyboardInterrupt:  # a stop while the spool wait runs, before the watcher's own handlers exist
+        return 130
     log(f"watching herdr sessions {','.join(sessions)} on this machine, reporting as {host} (CHL_LANE_SESSIONS and CHL_LANE_WATCH_HOST set them)")
     if not gate:
         log(f"no gate tool on this machine ({GATE_SETTING}=none): quiet lanes report jobs unknown")
