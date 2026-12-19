@@ -8,7 +8,7 @@ import re
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import APIRouter
@@ -353,10 +353,10 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
     with pytest.raises(PluginError):
         shut.read  # noqa: B018  (and shut after it, until the loader opens it)
     control.open()  # (the loader's call)
-    assert shut.read is database and shut.secret("x") == "secret"
+    assert cast(Any, shut.read)._db is database and shut.secret("x") == "secret"  # noqa: SLF001
     old = PluginContext(manifest, database, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
     old_control = control_of(old)
-    assert old.read is database  # SDK 1: open from the start
+    assert cast(Any, old.read)._db is database  # noqa: SLF001  (SDK 1: open from the start)
     with pytest.raises(RuntimeError), old_control.register():
         assert old.in_register
         raise RuntimeError

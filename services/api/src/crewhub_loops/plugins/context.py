@@ -36,8 +36,9 @@ A plugin is TRUSTED Python: these are rules the loader and review check, not a w
 import logging
 import re
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -61,6 +62,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.plugins.sql_guard import authorized
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
@@ -70,11 +72,13 @@ EVERY_MIN_SECONDS = 60
 EVERY_MAX_SECONDS = 86400
 EVERY_MAX_PER_PLUGIN = 4
 
+# The SHAPE of a write through `execute` (it must BEGIN with a write on an own table): a first,
+# plain message only. The rule itself is SQLite's authorizer (`plugins/sql_guard.py`), which every
+# method here runs under.
 _WRITE = re.compile(
     r"""^\s*(?:insert\s+(?:or\s+\w+\s+)?into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["`\[]?([\w.]+)""",
     re.I,
 )
-
 
 # CL-768: what a plugin made for the older SDK meets when it calls a name that was removed (crewhub
 # runs on one computer). The sentence is fixed: no value of the plugin's own is in it.
@@ -84,7 +88,7 @@ REMOVED_SENTENCE = "This plugin is made for an older crewhub: update it"
 def _in_own_tables(prefix: str, name: str) -> bool:
     """A table name (no schema dot) that begins with the plugin's own prefix `p_<id>_`: the rule of
     the plugin's writes."""
-    return "." not in name and name.startswith(prefix)
+    return "." not in name and name.lower().startswith(prefix.lower())
 
 
 @dataclass(frozen=True)
@@ -148,15 +152,80 @@ class EnabledProject:
         self.refuse("EnabledProject.folders_host_id")
 
 
-class OwnTables:
-    """A write transaction of a plugin: reads anywhere, writes only `p_<id>_...` tables."""
+class WriteResult:
+    """What `tx.execute` gives back (CL-877): a read-only, cursor-shaped result over the rows the
+    statement produced (a `RETURNING`): iteration, `fetchone`, `fetchmany`, `fetchall`,
+    `description`, `rowcount` and `lastrowid`, as a cursor reads them. It has NO `execute`,
+    `executemany`, `executescript` or `connection`: a raw cursor could run another statement after
+    the authorizer was put back. The rows were fetched inside the window."""
 
-    def __init__(self, tx: Tx, plugin_id: str) -> None:
+    __slots__ = ("_at", "_rows", "description", "lastrowid", "rowcount")
+
+    def __init__(
+        self,
+        rowcount: int,
+        lastrowid: int | None,
+        rows: list[sqlite3.Row],
+        description: tuple[tuple[Any, ...], ...] | None,
+    ) -> None:
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+        self.description = description
+        self._rows = rows
+        self._at = 0
+
+    def __iter__(self) -> "WriteResult":
+        return self
+
+    def __next__(self) -> sqlite3.Row:
+        row = self.fetchone()
+        if row is None:
+            raise StopIteration
+        return row
+
+    def fetchone(self) -> sqlite3.Row | None:
+        if self._at >= len(self._rows):
+            return None
+        self._at += 1
+        return self._rows[self._at - 1]
+
+    def fetchmany(self, size: int = 1) -> list[sqlite3.Row]:
+        rows = self._rows[self._at : self._at + max(size, 0)]
+        self._at += len(rows)
+        return rows
+
+    def fetchall(self) -> list[sqlite3.Row]:
+        rows = self._rows[self._at :]
+        self._at = len(self._rows)
+        return rows
+
+
+class OwnTables:
+    """A write transaction of a plugin: reads anywhere, writes only `p_<id>_...` tables. It belongs
+    to the thread that made it and to its `with` block: another thread, or any use after the block,
+    is refused."""
+
+    def __init__(self, tx: Tx, plugin_id: str, lock: AbstractContextManager[object]) -> None:
         self._tx = tx
         self._plugin_id = plugin_id
         self._prefix = prefix_of(plugin_id)
+        self._lock = lock
+        self._owner = threading.get_ident()
 
-    def execute(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Cursor:
+    def _window(self) -> AbstractContextManager[None]:
+        if threading.get_ident() != self._owner or self._tx.ended:
+            raise PluginError(
+                f"plugin {self._plugin_id}: a write transaction is used inside its own"
+                " `with` block and by the thread that opened it only"
+            )
+        if not self._tx.conn.in_transaction:  # SQLite ended it itself (`INSERT OR ROLLBACK`)
+            raise PluginError(
+                f"plugin {self._plugin_id}: this write transaction was ended by SQLite (a"
+                " ROLLBACK): nothing more can be written in it"
+            )
+        return authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True)
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)
         name = found.group(1) if found is not None else ""
         if found is None or not _in_own_tables(self._prefix, name):
@@ -164,13 +233,52 @@ class OwnTables:
                 f"plugin {self._plugin_id}: a write holds INSERT, UPDATE or DELETE"
                 f" of a table named {self._prefix}... only"
             )
-        return self._tx.execute(sql, params)
+        with self._window():
+            cursor = self._tx.execute(sql, params)
+            rows = cursor.fetchall()  # inside the window: a RETURNING is read here
+            return WriteResult(
+                cursor.rowcount,
+                cursor.lastrowid,
+                rows,
+                None if cursor.description is None else tuple(cursor.description),
+            )
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-        return self._tx.query(sql, params)
+        with self._window():
+            return self._tx.query(sql, params)
 
     def query_one(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Row | None:
-        return self._tx.query_one(sql, params)
+        with self._window():
+            return self._tx.query_one(sql, params)
+
+
+class PluginReader:
+    """`ctx.read` (CL-877): reads anywhere and writes nothing, whatever the statement says (an
+    `UPDATE ... RETURNING` is refused). `authorized` takes the database lock around its one
+    statement."""
+
+    def __init__(self, db: Database, plugin_id: str) -> None:
+        self._db = db
+        self._plugin_id = plugin_id
+        self._prefix = prefix_of(plugin_id)
+
+    def query(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[sqlite3.Row]:
+        with self._db.lock:  # `authorized` takes it too (reentrant)
+            with authorized(
+                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
+            ):
+                return self._db.query(sql, params)
+
+    def query_one(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Row | None:
+        with self._db.lock:  # `authorized` takes it too (reentrant)
+            with authorized(
+                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
+            ):
+                return self._db.query_one(sql, params)
 
 
 def _gate(ctx: "ContextBase") -> None:
@@ -295,12 +403,12 @@ class ContextBase:
 
     @property
     def read(self) -> Reader:
-        return self._db
+        return PluginReader(self._db, self._st.plugin_id)
 
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
         with write_tx(self._db, self._bus) as tx:
-            yield OwnTables(tx, self._st.plugin_id)
+            yield OwnTables(tx, self._st.plugin_id, self._db.lock)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""

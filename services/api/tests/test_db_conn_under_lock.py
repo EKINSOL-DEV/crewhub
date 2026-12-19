@@ -46,6 +46,16 @@ NO_OTHER_THREAD = {
         "backup_gate.migrate(db.conn, settings)",
     ): "a seed process",
     ("seed/features.py", "main", "backup_gate.migrate(db.conn, settings)"): "a seed process",
+    (
+        "plugins/context.py",
+        "_window",
+        "self._tx.conn, self._lock",
+    ): "handed to `authorized`, which takes the lock",
+    (
+        "plugins/context.py",
+        "_window",
+        "if not self._tx.conn.in_transaction:",
+    ): "reads one flag and runs no statement",
     ("domain/export.py", "read_texts", "migrate(scratch.conn)"): "a scratch database of its own",
     (
         "seed/config_loader.py",
