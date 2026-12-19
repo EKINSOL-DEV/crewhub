@@ -8,6 +8,7 @@ tests that may name `_shared_conn` (a second thread must meet the plugin authori
 
 import ast
 import copy
+import json
 import pickle
 import threading
 from collections.abc import Iterator
@@ -17,6 +18,7 @@ import pytest
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.reading import ReadWindowError
+from db_fingerprint import PINS, compare, explain, fingerprints, read_sources
 
 API = Path(__file__).resolve().parent.parent
 NAME = "_shared_conn"
@@ -825,3 +827,103 @@ def test_a_read_window_cannot_be_copied_to_outlive_its_block() -> None:
         for make in (copy.copy, copy.deepcopy, pickle.dumps):
             with pytest.raises(TypeError, match="not copied"):
                 make(window)
+
+
+# ---- the change detector (CL-878, the coordinator's rule): the guards above explain what the door
+# must look like; THIS is what stops a change that no rule thought of. Every function, method, class
+# attribute, decorator and module-level statement of every file of `db/` is fingerprinted
+# (tests/db_fingerprint.py), and a difference from tests/db_fingerprints.json fails until the PR
+# updates the pins (and so shows the reviewer, and the coordinator, the change).
+
+
+def _pins() -> dict[str, str]:
+    return json.loads(PINS.read_text(encoding="utf-8"))
+
+
+def _changed(rel: str, text: str) -> list[str]:
+    """What a changed file of `db/` shows against the pins of that file."""
+    pinned = {k: v for k, v in _pins().items() if k.startswith(f"{rel}::")}
+    return compare(fingerprints({rel: text}), pinned)
+
+
+def test_db_matches_its_pins_in_every_file_and_name() -> None:
+    diff = compare(fingerprints(read_sources()), _pins())
+    assert not diff, explain(diff)
+
+
+def test_the_detector_names_the_path_and_the_name_and_says_how_to_update() -> None:
+    message = explain(
+        _changed(
+            CONNECTION,
+            (API / "src/crewhub_loops" / CONNECTION).read_text().replace("def owns(", "def owns2("),
+        )
+    )
+    assert "db/connection.py::Database.owns2" in message
+    assert "db/connection.py::Database.owns" in message
+    assert "uv run python tests/db_fingerprint.py --write" in message
+    assert "sensitive-paths" in message
+
+
+def test_the_detector_refuses_the_rounds_honest_shapes_in_reading_py() -> None:
+    real = (API / "src/crewhub_loops" / READING).read_text(encoding="utf-8")
+    assert _changed(READING, real) == []
+    cached = real.replace(
+        "        self.__owner = threading.get_ident()\n",
+        "        self.__owner = threading.get_ident()\n        self.__cursor = conn.cursor()\n",
+    )
+    assert _changed(READING, cached) == ["CHANGED db/reading.py::ReadTx.__init__"]
+    prop = real + "    handle = property(__use)\n"
+    assert _changed(READING, prop) == ["ADDED   db/reading.py::ReadTx.handle"]
+    lazy = (
+        real + "\n    def iter_rows(self, sql):\n        return iter(self.__use().execute(sql))\n"
+    )
+    assert _changed(READING, lazy) == ["ADDED   db/reading.py::ReadTx.iter_rows"]
+
+
+def test_the_detector_refuses_the_rounds_honest_shapes_in_connection_py() -> None:
+    real = (API / "src/crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
+    assert _changed(CONNECTION, real) == []
+    tuples = real + (
+        "\n    def query_tuples(self, sql):\n        with self.write_tx() as conn:\n"
+        "            cursor = conn.cursor()\n            cursor.execute(sql)\n"
+        "        return cursor.fetchall()\n"
+    )
+    assert _changed(CONNECTION, tuples) == ["ADDED   db/connection.py::Database.query_tuples"]
+    held = real.replace("self.lock._is_owned()", "not self.lock._is_owned()")
+    assert _changed(CONNECTION, held) == ["CHANGED db/connection.py::Database.lock_held"]
+    moved = real.replace("check_opened(self._shared_conn)", "pass")
+    assert _changed(CONNECTION, moved) == ["CHANGED db/connection.py::Database.__init__"]
+
+
+def test_the_detector_ignores_only_docstrings_and_comments() -> None:
+    real = (API / "src/crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
+    quiet = real.replace(
+        '"""Whether THIS thread holds', '"""Is it true that THIS thread holds'
+    ).replace("    def owns(", "    # a comment\n    def owns(")
+    assert quiet != real
+    assert _changed(CONNECTION, quiet) == []
+    # a decorator, a module-level statement, a class attribute and a removed method all show
+    assert _changed(
+        CONNECTION, real.replace("    @contextmanager\n    def exclusive", "    def exclusive")
+    ) == ["CHANGED db/connection.py::Database.exclusive"]
+    assert _changed(CONNECTION, real + "\nBOOM = _AUTHORIZED\n") == [
+        "ADDED   db/connection.py::BOOM"
+    ]
+    assert _changed(
+        CONNECTION,
+        real.replace(
+            "    def owns(self, conn: sqlite3.Connection) -> bool:\n        return conn is self._shared_conn\n",
+            "",
+        ),
+    ) == ["REMOVED db/connection.py::Database.owns"]
+
+
+def test_a_new_or_removed_file_of_db_fails() -> None:
+    now = read_sources()
+    assert compare(fingerprints({**now, "db/sneak.py": "x = 1\n"}), _pins()) == [
+        "ADDED   db/sneak.py::<file>",
+        "ADDED   db/sneak.py::x",
+    ]
+    fewer = {k: v for k, v in now.items() if k != "db/drain.py"}
+    gone = compare(fingerprints(fewer), _pins())
+    assert gone and all(line.startswith("REMOVED db/drain.py::") for line in gone)
