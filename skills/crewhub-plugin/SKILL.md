@@ -37,7 +37,9 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
   "id": "hello",
   "version": "0.1.0",
   "title": "Hello",
-  "sdk": 1,
+  "sdk": 2,
+  "requires": { "hooks": ">=2.1.0 <3.0.0" },
+  "commands": ["comment.create"],
   "contributes": { "projectTabs": ["greeting"], "ticketCards": ["greeting"] },
   "secrets": [],
   "hosts": []
@@ -47,13 +49,15 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 - `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
 - `version`: `major.minor.patch`, digits only. It is shown on Settings > Plugins and is yours to bump; nothing else reads it.
 - `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
-- `sdk`: must be `1`, the one SDK version this server speaks. Any other number stops the start.
+- `sdk`: `1` or `2`, the two SDK versions this server speaks. Sections 1 to 11 describe the files and the `ctx` both use; section 12 says what is SDK 2 only (the hooks, the declared commands, the load order). Make a new plugin on SDK 2: hello, bitbucket and git are. Any other number stops the start.
+- `requires` (SDK 2: give `hooks`): `{"hooks": ">=2.1.0 <3.0.0"}`, a range of the server's hook API (`2.1.0`); an SDK 2 manifest without it stops the start with `hooks_invalid`, one whose range does not hold with `invalid_manifest`.
+- `commands` (SDK 2 only; an SDK 1 manifest that names one stops the start): the NAMES of the core commands the plugin may ask for, from the core's closed list (`comment.create`, `host_task.ask`; section 12). `ctx.comment` needs `comment.create`; `ctx.host_task` needs `host_task.ask` and the task in `hostTasks`, and `hostTasks` and `host_task.ask` go together.
 - `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
 - `secrets`: NAMES only (`[a-z0-9_-]{1,40}`), never a value. See section 7.
 - `hosts`: the outside host names the plugin may call, lower case, bare (`api.example.com`: no scheme, no port, no wildcard).
-- `hostTasks`: the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (today only `twg.bitbucket.prs`). A plugin can add nothing to that list.
+- `hostTasks`: the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (`twg.bitbucket.prs`, `git.gh.commits`, `git.gh.prs`, `git.gh.issues`, `git.gh.rate`, `git.gh.search`; `git.clone` is the core's own and cannot be asked for). A plugin can add nothing to that list.
 
-What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; an `sdk` other than 1; **`secrets` without `hosts`**; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4).
+What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; an `sdk` other than 1 or 2; **`secrets` without `hosts`**; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4).
 
 ## 3. `plugin.py` and what `ctx` gives
 
@@ -87,7 +91,7 @@ What stops the start (each is one sentence naming the plugin): an id that is not
 | `ctx.http()` | an `httpx.Client` that reaches only the declared hosts (section 7) |
 | `ctx.host_task(name, values, host=None, *, asked_by)` | asks THIS computer for one fixed task (section 7b); leave `host` out (this computer's id still works; any other id is `404 not_found` "No such host"). `asked_by` is the route's own principal (`Depends(ctx.person)`), always a person. Returns the task: `id`, `values`, `state`... |
 | `ctx.host_task_result(task_id)` | one of THIS plugin's tasks as it stands now: `state` (open, claimed, answered), `answer` (the word), and with `ok` its `version` and `result`; None for an unknown id or another plugin's. |
-| `ctx.on_unload(undo)` | records an undo for a registration. The undos run, in reverse, when the app stops (CL-273); a plugin is still removed by deploying without it, and a switch-off is the project's, not an unload. |
+| `ctx.on_unload(undo)` | SDK 1 only (an SDK 2 plugin registers an `on_unload` hook instead, section 12): records an undo for a registration. The undos run, in reverse, when the app stops (CL-273); a plugin is still removed by deploying without it, and a switch-off is the project's, not an unload. |
 
 Core tables are never written by SQL: the core's own domain functions are the only writers, and `ctx` offers the ones a plugin may use (`comment`). If you need another, ask the lead: it is a change to the core, not to your plugin.
 
@@ -176,7 +180,7 @@ Whoever reviews a plugin reads it like a pull request and checks that:
 
 The smallest plugin: a greeting per project, shown as a tab and as a ticket card, with a button that adds a comment. No secret, no outside host. Read the files in this order.
 
-1. `plugin.json`: id `hello`, sdk 1, one tab and one card both named `greeting`, empty `secrets` and `hosts`.
+1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts`.
 2. `migrations/001_greetings.sql`: one table, `p_hello_greetings(project_id PRIMARY KEY REFERENCES projects(id), text 1..200 characters, updated_at, updated_by REFERENCES principals(id))`.
 3. `plugin.py`: `register(ctx)` defines three routes: `GET /projects/{slug}/greeting` (reads the row with `ctx.read.query_one`, or the default "Hello, world"); `PUT /projects/{slug}/greeting` (calls `ctx.active_project`, then one upsert inside `with ctx.write() as tx:`, `updated_by` from `ctx.person`); `POST /tickets/{ref}/say-hello` (finds the ticket's project with `ctx.ticket(ref)`, then `ctx.comment(ref, actor_id=principal.id, text="Hello from the hello plugin: <greeting>")`). Both `{slug}` and `{ref}` routes get the 409 switch for free.
 4. `i18n/en.json`: the words, with keys such as `tab`, `title`, `greeting.label`, `ticket.say`.
@@ -185,6 +189,17 @@ The smallest plugin: a greeting per project, shown as a tab and as a ticket card
 
 Make a new plugin by copying this shape, not by editing hello.
 
-## 11. Not in sdk 1
+## 11. Not in the SDKs
 
 A plugin panel on Settings > Plugins (a plugin's settings live in its own tab for now); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
+
+## 12. SDK 2 in short (the hook API: what CL-858 S1 to S8 built; the full text is `docs/plugins.md`, section 12)
+
+- **An SDK 2 plugin** says `"sdk": 2` and `"requires": {"hooks": ">=2.1.0 <3.0.0"}`. Its `register(ctx)` is a plain synchronous function that returns nothing. `ctx` is the SDK 1 `ctx` without `ctx.on_unload` and without the names CL-768 removed, plus `ctx.hooks`. A function marked `@hookimpl("<hook name>")` is handed to `ctx.hooks.register(fn)`; an unknown hook, an argument the hook does not pass, a coroutine, a duplicate, or a returned value stops the start with one sentence naming the plugin.
+- **The load order.** Every SDK 2 plugin loads together: routers and contexts are built; each `register(ctx)` runs with the database SHUT (a database road, `ctx.secret` included, stops the start with `hooks_invalid`); every route is checked; the registry is validated; then EVERY plugin is migrated; only then is each plugin's database opened and its router mounted. A refusal before the migrations leaves no SDK 2 migration and no SDK 2 route behind.
+- **The hooks.** `on_state_changed` (a feature was switched on or off for a project; not called yet), `on_event` and `after_event` (an event was emitted; observed only), and `on_unload` (the server is stopping). All are in observe except `on_unload`, which EXECUTES at the stop, after the SDK 1 undos, dependents before what they need; one that raises is counted and logged once, and the next still runs.
+- **Commands.** `ctx.comment` and `ctx.host_task` are refused unless `plugin.json` declared them (`commands`, and the task in `hostTasks`). The permissions are copied from the manifest before any plugin code runs; changing `ctx.manifest` widens nothing.
+- **Timers.** `ctx.every` works as in SDK 1 (60 to 86400 seconds); the registry lists the timers as jobs.
+- **The risk to know: `on_unload` has no time limit.** One that never returns holds the stop: the database close and what follows it do not run, and the write-ahead log may stay non-empty, until the process manager kills the process (5 seconds in `compose.yaml`, 20 in `infra/service/crewhub.service`). No bundled plugin registers one. CL-887 is the shutdown budget to come, decided before the first bundled `on_unload` ships; until then an `on_unload` returns at once and waits on nothing outside the process.
+- **The boundary.** A plugin is trusted code in the server's process: the loader's checks catch honest mistakes, not hostile code; the review does the rest.
+- **Not decided yet.** How long an old hook keeps working after a newer one replaces it, and what a feature's own crash while it is switched off does, are the owner's questions on CL-852 and are open. Do not read anything here as a promise about them.

@@ -1,6 +1,6 @@
 # The reviewed skill text (CL-273). scripts/check_skills.py (check.sh) fails while this pin and the served files disagree.
 # Update it only deliberately, in the same PR as the text change, after the text was read again.
-version: 6
-skill_md_sha256: 679e7eebc25b9231762e71d168a160109ab565f444a5a9e8623e2b0ad0c5302d
-served_sha256: cac9860ab28add49d241ddd4fc71fb467a6b2341aaeec0c9da6d747e1d1d14a7
-reviewed_by: the lead, 15/12/2026, the CL-790 edit of section 8 (one line removed: it pointed to a rules file that is not in the public copy), read in full
+version: 7
+skill_md_sha256: 7fa609493708906ce2e080cae159a81d4e66a4e98fa339d0f8cb861fa22abaf2
+served_sha256: dadadce2456bfd7aea3c04edb3bb53659c47197ca1e605372acc8571725bb48f
+reviewed_by: PENDING: the CL-858 S9 text (section 12 added, the manifest, ctx and example lines made SDK 2) is read in full again before this line is filled
