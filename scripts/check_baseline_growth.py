@@ -14,7 +14,7 @@ it writes the file itself from that word (never from a file of the PR). When it 
 must be a readable plain file (else this check FAILS, never skips) and every added non-blank line
 must appear in it as a whole line; a line that does not is refused. Added = a `+` line inside a
 hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the three files>` (base: the merge base of
-origin/develop and HEAD; in the merge tool's local merge commit, HEAD^1, develop's side); blank lines and
+origin/develop and HEAD; in the merge tool's local merge commit, which the tool vouches for with the file `<worded file>.base`, HEAD^1, develop's side); blank lines and
 removed lines need nothing. The baselines are read from these three fixed paths only.
 
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
@@ -26,6 +26,7 @@ one-commit checkout and can never hold the word); a readable base is checked in 
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -36,19 +37,21 @@ FILES = (
     "scripts/write-journal-off-tests.txt",
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
+BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
 BASE_REF = "origin/develop"
 
 
 def added_lines(diff: str) -> list[str]:
-    """The added non-blank lines of a `--unified=0` diff: `+` lines inside a hunk."""
+    """The added non-blank lines of a `--unified=0` diff: `+` lines inside a hunk. Records are split
+    on LF only, as git writes them: a CR or U+2028 pasted into a line stays inside its record."""
     added: list[str] = []
     in_hunk = False
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if line.startswith("@@"):
             in_hunk = True
         elif line.startswith("diff --git"):
             in_hunk = False
-        elif in_hunk and line.startswith("+") and line[1:].strip():
+        elif in_hunk and line.startswith("+") and line[1:].strip(BLANK) != "":
             added.append(line[1:])
     return added
 
@@ -67,23 +70,82 @@ def read_worded(path: str) -> set[str]:
         return {line.rstrip("\n") for line in handle}
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository root
+# git's own configuration must not change what the diff says (colour, binary threshold, an external
+# diff, a diff algorithm); the user's and the system's config files are not read at all
+GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_PAGER": "cat"}
+DIFF_FLAGS = (
+    "--no-color",
+    "--text",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--unified=0",
+    "--diff-algorithm=myers",
+)
+
+
+class BaseUnavailable(Exception):
+    """The base revision does not exist here (no origin/develop, no shared history)."""
+
+
 def _git(*args: str) -> str:
-    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    """git, run from the repository root whatever the caller's directory is."""
+    env = {**os.environ, **GIT_ENV}
+    done = subprocess.run(
+        ["git", "-C", ROOT, "-c", "color.ui=never", "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
     if done.returncode != 0:
         raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
     return done.stdout
 
 
-def _base() -> str:
-    """The revision the baselines are compared with. In the merge tool's throwaway worktree HEAD is
-    a local merge commit (HEAD^1 = develop, HEAD^2 = the PR head): develop's side, so what counts
-    is exactly what the PR adds to develop. In an ordinary run: the merge base of origin/develop
-    and HEAD."""
+def _tool_base() -> str | None:
+    """The develop parent the merge tool vouches for, or None. The tool's temporary merge commit is
+    recognised by a FILE the tool creates next to the worded file, never by a marker a branch can
+    set: `<worded file>.base`, a plain file, mode 0600, owned by this user, exactly one line
+    `merge <sha40> develop <sha40>` and its LF (96 bytes), with HEAD the first sha and HEAD^1 the second."""
+    worded = os.environ.get(WORD_ENV)
+    if not worded:
+        return None
     try:
-        _git("rev-parse", "--verify", "--quiet", "HEAD^2")
+        info = os.stat(worded + ".base", follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o777 != 0o600:
+            return None
+        if info.st_uid != os.getuid():
+            return None
+        with open(worded + ".base", encoding="utf-8", newline="") as handle:
+            content = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = re.fullmatch(r"merge ([0-9a-f]{40}) develop ([0-9a-f]{40})\n", content)
+    if found is None:
+        return None
+    merge, parent = found.groups()
+    try:
+        head = _git("rev-parse", "HEAD").strip()
+        first = _git("rev-parse", "HEAD^1").strip()
     except RuntimeError:
+        return None
+    return parent if head == merge and first == parent else None
+
+
+def _base() -> str:
+    """The revision the baselines are compared with: the merge base of origin/develop and HEAD (a
+    branch that merged develop into itself gets no other base), except in the merge tool's own
+    temporary merge commit, which the tool vouches for with a file (`_tool_base`): then develop's
+    side, so what counts is exactly what the PR adds."""
+    vouched = _tool_base()
+    if vouched is not None:
+        return vouched
+    try:
         return _git("merge-base", BASE_REF, "HEAD").strip()
-    return _git("rev-parse", "HEAD^1").strip()
+    except RuntimeError as error:
+        raise BaseUnavailable(str(error)) from error
 
 
 def main() -> int:
@@ -97,19 +159,26 @@ def main() -> int:
             return 1
     try:
         base = _base()
-        diff = _git("diff", "--no-renames", "--unified=0", base, "HEAD", "--", *FILES)
-    except RuntimeError:
+    except BaseUnavailable:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             # CI can never hold the coordinator's word, and a one-commit checkout has no base: the
             # check is enforced locally and by the merge tool. NARROW: only here, only when the
-            # base is really unreadable; a readable base is checked in CI too.
+            # base is really unavailable; a readable base is checked in CI too.
             print(f"NOTE: no merge base of {BASE_REF} in this CI checkout: not checked here")
             return 0
         print(
             f"FAIL: the merge base of {BASE_REF} and HEAD cannot be read (a missing ref, a shallow "
-            f"clone): fetch it (git fetch origin develop, with enough history for the merge base) "
+            "clone): fetch it (git fetch origin develop, with enough history for the merge base) "
             "and run again. This check never guesses a base."
         )
+        return 1
+    except RuntimeError as error:
+        print(f"FAIL: the base cannot be established: {error}")
+        return 1
+    try:
+        diff = _git("diff", *DIFF_FLAGS, base, "HEAD", "--", *(f":(top,literal){f}" for f in FILES))
+    except RuntimeError as error:  # every diff failure fails, in CI too
+        print(f"FAIL: the diff of the baseline files against {base[:12]} failed: {error}")
         return 1
     bad = refused(added_lines(diff), worded)
     if not bad:

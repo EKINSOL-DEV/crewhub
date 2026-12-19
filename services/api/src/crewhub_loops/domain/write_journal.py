@@ -217,15 +217,21 @@ def _drop(conn: sqlite3.Connection) -> None:
         pass
 
 
-def _fail(conn: sqlite3.Connection, what: str) -> None:
+def _fail(tx: Tx, what: str) -> None:
     """The journal failed: off for the process, once, one line; never an error for the write."""
+    conn = tx.conn
     with _lock:
         first = not _dead
         _dead.append(True)
     _drop(conn)
+    for name in ("write_journal", "write_scope_open"):  # a later install starts from nothing
+        try:
+            conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
+        except BaseException as exc:  # noqa: BLE001, S110 - best effort, as `_drop`
+            _let_through(exc)
     _active.discard(id(conn))
     if strict_on():
-        _strict_off.append(f"failed ({what})")
+        _off_log(tx).append(f"failed ({what})")
     if first:
         _say("write journal: switched off for this process (%s)", what)
 
@@ -350,7 +356,7 @@ def begin(tx: Tx) -> None:
     try:
         if not enabled():
             if strict_on():
-                _strict_off.append("dead" if _dead else f"{ENV}=off")
+                _off_log(tx).append("dead" if _dead else f"{ENV}=off")
             if not _dead and not _off_logged:  # how an operator sees it is off: one line
                 _off_logged.append(True)
                 _say("write journal: switched off by %s=off", ENV)
@@ -365,7 +371,7 @@ def begin(tx: Tx) -> None:
             sqlite3.OperationalError
         ):  # the first write of this connection, or a rolled-back install
             if not install(conn):
-                _fail(conn, "the declaration does not fit the schema")
+                _fail(tx, "the declaration does not fit the schema")
                 return
             left = None
         if left is not None:
@@ -376,7 +382,7 @@ def begin(tx: Tx) -> None:
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
         tx.write_journal_on = False
-        _fail(tx.conn, "start")
+        _fail(tx, "start")
 
 
 @contextmanager
@@ -403,7 +409,7 @@ def authorize(
     except BaseException as exc:  # noqa: BLE001
         _let_through(exc)
         tx.write_journal_on = False
-        _fail(tx.conn, "scope")
+        _fail(tx, "scope")
         scope_id = 0
     try:
         yield
@@ -417,7 +423,7 @@ def authorize(
             except BaseException as exc:  # noqa: BLE001
                 _let_through(exc)
                 tx.write_journal_on = False
-                _fail(tx.conn, "scope")
+                _fail(tx, "scope")
 
 
 def _covered(
@@ -469,7 +475,7 @@ def observe(tx: Tx) -> None:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
                     if strict_on():
-                        _strict_log.append((table, op, obj, _issuer_of(tx, seq)))
+                        _row_log(tx).append((table, op, obj, _issuer_of(tx, seq)))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
@@ -485,7 +491,42 @@ def observe(tx: Tx) -> None:
                 )
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
-        _fail(tx.conn, "observation")
+        _fail(tx, "observation")
+
+
+# A test that makes SYNTHETIC records on purpose (a statement no range covers, a journal it breaks)
+# gives its own database instance a sandbox: only that database's records go to the sandbox logs
+# the test reads. Every other database, a background write included, reaches the session judge.
+_sandboxed: set[int] = set()
+_sandbox_log: list[tuple[str, str, str | None, str]] = []
+_sandbox_off: list[str] = []
+
+
+def sandbox(db: object) -> None:
+    """Tests: this database instance's strict records go to the sandbox logs (`sandbox_take`)."""
+    _sandboxed.add(id(db))
+
+
+def sandbox_clear() -> None:
+    _sandboxed.clear()
+    _sandbox_log.clear()
+    _sandbox_off.clear()
+
+
+def sandbox_take() -> tuple[list[tuple[str, str, str | None, str]], list[str]]:
+    """Tests: the sandbox's rows and off records since the last call."""
+    taken = (list(_sandbox_log), list(_sandbox_off))
+    _sandbox_log.clear()
+    _sandbox_off.clear()
+    return taken
+
+
+def _row_log(tx: Tx) -> list[tuple[str, str, str | None, str]]:
+    return _sandbox_log if tx.db_id in _sandboxed else _strict_log
+
+
+def _off_log(tx: Tx) -> list[str]:
+    return _sandbox_off if tx.db_id in _sandboxed else _strict_off
 
 
 _strict_forced: list[bool] = []  # set by the test session for this process only

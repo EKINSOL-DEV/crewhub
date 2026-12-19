@@ -2,6 +2,7 @@
 module::function table operation, and the table one the journal governs (a line for an ungoverned table could never be reached)."""
 
 import collections
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -39,9 +40,9 @@ UNKNOWN = ("tickets", "update", "tk_1", "domain/zz.py::open > domain/zz.py::writ
 RAW = ("tickets", "update", "tk_1", "")
 
 
-def _run_fixture(rows: list, off: tuple = (), mode: str = "full") -> None:
+def _run_fixture(rows: list, off: tuple = (), mode: str = "full", before: tuple = ()) -> None:
     """Runs the REAL autouse fixture `_strict_write_journal` around a window that holds `rows`
-    (the session's own logs and counters are set aside for it): returns, or raises its failure."""
+    (`before`: records made before the fixture was entered): returns, or raises its failure."""
     import conftest
     from crewhub_loops.domain import write_journal as wj
 
@@ -49,6 +50,7 @@ def _run_fixture(rows: list, off: tuple = (), mode: str = "full") -> None:
         config=SimpleNamespace(getini=lambda _name: mode),
         node=SimpleNamespace(nodeid="tests/test_x.py::test_y"),
     )
+    wj._strict_log.extend(before)
     gen = conftest._strict_write_journal.__wrapped__(request)  # type: ignore[attr-defined]
     next(gen)
     wj._strict_log.extend(rows)
@@ -60,11 +62,12 @@ def _run_fixture(rows: list, off: tuple = (), mode: str = "full") -> None:
 
 
 @pytest.fixture
-def judged(strict_isolated: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def judged(swapped_session_logs: None, monkeypatch: pytest.MonkeyPatch) -> None:
     import conftest
 
     monkeypatch.setattr(conftest, "_wj_seen", set())
     monkeypatch.setattr(conftest, "_wj_raw", collections.Counter())
+    monkeypatch.setattr(conftest, "_wj_late", [])
 
 
 def test_the_fixture_fails_a_test_whose_window_holds_a_group_the_baseline_does_not_list(
@@ -72,6 +75,20 @@ def test_the_fixture_fails_a_test_whose_window_holds_a_group_the_baseline_does_n
 ) -> None:
     with pytest.raises(pytest.fail.Exception, match="domain/zz.py::open > domain/zz.py::write"):
         _run_fixture([UNKNOWN])
+
+
+def test_a_group_made_before_the_fixture_was_entered_is_still_judged_after_a_look_and_a_reset(
+    judged: None,
+) -> None:
+    """No setup drain, and neither a test's own look nor an observation reset takes what the
+    judge still has to see."""
+    from crewhub_loops.domain import write_journal as wj
+
+    wj._strict_log.append(UNKNOWN)
+    wj.strict_take()  # a test's own look
+    wj.reset_process_state()  # an observation reset (ready_ticket does it)
+    with pytest.raises(pytest.fail.Exception, match="domain/zz.py::open"):
+        _run_fixture([])
 
 
 def test_the_fixture_passes_a_test_whose_window_holds_only_raw_sql_and_counts_it(
@@ -83,23 +100,59 @@ def test_the_fixture_passes_a_test_whose_window_holds_only_raw_sql_and_counts_it
     assert conftest._wj_raw == {"tests/test_x.py": 2}  # the summary line shows it, no group
 
 
-def test_the_fixture_fails_a_write_transaction_run_while_the_journal_was_off(judged: None) -> None:
+def test_the_fixture_fails_a_write_transaction_run_while_the_journal_was_off_and_the_session_keeps_it(
+    judged: None,
+) -> None:
+    import conftest
+
     with pytest.raises(pytest.fail.Exception, match="not watching"):
         _run_fixture([], off=("dead",))
+    assert any("not watching" in line for line in conftest._wj_late)  # an xfail cannot absorb it
 
 
-def _session(mode: str = "full", keyword: str = "") -> Any:
+def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_one_does(
+    strict_on: None,
+) -> None:
+    """Synthetic records of a test go to its sandbox, by database instance; the real writes of
+    any other database reach the session's log whatever a sandboxed test does meanwhile."""
+    from crewhub_loops.domain import write_journal as wj
+    from crewhub_loops.domain.tickets import create_ticket
+    from test_write_journal import world
+
+    sandboxed, _ = world()
+    real, _ = world()
+    wj.sandbox(sandboxed)
+    before = len(wj._strict_log)
+    create_ticket(sandboxed, None, actor_id="nick", project="demo", title="synthetic")
+    assert len(wj._strict_log) == before  # the sandbox's rows never reached the session log
+    assert wj.sandbox_take()[0]  # ... they are in the sandbox
+    create_ticket(real, None, actor_id="nick", project="demo", title="a real write")
+    assert len(wj._strict_log) > before  # every other database reaches the session judge
+
+
+def _session(mode: str = "full", **option: Any) -> Any:
     return SimpleNamespace(
         config=SimpleNamespace(
-            getini=lambda _name: mode, option=SimpleNamespace(keyword=keyword, markexpr="")
+            getini=lambda _name: mode,
+            option=SimpleNamespace(
+                **{
+                    "keyword": "",
+                    "markexpr": "",
+                    "deselect": None,
+                    "ignore": None,
+                    "ignore_glob": None,
+                    **option,
+                }
+            ),
         ),
         exitstatus=0,
     )
 
 
 @pytest.fixture
-def finishing(strict_isolated: None, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The controller's state, set aside and complete: every baseline group seen, one worker."""
+def finishing(swapped_session_logs: None, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The controller's state, set aside and complete: every baseline group seen, one worker. The
+    session's other end-of-run steps are stubbed; the registered hooks themselves run."""
     import conftest
 
     monkeypatch.setattr(conftest, "_wj_seen", set(wj_baseline()))
@@ -109,29 +162,33 @@ def finishing(strict_isolated: None, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(conftest, name, [])
     monkeypatch.setattr(conftest, "_wj_workers", {"started": 1, "reported": 1})
     monkeypatch.setattr(conftest, "_wj_deselected", [0])
+    monkeypatch.setattr(conftest, "_wj_deselected_by_workers", [0])
+    monkeypatch.setattr(conftest.caller_env, "sweep_sentinels", lambda: None)
+    monkeypatch.setattr(conftest.live_paths_guard, "drain", lambda: [])
+    monkeypatch.setattr(conftest.release_env, "drain", lambda: [])
+    monkeypatch.setattr(conftest, "_take_process_starts", lambda: [])
     return conftest
 
 
+def _finish(conftest: Any, session: Any) -> Any:
+    conftest.pytest_sessionfinish(session, 0)  # the REGISTERED hook, not the helper behind it
+    return session.exitstatus
+
+
 def test_a_complete_full_run_passes(finishing: Any) -> None:
-    session = _session()
-    finishing._wj_finish(session)
-    assert session.exitstatus == 0
+    assert _finish(finishing, _session()) == 0
 
 
 def test_a_stale_baseline_line_fails_the_run(finishing: Any) -> None:
     finishing._wj_seen.discard(next(iter(finishing._wj_seen)))
-    session = _session()
-    finishing._wj_finish(session)
-    assert session.exitstatus == 1
+    assert _finish(finishing, _session()) == 1
 
 
 def test_a_seen_group_that_is_not_in_the_baseline_fails_the_run_even_if_a_test_xfailed(
     finishing: Any,
 ) -> None:
     finishing._wj_seen.add("domain/zz.py::open > domain/zz.py::write tickets update")
-    session = _session()
-    finishing._wj_finish(session)
-    assert session.exitstatus == 1
+    assert _finish(finishing, _session()) == 1
 
 
 def test_a_write_outside_every_tests_window_is_judged_at_the_end_of_the_session(
@@ -140,36 +197,76 @@ def test_a_write_outside_every_tests_window_is_judged_at_the_end_of_the_session(
     from crewhub_loops.domain import write_journal as wj
 
     wj._strict_log.append(UNKNOWN)  # a module fixture's, an app shutdown's: no test window
-    session = _session()
-    finishing._wj_finish(session)
-    assert session.exitstatus == 1
+    assert _finish(finishing, _session()) == 1
 
 
-def test_a_worker_that_sent_no_report_or_a_narrowed_collection_fails_a_full_run(
+def test_a_worker_that_went_down_or_sent_no_report_fails_a_full_run(finishing: Any) -> None:
+    finishing.pytest_testnodedown(SimpleNamespace(workeroutput={}), RuntimeError("crashed"))
+    assert _finish(finishing, _session()) == 1
+
+
+def test_a_worker_with_no_journal_report_fails_a_full_run_and_a_report_passes(
     finishing: Any,
 ) -> None:
-    finishing._wj_workers["reported"] = 0
-    session = _session()
-    finishing._wj_finish(session)
-    assert session.exitstatus == 1
-    finishing._wj_workers["reported"] = 1
-    narrowed = _session(keyword="some_test")
-    finishing._wj_finish(narrowed)
-    assert narrowed.exitstatus == 1
-    targeted = _session(mode="1")  # a targeted run judges but proves nothing about the whole set
+    finishing._wj_workers.update(started=0, reported=0)
+    finishing.pytest_configure_node(SimpleNamespace())
+    finishing.pytest_testnodedown(SimpleNamespace(workeroutput={}), None)  # no wj_seen in it
+    assert _finish(finishing, _session()) == 1
+    finishing._wj_workers.update(started=0, reported=0)
+    finishing.pytest_configure_node(SimpleNamespace())
+    finishing.pytest_testnodedown(
+        SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen)}), None
+    )
+    assert _finish(finishing, _session()) == 0
+
+
+@pytest.mark.parametrize("option", ["keyword", "markexpr", "deselect", "ignore", "ignore_glob"])
+def test_a_narrowed_collection_fails_a_full_run(finishing: Any, option: str) -> None:
+    narrowed = _session(**{option: "x" if option in ("keyword", "markexpr") else ["x"]})
+    assert _finish(finishing, narrowed) == 1
+
+
+def test_a_deselection_on_a_worker_or_here_fails_a_full_run(finishing: Any) -> None:
+    finishing.pytest_testnodedown(
+        SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_deselected": 2}),
+        None,
+    )
+    finishing._wj_workers.update(started=1, reported=1)
+    assert _finish(finishing, _session()) == 1
+    finishing._wj_deselected_by_workers[0] = 0
+    finishing.pytest_deselected([object()])
+    assert _finish(finishing, _session()) == 1
+
+
+def test_a_targeted_run_judges_but_proves_nothing_about_the_whole_set(finishing: Any) -> None:
     finishing._wj_seen.clear()
-    finishing._wj_finish(targeted)
-    assert targeted.exitstatus == 0
+    assert _finish(finishing, _session(mode="1", keyword="some_test")) == 0
 
 
-def test_the_baseline_is_read_from_its_two_fixed_paths_only() -> None:
+def test_the_baselines_are_read_from_their_fixed_paths_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
     import conftest
 
     root = Path(__file__).resolve().parents[3] / "scripts"
+    growth = _growth()
+    assert growth.FILES == (
+        "scripts/write-uncovered-baseline.txt",
+        "scripts/write-pending-baseline.txt",
+        "scripts/write-journal-off-tests.txt",
+    )
     assert conftest._WJ_BASELINE == root / "write-uncovered-baseline.txt"
-    assert (root / "write-pending-baseline.txt").is_file()
+    assert conftest._WJ_OFF_TESTS == root / "write-journal-off-tests.txt"
+    spec = importlib.util.spec_from_file_location("inventory", root / "check_write_inventory.py")
+    assert spec and spec.loader
+    inventory = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "inventory", inventory)  # its dataclasses look it up
+    spec.loader.exec_module(inventory)
+    assert inventory.BASELINE == root / "write-pending-baseline.txt"
     assert "check_baseline_growth.py" in (root / "check.sh").read_text(encoding="utf-8")
-    for name in _growth().FILES:  # the growth check watches exactly these paths, each a real file
+    for name in growth.FILES:  # each a real file
         assert (root.parent / name).is_file(), name
 
 
@@ -184,7 +281,7 @@ def test_the_off_tests_list_has_a_reason_per_line_and_every_test_exists() -> Non
 
 
 def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
-    strict_isolated: None,
+    strict_on: None,
 ) -> None:
     """The bite of the one rule: a product function writing a governed table inside a transaction a
     TEST opened is judged by its own group (`test-entry:... > issuer`), so without its line in the
@@ -196,10 +293,11 @@ def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
     from test_write_journal import world
 
     db, _ = world()
+    wj.sandbox(db)  # the group below is judged by the assertion, not by the session
     with write_tx(db, None) as tx:  # opened by this test
         create_ticket_in_tx(tx, actor_id="nick", project="demo", title="a product write")
         tx.execute("UPDATE tickets SET title = 'raw' WHERE title = 'a product write'")
-    rows = wj.strict_take()
+    rows = wj.sandbox_take()[0]
     assert wj_unknown(rows, {}) == [
         "test-entry:domain/tickets.py::create_ticket_in_tx > domain/tickets.py::create_ticket_in_tx"
         " tickets insert"
@@ -223,6 +321,29 @@ DIFF = (
     "--- a/scripts/write-uncovered-baseline.txt\n+++ b/scripts/write-uncovered-baseline.txt\n"
     "@@ -3,1 +3,0 @@\n-removed line\n@@ -9,0 +9,3 @@\n+new group one | why\n+   \n+new group two | why\n"
 )
+SHA_HEAD, SHA_DEV = "a" * 40, "b" * 40
+
+
+class FakeGit:
+    """A stand-in for `check_baseline_growth._git`: records every call."""
+
+    def __init__(self, *, merge_base: str | None = "c" * 40, diff: str | None = DIFF) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.merge_base, self.diff = merge_base, diff
+
+    def __call__(self, *args: str) -> str:
+        self.calls.append(args)
+        if args[0] == "rev-parse":
+            return {"HEAD": SHA_HEAD, "HEAD^1": SHA_DEV}[args[1]]
+        if args[0] == "merge-base":
+            if self.merge_base is None:
+                raise RuntimeError("no merge base")
+            return self.merge_base
+        if args[0] == "diff":
+            if self.diff is None:
+                raise RuntimeError("bad diff algorithm")
+            return self.diff
+        raise AssertionError(args)
 
 
 def test_an_added_baseline_line_is_refused_unless_the_word_names_it_literally() -> None:
@@ -232,36 +353,125 @@ def test_an_added_baseline_line_is_refused_unless_the_word_names_it_literally() 
     assert growth.refused(added, None) == added  # no trailer, no marker: every added line
     assert growth.refused(added, {"new group one | why"}) == ["new group two | why"]
     assert growth.refused(added, set(added)) == []
+    cr = "@@ -1,0 +1,1 @@\n+# allowed\rnew_pending_table\n"  # records split on LF only
+    assert growth.added_lines(cr) == ["# allowed\rnew_pending_table"]
+    assert growth.added_lines("@@ -1,0 +1,1 @@\n+\r\n+\x0b\n") == []  # POSIX blank: no word needed
 
 
-def test_the_growth_check_reads_only_the_fixed_baseline_paths_and_a_bad_word_file_fails(
-    tmp_path: Path,
+def test_the_growth_check_fails_on_a_bad_word_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     growth = _growth()
-    assert growth.FILES[:2] == (
-        "scripts/write-uncovered-baseline.txt",
-        "scripts/write-pending-baseline.txt",
-    )
     for bad in (tmp_path / "missing", tmp_path):  # absent, or not a plain file
         with pytest.raises(OSError):
             growth.read_worded(str(bad))
+        monkeypatch.setenv(growth.WORD_ENV, str(bad))
+        monkeypatch.setattr(growth, "_git", FakeGit(diff=""))
+        assert growth.main() == 1
 
 
-def test_an_unreadable_base_fails_locally_and_is_only_a_note_in_ci_and_a_readable_base_is_checked_in_ci(
+def test_the_git_calls_are_independent_of_the_callers_directory_and_of_git_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     growth = _growth()
+    fake = FakeGit()
+    monkeypatch.setattr(growth, "_git", fake)
+    monkeypatch.delenv(growth.WORD_ENV, raising=False)
+    assert growth.main() == 1
+    (diff,) = [call for call in fake.calls if call[0] == "diff"]
+    for flag in ("--no-color", "--text", "--no-ext-diff", "--no-textconv", "--no-renames"):
+        assert flag in diff, flag  # without these a git setting can hide every added line
+    assert "--unified=0" in diff and any(a.startswith("--diff-algorithm=") for a in diff)
+    paths = diff[diff.index("--") + 1 :]
+    assert paths == tuple(f":(top,literal){name}" for name in growth.FILES)  # not the cwd's
+    seen: list[Any] = []
 
-    def unreadable(*_args: str) -> str:
-        raise RuntimeError("no base")
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        seen.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(growth, "_git", unreadable)
+    monkeypatch.undo()
+    monkeypatch.setattr(growth.subprocess, "run", fake_run)
+    growth._git("status")
+    argv, kwargs = seen[0]
+    assert argv[:3] == ["git", "-C", growth.ROOT]  # the repository root, whatever the cwd
+    assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"  # the user's git config is not read
+    assert kwargs["env"]["GIT_CONFIG_SYSTEM"] == "/dev/null"
+    assert ["-c", "color.ui=never"] == argv[3:5]
+
+
+def _tool_file(tmp_path: Path, content: str, mode: int = 0o600) -> Path:
+    word = tmp_path / "word.txt"
+    word.write_text("")
+    base = tmp_path / "word.txt.base"
+    base.write_text(content)
+    base.chmod(mode)
+    return word
+
+
+GOOD = f"merge {SHA_HEAD} develop {SHA_DEV}\n"
+
+
+def test_the_tools_merge_commit_is_recognised_only_through_its_own_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    growth = _growth()
+    monkeypatch.setattr(growth, "_git", FakeGit())
+    word = _tool_file(tmp_path, GOOD)
+    monkeypatch.setenv(growth.WORD_ENV, str(word))
+    assert growth._base() == SHA_DEV  # the tool's case: develop's side
+    monkeypatch.delenv(growth.WORD_ENV)  # a branch that merged develop into itself: no file, no env
+    assert growth._base() == "c" * 40  # the ordinary merge base, never HEAD^1
+
+
+def test_a_forged_or_mismatching_tool_file_gets_the_ordinary_merge_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    growth = _growth()
+    monkeypatch.setattr(growth, "_git", FakeGit())
+    forged = tmp_path / "forged.txt"
+    forged.write_text("")
+    cases = {
+        "no file": None,
+        "mode 0644": (GOOD, 0o644),
+        "head differs": (f"merge {'d' * 40} develop {SHA_DEV}\n", 0o600),
+        "develop differs": (f"merge {SHA_HEAD} develop {'d' * 40}\n", 0o600),
+        "no final LF": (GOOD.rstrip("\n"), 0o600),
+        "a CR": (GOOD.replace("\n", "\r\n"), 0o600),
+        "a second line": (GOOD + GOOD, 0o600),
+        "upper case": (GOOD.replace("a", "A"), 0o600),
+    }
+    for name, case in cases.items():
+        word = tmp_path / f"{name}.txt".replace(" ", "_")
+        word.write_text("")
+        if case is not None:
+            Path(str(word) + ".base").write_text(case[0], newline="")
+            Path(str(word) + ".base").chmod(case[1])
+        monkeypatch.setenv(growth.WORD_ENV, str(word))
+        assert growth._base() == "c" * 40, name
+    link = tmp_path / "link.txt"
+    link.write_text("")
+    real = tmp_path / "real.base"
+    real.write_text(GOOD)
+    real.chmod(0o600)
+    Path(str(link) + ".base").symlink_to(real)  # a link is no tool file
+    monkeypatch.setenv(growth.WORD_ENV, str(link))
+    assert growth._base() == "c" * 40
+
+
+def test_an_unavailable_base_fails_locally_and_is_only_a_note_in_ci_and_every_diff_failure_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    growth = _growth()
     monkeypatch.delenv(growth.WORD_ENV, raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(growth, "_git", FakeGit(merge_base=None))
     assert growth.main() == 1  # locally: always a failure
     monkeypatch.setenv("GITHUB_ACTIONS", "false")
     assert growth.main() == 1
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    assert growth.main() == 0  # CI, base really unreadable: a note
-    monkeypatch.setattr(growth, "_git", lambda *a: DIFF if a[0] == "diff" else "abc123")
+    assert growth.main() == 0  # CI, base really unavailable: a note
+    monkeypatch.setattr(growth, "_git", FakeGit(diff=None))
+    assert growth.main() == 1  # CI, base readable, the diff itself failed: a failure
+    monkeypatch.setattr(growth, "_git", FakeGit())
     assert growth.main() == 1  # CI with a readable base: checked, and the added lines fail

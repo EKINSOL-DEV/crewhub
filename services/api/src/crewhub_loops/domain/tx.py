@@ -86,6 +86,7 @@ class Tx:
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
         # strict test mode only: (first seq, last seq, group key) per statement with journal rows
+        self.db_id = 0  # strict test mode only: the database instance (a test's sandbox)
         self.opener = ""  # strict test mode only: the product frame that opened this transaction
         self.attrib: list[tuple[int, int, str]] = []
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
@@ -440,20 +441,53 @@ def _attribution_of(payload: str | None) -> dict[str, Any]:
     }
 
 
-_PACKAGE = os.path.dirname(crewhub_loops.__file__) + os.sep  # the product's own directory
-_NOT_THE_ISSUER = tuple(  # this file, the journal and the database module, package-relative
-    os.path.join(_PACKAGE, *parts)
-    for parts in (("domain", "tx.py"), ("domain", "write_journal.py"), ("db", "connection.py"))
+_PACKAGE = (
+    os.path.realpath(os.path.dirname(crewhub_loops.__file__)) + os.sep
+)  # the product's own directory
+# The transaction plumbing: frames that are never the issuer or the opener. The journal and the
+# database module are plumbing as a whole; of this file only the functions a statement or a
+# transaction passes through, so a business method added to `Tx` names itself.
+_PLUMBING_FILES = ("domain/write_journal.py", "db/connection.py")
+_TX_FILE = "domain/tx.py"
+_TX_PLUMBING = frozenset(
+    {
+        "Tx.execute",
+        "Tx.executemany",
+        "Tx.query",
+        "Tx.query_one",
+        "Tx._sql",
+        "Tx.savepoint",
+        "write_tx",
+        "_product_frames",
+        "_group_site",
+        "_opener",
+    }
 )
+_rel_cache: dict[str, str | None] = {}
+
+
+def _package_relative(filename: str) -> str | None:
+    """The package-relative path (with `/`) of a file inside the package directory, else None.
+    Paths are resolved before they are compared, so a link or a checkout name never matters."""
+    if filename not in _rel_cache:
+        real = os.path.realpath(filename)
+        _rel_cache[filename] = (
+            real[len(_PACKAGE) :].replace(os.sep, "/") if real.startswith(_PACKAGE) else None
+        )
+    return _rel_cache[filename]
 
 
 def _product_id(frame: Any) -> str | None:
     """`path::qualified function name` of a frame of the PRODUCT (a file inside the package
-    directory, package-relative with `/`, never a line, never a home folder), else None."""
-    name = frame.f_code.co_filename
-    if not name.startswith(_PACKAGE) or name in _NOT_THE_ISSUER:
+    directory, package-relative with `/`, never a line, never a home folder), else None. The
+    transaction plumbing is not the product."""
+    rel = _package_relative(frame.f_code.co_filename)
+    if rel is None or rel in _PLUMBING_FILES:
         return None
-    return f"{name[len(_PACKAGE) :].replace(os.sep, '/')}::{frame.f_code.co_qualname}"
+    qualname = frame.f_code.co_qualname
+    if rel == _TX_FILE and qualname in _TX_PLUMBING:
+        return None
+    return f"{rel}::{qualname}"
 
 
 def _product_frames() -> list[str]:
@@ -469,16 +503,20 @@ def _product_frames() -> list[str]:
 
 
 def _opener() -> str:
-    """Strict test mode only: the product function that opened this write transaction (the first
-    frame that is not this file, the journal, the database module or `contextlib`), else `""`
-    (a test opened it)."""
+    """Strict test mode only: who opened this write transaction when that is a product frame (the
+    first frame that is not transaction plumbing or `contextlib`), else `""` (a test opened it)."""
     frame: Any = sys._getframe(2)  # noqa: SLF001 - strict test mode only
     while frame is not None:
-        name = frame.f_code.co_filename
-        if name in _NOT_THE_ISSUER or name == contextlib.__file__:
+        if frame.f_code.co_filename == contextlib.__file__:
             frame = frame.f_back
             continue
-        return _product_id(frame) or ""
+        rel = _package_relative(frame.f_code.co_filename)
+        plumbing = rel in _PLUMBING_FILES or (
+            rel == _TX_FILE and frame.f_code.co_qualname in _TX_PLUMBING
+        )
+        if not plumbing:
+            return _product_id(frame) or ""
+        frame = frame.f_back
     return ""
 
 
@@ -513,6 +551,7 @@ def write_tx(
         tx = Tx(conn)
         tx.observer = db.event_observer
         if write_journal.strict_on():
+            tx.db_id = id(db)
             tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:

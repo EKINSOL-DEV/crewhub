@@ -1761,6 +1761,7 @@ _wj_late_by_workers: list[str] = []
 _wj_workers = {"started": 0, "reported": 0}  # the controller: workers configured / that reported
 _wj_worker_errors: list[str] = []
 _wj_deselected = [0]
+_wj_deselected_by_workers = [0]
 
 
 def wj_baseline() -> dict[str, str]:
@@ -1851,13 +1852,29 @@ def wj_problems(
             f"a write transaction ran while the write journal was not watching ({off[0]}): its "
             "writes were not judged"
         )
+        # the session keeps it too: an `xfail` swallows this test's own failure, not the run's
+        _wj_late.append(f"{nodeid}: {problems[-1]}")
     return problems
 
 
 @pytest.fixture
-def strict_isolated() -> "_Iterator[None]":
-    """Strict mode on, with logs of its own: what the test does here is neither judged by the
-    session's fixture nor drained from it. Undone here, before the session's fixture judges."""
+def strict_on() -> "_Iterator[None]":
+    """Strict mode on for a test that looks at the journal's records (it is on already in a
+    session that asked for it). The test's real writes still reach the session judge; a test that
+    makes SYNTHETIC records on purpose gives its own database a sandbox (`wj.sandbox(db)`)."""
+    from crewhub_loops.domain import write_journal as wj
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wj, "_strict_forced", [True])
+        yield
+    wj.sandbox_clear()
+
+
+@pytest.fixture
+def swapped_session_logs() -> "_Iterator[None]":
+    """For a test that runs the REAL judge on records it injects itself: the session's logs and
+    cursors are set aside for the duration of the test (restored before the session's own fixture
+    judges), so what was pending for the session is still pending afterwards."""
     from crewhub_loops.domain import write_journal as wj
 
     with pytest.MonkeyPatch.context() as mp:
@@ -1927,6 +1944,7 @@ def _wj_finish(session: Any) -> None:
         config.workeroutput["wj_seen"] = sorted(_wj_seen)
         config.workeroutput["wj_raw"] = dict(_wj_raw)
         config.workeroutput["wj_late"] = list(_wj_late)
+        config.workeroutput["wj_deselected"] = _wj_deselected[0]
         return
     out = sys.stderr
     failures: list[str] = []
@@ -1954,8 +1972,16 @@ def _wj_finish(session: Any) -> None:
                 "the journal report: a partial run"
             )
         option = config.option
-        if getattr(option, "keyword", "") or getattr(option, "markexpr", "") or _wj_deselected[0]:
-            failures.append("the collection was narrowed (-k, -m, a deselected test): partial run")
+        narrowed = [
+            name
+            for name in ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
+            if getattr(option, name, None)
+        ]
+        if narrowed or _wj_deselected[0] or _wj_deselected_by_workers[0]:
+            failures.append(
+                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a "
+                "deselected test on a worker): a partial run"
+            )
     if failures:
         out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
         session.exitstatus = 1
@@ -1970,3 +1996,4 @@ def _wj_nodedown(node: Any, error: Any = None) -> None:
     _wj_seen_by_workers.update(out.get("wj_seen", []))
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
     _wj_late_by_workers.extend(out.get("wj_late", []))
+    _wj_deselected_by_workers[0] += int(out.get("wj_deselected", 0))
