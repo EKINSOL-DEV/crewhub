@@ -9,8 +9,10 @@ THE BASELINE is committed in `docs/plugin-api/released/`, because CI checks out 
 - `bootstrap.json` alone, `{"bootstrap": true, "format": 1}`: no release has held docs/plugin-api/ yet; the check says so and passes;
 - the three files of the last release: `hook-api.json`, `plugin-manifest.schema.json`, `deprecations.json`.
 Anything else (no folder, an empty or partial one, an extra file, a file that is not strict JSON) is refused: deleting the baseline
-never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's released/, read from git (PLUGIN_API_BASE, which CI sets
-to the PR's base or the branch tip before a push; else the merge base with origin/develop); a base that cannot be read refuses.
+never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's released/, read from git (PLUGIN_API_BASE, else the merge
+base with origin/develop); a base that cannot be read refuses. One exception: in CI (GITHUB_ACTIONS=true), whose checkout holds only
+the head, an unreadable base is said loudly and the head's own released/ is used; the local merge check before every merge reads
+the base and fails closed.
 Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
 or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
 A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
@@ -196,10 +198,14 @@ def load_baseline(folder: Path) -> dict[str, Any] | None:
     return _released(sorted(p.name for p in folder.iterdir()), lambda n: read_json(folder / n, f"released/{n}"), "released/")
 
 
+class BaseUnreadable(Refused):  # noqa: N818
+    """The base commit or its released/ cannot be read from git."""
+
+
 def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
     """The BASE's released/ entries, read from git: the trusted previous release (None = the base has no released/ folder).
-    The base is PLUGIN_API_BASE (CI sets it to the PR's base, or the branch tip before a push) or else the merge base with
-    origin/develop. Anything that cannot be read refuses: the check never falls back to trusting the head."""
+    The base is PLUGIN_API_BASE (a commit), or else the merge base with origin/develop. Anything that cannot be read raises
+    BaseUnreadable: a hard failure, except in CI (`check`), where only the comparison with the base is skipped and said."""
     if ref is None and "PLUGIN_API_BASE" in os.environ:
         ref = os.environ["PLUGIN_API_BASE"]
         if not ref:
@@ -223,11 +229,16 @@ def _git(*args: str) -> bytes:
     except (OSError, subprocess.TimeoutExpired):
         done = None
     if done is None or done.returncode != 0:
-        raise Refused("the base commit cannot be read (fetch origin/develop, or set PLUGIN_API_BASE to a fetched commit)")
+        raise BaseUnreadable("the base commit cannot be read (fetch origin/develop, or set PLUGIN_API_BASE to a fetched commit)")
     return done.stdout
 
 
-def check(current: Path = CURRENT, top: Path = ROOT, base: Callable[[], dict[str, bytes] | None] = base_entries) -> tuple[int, list[str]]:
+def check(
+    current: Path = CURRENT,
+    top: Path = ROOT,
+    base: Callable[[], dict[str, bytes] | None] = base_entries,
+    ci: bool | None = None,
+) -> tuple[int, list[str]]:
     """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
 
     The trusted previous release is the BASE's released/ (`base`), never only the head's: once the base holds a release, the head
@@ -236,34 +247,46 @@ def check(current: Path = CURRENT, top: Path = ROOT, base: Callable[[], dict[str
     found = links(current, top)
     if found:
         return 1, [f"plugin API compatibility: refused: {len(found)} symlinks in docs/plugin-api/ (none is followed)"]
+    ci = os.environ.get("GITHUB_ACTIONS") == "true" if ci is None else ci
+    said: list[str] = []
     try:
-        entries = base()
+        try:
+            entries = base()
+        except BaseUnreadable:
+            if not ci:
+                raise
+            said = ["plugin API compatibility: NOTE: the base is not readable in CI (a one-commit checkout); compared with the head's"
+                    " own released/ only. The local merge check before the merge compares with the base and fails closed."]
+            entries = None
+        head = load_baseline(current / "released")
         trusted = None if entries is None else _released(
             sorted(entries), lambda n: strict_loads(entries[n], f"the base's released/{n}"), "the base's released/"
         )
-        head = load_baseline(current / "released")
+        if said:
+            trusted = head
         now = load_current(current)
         now_v = version(now["hook-api.json"]["version"], "hook-api.json")
         if trusted is not None and head is None:
-            return 1, ["plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
+            return 1, [*said, "plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
         if head is not None and head != trusted and head != now:
-            return 1, ["plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted", END]
+            refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
+            return 1, [*said, refusal, END]
         if trusted is None:
             issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json")
             if issues:
-                return 1, [*issues, END]
+                return 1, [*said, *issues, END]
             state = "no release yet (the bootstrap marker)" if head is None else "the first release is promoted in this branch"
-            return 0, [f"plugin API compatibility: {state}; the base has no release to compare with"]
+            return 0, [*said, f"plugin API compatibility: {state}; the base has no release to compare with"]
         breaks, note = compare(trusted, now)
     except Refused as exc:
-        return 1, [f"plugin API compatibility: refused: {exc}"]
+        return 1, [*said, f"plugin API compatibility: refused: {exc}"]
     except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
-        return 1, [f"plugin API compatibility: refused: a file does not have the expected shape ({type(exc).__name__})"]
+        return 1, [*said, f"plugin API compatibility: refused: a file does not have the expected shape ({type(exc).__name__})"]
     if breaks:
-        return 1, [*breaks, END]
+        return 1, [*said, *breaks, END]
     if note:
-        return 0, [f"plugin API compatibility: {note}"]
-    return 0, [f"plugin API compatibility: {_v(now_v)} keeps every promise of the base's release"]
+        return 0, [*said, f"plugin API compatibility: {note}"]
+    return 0, [*said, f"plugin API compatibility: {_v(now_v)} keeps every promise of the base's release"]
 
 
 # -- the self-test: a fixture of its own (never the live files, whose deprecations could change what a case means) ----------------
@@ -380,7 +403,39 @@ def self_test() -> list[str]:
         failures.append("self-test: a duplicate nested key was read")
     except Refused:
         pass
-    return failures + _self_test_files()
+    return failures + _self_test_files() + _self_test_env()
+
+
+def _self_test_env() -> list[str]:
+    """CI is GITHUB_ACTIONS=true and nothing else, and an empty PLUGIN_API_BASE refuses in CI too (it is not an unreadable base)."""
+    failures = []
+    saved = {key: os.environ.get(key) for key in ("GITHUB_ACTIONS", "PLUGIN_API_BASE")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            cur = top / "plugin-api"
+            _write(cur, fixture())
+            _write(cur / "released", {BOOTSTRAP: BOOTSTRAP_DATA})
+
+            def gone() -> dict[str, bytes] | None:
+                raise BaseUnreadable("the base commit cannot be read")
+
+            for value, rc in (("true", 0), ("1", 1), ("TRUE", 1), ("", 1), (None, 1)):
+                os.environ.pop("GITHUB_ACTIONS", None)
+                if value is not None:
+                    os.environ["GITHUB_ACTIONS"] = value
+                if check(cur, top, gone)[0] != rc:
+                    failures.append(f"self-test: GITHUB_ACTIONS={value!r}: expected exit {rc} for an unreadable base")
+            os.environ["GITHUB_ACTIONS"] = "true"
+            os.environ["PLUGIN_API_BASE"] = ""
+            if check(cur, top)[0] != 1:
+                failures.append("self-test: an empty PLUGIN_API_BASE was accepted in CI")
+    finally:
+        for key, value in saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
+    return failures
 
 
 def _write(folder: Path, data: dict[str, Any]) -> None:
@@ -398,11 +453,16 @@ def _self_test_files() -> list[str]:
         rel = cur / "released"
         _write(cur, fixture())
 
-        def expect(label: str, rc: int, base: dict[str, Any] | None = None) -> None:
+        def unreadable() -> dict[str, bytes] | None:
+            raise BaseUnreadable("the base commit cannot be read")
+
+        def expect(label: str, rc: int, base: dict[str, Any] | None = None, *, ci: bool = False, gone: bool = False) -> None:
             raw = None if base is None else {name: json.dumps(value).encode() for name, value in base.items()}
-            got, lines = check(cur, top, lambda: raw)
+            got, lines = check(cur, top, unreadable if gone else (lambda: raw), ci)
             if got != rc:
                 failures.append(f"self-test: {label}: expected exit {rc}, got {got}")
+            if gone and ci and sum("NOTE: the base is not readable in CI" in line for line in lines) != 1:
+                failures.append(f"self-test: {label}: CI did not say the skipped comparison exactly once")
             if any("zz" in line.lower() for line in lines):
                 failures.append(f"self-test: {label}: a line printed a text of the files")
 
@@ -453,6 +513,25 @@ def _self_test_files() -> list[str]:
         _write(rel, fixture())
         expect("a released/ that is neither the base's release nor the current files", 1)
         _write(cur, fixture())
+        # an unreadable base: locally a hard failure; in CI only the comparison with the base is skipped, every other rule holds
+        expect("an unreadable base, locally", 1, gone=True)
+        expect("an unreadable base in CI, the head's own release kept", 0, gone=True, ci=True)
+        _write(cur, breaking)
+        expect("an unreadable base in CI, a break against the head's own release", 1, gone=True, ci=True)
+        _write(cur, fixture())
+        (rel / "deprecations.json").write_bytes(b'[{"what": "hook", "what": "ctx", "name": "zzctx1", "since": "2.1.0"}]')
+        expect("an unreadable base in CI, a duplicate key in released/", 1, gone=True, ci=True)
+        (rel / "deprecations.json").write_text("[]", encoding="utf-8")
+        for name in FILES:
+            (rel / name).unlink()
+        expect("an unreadable base in CI, an empty released/", 1, gone=True, ci=True)
+        _write(rel, {BOOTSTRAP: BOOTSTRAP_DATA})
+        expect("an unreadable base in CI, the bootstrap marker", 0, gone=True, ci=True)
+        (cur / "deprecations.json").write_text(json.dumps([{"what": "hook", "name": "zzhook1", "since": "soon"}]), encoding="utf-8")
+        expect("an unreadable base in CI, a bad deprecation", 1, gone=True, ci=True)
+        (cur / "deprecations.json").write_text("[]", encoding="utf-8")
+        (rel / BOOTSTRAP).unlink()
+        _write(rel, fixture())
         (cur / "extra").symlink_to(top)
         expect("a symlink anywhere in the folder", 1)
     return failures
