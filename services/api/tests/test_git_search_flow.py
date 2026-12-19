@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -21,9 +20,10 @@ from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.plugins import migrations as plugin_migrations
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.timeutil import now_iso
+from sdk2_context import opened_sdk2_context
 from world_db import migrated
 
 FOLDER = Path(__file__).resolve().parents[3] / "plugins" / "git"
@@ -38,7 +38,7 @@ Endpoint = Any
 
 def _world(
     local_label: str,
-) -> tuple[Database, PluginContext, dict[tuple[str, str], Endpoint], str, str]:
+) -> tuple[Database, Sdk2Context, dict[tuple[str, str], Endpoint], str, str]:
     """A migrated in-memory database with the project `demo` (a repo, the plugin on, switched on by a member), ONE enrolled local host
     labelled `local_label`, and the Git plugin's own code registered on a bare router: (db, ctx, routes, the host's id, a ticket key)."""
     db = Database(":memory:")
@@ -78,7 +78,7 @@ def _world(
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    ctx = PluginContext(read_manifest(FOLDER), db, Bus(), APIRouter(), lambda _name: None)
+    ctx = opened_sdk2_context(read_manifest(FOLDER), db, Bus())  # the class git now runs on
     module.register(ctx)
     routes = {(m, r.path): r.endpoint for r in ctx.router.routes for m in r.methods}  # type: ignore[attr-defined]
     return db, ctx, routes, host, key

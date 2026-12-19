@@ -187,19 +187,32 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
     """The registry snapshot: what the real loader recorded of the repository's own three plugins
-    (their routes, timer, undos and capabilities), read from the app's `services`. hello (one comment) and
-    bitbucket (one host task) are on SDK 2; git is still SDK 1 and holds none."""
+    (their routes, timer, undos and capabilities), read from the app's `services`. All three are on
+    SDK 2: hello (one comment), bitbucket and git (their host tasks)."""
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
         installed = registry.describe_installed()
         seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
         assert installed["declared"] == []  # none of the three registers an undo
-        assert installed["capabilities"] == [  # what the two SDK 2 manifests declare, nothing else
+        assert installed[
+            "capabilities"
+        ] == [  # what the three SDK 2 manifests declare, nothing else
             {
                 "feature": "bitbucket",
                 "commands": ["host_task.ask"],
                 "host_tasks": ["twg.bitbucket.prs"],
+            },
+            {
+                "feature": "git",
+                "commands": ["host_task.ask"],
+                "host_tasks": [
+                    "git.gh.commits",
+                    "git.gh.issues",
+                    "git.gh.prs",
+                    "git.gh.rate",
+                    "git.gh.search",
+                ],
             },
             {"feature": "hello", "commands": ["comment.create"], "host_tasks": []},
         ]
@@ -224,7 +237,7 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
         )
         assert mounted == owned
         # the one thing a user sees change: the catalogue answer of each moved plugin
-        for moved in ("bitbucket", "hello"):
+        for moved in ("bitbucket", "git", "hello"):
             meta = manifest_meta(read_manifest(ROOT / "plugins" / moved), {})
             assert meta.compatibility.model_dump() == {
                 "sdk": 2,
@@ -253,7 +266,7 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
 def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
     """CL-858 (S4): data that can break. It holds the migration step both SDKs share (`_migrate`) to
     "applies nothing and keeps every row, the version and the checksum" for each real plugin that
-    has moved to SDK 2 (S6 adds git's). Every own table of the plugin holds a row, the obsolete
+    has moved to SDK 2 (git's is the last). Every own table of the plugin holds a row, the obsolete
     `p_bitbucket_machine` included (nothing reads or writes it, so it must stay as it is). It cannot
     tell SDK 1 from SDK 2: the proof of the MOVE itself, the SDK 2 order of register, publish,
     migrate, open on data that is already there, is the deploy proof's two loads (start as SDK 1,
@@ -278,6 +291,28 @@ def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
                 "INSERT INTO p_bitbucket_machine (id, host_id, updated_at, updated_by)"
                 " VALUES (1, :h, '2026-01-01T00:00:00Z', 'lead')",
                 "SELECT id, host_id, updated_at, updated_by FROM p_bitbucket_machine",
+            ),
+        ),
+        "git": (
+            (
+                "INSERT INTO p_git_last (project_id, kind, page, repo_key, task_id, asked_at,"
+                " kept_result, kept_at, last_word, last_word_at, fails) VALUES (:p, 'commits', 1,"
+                " 'gh/ws/repo', 'ht_1', '2026-01-01T00:00:00Z', '[]', '2026-01-01T00:00:01Z', 'ok',"
+                " '2026-01-01T00:00:01Z', 0)",
+                "SELECT * FROM p_git_last",
+            ),
+            (
+                "INSERT INTO p_git_rate (host_id, core_remaining, core_reset, read_at, last_word,"
+                " last_word_at) VALUES (:h, 4999, '2026-01-01T01:00:00Z', '2026-01-01T00:00:00Z',"
+                " 'ok', '2026-01-01T00:00:00Z')",
+                "SELECT * FROM p_git_rate",
+            ),
+            (
+                "INSERT INTO p_git_search (project_id, ticket_key, repo_key, task_id, asked_at,"
+                " kept_result, kept_at, last_word, last_word_at) VALUES (:p, 'DM-1', 'gh/ws/repo',"
+                " 'ht_2', '2026-01-01T00:00:00Z', '[]', '2026-01-01T00:00:01Z', 'ok',"
+                " '2026-01-01T00:00:01Z')",
+                "SELECT * FROM p_git_search",
             ),
         ),
         "hello": (
