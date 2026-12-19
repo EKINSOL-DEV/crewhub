@@ -1766,6 +1766,20 @@ def wj_baseline() -> dict[str, str]:
     return lines
 
 
+def _wj_mode(config: Any) -> str:
+    """The strict mode of THIS session: the ini option (`-o write_journal_strict=full`, check.sh), else the environment (a person's own run). A child
+    pytest a test starts inherits neither the option nor, through child_env, the judging."""
+    getini = getattr(config, "getini", None)  # a test's stand-in config has none
+    named = getini("write_journal_strict") if getini else ""
+    return str(named or os.environ.get("CHL_WRITE_JOURNAL_STRICT") or "")
+
+
+def pytest_configure(config: Any) -> None:
+    from crewhub_loops.domain import write_journal as _wj
+
+    _wj.force_strict(_wj_mode(config) in ("1", "full"))
+
+
 @pytest.fixture(autouse=True)
 def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
     """CL-853 B1: with CHL_WRITE_JOURNAL_STRICT=1 (or `full`) an uncovered governed write inside a `write_tx` of the PRODUCT fails
@@ -1775,7 +1789,7 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
     for check.sh (it writes a file). Off (the default): nothing is recorded and this costs one environment read."""
     from crewhub_loops.domain import write_journal as _wj
 
-    mode = os.environ.get(_wj.STRICT_ENV)
+    mode = _wj_mode(request.config)
     if mode not in ("1", "full"):
         yield
         return
@@ -1818,12 +1832,12 @@ def _wj_finish(session: Any) -> None:
     """CL-853 B1: a worker hands what it saw to the controller (no file); the controller fails a `full` run for a baseline
     line nobody reached (stale: the group was scoped, so its line must go)."""
     config = session.config
-    if os.environ.get("CHL_WRITE_JOURNAL_STRICT") not in ("1", "full"):
+    if _wj_mode(config) not in ("1", "full"):
         return
     if hasattr(config, "workeroutput"):
         config.workeroutput["wj_seen"] = sorted(_wj_seen)
         return
-    if os.environ.get("CHL_WRITE_JOURNAL_STRICT") != "full":
+    if _wj_mode(config) != "full":
         return
     stale = sorted(wj_baseline().keys() - _wj_seen - _wj_seen_by_workers)
     if stale:

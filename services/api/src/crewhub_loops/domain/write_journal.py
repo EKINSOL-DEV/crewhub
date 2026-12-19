@@ -481,9 +481,19 @@ def observe(tx: Tx) -> None:
         _fail(tx.conn, "observation")
 
 
+_strict_forced: list[
+    bool
+] = []  # set by the test session (an ini option), never inherited by a child process
+
+
+def force_strict(on: bool) -> None:
+    """Tests: the session turns strict mode on for this process only (never the environment)."""
+    _strict_forced[:] = [True] if on else []
+
+
 def strict_on() -> bool:
-    """Tests: strict mode (`1`, or `full` as check.sh sets it)."""
-    return os.environ.get(STRICT_ENV) in ("1", "full")
+    """Tests: strict mode (the session's option, or `1`/`full` in the environment)."""
+    return bool(_strict_forced) or os.environ.get(STRICT_ENV) in ("1", "full")
 
 
 def strict_take() -> list[tuple[str, str, str | None, str]]:

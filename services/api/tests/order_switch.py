@@ -62,6 +62,11 @@ def apply(items: list[Any], spec: str | None, say: Callable[[str], None]) -> Non
 
 
 def pytest_addoption(parser: Any) -> None:
+    parser.addini(
+        "write_journal_strict",
+        "CL-853 B1: '1' or 'full' judges every uncovered governed write against the baseline (check.sh passes -o write_journal_strict=full)",
+        default="",
+    )
     parser.addoption(
         "--test-order",
         default=None,

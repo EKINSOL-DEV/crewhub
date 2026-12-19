@@ -718,6 +718,7 @@ def test_strict_mode_keeps_an_uncovered_write_with_its_call_site_and_a_scoped_on
 
 def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(wj.STRICT_ENV, raising=False)
+    monkeypatch.setattr(wj, "_strict_forced", [])  # the session may have it on (check.sh)
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
     with write_tx(db, None) as tx:

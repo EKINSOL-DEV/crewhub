@@ -98,7 +98,7 @@ if [ -n "${CHL_API_TEST_WORKERS+set}" ]; then
   esac
 fi
 if [ "$api_workers_ok" -eq 1 ]; then
-  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && CHL_WRITE_JOURNAL_STRICT=full $UV run pytest -q $pytest_report -p no:cacheprovider -n $api_workers --dist loadfile tests"
+  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -n $api_workers --dist loadfile tests"
 else
   step "api: tests (in memory, loadfile)"
   echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to pick the workers from the core count)"
