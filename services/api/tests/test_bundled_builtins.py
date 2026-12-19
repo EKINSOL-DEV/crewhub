@@ -14,7 +14,7 @@ from crewhub_loops.plugins.loader import discover_plugins
 from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for
 
-MIGRATION = Path(bundled.__file__).parents[1] / "db" / "migrations" / "115_bundled_removals.sql"
+MIGRATION = Path(bundled.__file__).parents[1] / "db" / "migrations" / "118_bundled_removals.sql"
 
 
 class FakeDb:
