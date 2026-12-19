@@ -636,5 +636,485 @@
       "status": "called"
     }
   ],
-  "version": "2.2.0"
+  "version": "2.3.0",
+  "views": {
+    "Allow": {
+      "base": "DeliveryAnswer",
+      "built_by": "plugin",
+      "fields": {},
+      "kw_only": true,
+      "order": []
+    },
+    "ComposeInput": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "code": {
+          "required": true,
+          "type": "str | None"
+        },
+        "delivery_id": {
+          "required": true,
+          "type": "str | None"
+        },
+        "detail": {
+          "required": true,
+          "type": "str | None"
+        },
+        "holders": {
+          "required": true,
+          "type": "tuple[str, ...]"
+        },
+        "kind": {
+          "required": true,
+          "type": "Literal['alert', 'attention', 'planned_agent', 'planned_coordinator', 'stall', 'unanswered']"
+        },
+        "link": {
+          "required": true,
+          "type": "str"
+        },
+        "max_keys_chars": {
+          "required": true,
+          "type": "int"
+        },
+        "members": {
+          "required": true,
+          "type": "tuple[NoticeMember, ...]"
+        },
+        "minutes": {
+          "required": true,
+          "type": "int"
+        },
+        "now": {
+          "required": true,
+          "type": "str"
+        },
+        "prefix": {
+          "required": true,
+          "type": "str"
+        },
+        "recipient": {
+          "required": true,
+          "type": "str"
+        },
+        "threshold_min": {
+          "required": true,
+          "type": "int"
+        },
+        "who": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "kind",
+        "now",
+        "prefix",
+        "link",
+        "recipient",
+        "members",
+        "who",
+        "delivery_id",
+        "code",
+        "detail",
+        "minutes",
+        "threshold_min",
+        "holders",
+        "max_keys_chars"
+      ]
+    },
+    "ComposedGroup": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "recipient": {
+          "required": true,
+          "type": "str"
+        },
+        "text": {
+          "required": true,
+          "type": "str"
+        },
+        "ticket_keys": {
+          "required": true,
+          "type": "tuple[str, ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "recipient",
+        "ticket_keys",
+        "text"
+      ]
+    },
+    "Composition": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "groups": {
+          "required": true,
+          "type": "tuple[ComposedGroup, ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "groups"
+      ]
+    },
+    "Decline": {
+      "base": "ObservationAnswer",
+      "built_by": "plugin",
+      "fields": {
+        "reason": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "reason"
+      ]
+    },
+    "DeliveryFacts": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "gate": {
+          "required": true,
+          "type": "SendGate | None"
+        },
+        "mode": {
+          "required": true,
+          "type": "Literal['nudge', 'observe', 'off']"
+        },
+        "now": {
+          "required": true,
+          "type": "str"
+        },
+        "reason": {
+          "required": true,
+          "type": "str"
+        },
+        "ticket_key": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "reason",
+        "ticket_key",
+        "now",
+        "mode",
+        "gate"
+      ]
+    },
+    "Deny": {
+      "base": "DeliveryAnswer",
+      "built_by": "plugin",
+      "fields": {
+        "reason": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "reason"
+      ]
+    },
+    "Eligibility": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "items": {
+          "required": true,
+          "type": "tuple[EligibleItem, ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "items"
+      ]
+    },
+    "EligibleItem": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "level": {
+          "required": true,
+          "type": "Literal['agent', 'coordinator']"
+        },
+        "ticket_key": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "ticket_key",
+        "level"
+      ]
+    },
+    "Intervene": {
+      "base": "ObservationAnswer",
+      "built_by": "plugin",
+      "fields": {
+        "kind": {
+          "required": true,
+          "type": "Literal['escalate', 'nudge']"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "kind"
+      ]
+    },
+    "NoticeMember": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "quiet_since": {
+          "required": true,
+          "type": "str | None"
+        },
+        "recipient": {
+          "required": false,
+          "type": "str | None"
+        },
+        "reminder": {
+          "required": true,
+          "type": "int"
+        },
+        "subtasks": {
+          "required": true,
+          "type": "str | None"
+        },
+        "ticket_key": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "reminder",
+        "quiet_since",
+        "subtasks",
+        "recipient"
+      ]
+    },
+    "ObservationFacts": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "detected_at": {
+          "required": true,
+          "type": "str | None"
+        },
+        "escalate_after_nudge_min": {
+          "required": true,
+          "type": "int"
+        },
+        "escalated": {
+          "required": true,
+          "type": "bool"
+        },
+        "gate": {
+          "required": true,
+          "type": "SendGate"
+        },
+        "last_activity": {
+          "required": true,
+          "type": "str"
+        },
+        "last_nudge_at": {
+          "required": true,
+          "type": "str | None"
+        },
+        "max_nudges": {
+          "required": true,
+          "type": "int"
+        },
+        "mode": {
+          "required": true,
+          "type": "Literal['nudge', 'observe', 'off']"
+        },
+        "now": {
+          "required": true,
+          "type": "str"
+        },
+        "nudge_delivery_state": {
+          "required": true,
+          "type": "str | None"
+        },
+        "nudge_delivery_updated_at": {
+          "required": true,
+          "type": "str | None"
+        },
+        "nudges": {
+          "required": true,
+          "type": "int"
+        },
+        "observed": {
+          "required": true,
+          "type": "Literal['escalate', 'none', 'nudge', 'onset_attention', 'onset_stalled', 'resume']"
+        },
+        "renudge_min": {
+          "required": true,
+          "type": "int"
+        },
+        "state": {
+          "required": true,
+          "type": "Literal['attention', 'stalled'] | None"
+        },
+        "ticket_key": {
+          "required": true,
+          "type": "str"
+        },
+        "unattended_since": {
+          "required": true,
+          "type": "str | None"
+        },
+        "verdict": {
+          "required": true,
+          "type": "Literal['attended', 'attention', 'unattended', 'unavailable']"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "now",
+        "observed",
+        "mode",
+        "state",
+        "verdict",
+        "last_activity",
+        "unattended_since",
+        "detected_at",
+        "nudges",
+        "last_nudge_at",
+        "nudge_delivery_state",
+        "nudge_delivery_updated_at",
+        "escalated",
+        "gate",
+        "max_nudges",
+        "renudge_min",
+        "escalate_after_nudge_min"
+      ]
+    },
+    "PlannedBatch": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "candidates": {
+          "required": true,
+          "type": "tuple[PlannedCandidate, ...]"
+        },
+        "now": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "now",
+        "candidates"
+      ]
+    },
+    "PlannedCandidate": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "last_notice_at": {
+          "required": false,
+          "type": "str | None"
+        },
+        "level": {
+          "required": true,
+          "type": "Literal['agent', 'coordinator']"
+        },
+        "recipient": {
+          "required": true,
+          "type": "str"
+        },
+        "threshold_min": {
+          "required": true,
+          "type": "int"
+        },
+        "ticket_key": {
+          "required": true,
+          "type": "str"
+        },
+        "waiting_min": {
+          "required": true,
+          "type": "int"
+        },
+        "window_min": {
+          "required": true,
+          "type": "int"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "ticket_key",
+        "level",
+        "recipient",
+        "waiting_min",
+        "threshold_min",
+        "window_min",
+        "last_notice_at"
+      ]
+    },
+    "SendGate": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "agent_cap_per_hour": {
+          "required": true,
+          "type": "int"
+        },
+        "agent_nudges_last_hour": {
+          "required": true,
+          "type": "int"
+        },
+        "group_full": {
+          "required": true,
+          "type": "bool"
+        },
+        "joins_group": {
+          "required": true,
+          "type": "bool"
+        },
+        "last_stall_nudge_at": {
+          "required": true,
+          "type": "str | None"
+        },
+        "open_delivery": {
+          "required": true,
+          "type": "bool"
+        },
+        "tick_cap": {
+          "required": true,
+          "type": "int"
+        },
+        "tick_nudges": {
+          "required": true,
+          "type": "int"
+        }
+      },
+      "kw_only": false,
+      "order": [
+        "open_delivery",
+        "last_stall_nudge_at",
+        "agent_nudges_last_hour",
+        "tick_nudges",
+        "agent_cap_per_hour",
+        "tick_cap",
+        "joins_group",
+        "group_full"
+      ]
+    }
+  }
 }

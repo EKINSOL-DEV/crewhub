@@ -37,6 +37,7 @@ cannot be read gives a fixed sentence. Every file is read strictly (no duplicate
 """
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -58,7 +59,7 @@ BOOTSTRAP = "bootstrap.json"
 BOOTSTRAP_DATA = {"bootstrap": True, "format": 1}
 SPEC_FIXED = ("kind", "scope", "result", "firstresult", "reverse")
 EVENT_FIXED = ("in_admin_list", "in_feed", "payload")
-WHAT = ("hook", "event", "command", "ctx", "manifest_field")
+WHAT = ("hook", "event", "command", "ctx", "manifest_field", "view", "view_field")
 ANNOTATIONS = frozenset({"description", "title"})  # schema KEYWORDS that are prose
 NAME_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})  # their keys are names, not keywords
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -79,6 +80,125 @@ def version(text: Any, label: str) -> tuple[int, int, int]:
 
 def _v(v: tuple[int, int, int]) -> str:
     return ".".join(map(str, v))  # a validated version: digits and dots only
+
+
+_SPELLED = {"List": "list", "Dict": "dict", "Tuple": "tuple", "Set": "set", "FrozenSet": "frozenset", "Type": "type"}
+_PREFIXES = ("typing.", "typing_extensions.", "collections.abc.")
+_MAX_TYPE_CHARS = 1000
+_MAX_TYPE_DEPTH = 24
+
+
+def _tparse(text: str) -> ast.expr:
+    if len(text) > _MAX_TYPE_CHARS:
+        raise Refused("a type text that is too long")
+    try:
+        return ast.parse(text.strip(), mode="eval").body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        raise Refused("a type text that cannot be read") from None
+
+
+def _tname(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return f"{_tname(node.value)}.{node.attr}"
+    raise Refused("a type text that cannot be read")
+
+
+def _tbase(node: ast.expr) -> str:
+    name = _tname(node)
+    for prefix in _PREFIXES:
+        if name.startswith(prefix):
+            name = name[len(prefix) :]
+    return _SPELLED.get(name, name)
+
+
+def _targs(node: ast.Subscript) -> list[ast.expr]:
+    return list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+
+
+def _tliterals(node: ast.Subscript, depth: int) -> set[str]:
+    """The values of a `Literal[...]`, exactly as written (`repr` of the value): never trimmed, never split at a comma."""
+    if depth > _MAX_TYPE_DEPTH:
+        raise Refused("a type text nested too deep")
+    out: set[str] = set()
+    for arg in _targs(node):
+        if isinstance(arg, ast.Subscript) and _tbase(arg.value) == "Literal":
+            out |= _tliterals(arg, depth + 1)
+            continue
+        try:
+            value = ast.literal_eval(arg)
+        except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError, ArithmeticError):
+            if isinstance(arg, ast.Name | ast.Attribute):
+                out.add(_tname(arg))  # an enum member
+                continue
+            raise Refused("a type text that cannot be read") from None
+        if value is not None and not isinstance(value, str | bytes | int):  # bool is an int: a Literal holds nothing else
+            raise Refused("a type text that cannot be read")
+        out.add(repr(value))
+    return out
+
+
+def _tmembers(node: ast.expr, depth: int) -> set[str]:
+    """The members of a union (`X | Y`, `Optional[X]`, `Union[X, Y]`, nested, or a string holding one); any other type is one member."""
+    if depth > _MAX_TYPE_DEPTH:
+        raise Refused("a type text nested too deep")
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):  # a forward reference
+        return _tmembers(_tparse(node.value), depth + 1)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _tmembers(node.left, depth + 1) | _tmembers(node.right, depth + 1)
+    if isinstance(node, ast.Subscript) and _tbase(node.value) in ("Optional", "Union"):
+        args = _targs(node)
+        if _tbase(node.value) == "Optional" and len(args) != 1:
+            raise Refused("a type text that cannot be read")
+        if not args or (len(args) == 1 and isinstance(node.slice, ast.Tuple)):  # `Union[()]`: no member is no type
+            raise Refused("a type text that cannot be read")
+        found = set().union(*(_tmembers(a, depth + 1) for a in args))
+        return found | {"None"} if _tbase(node.value) == "Optional" else found
+    return {_tnode(node, depth + 1)}
+
+
+def _tnode(node: ast.expr, depth: int, *, params: bool = False) -> str:
+    if depth > _MAX_TYPE_DEPTH:
+        raise Refused("a type text nested too deep")
+    if isinstance(node, ast.Constant):
+        if node.value is None:
+            return "None"
+        if node.value is Ellipsis:
+            return "..."
+        if isinstance(node.value, str):
+            members = _tmembers(node, depth + 1)
+            return _tunion(members)
+        raise Refused("a type text that cannot be read")
+    if isinstance(node, ast.Name | ast.Attribute):
+        return _tbase(node)
+    if isinstance(node, ast.BinOp):
+        return _tunion(_tmembers(node, depth + 1))
+    if isinstance(node, ast.List) and params:  # a list is only the parameter list of a Callable
+        return "[" + ", ".join(_tnode(e, depth + 1) for e in node.elts) + "]"
+    if isinstance(node, ast.Subscript):
+        base = _tbase(node.value)
+        if base in ("Optional", "Union"):
+            return _tunion(_tmembers(node, depth + 1))
+        if base == "Literal":
+            return "Literal[" + ", ".join(sorted(_tliterals(node, depth + 1))) + "]"
+        args = _targs(node)
+        return f"{base}[" + ", ".join(_tnode(e, depth + 1, params=base == "Callable" and i == 0) for i, e in enumerate(args)) + "]"
+    raise Refused("a type text that cannot be read")
+
+
+def _tunion(members: set[str]) -> str:
+    return " | ".join(sorted(m for m in members if m != "None") + (["None"] if "None" in members else []))
+
+
+def _ntype(text: Any) -> str:
+    """A published type text in ONE spelling, parsed (never cut by hand): `Optional[X]`, `Union[A, B]` and `A | B` are one type,
+    `typing.` and `List` are `list`, a quoted name is the name, the members of a union and of a `Literal` are sorted and de-duplicated
+    (`None` last), every other argument keeps its place, and a `Literal`'s values are kept exactly. Raises Refused for a text that
+    is not a type, is too long or is nested too deep."""
+    if not isinstance(text, str):
+        raise Refused("a type text that is not text")
+    return _tunion(_tmembers(_tparse(text), 0))
 
 
 def _strip(node: Any, *, names: bool = False) -> Any:
@@ -113,12 +233,110 @@ def deprecation_issues(entries: Any, own: tuple[int, int, int], label: str) -> l
     return issues
 
 
+_VIEW_KEYS = {"built_by", "kw_only", "order", "base", "fields"}
+
+
+def _view_shape_issues(views: Any, label: str) -> list[str]:
+    """What is wrong with the shape of a `views` value, whole (a baseline's and a render's alike, additions too): a map of views,
+    each exactly {built_by core|plugin, kw_only bool, order [names], base name|null, fields {name: {type, required}}}. An absent
+    key is not null, and a null is not a value."""
+    if not isinstance(views, dict):
+        return [f"{label}: `views` is not a map"]
+    out = []
+    for cls in sorted(views):
+        view, where = views[cls], f"{label}: view {_n(cls)}"
+        if not isinstance(view, dict) or set(view) != _VIEW_KEYS:
+            out.append(f"{where}: not exactly built_by, kw_only, order, base and fields")
+            continue
+        if view["built_by"] not in ("core", "plugin"):
+            out.append(f"{where}: built_by is neither core nor plugin")
+        if not isinstance(view["kw_only"], bool):
+            out.append(f"{where}: kw_only is not true or false")
+        if view["base"] is not None and not (isinstance(view["base"], str) and view["base"]):
+            out.append(f"{where}: base is neither a name nor null")
+        fields, order = view["fields"], view["order"]
+        if not isinstance(fields, dict):
+            out.append(f"{where}: fields is not a map")
+            continue
+        if not (isinstance(order, list) and all(isinstance(f, str) for f in order) and len(set(order)) == len(order) and set(order) == set(fields)):
+            out.append(f"{where}: order is not exactly the names of its fields, each once")
+        for name in sorted(fields):
+            spec = fields[name]
+            if not isinstance(spec, dict) or set(spec) != {"type", "required"} or not isinstance(spec["required"], bool):
+                out.append(f"{where}: a field is not exactly a type and a true-or-false required")
+                continue
+            try:
+                if not spec["type"].strip():
+                    raise Refused("empty")
+                _ntype(spec["type"])
+            except (Refused, AttributeError):
+                out.append(f"{where}: a field has a type text that cannot be read")
+    return out
+
+
+def views_issues(api: dict[str, Any], label: str) -> list[str]:
+    """The shape issues of an api file's `views`, when it has the key: run on EVERY supplied map, whatever else exempts it from a comparison."""
+    return _view_shape_issues(api["views"], label) if "views" in api else []
+
+
+def _canon(api: dict[str, Any]) -> dict[str, Any]:
+    """The api with every view type in its one spelling, for the version rule: a spelling-only change needs no new version."""
+    views = api.get("views")
+    if not isinstance(views, dict) or _view_shape_issues(views, ""):
+        return api
+    out = dict(api)
+    out["views"] = {c: {**v, "fields": {n: {**f, "type": _ntype(f["type"])} for n, f in v["fields"].items()}} for c, v in views.items()}
+    return out
+
+
+def _view_breaks(old_api: dict[str, Any], new_api: dict[str, Any], removed: Callable[[str, set[str]], None]) -> list[str]:
+    """The field shapes of the decision hooks' views (`views` of hook-api.json): additions only. A baseline WITHOUT the key holds
+    none; once it has it, a render without it is a refusal (fail closed). Both sides are validated whole first; types are compared
+    in one spelling; a plugin-built view's constructor is held too: `kw_only`, the base class, and (positional views) the order."""
+    old_has, new_has = "views" in old_api, "views" in new_api
+    if not old_has and not new_has:
+        return []
+    if old_has and not new_has:
+        return ["the view shapes are no longer published (`views` is missing)"]
+    issues = (_view_shape_issues(old_api["views"], "released") if old_has else []) + _view_shape_issues(new_api["views"], "current")
+    if issues or not old_has:
+        return issues
+    old_views, new_views = old_api["views"], new_api["views"]
+    out: list[str] = []
+    removed("view", set(old_views) - set(new_views))
+    for cls in sorted(set(old_views) & set(new_views)):
+        o, n = old_views[cls], new_views[cls]
+        where = f"view {_n(cls)}"
+        for key, what in (("built_by", "who builds it"), ("kw_only", "whether it is keyword-only"), ("base", "its base class")):
+            if o[key] != n[key]:
+                out.append(f"{where}: {what} changed")
+        removed("view_field", {f"{cls}.{f}" for f in set(o["fields"]) - set(n["fields"])})
+        for name in sorted(set(o["fields"]) & set(n["fields"])):
+            of, nf = o["fields"][name], n["fields"][name]
+            if _ntype(of["type"]) != _ntype(nf["type"]):
+                out.append(f"{where}: the type of a field changed")
+            if not of["required"] and nf["required"]:
+                out.append(f"{where}: a field became required")
+        if not o["kw_only"] and not n["kw_only"]:  # a positional view: the order of the fields is its constructor
+            old_names = set(o["order"])
+            if [f for f in n["order"] if f in old_names] != [f for f in o["order"] if f in n["fields"]]:
+                out.append(f"{where}: the order of its fields changed")
+            last_old = max((i for i, f in enumerate(n["order"]) if f in old_names), default=-1)
+            if any(f not in old_names and i < last_old for i, f in enumerate(n["order"])):
+                out.append(f"{where}: a new field is not after the old ones")
+        if n["built_by"] == "plugin":
+            out.extend(f"{where}: a new required field on a view a plugin builds" for f, s in n["fields"].items() if f not in o["fields"] and s["required"])
+    return out
+
+
 def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     """(breaks, note). `old` is the baseline, `new` the current files, each the three files' data under their names."""
     old_api, new_api = old["hook-api.json"], new["hook-api.json"]
     old_v, new_v = version(old_api["version"], "released/hook-api.json"), version(new_api["version"], "hook-api.json")
     old_issues = deprecation_issues(old["deprecations.json"], old_v, "released/deprecations.json")
     breaks = old_issues + deprecation_issues(new["deprecations.json"], new_v, "deprecations.json")
+    shape = views_issues(old_api, "released") + views_issues(new_api, "current")
+    breaks += shape  # before any early return: a major version or a bootstrap does not excuse a malformed map
     if new_v[0] > old_v[0]:
         return breaks, f"the hook API major version went up ({_v(old_v)} -> {_v(new_v)}): the {old_v[0]}.x promise ends here"
     if new_v < old_v:
@@ -146,6 +364,8 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     for name in sorted(set(old_events) & set(new_events)):
         o, n = old_events[name], new_events[name]
         breaks.extend(f"event {_n(name)}: its {field} changed" for field in EVENT_FIXED if o[field] != n[field])
+    if not shape:
+        breaks.extend(_view_breaks(old_api, new_api, removed))
     removed("command", set(old_api["commands"]) - set(new_api["commands"]))
     removed("ctx", set(old_api["ctx"]) - set(new_api["ctx"]))
     old_jobs, new_jobs = old_api["job_limits"], new_api["job_limits"]
@@ -170,7 +390,7 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
         if _strip({k: v for k, v in o_obj.items() if k not in own}) != _strip({k: v for k, v in n_obj.items() if k not in own}):
             breaks.append(f"{where}: its own rules changed (for example unknown fields)")
 
-    if not breaks and _strip(old_api) != _strip(new_api) and new_v == old_v:
+    if not breaks and _strip(_canon(old_api)) != _strip(_canon(new_api)) and new_v == old_v:
         breaks.append(f"the hook API changed but its version did not ({_v(new_v)}): an addition is a new minor version")
     return breaks, ""
 
@@ -272,7 +492,7 @@ def check(
             refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
             return 1, [*said, refusal, END]
         if trusted is None:
-            issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json")
+            issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json") + views_issues(now["hook-api.json"], "current")
             if issues:
                 return 1, [*said, *issues, END]
             state = "no release yet (the bootstrap marker)" if head is None else "the first release is promoted in this branch"
@@ -304,7 +524,15 @@ def fixture() -> dict[str, Any]:
             "ctx": ["zzctx1", "zzctx2"],
             "job_limits": {"min": 60, "core_min": 20, "max": 86400},
             "not_hooks": [],
-        },
+            "views": {
+                "ZzFact": {"built_by": "core", "kw_only": False, "order": ["zza", "zzb"], "base": None,
+                           "fields": {"zza": {"type": "str | None", "required": True}, "zzb": {"type": "int", "required": False}}},
+                "ZzAnswer": {"built_by": "plugin", "kw_only": True, "order": ["zzc"], "base": "ZzBase",
+                             "fields": {"zzc": {"type": "Literal['x', 'y']", "required": True}}},
+                "ZzPos": {"built_by": "plugin", "kw_only": False, "order": ["zzp", "zzq"], "base": None,
+                          "fields": {"zzp": {"type": "str", "required": True}, "zzq": {"type": "str", "required": False}}},
+            },
+        },  # fmt: skip
         "plugin-manifest.schema.json": {
             "type": "object", "additionalProperties": False, "required": ["zzid"], "title": "zz", "description": "zz",
             "properties": {
@@ -338,6 +566,19 @@ def _cases() -> list[tuple[str, Change, str | None]]:
 
     def event_field(f: str) -> Change:
         return lambda o, n: api(n)["events"][0].update({f: "zzother"})
+
+    def vw(d: dict[str, Any]) -> dict[str, Any]:
+        return d["hook-api.json"]["views"]
+
+    def vfield(d: dict[str, Any], cls: str, name: str, spec: tuple[str, bool] | None, at: int | None = None) -> None:
+        """Add (`spec` = (type, required)) or remove a field of a view, keeping its `order` whole."""
+        view = vw(d)[cls]
+        if spec is None:
+            view["fields"].pop(name)
+            view["order"].remove(name)
+            return
+        view["fields"][name] = {"type": spec[0], "required": spec[1]}
+        view["order"].insert(len(view["order"]) if at is None else at, name)
 
     removed = "was removed without a deprecation"
     accepts = "changed what it accepts"
@@ -376,6 +617,76 @@ def _cases() -> list[tuple[str, Change, str | None]]:
         ("an addition without a new version",
          lambda o, n: (api(n).update(version="2.1.0"), api(n)["specs"].append(dict(api(n)["specs"][0], name="zznew"))),
          "its version did not"),
+        ("a view removed", lambda o, n: vw(n).pop("ZzFact"), "view <sha256:"),
+        ("a deprecated view removed", lambda o, n: (deps(o, "view", "ZzFact"), vw(n).pop("ZzFact")), None),
+        ("a view field removed", lambda o, n: vfield(n, "ZzFact", "zzb", None), "view_field <sha256:"),
+        ("a deprecated view field removed", lambda o, n: (deps(o, "view_field", "ZzFact.zzb"), vfield(n, "ZzFact", "zzb", None)), None),
+        ("a view field retyped", lambda o, n: vw(n)["ZzFact"]["fields"]["zzb"].update(type="str"), "the type of a field changed"),
+        ("an optional view field became required", lambda o, n: vw(n)["ZzFact"]["fields"]["zzb"].update(required=True), "a field became required"),
+        ("a new required field on a view a plugin builds", lambda o, n: vfield(n, "ZzAnswer", "zzd", ("str", True)),
+         "a new required field on a view a plugin builds"),
+        ("who builds a view changed", lambda o, n: vw(n)["ZzFact"].update(built_by="plugin"), "who builds it changed"),
+        ("views dropped after a baseline had them", lambda o, n: api(n).pop("views"), "no longer published"),
+        ("a baseline without views, a render with them", lambda o, n: api(o).pop("views"), None),
+        ("a baseline views null, a render without", lambda o, n: (api(o).update(views=None), api(n).pop("views")), "not a map"),
+        ("a baseline views null, a render with views", lambda o, n: api(o).update(views=None), "not a map"),
+        ("a baseline without views, a render with a list", lambda o, n: (api(o).pop("views"), api(n).update(views=["x"])), "not a map"),
+        ("a new view that is empty", lambda o, n: vw(n).update(ZzNew={}), "not exactly built_by"),
+        ("a new view with a bad built_by", lambda o, n: vw(n).update(ZzNew=dict(vw(n)["ZzFact"], built_by="both")), "neither core nor plugin"),
+        ("a field with a required of null", lambda o, n: vw(n)["ZzAnswer"]["fields"].update(zzd={"type": "str", "required": None}),
+         "true-or-false required"),
+        ("a field without its required key", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].pop("required"), "true-or-false required"),
+        ("a field with an empty type", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type=" "), "cannot be read"),
+        ("a type nested thousands deep", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type="Optional[" * 1500 + "str" + "]" * 1500),
+         "cannot be read"),
+        ("an order that is not its fields", lambda o, n: vw(n)["ZzFact"]["order"].pop(), "order is not exactly"),
+        ("a base of the wrong kind", lambda o, n: vw(n)["ZzAnswer"].update(base=3), "base is neither"),
+        ("a kw_only that is not true or false", lambda o, n: vw(n)["ZzAnswer"].update(kw_only=None), "kw_only is not"),
+        ("a view made keyword-only", lambda o, n: vw(n)["ZzPos"].update(kw_only=True), "whether it is keyword-only changed"),
+        ("a view no longer keyword-only", lambda o, n: vw(n)["ZzAnswer"].update(kw_only=False), "whether it is keyword-only changed"),
+        ("an answer base changed", lambda o, n: vw(n)["ZzAnswer"].update(base="ZzOther"), "its base class changed"),
+        ("an answer base lost", lambda o, n: vw(n)["ZzAnswer"].update(base=None), "its base class changed"),
+        ("the order of a positional view changed", lambda o, n: vw(n)["ZzPos"]["order"].reverse(), "the order of its fields changed"),
+        ("a new field before an old one of a positional view", lambda o, n: vfield(n, "ZzPos", "zzn", ("str", False), at=0),
+         "a new field is not after the old ones"),
+        ("a new optional field at the end of a positional view", lambda o, n: vfield(n, "ZzPos", "zzn", ("str", False)), None),
+        ("a field order changed on a keyword-only view", lambda o, n: (vfield(n, "ZzAnswer", "zzo", ("str", False)), vw(n)["ZzAnswer"]["order"].reverse()), None),
+        ("a value of a Literal changed by a space", lambda o, n: vw(n)["ZzAnswer"]["fields"]["zzc"].update(type="Literal['x', 'y ']"),
+         "the type of a field changed"),
+        ("a Literal's comma-values regrouped",
+         lambda o, n: (vw(o)["ZzAnswer"]["fields"]["zzc"].update(type="Literal['a,b', 'c,d']"),
+                       vw(n)["ZzAnswer"]["fields"]["zzc"].update(type="Literal['a,c', 'b,d']")), "the type of a field changed"),
+        ("a Literal's values in another order", lambda o, n: vw(n)["ZzAnswer"]["fields"]["zzc"].update(type="Literal['y','x']"), None),
+        ("a list argument changed", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="list[str]"),
+                                                  vw(n)["ZzFact"]["fields"]["zzb"].update(type="list[int]")), "the type of a field changed"),
+        ("a nested argument changed", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="tuple[list[int], ...]"),
+                                                    vw(n)["ZzFact"]["fields"]["zzb"].update(type="tuple[list[str], ...]")), "the type of a field changed"),
+        ("a nested Optional rewritten", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="tuple[Optional[Zz], ...]"),
+                                                      vw(n)["ZzFact"]["fields"]["zzb"].update(type="tuple[Zz | None, ...]")), None),
+        ("a typing prefix and a quoted name rewritten", lambda o, n: (vw(o)["ZzFact"]["fields"]["zza"].update(type="typing.Optional[str]"),
+                                                                      vw(n)["ZzFact"]["fields"]["zza"].update(type="'str' | None")), None),
+        ("two Optionals joined", lambda o, n: (vw(o)["ZzFact"]["fields"]["zza"].update(type="Optional[str] | Optional[int]"),
+                                               vw(n)["ZzFact"]["fields"]["zza"].update(type="int | str | None")), None),
+        ("a major bump with views null in the baseline", lambda o, n: (api(n).update(version="3.0.0"), api(o).update(views=None)), "not a map"),
+        ("a major bump with a malformed new map", lambda o, n: (api(n).update(version="3.0.0"), api(n).update(views={"ZzBroken": {}})),
+         "not exactly built_by"),
+        ("an empty union in a type", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type="int | Union[()]"), "cannot be read"),
+        ("a list as a type", lambda o, n: vfield(n, "ZzFact", "zzn", ("[]", False)), "cannot be read"),
+        ("a Literal of a dict", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[{}]", False)), "cannot be read"),
+        ("a Literal of a float", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[1.5]", False)), "cannot be read"),
+        ("a Literal nested past the depth budget", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[" * 30 + "1" + "]" * 30, False)),
+         "cannot be read"),
+        ("a Literal whose value overflows", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[" + "9" * 320 + "+1j]", False)), "cannot be read"),
+        ("a Callable's parameter list is still a type", lambda o, n: vfield(n, "ZzFact", "zzn", ("Callable[[int], str]", False)), None),
+        ("a type rewritten, the same type", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type="Optional[str]"), None),
+        ("a type rewritten without a new version",
+         lambda o, n: (api(n).update(version="2.1.0"), vw(n)["ZzFact"]["fields"]["zza"].update(type="Optional[str]")), None),
+        ("a view change without a new version",
+         lambda o, n: (api(n).update(version="2.1.0"), vfield(n, "ZzFact", "zzn", ("str", False))), "its version did not"),
+        ("a new optional fact field, a new view, a new optional answer field",
+         lambda o, n: (vfield(n, "ZzFact", "zzn", ("str", False)), vfield(n, "ZzAnswer", "zzo", ("str", False)),
+                       vw(n).update(ZzNew={"built_by": "core", "kw_only": False, "order": [], "base": None, "fields": {}})), None),
+        ("a new required fact field (core builds it)", lambda o, n: vfield(n, "ZzFact", "zzn", ("str", True)), None),
         ("a new hook (an addition)", lambda o, n: api(n)["specs"].append(dict(api(n)["specs"][0], name="zznew")), None),
         ("a new optional manifest field", lambda o, n: man(n)["properties"].update(zzNew={"type": "string"}), None),
         ("a field's description changed", lambda o, n: man(n)["properties"]["zzid"].update(description="zz other"), None),
@@ -398,6 +709,8 @@ def self_test() -> list[str]:
             failures.append(f"self-test: {label}: expected a refusal with {expect!r}")
         if any("zz" in b.lower() for b in breaks):
             failures.append(f"self-test: {label}: a refusal printed a name of the file")
+    if not views_issues({"views": {"ZzBroken": {}}}, "x") or not views_issues({"views": None}, "x") or views_issues({}, "x"):
+        failures.append("self-test: views_issues did not judge a malformed map, a null and an absent key correctly")
     try:
         strict_loads(b'{"a": {"b": 1, "b": 2}}', "x")
         failures.append("self-test: a duplicate nested key was read")

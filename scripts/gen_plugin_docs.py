@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import typing
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,7 @@ from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, Pl
 from crewhub_loops.domain.hook_events import event_declarations  # noqa: E402
 from crewhub_loops.hooks.dispatch import Dispatcher  # noqa: E402
 from crewhub_loops.hooks.events import EventDecl  # noqa: E402
+from crewhub_loops.hooks.nudge_views import describe_views, type_text  # noqa: E402
 from crewhub_loops.hooks.registry import Registry  # noqa: E402
 from crewhub_loops.hooks.specs import SPECS  # noqa: E402
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES  # noqa: E402
@@ -162,7 +164,9 @@ def hook_api() -> dict[str, Any]:
         events=[EventDecl(*declared) for declared in event_declarations()],
         ctx_names=SDK2_CTX_NAMES,
     )
-    return dispatcher.describe_api(HOOK_API_VERSION)
+    api = dispatcher.describe_api(HOOK_API_VERSION)
+    api["views"] = describe_views()  # CL-859 W3a: the field shapes of the decision hooks' views, held to additions only
+    return api
 
 
 def manifest_schema() -> dict[str, Any]:
@@ -194,7 +198,7 @@ def render() -> tuple[dict[str, bytes], dict[str, Any]]:
 
 # The lists the hook API must hold. The generator repeats `activate`'s assembly of the dispatcher, whose inputs default to empty: a
 # forgotten input would give an empty list and a green check. (A shared assembly function for both is a later refactor.)
-REQUIRED_LISTS = ("specs", "events", "ctx", "commands")
+REQUIRED_LISTS = ("specs", "events", "ctx", "commands", "views")
 
 
 def empty_lists(files: dict[str, Any]) -> list[str]:
@@ -307,6 +311,15 @@ def self_test(files: dict[str, Any]) -> list[str]:
         data["hook-api.json"][name] = []
         if not empty_lists(data):
             failures.append(f"self-test: an empty {name!r} list was not refused")
+    spellings = ((str | None, typing.Optional[str], typing.Union[None, str]), (typing.Literal["b", "a"], typing.Literal["a", "b"]))  # noqa: UP007
+    for same in spellings:
+        if len({type_text(t) for t in same}) != 1:
+            failures.append("self-test: one type written in different ways gave different texts")
+    if type_text(typing.List[str]) != type_text(list[str]):  # noqa: UP006
+        failures.append("self-test: typing.List[str] and list[str] gave different texts")
+    different = ((str, int), (str | None, str), (list[str], list[int]), (dict[str, int], dict[str, str]), (tuple[list[int], ...], tuple[list[str], ...]))
+    if any(type_text(a) == type_text(b) for a, b in different):
+        failures.append("self-test: two different types gave one text")
     return failures
 
 
@@ -389,7 +402,9 @@ def promote(blobs: dict[str, bytes]) -> int:
     previous = compat.load_baseline(RELEASED)
     own = compat.version(parsed["hook-api.json"]["version"], "hook-api.json")
     if previous is None:
-        issues, note = compat.deprecation_issues(parsed["deprecations.json"], own, "deprecations.json"), "the first release"
+        issues = compat.deprecation_issues(parsed["deprecations.json"], own, "deprecations.json")
+        issues += compat.views_issues(parsed["hook-api.json"], "candidate")
+        note = "the first release"
     else:
         issues, note = compat.compare(previous, parsed)
     if issues:
