@@ -13,8 +13,8 @@ import pytest
 import crewhub_loops
 from crewhub_loops.auth.write_catalogue import GOVERNED
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.db.migrate import MIGRATIONS_DIR
+from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import migrations as plugin_migrations
 from crewhub_loops.plugins.context import OwnTables, PluginReader
