@@ -70,6 +70,7 @@ PUT	/api/(?:agents/[^/]+/(?:projects/[^/]+|lane)|projects/[^/]+/(?:features|rele
 PATCH	/api/(?:agents|projects|labels|milestones)/[^/]+(?:/(?:labels|repos)/[^/]+)?	admin-scope-rule	-	all
 GET	/api/(?:auth/me|agents(?:/export(?:/diff)?|/[^/]+/keys)?|features/global/[^/]+|lanes|agent-profiles|policy-overrides|claude-accounts|agent-rights|dm(?:/.*)?|projects(?:/.*)?)	admin-scope-rule	-	all
 DELETE	/api/(?:labels/[^/]+|projects/[^/]+/labels/[^/]+|agents/[^/]+(?:/projects/[^/]+)?)	admin-scope-rule	-	all
+GET	/api/access/state	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 GET	/api/activity	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/activity/context	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/agent-profiles	admin-scope	-	all
@@ -631,6 +632,8 @@ GET	/api/projects/{slug}	viewer-read	-	all
 PATCH	/api/projects/{slug}	admin-scope	-	all
 PATCH	/api/projects/{slug}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 PATCH	/api/projects/{slug}	write-boundary	exempt:project_admin_right	all
+GET	/api/projects/{slug}/access	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
+GET	/api/projects/{slug}/access	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/archive	admin-scope	-	all
 GET	/api/projects/{slug}/archive	guard	api.routers.tickets.list_filter, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/projects/{slug}/archive	admin-scope	-	all
