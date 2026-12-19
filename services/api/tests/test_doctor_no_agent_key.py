@@ -138,6 +138,9 @@ def test_the_admin_name_and_the_admin_key_file_only(tmp_path, monkeypatch) -> No
     monkeypatch.setenv(
         "CREWHUB_SOCKET", str(tmp_path / "no-api.sock")
     )  # CL-637: a socket that is not there, never the default `/run/crewhub-loops/api.sock` of a live install
+    # no real wait: the one immediate attempt still reads the key, then fails at once
+    # (else 6 s of sleep for the socket)
+    monkeypatch.setenv("CREWHUB_SOCKET_WAIT_S", "0")
     monkeypatch.delenv("CREWHUB_AGENT", raising=False)
     monkeypatch.setenv("CREWHUB_ADMIN", "crewhub-lead")
     assert crewhub.admin_name() == "crewhub-lead"
