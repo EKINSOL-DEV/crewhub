@@ -402,7 +402,9 @@ def promote(blobs: dict[str, bytes]) -> int:
     previous = compat.load_baseline(RELEASED)
     own = compat.version(parsed["hook-api.json"]["version"], "hook-api.json")
     if previous is None:
-        issues, note = compat.deprecation_issues(parsed["deprecations.json"], own, "deprecations.json"), "the first release"
+        issues = compat.deprecation_issues(parsed["deprecations.json"], own, "deprecations.json")
+        issues += compat.views_issues(parsed["hook-api.json"], "candidate")
+        note = "the first release"
     else:
         issues, note = compat.compare(previous, parsed)
     if issues:

@@ -117,20 +117,25 @@ def _targs(node: ast.Subscript) -> list[ast.expr]:
     return list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
 
 
-def _tliterals(node: ast.Subscript) -> set[str]:
+def _tliterals(node: ast.Subscript, depth: int) -> set[str]:
     """The values of a `Literal[...]`, exactly as written (`repr` of the value): never trimmed, never split at a comma."""
+    if depth > _MAX_TYPE_DEPTH:
+        raise Refused("a type text nested too deep")
     out: set[str] = set()
     for arg in _targs(node):
         if isinstance(arg, ast.Subscript) and _tbase(arg.value) == "Literal":
-            out |= _tliterals(arg)
+            out |= _tliterals(arg, depth + 1)
             continue
         try:
-            out.add(repr(ast.literal_eval(arg)))
-        except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+            value = ast.literal_eval(arg)
+        except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError, ArithmeticError):
             if isinstance(arg, ast.Name | ast.Attribute):
                 out.add(_tname(arg))  # an enum member
-            else:
-                raise Refused("a type text that cannot be read") from None
+                continue
+            raise Refused("a type text that cannot be read") from None
+        if value is not None and not isinstance(value, str | bytes | int):  # bool is an int: a Literal holds nothing else
+            raise Refused("a type text that cannot be read")
+        out.add(repr(value))
     return out
 
 
@@ -146,12 +151,14 @@ def _tmembers(node: ast.expr, depth: int) -> set[str]:
         args = _targs(node)
         if _tbase(node.value) == "Optional" and len(args) != 1:
             raise Refused("a type text that cannot be read")
+        if not args or (len(args) == 1 and isinstance(node.slice, ast.Tuple)):  # `Union[()]`: no member is no type
+            raise Refused("a type text that cannot be read")
         found = set().union(*(_tmembers(a, depth + 1) for a in args))
         return found | {"None"} if _tbase(node.value) == "Optional" else found
     return {_tnode(node, depth + 1)}
 
 
-def _tnode(node: ast.expr, depth: int) -> str:
+def _tnode(node: ast.expr, depth: int, *, params: bool = False) -> str:
     if depth > _MAX_TYPE_DEPTH:
         raise Refused("a type text nested too deep")
     if isinstance(node, ast.Constant):
@@ -167,15 +174,16 @@ def _tnode(node: ast.expr, depth: int) -> str:
         return _tbase(node)
     if isinstance(node, ast.BinOp):
         return _tunion(_tmembers(node, depth + 1))
-    if isinstance(node, ast.List):
+    if isinstance(node, ast.List) and params:  # a list is only the parameter list of a Callable
         return "[" + ", ".join(_tnode(e, depth + 1) for e in node.elts) + "]"
     if isinstance(node, ast.Subscript):
         base = _tbase(node.value)
         if base in ("Optional", "Union"):
             return _tunion(_tmembers(node, depth + 1))
         if base == "Literal":
-            return "Literal[" + ", ".join(sorted(_tliterals(node))) + "]"
-        return f"{base}[" + ", ".join(_tnode(e, depth + 1) for e in _targs(node)) + "]"
+            return "Literal[" + ", ".join(sorted(_tliterals(node, depth + 1))) + "]"
+        args = _targs(node)
+        return f"{base}[" + ", ".join(_tnode(e, depth + 1, params=base == "Callable" and i == 0) for i, e in enumerate(args)) + "]"
     raise Refused("a type text that cannot be read")
 
 
@@ -266,6 +274,11 @@ def _view_shape_issues(views: Any, label: str) -> list[str]:
     return out
 
 
+def views_issues(api: dict[str, Any], label: str) -> list[str]:
+    """The shape issues of an api file's `views`, when it has the key: run on EVERY supplied map, whatever else exempts it from a comparison."""
+    return _view_shape_issues(api["views"], label) if "views" in api else []
+
+
 def _canon(api: dict[str, Any]) -> dict[str, Any]:
     """The api with every view type in its one spelling, for the version rule: a spelling-only change needs no new version."""
     views = api.get("views")
@@ -322,6 +335,8 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     old_v, new_v = version(old_api["version"], "released/hook-api.json"), version(new_api["version"], "hook-api.json")
     old_issues = deprecation_issues(old["deprecations.json"], old_v, "released/deprecations.json")
     breaks = old_issues + deprecation_issues(new["deprecations.json"], new_v, "deprecations.json")
+    shape = views_issues(old_api, "released") + views_issues(new_api, "current")
+    breaks += shape  # before any early return: a major version or a bootstrap does not excuse a malformed map
     if new_v[0] > old_v[0]:
         return breaks, f"the hook API major version went up ({_v(old_v)} -> {_v(new_v)}): the {old_v[0]}.x promise ends here"
     if new_v < old_v:
@@ -349,7 +364,8 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     for name in sorted(set(old_events) & set(new_events)):
         o, n = old_events[name], new_events[name]
         breaks.extend(f"event {_n(name)}: its {field} changed" for field in EVENT_FIXED if o[field] != n[field])
-    breaks.extend(_view_breaks(old_api, new_api, removed))
+    if not shape:
+        breaks.extend(_view_breaks(old_api, new_api, removed))
     removed("command", set(old_api["commands"]) - set(new_api["commands"]))
     removed("ctx", set(old_api["ctx"]) - set(new_api["ctx"]))
     old_jobs, new_jobs = old_api["job_limits"], new_api["job_limits"]
@@ -476,7 +492,7 @@ def check(
             refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
             return 1, [*said, refusal, END]
         if trusted is None:
-            issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json")
+            issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json") + views_issues(now["hook-api.json"], "current")
             if issues:
                 return 1, [*said, *issues, END]
             state = "no release yet (the bootstrap marker)" if head is None else "the first release is promoted in this branch"
@@ -612,7 +628,7 @@ def _cases() -> list[tuple[str, Change, str | None]]:
         ("who builds a view changed", lambda o, n: vw(n)["ZzFact"].update(built_by="plugin"), "who builds it changed"),
         ("views dropped after a baseline had them", lambda o, n: api(n).pop("views"), "no longer published"),
         ("a baseline without views, a render with them", lambda o, n: api(o).pop("views"), None),
-        ("a baseline views null, a render without", lambda o, n: (api(o).update(views=None), api(n).pop("views")), "no longer published"),
+        ("a baseline views null, a render without", lambda o, n: (api(o).update(views=None), api(n).pop("views")), "not a map"),
         ("a baseline views null, a render with views", lambda o, n: api(o).update(views=None), "not a map"),
         ("a baseline without views, a render with a list", lambda o, n: (api(o).pop("views"), api(n).update(views=["x"])), "not a map"),
         ("a new view that is empty", lambda o, n: vw(n).update(ZzNew={}), "not exactly built_by"),
@@ -651,6 +667,17 @@ def _cases() -> list[tuple[str, Change, str | None]]:
                                                                       vw(n)["ZzFact"]["fields"]["zza"].update(type="'str' | None")), None),
         ("two Optionals joined", lambda o, n: (vw(o)["ZzFact"]["fields"]["zza"].update(type="Optional[str] | Optional[int]"),
                                                vw(n)["ZzFact"]["fields"]["zza"].update(type="int | str | None")), None),
+        ("a major bump with views null in the baseline", lambda o, n: (api(n).update(version="3.0.0"), api(o).update(views=None)), "not a map"),
+        ("a major bump with a malformed new map", lambda o, n: (api(n).update(version="3.0.0"), api(n).update(views={"ZzBroken": {}})),
+         "not exactly built_by"),
+        ("an empty union in a type", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type="int | Union[()]"), "cannot be read"),
+        ("a list as a type", lambda o, n: vfield(n, "ZzFact", "zzn", ("[]", False)), "cannot be read"),
+        ("a Literal of a dict", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[{}]", False)), "cannot be read"),
+        ("a Literal of a float", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[1.5]", False)), "cannot be read"),
+        ("a Literal nested past the depth budget", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[" * 30 + "1" + "]" * 30, False)),
+         "cannot be read"),
+        ("a Literal whose value overflows", lambda o, n: vfield(n, "ZzFact", "zzn", ("Literal[" + "9" * 320 + "+1j]", False)), "cannot be read"),
+        ("a Callable's parameter list is still a type", lambda o, n: vfield(n, "ZzFact", "zzn", ("Callable[[int], str]", False)), None),
         ("a type rewritten, the same type", lambda o, n: vw(n)["ZzFact"]["fields"]["zza"].update(type="Optional[str]"), None),
         ("a type rewritten without a new version",
          lambda o, n: (api(n).update(version="2.1.0"), vw(n)["ZzFact"]["fields"]["zza"].update(type="Optional[str]")), None),
@@ -682,6 +709,8 @@ def self_test() -> list[str]:
             failures.append(f"self-test: {label}: expected a refusal with {expect!r}")
         if any("zz" in b.lower() for b in breaks):
             failures.append(f"self-test: {label}: a refusal printed a name of the file")
+    if not views_issues({"views": {"ZzBroken": {}}}, "x") or not views_issues({"views": None}, "x") or views_issues({}, "x"):
+        failures.append("self-test: views_issues did not judge a malformed map, a null and an absent key correctly")
     try:
         strict_loads(b'{"a": {"b": 1, "b": 2}}', "x")
         failures.append("self-test: a duplicate nested key was read")

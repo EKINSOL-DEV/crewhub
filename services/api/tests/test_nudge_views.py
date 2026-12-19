@@ -111,3 +111,15 @@ def test_a_view_that_refers_to_a_dataclass_outside_the_list_is_an_error(
     monkeypatch.setattr(nv, "VIEW_CLASSES", (_Holder,))
     with pytest.raises(TypeError):
         nv.describe_views()
+
+
+@dataclass(frozen=True)
+class _MixedKw:
+    a: str
+    b: str = dataclasses.field(default="", kw_only=True)
+
+
+def test_a_field_that_is_keyword_only_unlike_its_class_is_an_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(nv, "VIEW_CLASSES", (_MixedKw,))
+    with pytest.raises(TypeError):
+        nv.describe_views()

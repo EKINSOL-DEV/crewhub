@@ -299,9 +299,15 @@ def describe_views() -> dict[str, Any]:
         hints = typing.get_type_hints(cls)
         fields = dataclasses.fields(cls)
         bases = [b.__name__ for b in cls.__bases__ if b is not object]
+        class_kw_only = bool(cls.__dataclass_params__.kw_only)  # type: ignore[attr-defined]
+        mixed = [f.name for f in fields if bool(f.kw_only) != class_kw_only]
+        if (
+            mixed
+        ):  # it would change the constructor and `__match_args__` while the published flag stays
+            raise TypeError(f"{cls.__name__}: a field is keyword-only unlike its class: {mixed}")
         out[cls.__name__] = {
             "built_by": "plugin" if cls.__name__ in PLUGIN_BUILT else "core",
-            "kw_only": bool(cls.__dataclass_params__.kw_only),  # type: ignore[attr-defined]
+            "kw_only": class_kw_only,
             "order": [f.name for f in fields],
             "base": ", ".join(bases) if bases else None,
             "fields": {
