@@ -4,6 +4,12 @@ The app is the conftest's door world (`real_door`): built and started once per m
 snapshot taken at the build, with its limiters, write-boundary recorder and read log (`_DoorWorld.reset`). What a test can change on the app
 outside the database is put back before and after each test by `as_built`, or fails the test: a dependency override and a service made on
 first use (the stream limiter) are removed; a change of the settings or of the routes fails. `test_cli_logins.py` proves the reset.
+
+NOT put back: the counters a service keeps in process memory for the life of the app, for example `CliLogins._touched` (when a login was last
+seen), the event bus's counters and the permission observer's counters. They carry over from one test to the next, so no test may assert on
+them through the shared app: a test that needs one builds its own app.
+
+The baseline (what the app was as built) and the world's portal are kept ON the app (`app.state`), so they live and die with it.
 """
 
 import contextlib
@@ -16,8 +22,10 @@ from fastapi.testclient import TestClient
 
 from conftest import TEST_HOME
 
-_PORTALS: dict[int, Any] = {}
-_BUILT: dict[int, tuple[frozenset[str], dict[str, Any], int]] = {}
+_BASELINE = (
+    "tests_shared_app_baseline"  # (service names, settings, route count) of the app as built
+)
+_PORTAL = "tests_shared_app_portal"
 
 
 def shared_app(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
@@ -25,21 +33,21 @@ def shared_app(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fast
     # the door world names its own folder as the agents' home; these tests keep the home every other test has
     monkeypatch.setenv("CHL_AGENT_HOME", TEST_HOME)
     app = real_door.app
-    _PORTALS[id(app)] = real_door.portal
     state = app.state.chl
-    if id(app) not in _BUILT:  # the first test of the world: the app as built
-        _BUILT[id(app)] = (
-            frozenset(state.services),
-            state.settings.model_dump(),
-            len(app.router.routes),
+    if not hasattr(app.state, _BASELINE):  # the first test of the world: the app as built
+        setattr(
+            app.state,
+            _BASELINE,
+            (frozenset(state.services), state.settings.model_dump(), len(app.router.routes)),
         )
+        setattr(app.state, _PORTAL, real_door.portal)
     as_built(app)
     yield app
     as_built(app)
 
 
 def as_built(app: FastAPI) -> None:
-    services, settings, routes = _BUILT[id(app)]
+    services, settings, routes = getattr(app.state, _BASELINE)
     state = app.state.chl  # type: ignore[attr-defined]
     app.dependency_overrides.clear()
     for name in set(state.services) - services:
@@ -52,5 +60,5 @@ def as_built(app: FastAPI) -> None:
 def served(app: FastAPI, **kw: Any) -> Iterator[TestClient]:
     """A client of the running app: its requests go through the world's own portal (no lifespan of its own)."""
     client = TestClient(app, base_url="http://localhost", **kw)
-    client.portal = _PORTALS[id(app)]
+    client.portal = getattr(app.state, _PORTAL)
     yield client
