@@ -1,0 +1,65 @@
+"""CL-859 R1a: the loader exempts exactly the two bundled built-ins from the reserved-id refusal and
+nothing else. In memory: files in a temp folder standing in for the program plugins folder, no app."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from crewhub_loops.plugins import bundled
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import discover_plugins
+
+
+def manifest_text(plugin_id: str) -> str:
+    return json.dumps(
+        {
+            "id": plugin_id,
+            "version": "0.1.0",
+            "title": "X",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.1.0 <3.0.0"},
+        }
+    )
+
+
+def make(root: Path, plugin_id: str) -> str:
+    folder = root / plugin_id
+    folder.mkdir(parents=True)
+    text = manifest_text(plugin_id)
+    (folder / "plugin.json").write_text(text)
+    (folder / "plugin.py").write_text("")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def inventory(root: Path, entries: dict[str, str]) -> None:
+    plugins = [
+        {"id": i, "version": "0.1.0", "sdk": 2, "manifest_sha256": sha}
+        for i, sha in entries.items()
+    ]
+    (root / "bundled.json").write_text(json.dumps({"format": 1, "plugins": plugins}))
+
+
+def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_check(
+    tmp_path, monkeypatch
+):
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    shas = {i: make(program, i) for i in ("release-report", "watchdog-nudge", "releases")}
+    inventory(program, shas)  # `releases` is listed too: a third reserved id is not on the list
+    with pytest.raises(PluginError) as caught:
+        discover_plugins(program)
+    assert caught.value.reason == "reserved_id" and "releases" in str(caught.value)
+    (program / "releases" / "plugin.json").unlink()
+    (program / "releases" / "plugin.py").unlink()
+    (program / "releases").rmdir()
+    assert [m.id for _, m in discover_plugins(program)] == ["release-report", "watchdog-nudge"]
+    # the same id from another folder (CHL_PLUGINS_DIR), or a manifest that differs: refused
+    other = tmp_path / "other"
+    make(other, "release-report")
+    with pytest.raises(PluginError, match="release-report"):
+        discover_plugins(other)
+    (program / "watchdog-nudge" / "plugin.json").write_text(manifest_text("watchdog-nudge") + " ")
+    with pytest.raises(PluginError, match="watchdog-nudge"):
+        discover_plugins(program)
