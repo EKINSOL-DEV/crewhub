@@ -153,22 +153,51 @@ class EnabledProject:
 
 
 class WriteResult:
-    """What `tx.execute` gives back (CL-877): the rows a `RETURNING` produced and the two numbers a
-    plugin reads, and NOTHING that can run another statement (a raw cursor could, after the
-    authorizer was put back)."""
+    """What `tx.execute` gives back (CL-877): a read-only, cursor-shaped result over the rows the
+    statement produced (a `RETURNING`): iteration, `fetchone`, `fetchmany`, `fetchall`,
+    `description`, `rowcount` and `lastrowid`, as a cursor reads them. It has NO `execute`,
+    `executemany`, `executescript` or `connection`: a raw cursor could run another statement after
+    the authorizer was put back. The rows were fetched inside the window."""
 
-    __slots__ = ("_rows", "lastrowid", "rowcount")
+    __slots__ = ("_at", "_rows", "description", "lastrowid", "rowcount")
 
-    def __init__(self, rowcount: int, lastrowid: int | None, rows: list[sqlite3.Row]) -> None:
+    def __init__(
+        self,
+        rowcount: int,
+        lastrowid: int | None,
+        rows: list[sqlite3.Row],
+        description: tuple[tuple[Any, ...], ...] | None,
+    ) -> None:
         self.rowcount = rowcount
         self.lastrowid = lastrowid
+        self.description = description
         self._rows = rows
+        self._at = 0
+
+    def __iter__(self) -> "WriteResult":
+        return self
+
+    def __next__(self) -> sqlite3.Row:
+        row = self.fetchone()
+        if row is None:
+            raise StopIteration
+        return row
 
     def fetchone(self) -> sqlite3.Row | None:
-        return self._rows[0] if self._rows else None
+        if self._at >= len(self._rows):
+            return None
+        self._at += 1
+        return self._rows[self._at - 1]
+
+    def fetchmany(self, size: int = 1) -> list[sqlite3.Row]:
+        rows = self._rows[self._at : self._at + max(size, 0)]
+        self._at += len(rows)
+        return rows
 
     def fetchall(self) -> list[sqlite3.Row]:
-        return list(self._rows)
+        rows = self._rows[self._at :]
+        self._at = len(self._rows)
+        return rows
 
 
 class OwnTables:
@@ -202,7 +231,12 @@ class OwnTables:
         with self._window():
             cursor = self._tx.execute(sql, params)
             rows = cursor.fetchall()  # inside the window: a RETURNING is read here
-            return WriteResult(cursor.rowcount, cursor.lastrowid, rows)
+            return WriteResult(
+                cursor.rowcount,
+                cursor.lastrowid,
+                rows,
+                None if cursor.description is None else tuple(cursor.description),
+            )
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
         with self._window():

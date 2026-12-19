@@ -28,6 +28,7 @@ The authorizer belongs to a CONNECTION, which the whole server shares. So:
   so none is put back; a window inside a window is refused.
 """
 
+import logging
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -63,6 +64,8 @@ _WORDS = {
     sqlite3.SQLITE_TRANSACTION: "transaction command",
     sqlite3.SQLITE_SAVEPOINT: "savepoint command",
 }
+log = logging.getLogger(__name__)
+_slipped_logged = False  # once per process
 _OPEN: set[int] = set()  # the connections that have a plugin's window open (guarded by their lock)
 
 
@@ -82,6 +85,24 @@ def _target(action: int, arg1: str | None, arg2: str | None) -> str:
     return f"{word} {str(obj)[:64]}" if obj else word
 
 
+def _report_slipped() -> None:
+    """The second net fired: a statement from another thread reached a plugin's authorizer, so some
+    core code used the connection without `Database.lock` (the invariant of
+    `tests/test_db_conn_under_lock.py` broke). Said once per process, with no SQL text; the
+    statement was let through, as before."""
+    global _slipped_logged  # noqa: PLW0603 - once per process
+    if _slipped_logged:
+        return
+    _slipped_logged = True
+    try:
+        log.warning(
+            "a statement from another thread reached a plugin's authorizer:"
+            " a core use of the connection without Database.lock"
+        )
+    except BaseException:  # noqa: BLE001, S110 - a log call never stops a plugin's statement
+        pass
+
+
 @contextmanager
 def authorized(
     conn: sqlite3.Connection,
@@ -97,11 +118,13 @@ def authorized(
     owner = threading.get_ident()
     own = prefix.lower()
     refused: list[str] = []
+    slipped: list[None] = []
 
     def judge(
         action: int, arg1: str | None, arg2: str | None, dbname: str | None, source: str | None
     ) -> int:
         if threading.get_ident() != owner:
+            slipped.append(None)  # (reported once, after the window: never from the callback)
             return _OK  # another thread's statement is none of this plugin's business
         if action in _READS:
             return _OK
@@ -133,3 +156,5 @@ def authorized(
         finally:
             conn.set_authorizer(None)
             _OPEN.discard(id(conn))
+            if slipped:
+                _report_slipped()

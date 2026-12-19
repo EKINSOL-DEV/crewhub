@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.plugins import sql_guard
 from crewhub_loops.plugins.context import OwnTables, PluginContext, PluginReader
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.sql_guard import authorized
@@ -126,7 +127,10 @@ def test_ctx_read_writes_nothing_and_still_reads_everywhere() -> None:
         ctx.read.query_one("DELETE FROM tickets RETURNING id")
 
 
-def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged() -> None:
+def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sql_guard, "_slipped_logged", False)
     db = _world()
     inside, tried, closed = threading.Event(), threading.Event(), threading.Event()
     seen: dict[str, Any] = {}
@@ -160,6 +164,11 @@ def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged() ->
     worker.join(5)
     assert not failure and seen == {"took_the_lock": False}
     assert [r[0] for r in _rows(db, "tickets")] == [1, 2, 3]
+    said = [r.getMessage() for r in caplog.records if r.name == sql_guard.log.name]
+    assert (
+        len(said) == 1 and "without Database.lock" in said[0]
+    )  # the net says so, once, with no SQL
+    assert "tickets" not in said[0]
     assert _rows(db, "p_other_notes") == [(1, "theirs", "x")]
 
 
@@ -169,7 +178,14 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
     done = tx.execute("UPDATE p_mine_notes SET text = 'z' WHERE id = 1")
     assert (done.rowcount, done.fetchall()) == (1, []) and not hasattr(done, "execute")
     added = tx.execute("INSERT INTO p_mine_notes (id, text) VALUES (5, 'n') RETURNING id")
-    assert added.fetchone()["id"] == 5 and added.lastrowid == 5
+    assert added.fetchone()["id"] == 5 and added.lastrowid == 5 and added.fetchone() is None
+    # cursor-shaped over the fetched rows: iteration, fetchmany, description (a self-hoster's `for row in tx.execute(...)`)
+    many = tx.execute("UPDATE p_mine_notes SET text = 'm' RETURNING id, text")
+    assert [c[0] for c in many.description] == ["id", "text"] and many.rowcount == 2
+    assert [r["id"] for r in many.fetchmany(1)] == [1] and [r["id"] for r in many] == [5]
+    assert not any(
+        hasattr(many, n) for n in ("execute", "executemany", "executescript", "connection")
+    )
     outcome: list[BaseException] = []
 
     def elsewhere() -> None:
