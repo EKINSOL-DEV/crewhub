@@ -42,8 +42,11 @@ def _rows(db: Database, table: str) -> list[tuple[Any, ...]]:
 
 
 def _own(db: Database) -> Any:
-    db.conn.execute("BEGIN")  # what `write_tx` does before its block
-    return OwnTables(Tx(db.conn), "mine", db)
+    # a genuine writable transaction, begun by hand as `write_tx` does before its block (the cases
+    # below end it, hand it to another thread and nest a window in it, which `db.write()` would not allow)
+    with db.exclusive("a test world: a plugin's write transaction begins by hand") as conn:
+        conn.execute("BEGIN")
+        return OwnTables(Tx(conn), "mine", db)
 
 
 def test_a_plugin_statement_writes_its_own_tables_only_whatever_it_looks_like() -> None:

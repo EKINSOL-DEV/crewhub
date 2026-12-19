@@ -56,4 +56,5 @@ def test_a_delivery_is_due_with_or_without_an_old_open_action_on_its_lane() -> N
     ).fetchone()[0]
     assert open_rows == 1  # the old road's row is really there (it used to hold the delivery)
     assert due_ids(with_open_action) == ["dl_1"]  # and the postman still sees the delivery
-    assert isinstance(with_open_action.conn, sqlite3.Connection)
+    with with_open_action.exclusive("a test world: the type of the handle") as conn:
+        assert isinstance(conn, sqlite3.Connection)
