@@ -32,7 +32,7 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 
 from crewhub_loops.plugins.errors import PluginError
 
@@ -143,18 +143,21 @@ def authorized(
         if id(conn) in _OPEN:
             raise PluginError(f"plugin {plugin_id}: a statement cannot be run inside a statement")
         _OPEN.add(id(conn))
-        conn.set_authorizer(judge)
-        try:
-            yield
-        except sqlite3.DatabaseError:
-            if refused:
-                rule = f"a table named {prefix}... only" if may_write else "no table at all"
-                raise PluginError(
-                    f"plugin {plugin_id}: a statement here may write {rule} (refused: {refused[0]})"
-                ) from None
-            raise
+        try:  # (the registration and its removal are both inside: a failed set leaves nothing)
+            conn.set_authorizer(judge)
+            try:
+                yield
+            except sqlite3.DatabaseError:
+                if refused:
+                    rule = f"a table named {prefix}... only" if may_write else "no table at all"
+                    raise PluginError(
+                        f"plugin {plugin_id}: a statement here may write {rule}"
+                        f" (refused: {refused[0]})"
+                    ) from None
+                raise
         finally:
-            conn.set_authorizer(None)
+            with suppress(sqlite3.Error):  # (a closed connection has nothing to clear)
+                conn.set_authorizer(None)
             _OPEN.discard(id(conn))
             if slipped:
                 _report_slipped()

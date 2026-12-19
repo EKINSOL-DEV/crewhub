@@ -3,6 +3,7 @@
 window takes the database lock; a transaction belongs to its thread and its block; `execute` gives no raw cursor. In memory,
 no sleeps (a second thread is moved by events)."""
 
+import sqlite3
 import threading
 from typing import Any
 
@@ -39,6 +40,7 @@ def _rows(db: Database, table: str) -> list[tuple[Any, ...]]:
 
 
 def _own(db: Database) -> Any:
+    db.conn.execute("BEGIN")  # what `write_tx` does before its block
     return OwnTables(Tx(db.conn), "mine", db.lock)
 
 
@@ -155,13 +157,15 @@ def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged(
 
     worker = threading.Thread(target=core)
     worker.start()
-    with pytest.raises(PluginError):
-        with authorized(db.conn, db.lock, "mine", "p_mine_", may_write=True):
-            inside.set()  # the plugin's rule is set now
-            assert tried.wait(5)
-            db.conn.execute("DELETE FROM p_other_notes")  # then the plugin's own foreign write
-    closed.set()
-    worker.join(5)
+    try:
+        with pytest.raises(PluginError):
+            with authorized(db.conn, db.lock, "mine", "p_mine_", may_write=True):
+                inside.set()  # the plugin's rule is set now
+                assert tried.wait(5)
+                db.conn.execute("DELETE FROM p_other_notes")  # then the plugin's own foreign write
+    finally:
+        closed.set()  # (a failed assert above must not leave the worker waiting)
+        worker.join(5)
     assert not failure and seen == {"took_the_lock": False}
     assert [r[0] for r in _rows(db, "tickets")] == [1, 2, 3]
     said = [r.getMessage() for r in caplog.records if r.name == sql_guard.log.name]
@@ -181,6 +185,12 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
     assert added.fetchone()["id"] == 5 and added.lastrowid == 5 and added.fetchone() is None
     # cursor-shaped over the fetched rows: iteration, fetchmany, description (a self-hoster's `for row in tx.execute(...)`)
     many = tx.execute("UPDATE p_mine_notes SET text = 'm' RETURNING id, text")
+    # successive fetchone reads on and ends (a `while (row := r.fetchone()) is not None` loop terminates), mixed with fetchmany
+    walk = tx.execute("UPDATE p_mine_notes SET text = 'w' RETURNING id")
+    assert [walk.fetchone()["id"], walk.fetchone()["id"], walk.fetchone()] == [1, 5, None]
+    walk = tx.execute("UPDATE p_mine_notes SET text = 'w' RETURNING id")
+    assert walk.fetchone()["id"] == 1 and [r["id"] for r in walk.fetchall()] == [5]
+    assert walk.fetchone() is None and walk.fetchmany(3) == [] and walk.fetchall() == []
     assert [c[0] for c in many.description] == ["id", "text"] and many.rowcount == 2
     assert [r["id"] for r in many.fetchmany(1)] == [1] and [r["id"] for r in many.fetchmany(5)] == [
         5
@@ -213,3 +223,28 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
     tx._tx.ended = True  # what `write_tx` sets when its block is over
     with pytest.raises(PluginError, match="its own `with` block"):
         tx.query("SELECT 1")
+
+
+def test_a_transaction_sqlite_rolled_back_itself_takes_no_more_writes() -> None:
+    db = _world()
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    with pytest.raises(PluginError, match="ended by SQLite"):
+        with ctx.write() as tx:
+            tx.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'kept?')")
+            with pytest.raises(sqlite3.IntegrityError):  # the plugin catches it inside its block
+                tx.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+            tx.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'autocommitted?')")
+    assert [r[0] for r in _rows(db, "p_mine_notes")] == [1]  # nothing of the block stayed
+
+
+def test_a_failed_window_leaves_no_nesting_mark_behind() -> None:
+    db = Database(":memory:")
+    conn = db.conn
+    conn.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        with authorized(conn, db.lock, "mine", "p_mine_", may_write=True):
+            pass
+    assert id(conn) not in sql_guard._OPEN  # noqa: SLF001 - the point of the case

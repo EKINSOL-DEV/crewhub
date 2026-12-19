@@ -218,6 +218,11 @@ class OwnTables:
                 f"plugin {self._plugin_id}: a write transaction is used inside its own"
                 " `with` block and by the thread that opened it only"
             )
+        if not self._tx.conn.in_transaction:  # SQLite ended it itself (`INSERT OR ROLLBACK`)
+            raise PluginError(
+                f"plugin {self._plugin_id}: this write transaction was ended by SQLite (a"
+                " ROLLBACK): nothing more can be written in it"
+            )
         return authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True)
 
     def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:

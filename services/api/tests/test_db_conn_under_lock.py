@@ -10,7 +10,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
 # `<receiver>.conn`: a name, a dotted path or a call (`get_db()`); a class's own `self.conn` and a Tx's are not it
 USE = re.compile(r"((?:[A-Za-z_]\w*(?:\([^()]*\))?\.)*[A-Za-z_]\w*(?:\([^()]*\))?)\.conn\b")
-OWN = {"self", "tx", "_tx", "self._tx"}
+OWN = {"self", "tx", "_tx"}
 WITH = re.compile(r"^\s*(?:async\s+)?with\s")
 DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)")
 
@@ -46,6 +46,16 @@ NO_OTHER_THREAD = {
         "backup_gate.migrate(db.conn, settings)",
     ): "a seed process",
     ("seed/features.py", "main", "backup_gate.migrate(db.conn, settings)"): "a seed process",
+    (
+        "plugins/context.py",
+        "_window",
+        "self._tx.conn, self._lock",
+    ): "handed to `authorized`, which takes the lock",
+    (
+        "plugins/context.py",
+        "_window",
+        "if not self._tx.conn.in_transaction:",
+    ): "reads one flag and runs no statement",
     ("domain/export.py", "read_texts", "migrate(scratch.conn)"): "a scratch database of its own",
     (
         "seed/config_loader.py",
