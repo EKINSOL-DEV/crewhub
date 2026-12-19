@@ -39,10 +39,6 @@ GATE_STATUSES = frozenset(
 
 REASONS = {
     "planned": "the action is planned: no route performs it yet",
-    "disagrees": (
-        "the catalogue letter and the guard disagree: a permissions decision for the owner; "
-        "no probe until it is decided"
-    ),
     "door": (
         "refused by the authentication door before any route runs "
         "(auth/builder.py, auth/deps.py current_principal); asserted by the door tests"
@@ -217,7 +213,6 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("card.answer", "service", "smoke_only", "smoke"),
     ("card.ask", "admin_key", "smoke_only", "smoke"),
     ("card.ask", "builder", "credential_door", "door"),
-    ("card.ask", "designated_lead", "unprobed", "disagrees"),
     ("card.ask", "reader", "credential_door", "door"),
     ("card.ask", "service", "smoke_only", "smoke"),
     ("comment.create", "admin_key", "smoke_only", "smoke"),
@@ -339,7 +334,6 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("milestone.handoff", "service", "smoke_only", "smoke"),
     ("milestone.members", "admin_key", "smoke_only", "smoke"),
     ("milestone.members", "builder", "credential_door", "door"),
-    ("milestone.members", "designated_lead", "unprobed", "disagrees"),
     ("milestone.members", "reader", "credential_door", "door"),
     ("milestone.members", "service", "smoke_only", "smoke"),
     ("plugin.secrets", "admin_key", "smoke_only", "smoke"),
@@ -518,7 +512,6 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("ticket.mark_ready", "service", "smoke_only", "smoke"),
     ("ticket.milestone", "admin_key", "smoke_only", "smoke"),
     ("ticket.milestone", "builder", "credential_door", "door"),
-    ("ticket.milestone", "designated_lead", "unprobed", "disagrees"),
     ("ticket.milestone", "reader", "credential_door", "door"),
     ("ticket.milestone", "service", "smoke_only", "smoke"),
     ("ticket.move_plan", "admin_key", "smoke_only", "smoke"),
