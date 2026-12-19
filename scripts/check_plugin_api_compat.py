@@ -22,7 +22,9 @@ is the same:
 A new major version (3.0.0) ends the 2.x promise: the check says so and passes; that change is a review decision.
 
 `deprecations.json` (hand-written, reviewed like code) is a list of {"what": "hook|event|command|ctx|manifest_field", "name": ...,
-"since": "<hook API version>"}. Standard library only. The output names what broke (hook and field names are public API text).
+"since": "<hook API version>"}. Both it and released/ lie in the published folder, so gen_plugin_docs.py puts them under its
+patterns and its reviewed-text ledger: a new entry is read and recorded (`--record-reviewed`) like generated text. Standard
+library only. The output names what broke (hook and field names are public API text).
 """
 
 import argparse

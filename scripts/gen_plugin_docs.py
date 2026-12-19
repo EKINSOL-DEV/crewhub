@@ -20,7 +20,8 @@ Two locks, both run before anything is written or compared:
 2. PATTERNS (an early catch, not a proof): `RULES` refuse URLs other than the allowed sites and the public repository, other host
    names, IP addresses, home folders, lane-shaped agent names, ticket keys and internal build steps, in every mode.
 A finding never prints the text: a key that is not reviewed is shown as its hash, and a stale file is reported without a diff. Files
-in the folder that this generator does not write are refused. The maintainers' private word list is not here (it is not public).
+in the folder other than these, the deprecation list and the released baseline (check_plugin_api_compat.py) are refused; those two
+are published too, so they are under the same patterns and ledger. The maintainers' private word list is not here (it is not public).
 
 The crewhub version is not written here: the git tag is the version (a release tag is "stable", develop is "next"). Nothing is
 written by hand except the ledger, through `--record-reviewed`. `check.sh` runs `--check`. Standard library plus the API itself.
@@ -54,7 +55,12 @@ FORMAT = 1  # the layout of docs/plugin-api/; the website's reader checks it, a 
 OUT = ROOT / "docs" / "plugin-api"
 LEDGER = OUT / "reviewed-text.json"
 GENERATED = ("hook-api.json", "plugin-manifest.schema.json", "index.json")
-KNOWN_FILES = frozenset({*GENERATED, LEDGER.name})  # anything else in the folder is refused
+# Published files this generator does not write (check_plugin_api_compat.py): the hand-written deprecation list, and the released
+# baseline that `--promote` copies. Both are under the same two locks; anything else in the folder, or in released/, is refused.
+HAND_FILES = ("deprecations.json",)
+RELEASED = OUT / "released"
+RELEASED_FILES = ("hook-api.json", "plugin-manifest.schema.json", "deprecations.json")
+KNOWN_FILES = frozenset({*GENERATED, LEDGER.name, *HAND_FILES})
 GEN = "cd services/api && uv run python ../../scripts/gen_plugin_docs.py"
 FIX = f"run `{GEN}` and commit the result (docs.crewhub.dev renders this folder)"
 REVIEW = f"read the new text in `git diff docs/plugin-api/`; only if all of it may be public, run `{GEN} --record-reviewed` and commit"
@@ -211,14 +217,25 @@ def read_ledger() -> frozenset[str]:
     return frozenset(hashes)
 
 
+def committed() -> dict[str, Any]:
+    """The published files this generator does not write, parsed from their committed bytes (absent ones are left out)."""
+    paths = {name: OUT / name for name in HAND_FILES} | {f"released/{name}": RELEASED / name for name in RELEASED_FILES}
+    return {name: json.loads(path.read_bytes()) for name, path in paths.items() if path.is_file()}
+
+
 def orphans() -> list[str]:
-    """Files in the folder that this generator does not write, named by the hash of their name."""
+    """Entries of the folder (and of released/) that are not a known file, named by the hash of their name."""
     if not OUT.exists():
         return []
+    unknown = [p for p in OUT.iterdir() if not (p.is_file() and p.name in KNOWN_FILES) and p != RELEASED]
+    if RELEASED.exists():
+        if RELEASED.is_dir():
+            unknown += [p for p in RELEASED.iterdir() if not (p.is_file() and p.name in RELEASED_FILES)]
+        else:
+            unknown.append(RELEASED)
     return [
-        f"docs/plugin-api/ holds a file this generator does not write (name sha256 {_sha(p.name)})"
-        for p in sorted(OUT.iterdir())
-        if p.name not in KNOWN_FILES
+        f"docs/plugin-api/ holds an entry that is not a known file (path sha256 {_sha(str(p.relative_to(OUT)))})"
+        for p in sorted(unknown)
     ]
 
 
@@ -300,7 +317,8 @@ def main() -> int:
     if empty:
         print("\n".join(empty))
         return 1
-    hits = text_finds(files, None)  # the patterns, in every mode: nothing that breaks one is ever written
+    published = files | committed()  # every published file of the folder: the generated ones and the deprecation list and baseline
+    hits = text_finds(published, None)  # the patterns, in every mode: nothing that breaks one is ever written
     if hits:
         print("\n".join(hits))
         print("the generated plugin docs hold text that may not be public (above: file, path and rule only); fix the text in the code")
@@ -310,7 +328,7 @@ def main() -> int:
         if unseen:
             print(f"not recorded: {', '.join(unseen)} differ from the code; run `{GEN}`, read `git diff docs/plugin-api/`, then record")
             return 1
-        hashes = sorted(_all_hashes(files))
+        hashes = sorted(_all_hashes(published))
         LEDGER.write_text(_json({"format": 1, "sha256": hashes}), encoding="utf-8")
         print(f"{LEDGER.relative_to(ROOT)}: {len(hashes)} reviewed texts")
         return 0
@@ -319,7 +337,7 @@ def main() -> int:
     stale = sum(
         emit(OUT / name, blob, check=args.check, fix=FIX, source="from the code", show_diff=False) for name, blob in blobs.items()
     )
-    unreviewed = [f for f in text_finds(files, read_ledger()) if "not reviewed" in f]
+    unreviewed = [f for f in text_finds(published, read_ledger()) if "not reviewed" in f]
     if unreviewed:
         print("\n".join(unreviewed))
         print(f"{len(unreviewed)} published texts are not reviewed: {REVIEW}")
