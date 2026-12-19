@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -20,6 +21,7 @@ from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from owner_id import OWNER_ID
 from shared_app import as_built, served, shared_app
 
+REPO_CONFIG = Path(__file__).resolve().parents[3] / "config"  # imported by test_remotes_removed.py
 OWNER = OWNER_ID
 SESSION = "s" * 64
 
