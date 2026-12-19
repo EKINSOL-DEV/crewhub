@@ -2,12 +2,15 @@
 SDK 1 plugin loads as it did. Five tests; the plugin folders are built here or are the repository's
 own three. Nothing here calls a hook: every hook is in observe mode."""
 
+import ast
 import json
 import types
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
@@ -18,6 +21,7 @@ from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
+from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
 from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
@@ -142,30 +146,88 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     app = app_for(tmp_path, ROOT / "plugins")
     with TestClient(app):
         registry = app.state.chl.services[hook_load.HOOKS_SERVICE_KEY].registry
-        seen = [
-            (d["feature"], d["kind"], d["name"]) for d in registry.describe_installed()["declared"]
-        ]
+        installed = registry.describe_installed()
+        seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
+        assert installed["declared"] == []  # none of the three registers an undo
         jobs = [
             (j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]
         ]
         assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
     assert seen == [
-        ("bitbucket", "route", "GET /projects/{slug}/machine"),
-        ("bitbucket", "route", "GET /projects/{slug}/pull-requests"),
-        ("bitbucket", "route", "GET /projects/{slug}/repo"),
-        ("bitbucket", "route", "POST /projects/{slug}/refresh"),
-        ("bitbucket", "route", "PUT /projects/{slug}/repo"),
-        ("git", "route", "GET /projects/{slug}/commits"),
-        ("git", "route", "GET /projects/{slug}/issues"),
-        ("git", "route", "GET /projects/{slug}/overview"),
-        ("git", "route", "GET /projects/{slug}/pull-requests"),
-        ("git", "route", "GET /projects/{slug}/tickets/{ref}/git"),
-        ("git", "route", "POST /projects/{slug}/refresh"),
-        ("git", "route", "POST /projects/{slug}/tickets/{ref}/git/search"),
-        ("hello", "route", "GET /projects/{slug}/greeting"),
-        ("hello", "route", "POST /tickets/{ref}/say-hello"),
-        ("hello", "route", "PUT /projects/{slug}/greeting"),
+        ("bitbucket", "GET", "/projects/{slug}/machine"),
+        ("bitbucket", "GET", "/projects/{slug}/pull-requests"),
+        ("bitbucket", "GET", "/projects/{slug}/repo"),
+        ("bitbucket", "POST", "/projects/{slug}/refresh"),
+        ("bitbucket", "PUT", "/projects/{slug}/repo"),
+        ("git", "GET", "/projects/{slug}/commits"),
+        ("git", "GET", "/projects/{slug}/issues"),
+        ("git", "GET", "/projects/{slug}/overview"),
+        ("git", "GET", "/projects/{slug}/pull-requests"),
+        ("git", "GET", "/projects/{slug}/tickets/{ref}/git"),
+        ("git", "POST", "/projects/{slug}/refresh"),
+        ("git", "POST", "/projects/{slug}/tickets/{ref}/git/search"),
+        ("hello", "GET", "/projects/{slug}/greeting"),
+        ("hello", "POST", "/tickets/{ref}/say-hello"),
+        ("hello", "PUT", "/projects/{slug}/greeting"),
     ]
+
+
+def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
+    """CL-858 (S2): every database road of a plugin context, `ctx.secret` included, goes through
+    `_db` and its `_gate`; the loader alone opens it. The source of every `plugins/*.py` is read
+    (`async def` too): `_database` is named in `__init__` (the assignment) and in `_db` only. And
+    the gate BITES: a context that starts shut refuses before it reaches the database, an SDK 1
+    context starts open, the registration window closes on failure and cannot be set by a plugin."""
+    users = {
+        (path.name, fn.name)
+        for path in sorted((ROOT / "services/api/src/crewhub_loops/plugins").glob("*.py"))
+        for fn in ast.walk(ast.parse(path.read_text()))
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Attribute) and node.attr == "_database"
+    }
+    assert users == {("context.py", "__init__"), ("context.py", "_db")}
+    manifest = PluginManifest.model_validate(
+        {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 1}
+    )
+    database: Any = object()  # never reached while the gate is shut
+    shut = ContextBase(manifest, database, None, APIRouter(), lambda name: "secret")  # type: ignore[arg-type]
+    for road in (lambda: shut.read, lambda: shut.secret("x"), lambda: shut.project("a")):
+        with pytest.raises(PluginError) as refused:
+            road()
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "probe")
+    shut._open_database()  # noqa: SLF001  (the loader's call)
+    assert shut.read is database and shut.secret("x") == "secret"
+    old = PluginContext(manifest, database, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    assert old.read is database  # SDK 1: open from the start
+    with pytest.raises(RuntimeError), old.registering():
+        assert old.in_register
+        raise RuntimeError
+    assert not old.in_register  # closed in a finally
+    with pytest.raises(AttributeError):
+        old.in_register = True  # type: ignore[misc]
+
+
+def test_an_sdk1_route_with_a_malformed_method_never_stops_a_start() -> None:
+    """CL-858 (S2): what an SDK 1 plugin contributes is observation; a route the registry would
+    refuse (a method that is an empty string, which loaded fine before) is dropped from the record
+    inside `_declared`'s fallback, and the plugin is registered with nothing. A good one is read."""
+    manifest = PluginManifest.model_validate(
+        {"id": "old", "version": "1.0.0", "title": "Old", "sdk": 1}
+    )
+
+    def contributes(methods: list[str]) -> Any:
+        router = APIRouter(prefix="/api/plugins/old")
+        router.add_api_route("/projects/{slug}/x", lambda slug: {}, methods=methods)
+        return SimpleNamespace(router=router, timers=[], undo=[])
+
+    def recorded(methods: list[str]) -> list[dict[str, str]]:
+        registry = Registry(SPECS)
+        registry.publish([hook_load._declared(manifest, contributes(methods), 0)])  # noqa: SLF001
+        return registry.describe_installed()["routes"]
+
+    assert recorded(["GET", ""]) == []  # the fallback: nothing recorded, and it still publishes
+    assert recorded(["GET"]) == [{"feature": "old", "method": "GET", "path": "/projects/{slug}/x"}]
 
 
 def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(
@@ -224,7 +286,9 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
         ]
         assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
             ("old", "on_unload", "undo 1"),
-            ("old", "route", "GET /projects/{slug}/notes"),
+        ]
+        assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
+            ("old", "GET", "/projects/{slug}/notes"),
         ]
         assert services["plugins"].timers  # the SDK 1 timer started as always
 

@@ -513,9 +513,9 @@ def _load_one(  # type: ignore[no-untyped-def]
         transport,
         state.feature_states,
     )
-    ctx.in_register = True  # a name the SDK removed refuses with `sdk_removed` here (CL-768)
     try:
-        module.register(ctx)
+        with ctx.registering():  # a name the SDK removed refuses with `sdk_removed` here (CL-768)
+            module.register(ctx)
     except PluginError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -524,8 +524,6 @@ def _load_one(  # type: ignore[no-untyped-def]
             reason="register_failed",
             plugin=manifest.id,
         ) from None
-    finally:
-        ctx.in_register = False
     _refuse_routes_without_a_project(manifest, router)
     # CL-847: the route objects THIS loader registers, by identity: the permission catalogue's
     # boot check exempts exactly these (a core route is never among them)

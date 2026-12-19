@@ -58,7 +58,7 @@ def _a_failed_observation_never_stops_a_start() -> None:
         services: dict[str, object] = {}
         hook_load.load(
             manifests=[
-                SimpleNamespace(id=i, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
+                SimpleNamespace(id=i, sdk=1, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
                 for i in contexts
             ],
             sdk1_contexts=contexts,
@@ -95,7 +95,7 @@ def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() ->
     services: dict[str, object] = {}
     hook_load.load(
         manifests=[
-            SimpleNamespace(id=i, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
+            SimpleNamespace(id=i, sdk=1, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
             for i in contexts
         ],
         sdk1_contexts=contexts,

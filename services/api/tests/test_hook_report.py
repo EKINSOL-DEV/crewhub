@@ -75,8 +75,16 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         two, events=[EventDecl("ticket.created", False, True, "SomePayload")]
     ).describe_api("2.0.0")
     assert json.loads(json.dumps(api)) == api  # plain data all the way down
-    assert sorted(api) == ["commands", "events", "job_limits", "specs", "version"]  # pinned
-    assert sorted(d.describe_installed()) == ["capabilities", "declared", "impls", "jobs"]
+    assert sorted(api) == [  # pinned
+        "commands",
+        "events",
+        "job_limits",
+        "not_hooks",
+        "specs",
+        "version",
+    ]
+    assert [n["name"] for n in api["not_hooks"]] == ["route"]  # the one exception, said once
+    assert sorted(d.describe_installed()) == ["capabilities", "declared", "impls", "jobs", "routes"]
     assert api["job_limits"] == {"min": 60, "core_min": 20, "max": 86400}
     assert api["events"] == [
         {

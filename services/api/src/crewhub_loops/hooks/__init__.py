@@ -10,6 +10,9 @@ plugins contribute and builds the live registry (S2). Later slices wire in per-p
 (S3), commands (S4), events (S5) and jobs (S6). Every hook starts in `observe` mode: it records who
 would be called and calls nobody; no request path dispatches a hook yet.
 
+The registry also holds the inventory of what features mount and run (their routes and jobs);
+`NOT_HOOKS` names what is NOT dispatched (a route is called by the web framework).
+
 The interface is what is exported here. The rest (`HookError`, `Failure`, `Outcome`, `Session`,
 `Context`, `Table`, ...) is importable from its own module.
 """

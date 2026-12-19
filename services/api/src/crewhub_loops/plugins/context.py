@@ -170,7 +170,18 @@ class OwnTables:
         return self._tx.query_one(sql, params)
 
 
-class PluginContext:
+class ContextBase:
+    """What a plugin context gives under every SDK: the router, the readers and writers, the
+    helpers, the timers and the secret handle. Two private facts about WHEN, both set by the loader
+    and never by a plugin's own call: the registration window (`registering()`: `in_register` is
+    true only inside it, and it closes in a `finally`), and whether the database is open yet.
+    `SHUT_UNTIL_OPENED` is the policy of a class: a context that starts with the database shut
+    (the SDK 2 contexts of S3: they register BEFORE their migrations ran) refuses every database
+    road, `ctx.secret` included, until the loader calls `_open_database()` after the plugin was
+    validated and migrated. An SDK 1 context starts open: its migrations ran before `register`."""
+
+    SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) starts open
+
     def __init__(
         self,
         manifest: PluginManifest,
@@ -185,16 +196,65 @@ class PluginContext:
         # CL-852 (S3): who is switched on where is read through the feature state store; a context
         # built without the app's own (a test) gets one of its own, which checks as it reads
         self._states = feature_states if feature_states is not None else FeatureStateStore()
-        self.secret = secret  # bound at load to this plugin's id and declared names (secrets.py)
+        # bound at load to this plugin's id and declared names (secrets.py); it reads the secret
+        # store's own database handle, so `ctx.secret` goes through the same gate as every road
+        self._secret = secret
         self._transport = transport
         self.manifest = manifest
         self.router = router
-        self._db = db
+        self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
-        self.undo: list[Callable[[], None]] = []
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
-        self.in_register = False  # set by the loader while `register(ctx)` runs (CL-768)
+        self._registering = False  # true only inside `registering()` (CL-768's `in_register`)
+        self._shut = self.SHUT_UNTIL_OPENED
         self._warned: set[str] = set()
+
+    @property
+    def in_register(self) -> bool:
+        """True while the loader runs this plugin's `register(ctx)` (CL-768: a name the SDK removed
+        refuses with `sdk_removed` there). Read-only: the window is the loader's."""
+        return self._registering
+
+    @contextmanager
+    def registering(self) -> Iterator[None]:
+        """The loader's registration window: open for exactly the call of `register(ctx)`, closed
+        in a `finally` whatever happens inside."""
+        self._registering = True
+        try:
+            yield
+        finally:
+            self._registering = False
+
+    def _open_database(self) -> None:
+        """The loader's, once the plugin was validated and its migrations ran (S3). Nothing a
+        plugin does reaches this: it is not part of the SDK's names."""
+        self._shut = False
+
+    def _gate(self) -> None:
+        """Called before EVERY use of the database. While the database is shut it refuses here, in
+        one place, for every name present and future (a plugin that registered before its tables
+        exist must not touch the database, so the start stops with `hooks_invalid`)."""
+        if self._shut:
+            raise PluginError(
+                f"plugin {self.id}: the database is not open yet: use it in a route or a timer,"
+                " not while register(ctx) runs",
+                reason="hooks_invalid",
+                plugin=self.id,
+            )
+
+    def secret(self, name: str) -> str | None:
+        """The value of a secret this plugin declares (a human admin set it on the Settings
+        screen), None when it is not set or cannot be opened; any other name is refused. It reads
+        the secret store, so it passes the same gate as every database road."""
+        self._gate()
+        return self._secret(name)
+
+    @property
+    def _db(self) -> Database:
+        """The database, the ONLY way a context reaches it (a test reads the source for any other
+        use of `_database`)."""
+        self._gate()
+        return self._database
 
     def _removed(self, name: str) -> NoReturn:
         """A name the SDK removed in CL-768, called by a plugin made for the older SDK: ONE warning
@@ -278,18 +338,6 @@ class PluginContext:
             return None
         return ThisMachine(id=host, twg_installed=self.twg_installed(host))
 
-    def usable_machine(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine")
-
-    def usable_machine_from(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine_from")
-
-    def usable_machines(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machines")
-
     def first_repo(self, project_id: str) -> RepoRef | None:
         """The project's first live repository: the release target first, then by position; None
         when it has none. CL-713."""
@@ -314,10 +362,6 @@ class PluginContext:
         if row is None:
             return None
         return User(role=row["role"], disabled=row["disabled"], display_name=row["display_name"])
-
-    def machine_label(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: there is one computer, `this_machine()`."""
-        self._removed("ctx.machine_label")
 
     def enabled_projects(self, limit: int) -> list[EnabledProject]:
         """The live projects THIS plugin is switched on for, by project id, at most `limit`.
@@ -393,5 +437,42 @@ class PluginContext:
             raise PluginError(f"plugin {self.id}: at most {EVERY_MAX_PER_PLUGIN} timers")
         self.timers.append((seconds, fn))
 
+
+class PluginContext(ContextBase):
+    """The SDK 1 context: everything `ContextBase` gives, plus `ctx.on_unload` and the names CL-768
+    removed (a refusal in words, for a plugin made for the older SDK). Its behaviour is exactly what
+    `PluginContext` was before it was split. Its database is open from the start."""
+
+    SHUT_UNTIL_OPENED = False
+
+    def __init__(
+        self,
+        manifest: PluginManifest,
+        db: Database,
+        bus: Bus,
+        router: APIRouter,
+        secret: Callable[[str], str | None],
+        transport: httpx.BaseTransport | None = None,
+        feature_states: FeatureStateStore | None = None,
+    ) -> None:
+        super().__init__(manifest, db, bus, router, secret, transport, feature_states)
+        self.undo: list[Callable[[], None]] = []
+
     def on_unload(self, undo: Callable[[], None]) -> None:
         self.undo.append(undo)
+
+    def usable_machine(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machine")
+
+    def usable_machine_from(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machine_from")
+
+    def usable_machines(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: `this_machine()`."""
+        self._removed("ctx.usable_machines")
+
+    def machine_label(self, *_: object, **__: object) -> NoReturn:
+        """Removed in CL-768: there is one computer, `this_machine()`."""
+        self._removed("ctx.machine_label")
