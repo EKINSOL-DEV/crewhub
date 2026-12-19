@@ -36,8 +36,9 @@ A plugin is TRUSTED Python: these are rules the loader and review check, not a w
 import logging
 import re
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -61,6 +62,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.plugins.sql_guard import authorized
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
@@ -75,7 +77,6 @@ _WRITE = re.compile(
     re.I,
 )
 
-
 # CL-768: what a plugin made for the older SDK meets when it calls a name that was removed (crewhub
 # runs on one computer). The sentence is fixed: no value of the plugin's own is in it.
 REMOVED_SENTENCE = "This plugin is made for an older crewhub: update it"
@@ -84,7 +85,7 @@ REMOVED_SENTENCE = "This plugin is made for an older crewhub: update it"
 def _in_own_tables(prefix: str, name: str) -> bool:
     """A table name (no schema dot) that begins with the plugin's own prefix `p_<id>_`: the rule of
     the plugin's writes."""
-    return "." not in name and name.startswith(prefix)
+    return "." not in name and name.lower().startswith(prefix.lower())
 
 
 @dataclass(frozen=True)
@@ -148,15 +149,46 @@ class EnabledProject:
         self.refuse("EnabledProject.folders_host_id")
 
 
-class OwnTables:
-    """A write transaction of a plugin: reads anywhere, writes only `p_<id>_...` tables."""
+class WriteResult:
+    """What `tx.execute` gives back (CL-877): the rows a `RETURNING` produced and the two numbers a
+    plugin reads, and NOTHING that can run another statement (a raw cursor could, after the
+    authorizer was put back)."""
 
-    def __init__(self, tx: Tx, plugin_id: str) -> None:
+    __slots__ = ("_rows", "lastrowid", "rowcount")
+
+    def __init__(self, rowcount: int, lastrowid: int | None, rows: list[sqlite3.Row]) -> None:
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+        self._rows = rows
+
+    def fetchone(self) -> sqlite3.Row | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[sqlite3.Row]:
+        return list(self._rows)
+
+
+class OwnTables:
+    """A write transaction of a plugin: reads anywhere, writes only `p_<id>_...` tables. It belongs
+    to the thread that made it and to its `with` block: another thread, or any use after the block,
+    is refused."""
+
+    def __init__(self, tx: Tx, plugin_id: str, lock: AbstractContextManager[object]) -> None:
         self._tx = tx
         self._plugin_id = plugin_id
         self._prefix = prefix_of(plugin_id)
+        self._lock = lock
+        self._owner = threading.get_ident()
 
-    def execute(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Cursor:
+    def _window(self) -> AbstractContextManager[None]:
+        if threading.get_ident() != self._owner or self._tx.ended:
+            raise PluginError(
+                f"plugin {self._plugin_id}: a write transaction is used inside its own"
+                " `with` block and by the thread that opened it only"
+            )
+        return authorized(self._tx.conn, self._lock, self._plugin_id, self._prefix, may_write=True)
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)
         name = found.group(1) if found is not None else ""
         if found is None or not _in_own_tables(self._prefix, name):
@@ -164,13 +196,47 @@ class OwnTables:
                 f"plugin {self._plugin_id}: a write holds INSERT, UPDATE or DELETE"
                 f" of a table named {self._prefix}... only"
             )
-        return self._tx.execute(sql, params)
+        with self._window():
+            cursor = self._tx.execute(sql, params)
+            rows = cursor.fetchall()  # inside the window: a RETURNING is read here
+            return WriteResult(cursor.rowcount, cursor.lastrowid, rows)
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-        return self._tx.query(sql, params)
+        with self._window():
+            return self._tx.query(sql, params)
 
     def query_one(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Row | None:
-        return self._tx.query_one(sql, params)
+        with self._window():
+            return self._tx.query_one(sql, params)
+
+
+class PluginReader:
+    """`ctx.read` (CL-877): reads anywhere and writes nothing, whatever the statement says (an
+    `UPDATE ... RETURNING` is refused). `authorized` takes the database lock around its one
+    statement."""
+
+    def __init__(self, db: Database, plugin_id: str) -> None:
+        self._db = db
+        self._plugin_id = plugin_id
+        self._prefix = prefix_of(plugin_id)
+
+    def query(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[sqlite3.Row]:
+        with self._db.lock:  # `authorized` takes it too (reentrant)
+            with authorized(
+                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
+            ):
+                return self._db.query(sql, params)
+
+    def query_one(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Row | None:
+        with self._db.lock:  # `authorized` takes it too (reentrant)
+            with authorized(
+                self._db.conn, self._db.lock, self._plugin_id, self._prefix, may_write=False
+            ):
+                return self._db.query_one(sql, params)
 
 
 def _gate(ctx: "ContextBase") -> None:
@@ -295,12 +361,12 @@ class ContextBase:
 
     @property
     def read(self) -> Reader:
-        return self._db
+        return PluginReader(self._db, self._st.plugin_id)
 
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
         with write_tx(self._db, self._bus) as tx:
-            yield OwnTables(tx, self._st.plugin_id)
+            yield OwnTables(tx, self._st.plugin_id, self._db.lock)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""

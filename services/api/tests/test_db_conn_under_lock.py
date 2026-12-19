@@ -10,7 +10,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
 # `<receiver>.conn`: a name, a dotted path or a call (`get_db()`); a class's own `self.conn` and a Tx's are not it
 USE = re.compile(r"((?:[A-Za-z_]\w*(?:\([^()]*\))?\.)*[A-Za-z_]\w*(?:\([^()]*\))?)\.conn\b")
-OWN = {"self", "tx", "_tx"}
+OWN = {"self", "tx", "_tx", "self._tx"}
 WITH = re.compile(r"^\s*(?:async\s+)?with\s")
 DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)")
 
