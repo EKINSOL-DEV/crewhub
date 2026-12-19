@@ -122,15 +122,13 @@ def _history(db: Database, ids: Sequence[str]) -> Iterator[tuple[str, str, str, 
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start : start + _CHUNK]
         marks = ", ".join("?" for _ in chunk)
-        with db.lock:
-            cur = db.conn.cursor()
-            cur.row_factory = None
-            rows = cur.execute(
+        with db.reading() as reader:
+            rows = reader.query_tuples(
                 "SELECT ticket_id, field, ts, old FROM ticket_history"  # noqa: S608
                 f" WHERE ticket_id IN ({marks}) AND field IN ('status', 'milestone', 'resolution')"
                 " ORDER BY ticket_id, id",
                 tuple(chunk),
-            ).fetchall()
+            )
         yield from rows
 
 

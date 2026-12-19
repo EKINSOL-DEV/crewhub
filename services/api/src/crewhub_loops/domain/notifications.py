@@ -16,19 +16,20 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.notifications import NOTIFY_DEFAULTS, NOTIFY_TYPES, NotificationPrefs
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.agent_access import is_owner
+from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.lanes import is_coordinators_lane
 from crewhub_loops.domain.routing import extract_mention_handles
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
 _UNSET: Any = object()
 
 
-def _read_row(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
-    row: sqlite3.Row | None = conn.execute(
+def _read_row(reader: Reader, user_id: str) -> sqlite3.Row | None:
+    return reader.query_one(
         "SELECT notify_prefs, dnd_until FROM users WHERE principal_id = ?", (user_id,)
-    ).fetchone()
-    return row
+    )
 
 
 def _resolve(row: sqlite3.Row | None) -> tuple[dict[str, bool], str | None]:
@@ -51,13 +52,13 @@ def _resolve(row: sqlite3.Row | None) -> tuple[dict[str, bool], str | None]:
     return types, dnd
 
 
-def prefs_of(conn: sqlite3.Connection, user_id: str) -> tuple[dict[str, bool], str | None]:
-    return _resolve(_read_row(conn, user_id))
+def prefs_of(reader: Reader, user_id: str) -> tuple[dict[str, bool], str | None]:
+    return _resolve(_read_row(reader, user_id))
 
 
 def get_prefs(db: Database, user_id: str) -> NotificationPrefs:
-    with db.lock:
-        types, dnd = prefs_of(db.conn, user_id)
+    with db.reading() as reader:
+        types, dnd = prefs_of(reader, user_id)
     return NotificationPrefs(types=types, dnd_until=dnd)  # type: ignore[arg-type]
 
 
@@ -98,7 +99,7 @@ def update_prefs(
     if dnd_until is not _UNSET and dnd_until is not None:
         normalized = _valid_dnd(dnd_until)
     with db.write() as conn:
-        row = _read_row(conn, user_id)
+        row = _read_row(Tx(conn), user_id)  # (the write's own connection, read as a `Reader`)
         if row is None:
             raise ApiError("not_found", "User not found")
         if types:
@@ -129,11 +130,9 @@ def _mentions(viewer: str, body_json: str | None, body_text: str | None) -> bool
     return viewer in extract_mention_handles(body_text or "", doc)
 
 
-def relevance(
-    conn: sqlite3.Connection, viewer: str, events: Sequence[sqlite3.Row]
-) -> dict[int, str]:
+def relevance(reader: Reader, viewer: str, events: Sequence[sqlite3.Row]) -> dict[int, str]:
     """`seq -> notify type` for the events (rows of `stream._SELECT`) that concern `viewer`."""
-    types, dnd = prefs_of(conn, viewer)
+    types, dnd = prefs_of(reader, viewer)
     if dnd is not None or not any(types.values()):
         return {}
     out: dict[int, str] = {}
@@ -147,13 +146,13 @@ def relevance(
         "SELECT id, created_by, assignee_id, waiting_on_id"  # noqa: S608
         f" FROM tickets WHERE id IN ({marks})"
     )
-    tickets = {r["id"]: r for r in conn.execute(sql, ids)}
+    tickets = {r["id"]: r for r in reader.query(sql, tuple(ids))}
     created = sorted({e["tid"] for e in candidates if e["type"] == "ticket.created"})
     bodies: dict[str, sqlite3.Row] = {}
     if created:  # a body is read only where it can matter: a new ticket
         bm = ", ".join("?" for _ in created)
         sql = f"SELECT id, body_json, body_text FROM tickets WHERE id IN ({bm})"  # noqa: S608
-        bodies = {r["id"]: r for r in conn.execute(sql, created)}
+        bodies = {r["id"]: r for r in reader.query(sql, tuple(created))}
     comment_ids = [
         c
         for e in candidates
@@ -167,7 +166,7 @@ def relevance(
             "SELECT id, body_json, body_text FROM comments"  # noqa: S608
             f" WHERE kind = 'normal' AND deleted_at IS NULL AND id IN ({cm})"
         )
-        comments = {r["id"]: r for r in conn.execute(sql, comment_ids)}
+        comments = {r["id"]: r for r in reader.query(sql, tuple(comment_ids))}
     for e in candidates:
         ticket = tickets.get(e["tid"])
         if ticket is None:
@@ -223,8 +222,8 @@ def owner_notices(
             named[int(event["seq"])] = (session, name)
     if not named or not is_owner(db, viewer, owner_user_id):
         return {}
-    with db.lock:  # the stream page holds it already; reentrant, and now true here too
-        types, dnd = prefs_of(db.conn, viewer)
+    with db.reading() as reader:  # the stream page holds the lock already (reentrant)
+        types, dnd = prefs_of(reader, viewer)
     if dnd is not None or not types.get(COORDINATOR_BLOCKED):
         return {}
     coordinator = coordinator_id(db)

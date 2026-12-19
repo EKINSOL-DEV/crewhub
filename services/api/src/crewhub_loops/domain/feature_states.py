@@ -42,6 +42,7 @@ import threading
 from collections.abc import Container
 from dataclasses import dataclass
 
+from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_state_compare import Comparison, compare
 from crewhub_loops.domain.feature_state_legacy import read_legacy
@@ -255,11 +256,12 @@ class FeatureStateStore:
             return False  # one fact for the app: no project reads the table
         if seen is not None:
             return seen
-        if isinstance(reader, Tx):
-            # a transaction holds the database lock: waiting here for a project's check lock could
-            # deadlock with a thread that holds that lock and waits for the database. And a flag
-            # computed from uncommitted rows must not outlive a rollback. So a project not yet
-            # known is read from the old tables (the old answer), and nothing is published.
+        if isinstance(reader, (Tx, ReadTx)):
+            # a transaction or a read window holds the database lock: waiting here for a project's
+            # check lock could deadlock with a thread that holds that lock and waits for the
+            # database. And a flag computed from uncommitted rows must not outlive a rollback. So a
+            # project not yet known is read from the old tables (the old answer), and nothing is
+            # published.
             return False
         with self._project_lock(project_id):  # two first reads: one check, the other waits
             with self._lock:

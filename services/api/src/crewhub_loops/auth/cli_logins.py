@@ -386,12 +386,11 @@ class CliLogins:
 
     # -- Settings (the owner's browser) ----------------------------------------------------------
     def list_logins(self, user_id: str) -> list[dict[str, Any]]:
-        with self.db.lock:  # no raw use of the shared connection outside the lock (CL-877 A)
-            rows = self.db.conn.execute(
-                "SELECT id, label, fingerprint, created_at, expires_at, revoked_at, last_used_at"
-                " FROM cli_logins WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
-                (user_id,),
-            ).fetchall()
+        rows = self.db.query(
+            "SELECT id, label, fingerprint, created_at, expires_at, revoked_at, last_used_at"
+            " FROM cli_logins WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
+            (user_id,),
+        )
         return [dict(r) for r in rows]
 
     def revoke(self, user_id: str, login_id: str) -> bool:

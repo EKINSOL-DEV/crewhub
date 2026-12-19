@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from crewhub_loops.db.migrate import check_opened
+from crewhub_loops.db.reading import ReadTx
 
 _LOCK_SLEEP = 0.1
 
@@ -45,6 +46,14 @@ def _retry_locked[T](fn: Callable[[], T], attempts: int) -> T:
     raise AssertionError("unreachable")
 
 
+# the connections that have an authorizer window open (guarded by their own lock)
+_AUTHORIZED: set[int] = set()
+
+
+class AuthorizerBusyError(RuntimeError):
+    """`Database.authorizing` called while a window is open on the same connection."""
+
+
 class WriteDropped(Exception):  # noqa: N818 (a signal, not an error)
     """Raised by a commit guard of a read request: the write is rolled back and dropped, silently. A
     GET (or a background task it started) must still succeed while an identity is frozen."""
@@ -60,43 +69,101 @@ class Database:
         # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
         self.event_observer: Callable[..., None] | None = None
         # isolation_level=None: autocommit, transactions are explicit (BEGIN IMMEDIATE).
-        self.conn = sqlite3.connect(
+        self._shared_conn = sqlite3.connect(
             self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000
         )
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
-        self.conn.execute("PRAGMA foreign_keys = ON")
+        self._shared_conn.row_factory = sqlite3.Row
+        self._shared_conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+        self._shared_conn.execute("PRAGMA foreign_keys = ON")
         if self.path != ":memory:":
             try:
                 # CL-292: a database made by a newer version is refused BEFORE the first statement
                 # that can write (the WAL pragma below can change the file)
-                check_opened(self.conn)
+                check_opened(self._shared_conn)
             except BaseException:
-                self.conn.close()
+                self._shared_conn.close()
                 raise
-        _retry_locked(lambda: self.conn.execute("PRAGMA journal_mode = WAL"), 20)
-        self.conn.execute("PRAGMA synchronous = NORMAL")
+        _retry_locked(lambda: self._shared_conn.execute("PRAGMA journal_mode = WAL"), 20)
+        self._shared_conn.execute("PRAGMA synchronous = NORMAL")
 
     def close(self) -> None:
         with self.lock:
-            self.conn.close()
+            self._shared_conn.close()
 
     def pragma(self, name: str) -> object:
         with self.lock:
-            row = self.conn.execute(f"PRAGMA {name}").fetchone()
+            row = self._shared_conn.execute(f"PRAGMA {name}").fetchone()
         return row[0]
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        """CL-878: kept for the move only (the tests); `_shared_conn` is the one name, and no module
+        outside `db/` may use either. Removed in the last slice."""
+        return self._shared_conn
+
+    @contextmanager
+    def reading(self) -> Iterator[ReadTx]:
+        """Hold the lock for a block of reads and give a `ReadTx` for them: no connection, no
+        cursor, dead after the block. No `await`, no thread join and no other lock inside it."""
+        with self.lock:
+            window = ReadTx(self._shared_conn)
+            try:
+                yield window
+            finally:
+                window._end()  # noqa: SLF001 - the one owner of the window
+
+    @contextmanager
+    def exclusive(self, reason: str) -> Iterator[sqlite3.Connection]:
+        """The ONE door to the raw connection, for start-up, the command line, seeding and a scratch
+        database: holds the lock (and only the lock: it starts no SQL transaction, a migration
+        manages its own). `reason` says why this use may not go through `query` or `write`."""
+        if not reason.strip():
+            raise ValueError("exclusive() needs a reason")
+        with self.lock:
+            yield self._shared_conn
+
+    @property
+    def authorizer_open(self) -> bool:
+        return id(self._shared_conn) in _AUTHORIZED
+
+    def lock_held(self) -> bool:
+        """Whether THIS thread holds the database lock (an RLock owner test, for a rule that must
+        never wait for another lock while it does)."""
+        return bool(self.lock._is_owned())  # type: ignore[attr-defined]  # noqa: SLF001
+
+    def owns(self, conn: sqlite3.Connection) -> bool:
+        return conn is self._shared_conn
+
+    @contextmanager
+    def authorizing(self, judge: Callable[..., int]) -> Iterator[None]:
+        """Hold the lock, set SQLite's authorizer to `judge` and clear it whatever happened. One
+        window per CONNECTION: a second one (whichever object it comes through) is refused with
+        `AuthorizerBusyError` before anything is touched, so the outer rule is never replaced. The
+        clearing is tried even when the set itself raised."""
+        conn = self._shared_conn
+        with self.lock:
+            if id(conn) in _AUTHORIZED:
+                raise AuthorizerBusyError("a statement cannot be run inside a statement")
+            _AUTHORIZED.add(id(conn))
+            try:
+                conn.set_authorizer(judge)
+                yield
+            finally:
+                with suppress(sqlite3.Error):  # (a closed connection has nothing to clear)
+                    conn.set_authorizer(None)
+                _AUTHORIZED.discard(id(conn))
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> list[sqlite3.Row]:
         with self.lock:
-            return self.conn.execute(sql, params).fetchall()
+            return self._shared_conn.execute(sql, params).fetchall()
 
     def query_one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Row | None:
         with self.lock:
-            row: sqlite3.Row | None = self.conn.execute(sql, params).fetchone()
+            row: sqlite3.Row | None = self._shared_conn.execute(sql, params).fetchone()
         return row
 
     @contextmanager
@@ -107,27 +174,29 @@ class Database:
         write: the caller must then run none of its after-commit effects."""
         with self.lock:
             # busy_timeout does the waiting; at most 2 retries on top of it.
-            _retry_locked(lambda: self.conn.execute("BEGIN IMMEDIATE"), 3)
+            _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
             try:
                 pending = delegated_in_flight.get()
-                state = None if pending is None else pending.begin(self.conn)
-                yield self.conn
+                state = None if pending is None else pending.begin(self._shared_conn)
+                yield self._shared_conn
                 if pending is not None:
-                    pending.finish(self.conn, state)  # CL-643: raises: the transaction rolls back
+                    pending.finish(
+                        self._shared_conn, state
+                    )  # CL-643: raises: the transaction rolls back
                 guard = commit_guard.get()
                 if guard is not None:
-                    guard(self.conn)  # raises: the whole transaction rolls back below
-                self.conn.execute("COMMIT")
+                    guard(self._shared_conn)  # raises: the whole transaction rolls back below
+                self._shared_conn.execute("COMMIT")
             except WriteDropped:
-                if self.conn.in_transaction:
+                if self._shared_conn.in_transaction:
                     with suppress(sqlite3.Error):
-                        self.conn.execute("ROLLBACK")
+                        self._shared_conn.execute("ROLLBACK")
                 if outcome is not None:
                     outcome["dropped"] = True
             except BaseException as exc:
-                if self.conn.in_transaction:
+                if self._shared_conn.in_transaction:
                     with suppress(sqlite3.Error):  # never mask the original error
-                        self.conn.execute("ROLLBACK")
+                        self._shared_conn.execute("ROLLBACK")
                 if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
                     from crewhub_loops.api.errors import ApiError
 

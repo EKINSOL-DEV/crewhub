@@ -29,7 +29,10 @@ def open_db(settings: Settings | None = None) -> Database:
         exit_newer(exc)
     try:
         # CL-444: the CLI may create the database before the server does; CL-536: the same gate
-        backup_gate.migrate(db.conn, settings)
+        with db.exclusive(
+            "command line: the gated migration, one process, no other thread"
+        ) as conn:
+            backup_gate.migrate(conn, settings)
     except DrainRequired as exc:  # a pending migration waits for a drained database (CL-75)
         db.close()
         raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None

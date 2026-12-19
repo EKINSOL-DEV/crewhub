@@ -50,7 +50,8 @@ SNIPPET_LEN = 500
 
 
 class Reader(Protocol):
-    """Anything that can run a read: `Database` (own lock) or `Tx` (inside a write transaction)."""
+    """Anything that can run a read: `Database` (own lock), `ReadTx` (a `db.reading()` window) or
+    `Tx` (inside a write transaction)."""
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()

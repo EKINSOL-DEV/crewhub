@@ -134,7 +134,7 @@ _BY_ROLE_OR_FLAG = (
 )
 
 
-def target_names(tx: Tx, target: str) -> set[str]:
+def target_names(tx: Reader, target: str) -> set[str]:
     names = {target}
     for row in tx.query(
         "SELECT agent_id, name FROM agent_lanes WHERE id = ? OR agent_id = ? OR name = ?",
@@ -157,7 +157,7 @@ def affected_agents(tx: Tx, target: str) -> set[str]:
     }
 
 
-def _successor_of_protected(tx: Tx, target: str) -> bool:
+def _successor_of_protected(tx: Reader, target: str) -> bool:
     """A rename keeps the protection: the successor of a protected name or of an agent protected
     by its role or flag (down the chain) is too."""
     marks = ",".join("?" for _ in PROTECTED_NAMES)
@@ -175,7 +175,7 @@ def _successor_of_protected(tx: Tx, target: str) -> bool:
     )
 
 
-def is_protected(tx: Tx, target: str) -> bool:
+def is_protected(tx: Reader, target: str) -> bool:
     return (
         target in PROTECTED_NAMES
         or _successor_of_protected(tx, target)
