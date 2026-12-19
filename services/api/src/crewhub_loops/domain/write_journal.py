@@ -62,14 +62,20 @@ def enabled() -> bool:
     return not _dead and os.environ.get(ENV, "on").strip().lower() != "off"
 
 
-_own: dict[int, int] = {}  # connection id -> rows the journal's own statements changed
+# connection id -> (rows the journal's own statements changed, the connection's total_changes after
+# the last of them). A connection object cannot carry an attribute nor be weakly referenced, so the
+# count is keyed by id: a new connection that reuses an old id has a LOWER total_changes than the
+# stored one (it only ever rises), which resets the entry; the table is bounded.
+_own: dict[int, tuple[int, int]] = {}
+_OWN_LIMIT = 256
 
 
 def own_changes(conn: sqlite3.Connection) -> int:
     """How many rows the journal's own statements wrote on this connection (state, scope rows).
     `conn.total_changes` counts them; a guard that reads it as "this transaction changed data"
     (`delegations._InFlight`) reads `net_changes` instead."""
-    return _own.get(id(conn), 0)
+    own, last = _own.get(id(conn), (0, 0))
+    return own if conn.total_changes >= last else 0
 
 
 def net_changes(conn: sqlite3.Connection) -> int:
@@ -108,7 +114,21 @@ def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) ->
     try:
         conn.execute(sql, params)
     finally:
-        _own[id(conn)] = _own.get(id(conn), 0) + conn.total_changes - before
+        total = conn.total_changes
+        if len(_own) >= _OWN_LIMIT and id(conn) not in _own:
+            _own.clear()  # a stale entry costs one wrong offset at most: start again
+        _own[id(conn)] = (own_changes(conn) + total - before, total)
+
+
+_unsupported: set[str] = set()
+
+
+def note_unsupported(kind: str) -> None:
+    """A write the permission table has no row for: its rows are counted uncovered, and this says
+    so once per kind and process (never raises)."""
+    if kind not in _unsupported:
+        _unsupported.add(kind)
+        _say("write journal: a write the permission table has no row for (%s)", kind)
 
 
 def _say(message: str, *args: object) -> None:
@@ -226,8 +246,9 @@ def install(conn: sqlite3.Connection) -> bool:
         if _problems(conn, table, g):
             return False
     statements = [
-        "CREATE TEMP TABLE write_state (active INTEGER NOT NULL)",
-        "INSERT INTO temp.write_state VALUES (0)",
+        "CREATE TEMP TABLE write_state (one INTEGER PRIMARY KEY CHECK (one = 1),"
+        " active INTEGER NOT NULL) WITHOUT ROWID",
+        "INSERT INTO temp.write_state VALUES (1, 0)",
         "CREATE TEMP TABLE write_scope_open (scope_id INTEGER PRIMARY KEY) WITHOUT ROWID",
         "CREATE TEMP TABLE write_journal (seq INTEGER PRIMARY KEY, tbl TEXT NOT NULL,"
         " op TEXT NOT NULL, object_id TEXT, row_key TEXT, cols TEXT NOT NULL, val TEXT,"
@@ -400,3 +421,5 @@ def reset_process_state() -> None:
         _counts.clear()
         _dead.clear()
         _off_logged.clear()
+        _unsupported.clear()
+        _own.clear()
