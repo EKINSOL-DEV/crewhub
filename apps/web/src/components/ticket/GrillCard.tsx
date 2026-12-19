@@ -65,7 +65,9 @@ function WithdrawnQuestion({ q }: { q: GrillQuestionOut }) {
         <StateChip q={q} />
       </div>
       <p className="grill-q-text">{q.question}</p>
-      <p className="hint">{t("grill.withdrawnBy", { name: q.withdrawnByName ?? q.withdrawnBy ?? "", when: formatMomentSentence(t, q.withdrawnAt ?? "", { lang }) })}</p>
+      <p className="hint">
+        {t("grill.withdrawnBy", { name: q.withdrawnByName ?? q.withdrawnBy ?? "", when: formatMomentSentence(t, q.withdrawnAt ?? "", { lang }) })} {t(q.answer !== null ? "grill.withdrawnSaved" : "grill.withdrawnOpen")}
+      </p>
       {q.answer !== null ? (q.answerBody ? <RichView body={q.answerBody} className="grill-q-answer prose" /> : <p className="grill-q-answer">{q.answer}</p>) : null}
     </li>
   );
@@ -214,7 +216,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
           </>
         )}
         {grill && grill.total > 0 ? (
-          grill.unsent > 0 && grill.answered < grill.total ? (
+          grill.unsent > 0 ? (
             <div className="grill-send">
               <Button variant="primary" aria-disabled={send.isPending || !canAnswer || undefined} onClick={() => { if (!send.isPending && canAnswer) send.mutate(); }}>{t("grill.send")}</Button>
               <span className="hint">{t("grill.sendHint", { n: grill.unsent })}</span>
