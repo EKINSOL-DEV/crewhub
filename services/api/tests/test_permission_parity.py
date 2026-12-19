@@ -671,6 +671,7 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
     states=("project_member",),
 )
 def _propose(w: World, who: Any, state: str | None) -> Any:
+    w.label("board")  # the rule's label
     good = state == "project_member"
     ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
     if ordinary:

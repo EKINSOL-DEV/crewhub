@@ -193,15 +193,7 @@ def make_client(tmp: Path) -> Iterator[TestClient]:
             id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
         )
         state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
-        as_(c, WHO["admin"])  # the second admin (the unfavourable state of the owner-only rows)
-        made = c.post(
-            "/api/users",
-            json={"id": "admin-b", "displayName": "B", "role": "admin"},
-        )
-        assert made.status_code == 201, made.text
-        label = c.post("/api/labels", json={"name": "board", "color": "coral"})  # a rule's label
-        assert label.status_code == 201, label.text
-        yield c
+        yield c  # the second admin and the rule's label are made by the first request that needs them
 
 
 def as_(client: TestClient, who: Principal) -> None:
@@ -225,13 +217,29 @@ class World:
         default_factory=set
     )  # (project, feature) switched on by a probe's setup, so it is switched once
     built: Built | None = None  # what building this world left behind (`built_since`)
+    seeded: set[str] = field(
+        default_factory=set
+    )  # the world's seeds made so far, each by the first request that needs it (not at the start)
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
+        if who.id == ADMIN2.id and "admin2" not in self.seeded:
+            made = self.admin(
+                "POST", "/api/users", json={"id": ADMIN2.id, "displayName": "B", "role": "admin"}
+            )
+            assert made.status_code == 201, made.text
+            self.seeded.add("admin2")
         as_(self.client, who)
         return self.client.request(method, url, **kw)
 
     def admin(self, method: str, url: str, **kw: Any) -> Any:
         return self.send(WHO["admin"], method, url, **kw)
+
+    def label(self, name: str) -> None:
+        """A global label, made once."""
+        if f"label:{name}" not in self.seeded:
+            made = self.admin("POST", "/api/labels", json={"name": name, "color": "coral"})
+            assert made.status_code == 201, made.text
+            self.seeded.add(f"label:{name}")
 
     def ticket(self, **extra: Any) -> str:
         made = self.admin("POST", "/api/tickets", json={"project": PROJECT, "title": "P", **extra})
