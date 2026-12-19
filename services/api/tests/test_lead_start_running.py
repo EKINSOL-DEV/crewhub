@@ -170,6 +170,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         yield World(client, db, crewhub, settings.public_url, host_id, monkeypatch)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_start_request_for_a_lead_that_is_running_answers_name_taken_and_starts_nothing(
     world: World,
 ) -> None:
@@ -187,6 +190,9 @@ def test_a_start_request_for_a_lead_that_is_running_answers_name_taken_and_start
     assert world.host_requests[1][1].endswith("/answer")
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_control_a_lead_that_is_gone_does_go_on_to_start(world: World) -> None:
     world.agents = [{"name": "somebody-else", "pane_id": "w1:p2"}]  # the lead is not there
     world.ask()

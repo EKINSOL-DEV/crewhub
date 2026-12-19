@@ -378,6 +378,9 @@ def test_an_echo_of_the_typed_line_or_the_agents_name_proves_nothing(
     assert by_hand.start(lead_start=True)[0] == "ok"
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_proof_line_carries_one_sentence_of_context_and_the_same_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,6 +390,9 @@ def test_the_proof_line_carries_one_sentence_of_context_and_the_same_word(
     assert line == ECHO.format(nonce=lead.nonce)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_program_that_asks_its_own_question_is_waited_for_and_named_and_never_answered_for_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -412,6 +418,9 @@ def test_a_program_that_asks_its_own_question_is_waited_for_and_named_and_never_
     )  # the person answered: the proof goes on and passes
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_claude_is_started_with_a_settings_file_that_allows_only_the_crewhub_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -451,6 +460,9 @@ def test_claude_is_started_with_a_settings_file_that_allows_only_the_crewhub_com
     )  # nothing was started with it
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_existing_folder_must_be_0700_and_ours(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,6 +492,9 @@ def test_an_existing_folder_must_be_0700_and_ours(
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_token_that_was_on_the_screen_before_the_line_was_typed_does_not_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -508,6 +523,9 @@ def test_a_token_that_was_on_the_screen_before_the_line_was_typed_does_not_count
     )  # F3: the old token stands ABOVE the typed line, so it is not read at all; the key DID move, so no 'stamp did not move'
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_pane_that_already_stands_on_a_question_gets_no_line_until_it_left_that_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -525,6 +543,9 @@ def test_a_pane_that_already_stands_on_a_question_gets_no_line_until_it_left_tha
     )  # typed once, after it left the question
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_failed_read_of_the_pane_before_the_line_is_unproven_and_nothing_is_typed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -552,6 +573,9 @@ def test_a_failed_read_of_the_pane_before_the_line_is_unproven_and_nothing_is_ty
     assert real.pane_screen("s1", "w1:p1") == "text"
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_when_herdr_does_not_answer_about_the_state_nothing_is_typed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -609,6 +633,9 @@ def test_every_blocking_call_gets_the_time_left_of_the_start(
     assert seen == [20.0, 3.0, 0.5, 0.1]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_ceiling_for_a_blocked_pane_stays_600_s_and_the_deadline_is_gone_after_the_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -627,6 +654,9 @@ def test_the_ceiling_for_a_blocked_pane_stays_600_s_and_the_deadline_is_gone_aft
     assert cli._START_DEADLINE.get() is None
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_codex_project_lead_gets_the_workflow_in_its_first_message_and_a_claude_lead_does_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -667,6 +697,9 @@ def test_a_codex_project_lead_gets_the_workflow_in_its_first_message_and_a_claud
     )  # one note, never a failure
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_settings_flag_is_in_a_claude_start_exactly_once_and_the_mode_stays_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -681,6 +714,9 @@ def test_the_settings_flag_is_in_a_claude_start_exactly_once_and_the_mode_stays_
     assert lead.cli.start_arguments("codex", "m", "medium").count("--settings") == 0
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_settings_file_that_is_not_ours_or_has_a_control_character_stops_before_anything_is_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -832,6 +868,9 @@ def test_the_two_roads_that_cannot_read_a_key_say_what_their_proof_is(
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_first_message_says_who_started_the_agent_its_ticket_and_where_the_rules_are(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -865,6 +904,9 @@ def test_the_first_message_says_who_started_the_agent_its_ticket_and_where_the_r
     assert "Ignore" not in said and "/tmp" not in said
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_worker_in_a_folder_without_agents_md_is_refused_before_anything_is_made(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -892,6 +934,9 @@ def test_a_worker_in_a_folder_without_agents_md_is_refused_before_anything_is_ma
     )  # the real walk up
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_agent_that_answers_and_then_asks_a_person_is_start_unconfirmed_never_ok(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -926,6 +971,9 @@ def test_an_agent_that_answers_and_then_asks_a_person_is_start_unconfirmed_never
     assert fine.start()[0] == "ok"
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_agents_md_is_taken_only_from_a_file_this_user_can_trust_inside_the_repository_or_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -957,6 +1005,9 @@ def test_agents_md_is_taken_only_from_a_file_this_user_can_trust_inside_the_repo
     assert find(str(repo / "sub")) is None  # the file itself is a link
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_wrapped_proof_followed_by_a_question_is_unconfirmed_and_work_that_names_a_phrase_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1167,6 +1218,9 @@ def test_me_proof_takes_only_the_nonce_shape_a_start_makes_and_never_prints_what
         ), given
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_typed_line_never_holds_the_token_and_only_what_stands_after_it_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1221,6 +1275,9 @@ def test_the_typed_line_never_holds_the_token_and_only_what_stands_after_it_coun
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_older_crewhub_in_the_pane_or_a_failing_one_is_never_ok(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1391,6 +1448,9 @@ def test_a_typo_on_the_command_line_of_me_proof_still_prints_the_non_zero_token(
     )  # help is no failure: no token
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_marker_is_the_typed_request_itself_so_a_summary_of_the_command_is_never_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1682,6 +1742,9 @@ def test_the_reviews_edge_at_the_end_of_the_window_ends_ok_as_on_main() -> None:
     assert late.now + 29.99 + 119.95 <= 160.0
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_setups_own_deadline_is_seen_by_the_rule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1750,6 +1813,9 @@ def test_the_start_waits_for_an_empty_box_also_while_it_is_not_there_yet() -> No
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_after_the_line_the_calls_are_identical_to_mains_road(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1764,6 +1830,9 @@ def test_after_the_line_the_calls_are_identical_to_mains_road(
     assert logs[0] == logs[1]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_sentence_rows_when_the_proof_wait_ends_without_proof(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1790,6 +1859,9 @@ def test_the_sentence_rows_when_the_proof_wait_ends_without_proof(
         _after_prompt(h)  # one prompt, then only reads
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_key_notes_are_kept_and_the_sentence_chooses_only_mains_first_clause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1816,6 +1888,9 @@ def test_the_key_notes_are_kept_and_the_sentence_chooses_only_mains_first_clause
     assert "last-use stamp did not move" in detail  # main's not-moved note kept
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_request_is_typed_once_only_into_an_empty_box_and_nothing_but_reads_follows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1863,6 +1938,9 @@ def test_the_request_is_typed_once_only_into_an_empty_box_and_nothing_but_reads_
     assert "call:agent prompt" not in held.log
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_no_time_for_the_wait_means_no_capture_and_exactly_mains_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1879,6 +1957,9 @@ def test_no_time_for_the_wait_means_no_capture_and_exactly_mains_calls(
     assert logs[0] == logs[1]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_box_the_reader_cannot_place_waits_and_opencode_keeps_mains_road(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

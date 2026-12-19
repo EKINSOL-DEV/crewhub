@@ -101,6 +101,9 @@ def switch(client: TestClient, slug: str, plugin: str, enabled: bool) -> int:
     return r.status_code
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_a_plugin_is_loaded_and_its_migration_runs_once(client: TestClient) -> None:
     listed = client.get("/api/plugins").json()["plugins"]
     assert [p["id"] for p in listed] == ["demo", "hello"]
@@ -150,6 +153,9 @@ def test_overlapping_ids_and_a_symlinked_folder_stop_the_start(tmp_path: Path) -
         discover_plugins(plugins)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_a_route_answers_where_it_is_on_and_is_409_where_it_is_off(client: TestClient) -> None:
     assert client.get(f"/api/plugins/demo/projects/{A}/notes").status_code == 409
     switch(client, A, "demo", True)
@@ -161,6 +167,9 @@ def test_a_route_answers_where_it_is_on_and_is_409_where_it_is_off(client: TestC
     assert off.status_code == 409 and "off for this project" in off.json()["error"]["message"]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestClient) -> None:
     switch(client, A, "demo", True)
     assert client.post(f"/api/plugins/demo/projects/{A}/notes?text=kept").status_code == 200
@@ -183,6 +192,9 @@ def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:
     assert r.status_code in (401, 403)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_say_hello_writes_one_comment_through_the_comment_function(client: TestClient) -> None:
     switch(client, A, "hello", True)
     made = client.post("/api/tickets", json={"project": A, "title": "T", "kind": "task"})

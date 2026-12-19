@@ -49,6 +49,9 @@ from test_real_door_owner_delegations import (  # noqa: F401  (the fixture is ap
     _nothing_reaches_outside_work,
 )
 
+# CL-836: every test of this module has a real, empty HOME: the module's autouse guard checks that no route leaves anything under it (on a home that does not exist that
+# check would pass by itself), and the install test lists it at its end
+pytestmark = pytest.mark.usefixtures("private_home")
 DOOR_CONFIG = "generic"  # a fresh install: no person yet, setup open, `lanes_authority = db`
 
 
@@ -316,7 +319,6 @@ FULL_CONFIG = {
 }  # a world on the repository's full config (project types and their automation drafts), the default being this module's `generic`
 
 
-@pytest.mark.usefixtures("private_home")  # CL-836: the install lists the home, which must exist
 @pytest.mark.parametrize("real_door", [FULL_CONFIG], ids=["full-config"], indirect=True)
 def test_a_lead_made_with_install_drafts_reads_the_types_drafts_and_writes_draft_rows_only(
     real_door,

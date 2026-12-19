@@ -40,6 +40,9 @@ def last(done: subprocess.CompletedProcess[str]) -> str:
     return lines[-1] if lines else ""
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_documented_entry_passes_the_fingerprint_and_goes_on(tmp_path: Path) -> None:
     """Run the documented sidecar entry up to its first uv call, even on a build host."""
     # The first fixed search directory belongs to this test's HOME. Both programs record
@@ -71,6 +74,9 @@ exit 1
     assert not list(out.iterdir())
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_both_argument_parsers_reject_debug_after_the_fingerprint(tmp_path: Path) -> None:
     done = start(SIDECAR, ["--kind", "debug", "--out", str(tmp_path / "out")], tmp_path)
     assert (
@@ -96,6 +102,9 @@ HOSTILE = [
 ]  # fmt: skip
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 @pytest.mark.parametrize("script", [SIDECAR, APP], ids=["sidecar", "app"])
 def test_any_other_name_in_the_environment_is_refused_before_anything_is_built(
     script: Path, tmp_path: Path
@@ -115,6 +124,9 @@ def test_any_other_name_in_the_environment_is_refused_before_anything_is_built(
     assert done.returncode == 2 and ENTRY_NO in done.stdout
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_plain_bash_start_and_a_relative_home_are_refused(tmp_path: Path) -> None:
     for script in (SIDECAR, APP):
         done = start(
@@ -126,6 +138,9 @@ def test_a_plain_bash_start_and_a_relative_home_are_refused(tmp_path: Path) -> N
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_start_with_exported_function_names_in_the_listing_is_refused_and_the_victim_survives(
     tmp_path: Path,
 ) -> None:
@@ -206,6 +221,9 @@ def test_the_fingerprint_is_the_same_text_first_in_both_scripts_and_calls_no_fun
     )  # the sidecar is a child through the same entry
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_setup_puts_the_system_folders_first_and_finds_tools_only_in_the_given_and_fixed_folders(
     tmp_path: Path,
 ) -> None:

@@ -64,6 +64,9 @@ def test_linux_sets_the_same_limit_and_macos_refusal_is_a_word_not_a_crash() -> 
     assert dw.apply_limit(SimpleNamespace(RLIMIT_AS=9, setrlimit=refuse), 1 << 30) == "none"
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_without_an_os_limit_images_are_refused_and_nothing_else_is_spawned_again() -> None:
     off = worker("none")  # the watchdog is off by default
     with pytest.raises(dw.DecodeRefusedError) as first:
@@ -85,6 +88,9 @@ def test_without_an_os_limit_images_are_refused_and_nothing_else_is_spawned_agai
     assert unreadable.value.reason == "cannot_bound"
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linux_never_reads_a_size() -> (
     None
 ):
@@ -121,6 +127,9 @@ def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linu
     linux.close()
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_worker_that_dies_at_start_leaves_its_last_words_in_the_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -163,6 +172,9 @@ def test_the_api_answers_501_with_a_sentence_not_a_500(tmp_path: Path) -> None:
     )  # the temp file is gone
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_size_is_read_before_the_job_is_written_and_again_before_the_answer_counts() -> None:
     answers: list[int | None] = [
         100 << 20,
@@ -208,6 +220,9 @@ def test_stderr_is_drained_in_chunks_cut_and_escaped_never_held_whole() -> None:
     assert len(many.lines()) == dw.STDERR_LINES and many.lines()[-1] == "l49"  # the last 20 only
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_polls_own_reads_follow_the_same_rule_a_zero_or_a_bool_size_closes_the_door() -> None:
     for odd in (0, -5, True):
         sizes = [

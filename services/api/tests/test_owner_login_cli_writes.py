@@ -151,6 +151,9 @@ def wire(monkeypatch: pytest.MonkeyPatch, cli: Any, owner: FakeOwner) -> None:
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_new_lead_is_a_request_with_only_its_digest_the_pane_is_recorded_once_and_a_decline_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -194,6 +197,9 @@ def test_a_new_lead_is_a_request_with_only_its_digest_the_pane_is_recorded_once_
     )  # the key file of a declined lead.new is gone; no pane, no typing
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_existing_lead_gets_its_key_and_lane_by_request_and_a_declined_lane_writes_and_starts_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,6 +242,9 @@ def test_an_existing_lead_gets_its_key_and_lane_by_request_and_a_declined_lane_w
     )  # nothing was started
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_sentence_each(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,6 +273,9 @@ def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_senten
         assert words in str(cli.owner_error(cli.CliError(f"{code}: x", 1, None, status)))
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_agent_remove_is_a_request_after_the_herdr_look_and_setup_reads_through_the_contexts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -340,6 +352,9 @@ def test_agent_remove_is_a_request_after_the_herdr_look_and_setup_reads_through_
     assert "gone" not in owner.agents and sys.modules.get("crewhub") is cli
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_execute_whose_answer_is_lost_keeps_the_key_until_the_request_is_looked_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -391,6 +406,9 @@ def test_an_execute_whose_answer_is_lost_keeps_the_key_until_the_request_is_look
     )  # a definitive refusal: removed
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_setup_with_a_login_touches_nothing_before_the_login_is_valid_and_installs_the_skill_after_the_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

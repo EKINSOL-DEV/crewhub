@@ -20,6 +20,9 @@ def skill_step(steps: list[dict[str, str]]) -> dict[str, str]:
     return next(s for s in steps if s["step"].startswith("skill ("))
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_skill_is_installed_into_the_leads_folder_before_the_lead_is_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -46,6 +49,9 @@ def test_the_skill_is_installed_into_the_leads_folder_before_the_lead_is_started
     ]  # no API call for it: from disk, no key
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_second_run_puts_a_verified_copy_back_over_a_hand_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -60,6 +66,9 @@ def test_a_second_run_puts_a_verified_copy_back_over_a_hand_edit(
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_folder_that_is_a_link_or_open_to_others_stops_setup_before_anything_is_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -114,6 +123,9 @@ def test_codex_and_opencode_get_the_user_folders_the_docs_name(
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_update_without_kind_takes_the_leads_program_from_its_lane_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
