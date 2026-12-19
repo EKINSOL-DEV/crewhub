@@ -671,8 +671,11 @@ def main(root: Path, argv: list[str]) -> int:
             try:
                 service.install(exclusive=token is not None)
             except BaseException:
-                # A claimed install that published nothing leaves no claim.
-                if token is not None and not service.created:
+                # The claim covers only a job this claim's own bootstrap loaded.
+                # Without that (nothing published, or a bootstrap that failed
+                # because a job appeared from elsewhere), no claim of ours stays,
+                # so no claimed stop or uninstall can reach that job.
+                if token is not None and not service.bootstrapped:
                     service.claim.unlink(missing_ok=True)
                 raise
         elif args.action == "start":

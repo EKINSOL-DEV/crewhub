@@ -271,6 +271,12 @@ class ServiceServer:
         # The CLI checks the claim again before it removes anything.
         if self.install_attempted and self.owns_service():
             self.command("uninstall")
+        elif self.install_attempted:
+            print(
+                "smoke: the service holds no claim of this run (its install did not load "
+                "it); nothing is stopped or removed. Check crewhub service status.",
+                file=sys.stderr,
+            )
 
     def command(self, action, *, check=True):
         result = subprocess.run(

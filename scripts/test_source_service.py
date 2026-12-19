@@ -383,6 +383,36 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(any(c[0] == "bootout" for c in self.calls))
         self.assertTrue(self.s.plist.exists())  # the running job keeps its plist
 
+    def test_claimed_install_whose_bootstrap_lost_leaves_no_claim_to_uninstall_with(
+        self,
+    ):
+        # A job appears from elsewhere just before the claimed bootstrap.
+        mine = "d" * 32
+        fake = self.call
+
+        def bootstrap_loses(*args):
+            if args[0] == "bootstrap":
+                self.calls.append(args)
+                self.active = True
+                return subprocess.CompletedProcess(args, 5, "", "already loaded")
+            return fake(*args)
+
+        holder = self.hold_claim_lock()
+        try:
+            with (
+                patch.object(service.Service, "call", side_effect=bootstrap_loses),
+                self.assertRaisesRegex(runtime.Refused, "bootstrap failed"),
+            ):
+                self.run_cli("install", mine)
+            self.assertFalse(self.s.claim.exists())
+            # The smoke's cleanup cannot reach the competing job.
+            with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+                self.run_cli("uninstall", mine)
+        finally:
+            os.close(holder)
+        self.assertTrue(self.active)
+        self.assertFalse(any(c[0] == "bootout" for c in self.calls))
+
     def test_job_stays_manageable_when_its_orphan_record_cannot_be_written(self):
         fake = self.call
 
