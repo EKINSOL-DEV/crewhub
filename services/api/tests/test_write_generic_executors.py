@@ -4,6 +4,7 @@ migration files, the program's migration files). Each test shows the guard refus
 table through exactly that method, in memory."""
 
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 import crewhub_loops
 from crewhub_loops.auth.write_catalogue import GOVERNED
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.db.migrate import MIGRATIONS_DIR
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import migrations as plugin_migrations
@@ -28,6 +30,18 @@ GOVERNED_WRITES = (
     "REPLACE INTO tickets (id, title) VALUES (3, 'c')",
     "UPDATE ticket_labels SET label_id = 'x'",
 )
+
+
+def test_the_journals_runner_refuses_a_governed_write() -> None:
+    """`write_journal._run` is no longer a generic executor (the scanner reads its callers), but its
+    guard stays: `_temp_only` refuses a governed write before it runs."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE tickets (id INTEGER, title TEXT)")
+    conn.execute("INSERT INTO tickets VALUES (1, 'a')")
+    for sql in (*GOVERNED_WRITES, "DELETE FROM main.tickets"):
+        with pytest.raises(ValueError, match="write journal"):
+            wj._run(conn, sql)  # noqa: SLF001 - the guard under test
+    assert [tuple(r) for r in conn.execute("SELECT * FROM tickets")] == [(1, "a")]
 
 
 def test_a_plugin_write_refuses_a_governed_table() -> None:
