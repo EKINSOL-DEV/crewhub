@@ -173,14 +173,15 @@ def test_standalone_once_and_linux_still_fail_immediately(rig, monkeypatch, plat
     assert rig.attempts == [0] and rig.now == 0 and rig.closed == [LOCK, DIR]
 
 
-@pytest.mark.parametrize("cause", ["busy", "io error", "unsafe folder"])
-def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, cause):
+def service_watch(monkeypatch, read_key=lambda _: None):
+    """lane-watch's `main` as the macOS service starts it, with a fake client and a log list."""
     watch = load_lane_watch()
     client = SimpleNamespace(
         agent_name=lambda: "lane-watch",
         Api=lambda name: SimpleNamespace(agent=name),
         hostpath=None,
-        read_key=lambda _: None,
+        read_key=read_key,
+        CliError=CliError,
     )
     logged = []
     monkeypatch.setattr(watch, "sys", SimpleNamespace(platform="darwin"))
@@ -192,6 +193,22 @@ def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, c
     monkeypatch.setattr(watch.lane_signals, "load_rules", lambda: None)
     monkeypatch.setattr(watch, "resolve_herdr_binary", lambda _: "/private/lab-marker/herdr")
     monkeypatch.setattr(watch, "log", logged.append)
+    return watch, logged
+
+
+class CliError(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+class SecretPathError(CliError):
+    names_a_secret_path = True
+
+
+@pytest.mark.parametrize("cause", ["busy", "io error", "unsafe folder"])
+def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, cause):
+    watch, logged = service_watch(monkeypatch)
     if cause == "busy":
         rig.busy_until = 30
     elif cause == "io error":
@@ -216,5 +233,20 @@ def test_mac_service_keeps_exit_three_and_logs_no_spool_path(rig, monkeypatch, c
         "unsafe folder": "unsafe or changed",
     }
     assert expected[cause] in logged[-1]
+    waiting = [line for line in logged if "waiting for the previous spool writer" in line]
+    assert len(waiting) == (1 if cause == "busy" else 0)
     assert "lab-marker" not in "".join(logged)
     assert rig.closed == ([] if cause == "unsafe folder" else [LOCK, DIR])
+
+
+def test_a_refused_key_is_logged_without_the_path_of_its_file(rig, monkeypatch):
+    def refused(_agent):
+        raise SecretPathError(
+            "the key file /private/lab-marker/agent-lane-watch.key is not usable: not ASCII", 2
+        )
+
+    watch, logged = service_watch(monkeypatch, read_key=refused)
+    assert watch.main([]) == 2
+    assert "SecretPathError, exit 2" in logged[-1]
+    assert "lab-marker" not in "".join(logged) and "agent-lane-watch.key" not in "".join(logged)
+    assert not rig.attempts  # stopped before the spool

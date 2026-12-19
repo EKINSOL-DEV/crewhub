@@ -218,8 +218,9 @@ def _lane_key_ready() -> bool:
     return False
 
 
-def _waiting_for(watcher: str) -> str | None:
-    """Return a fixed, path-free reason while provisioning or a restart is in progress."""
+def _waiting_for(watcher: str, budget: float) -> str | None:
+    """Return a fixed, path-free reason while provisioning or a restart is in progress. `budget`: the seconds left, the
+    socket probe's cap."""
     path = Path(os.environ.get("CREWHUB_SOCKET", ""))
     if not path.is_absolute() or not path.name:
         return "the service socket"
@@ -240,7 +241,7 @@ def _waiting_for(watcher: str) -> str | None:
     # A crash can leave both the old socket and marker behind. Send no data.
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.2)
+            probe.settimeout(max(0.001, min(0.2, budget)))
             probe.connect(os.fspath(path))
     except OSError:
         return "the service socket"
@@ -251,14 +252,18 @@ def _wait_for_keys(watcher: str, stopped: Callable[[], int]) -> int:
     deadline = time.monotonic() + KEY_WAIT_S
     announced = False
     missing = "the service"
-    while not stopped() and time.monotonic() < deadline:
-        reason = _waiting_for(watcher)
+    while not stopped():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        reason = _waiting_for(watcher, remaining)
+        if reason is not None:
+            missing = reason  # the latest reason, also when this probe ended past the deadline
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         if reason is None:
             return 0
-        missing = reason
         if not announced:
             print(f"{watcher}: waiting for {missing}.", file=sys.stderr, flush=True)
             announced = True

@@ -560,7 +560,10 @@ def main(argv: list[str] | None = None) -> int:
         run(client, api, nudger, wake, stop)
         return 3 if stop.is_set() else 0
     except client.CliError as exc:
-        log(str(exc))
+        if getattr(exc, "names_a_secret_path", False):  # CL-840: a refused key file's sentence names it: a fixed one instead
+            log(f"the postman's key file was refused ({type(exc).__name__}, exit {int(exc.code)}): run `crewhub service status`")
+        else:
+            log(str(exc))
         return int(exc.code)
     except client.LockUnsafe as exc:
         log(str(exc))

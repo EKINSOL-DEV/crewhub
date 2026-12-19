@@ -154,3 +154,18 @@ def test_a_probe_that_finishes_after_the_deadline_cannot_start_a_child(mac):
     assert service_jobs.scrub_run(POSTMAN) == 1
     mac.start.assert_not_called()
     assert "timed out" in mac.log.getvalue()
+
+
+def test_a_stop_that_arrives_while_the_child_is_created_reaches_it_exactly_once(mac):
+    child = Mock()
+    child.poll.return_value = None
+
+    def create(*_args, **_kwargs):
+        mac.handlers[signal.SIGTERM](signal.SIGTERM, None)  # launchd's stop, before Popen returned
+        return child
+
+    mac.start.side_effect = create
+    service_jobs.scrub_run(
+        ["/bin/crewhub-backup"]
+    )  # the scrubber cannot start here: the job is stopped (exit 6)
+    assert child.send_signal.call_args_list == [((signal.SIGTERM,),)]

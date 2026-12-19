@@ -284,6 +284,13 @@ class CliError(Exception):
         self.status = status  # the HTTP status of an answer the server gave; None: no answer (connection, timeout)
 
 
+class SecretPathError(CliError):
+    """CL-840: a refused key file. Its sentence names the file in the secrets folder, which a person at a terminal needs; a watcher's service
+    log shows a fixed sentence with the type instead (it reads `names_a_secret_path`)."""
+
+    names_a_secret_path = True
+
+
 class ApiUnreachable(CliError):
     """CL-601: the transport could not reach the API at all (no socket file, a refused connection, a reset, a timeout), after the wait where one applies. A credential or a configuration
     error is a plain `CliError`, never this: a caller that may go on without an answer (the folders fetch) catches only this."""
@@ -494,7 +501,7 @@ def read_key_file(path: Path, shape: re.Pattern[str], word: str, label: str = "t
     folder = folder or secrets_dir()
 
     def refuse(reason: str, _os_error: bool) -> CliError:
-        return CliError(f"{label} {path} is not usable: {reason}" + secrets_hint(path.parent, folder), EXIT_AUTH)
+        return SecretPathError(f"{label} {path} is not usable: {reason}" + secrets_hint(path.parent, folder), EXIT_AUTH)
 
     raw = read_private_bytes(path, folder, (0o400,), 128, refuse, secrets_folder=folder)  # a key is 47 bytes; anything longer is refused below
     try:
@@ -14387,7 +14394,13 @@ class PaneWorker:
 def cmd_host_watch(api: Api | None, args: argparse.Namespace) -> int:
     HOST_WATCH_RULE[:] = [True]  # CL-723: from here on this process judges herdr, claude and codex by the host watch's rule
     check_host_herdr_program()  # herdr is judged ONCE, before anything else: a refusal ends the watch (exit 3, one sentence)
-    host_id, key = host_credentials()
+    try:
+        host_id, key = host_credentials()
+    except CliError as exc:  # its sentence names the secrets folder or the key file: the watch's log gets a fixed one
+        raise CliError(
+            f"host watch: the machine's host key is missing or not usable ({type(exc).__name__}): run `crewhub service status`, and `crewhub service restart` if it is still missing a minute later",
+            exc.code,
+        ) from None
     host = HostApi(host_id, key)
     interval = max(args.interval, 1.0)  # never a hot loop
     delay = interval

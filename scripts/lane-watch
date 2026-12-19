@@ -749,7 +749,7 @@ def open_spool(path: Path, *, once: bool) -> lane_spool.Spool:
     if once or sys.platform != "darwin" or os.environ.get("CHL_LANE_SERVICE_START") != "1":
         return lane_spool.Spool(path)
     try:
-        return lane_spool.Spool(path, wait_for_lock=True)
+        return lane_spool.Spool(path, wait_for_lock=True, on_wait=lambda: log("waiting for the previous spool writer to finish"))
     except lane_spool.SpoolDirError:
         # Its own message names the spool folder: the service log gets a fixed sentence instead.
         raise ConfigProblem("the lane spool folder or its files are unsafe or changed (not private to this user): refused") from None
@@ -780,8 +780,13 @@ def main(argv: list[str] | None = None) -> int:
         log(f"configuration: {type(exc).__name__}: {exc}")
         return 3
     except client.CliError as exc:
-        log(str(exc))
+        if getattr(exc, "names_a_secret_path", False):  # CL-840: a refused key file's sentence names it: a fixed one instead
+            log(f"the lane watcher's key file was refused ({type(exc).__name__}, exit {int(exc.code)}): run `crewhub service status`")
+        else:
+            log(str(exc))
         return int(exc.code)
+    except KeyboardInterrupt:  # a stop while the spool wait runs, before the watcher's own handlers exist
+        return 130
     log(f"watching herdr sessions {','.join(sessions)} on this machine, reporting as {host} (CHL_LANE_SESSIONS and CHL_LANE_WATCH_HOST set them)")
     if not gate:
         log(f"no gate tool on this machine ({GATE_SETTING}=none): quiet lanes report jobs unknown")

@@ -29,6 +29,7 @@ import json
 import os
 import stat
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -113,8 +114,10 @@ class Spool:
         max_bytes: int = MAX_BYTES,
         max_compacted: int = MAX_COMPACTED,
         wait_for_lock: bool = False,
+        on_wait: Callable[[], None] | None = None,
     ) -> None:
         self.path = Path(path)
+        self._on_wait = on_wait  # called once, at the first contention of a waiting start (the watcher's one log line)
         self.max_rows = max_rows
         self.max_bytes = max_bytes
         self.max_compacted = max_compacted
@@ -151,8 +154,8 @@ class Spool:
                         f"{name!r} in the spool directory path {leaf} is not a plain directory"
                         f" (a symlink, or not a directory): refused ({type(exc).__name__})"
                     ) from None
-                os.close(fd)
-                fd = child
+                fd, parent = child, fd  # the handler below closes `fd`: never the child leaked when closing the parent fails
+                os.close(parent)
             info = os.fstat(fd)
             if info.st_uid != os.getuid():
                 raise SpoolDirError(f"the spool directory {leaf} is not owned by this user: refused")
@@ -177,6 +180,9 @@ class Spool:
                     raise
                 if deadline is None:  # standalone watches still make exactly one attempt
                     raise SpoolLocked("the lane spool is already locked") from None
+                if self._on_wait is not None:
+                    self._on_wait()
+                    self._on_wait = None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
