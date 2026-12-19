@@ -21,7 +21,7 @@ import inspect
 import itertools
 import re
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -767,6 +767,19 @@ def _card_answer(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "Because"})
 
 
+def wrote(got: Any, shows: Callable[[dict[str, Any]], bool]) -> None:
+    """A positive row proves its write: an allowed request is a 200 whose answer shows the change (a 2xx that
+    changed nothing must not pass as allowed)."""
+    if got.status_code < 300:
+        assert got.status_code == 200, got.text
+        assert shows(got.json()), got.text
+
+
+CHECKLIST_RULE = (
+    "au_PARITYCHECKLIST"  # the one seeded rule (state off) the checklist rows' lists name
+)
+
+
 def checklist_line(w: World) -> tuple[str, str, str]:
     """A fresh ticket with ONE list of one line, as an automation's `add_checklist` action leaves it (rows seeded in
     memory, the rule is never run): the automation is `off`, in the ticket's own project, with a well-formed action.
@@ -811,21 +824,24 @@ def checklist_line(w: World) -> tuple[str, str, str]:
     return key, checklist, item
 
 
-CHECKLIST_RULE = "au_PARITYCHECKLIST"
-
-
 @probe("ticket.checklist")
 def _checklist(w: World, who: Any, state: str | None) -> Any:
-    """A person ticks the one line of a seeded list (`checklist_line`); an allowed tick is the caller's."""
+    """A person ticks the one line of a seeded list (`checklist_line`, a fresh ticket per request): an allowed tick
+    is a 200 and is the caller's; the caller then unticks it and the attribution clears."""
     key, checklist, item = checklist_line(w)
-    got = w.send(
-        who, "PUT", f"/api/tickets/{key}/checklists/{checklist}/items/{item}", json={"done": True}
-    )
+    road = f"/api/tickets/{key}/checklists/{checklist}/items/{item}"
+
+    def done_by() -> Any:
+        db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+        row = db.query_one("SELECT done_by FROM ticket_checklist_items WHERE id = ?", (item,))
+        return row["done_by"]
+
+    got = w.send(who, "PUT", road, json={"done": True})
+    wrote(got, lambda _: done_by() == who.id)
     if got.status_code == 200:
-        done_by = w.client.app.state.chl.db.query_one(  # type: ignore[attr-defined]
-            "SELECT done_by FROM ticket_checklist_items WHERE id = ?", (item,)
-        )["done_by"]
-        assert done_by == who.id, (done_by, who.id)
+        cleared = w.send(who, "PUT", road, json={"done": False})
+        assert cleared.status_code == 200, cleared.text
+        assert done_by() is None
     return got
 
 
@@ -852,13 +868,12 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
     assert preview["count"] == 1, preview
     reports = [{"number": r["number"], "version": r["version"]} for r in preview["reports"]]
     got = w.send(who, "POST", f"{base}/archive", json={"olderThanDays": 7, "reports": reports})
-    if got.status_code == 200:
+    if got.status_code < 300:
         body = got.json()
-        try:
-            assert (body["count"], body["changed"], body["added"]) == (1, [], []), body
-        finally:
-            undone = w.admin("POST", f"{base}/archive/{body['batch']}/undo")
-            assert undone.status_code == 200, undone.text
+        undone = w.admin("POST", f"{base}/archive/{body['batch']}/undo")  # before any assertion
+        assert got.status_code == 200, got.text
+        assert (body["count"], body["changed"], body["added"]) == (1, [], []), body
+        assert undone.status_code == 200, undone.text
     return got
 
 
@@ -867,36 +882,42 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
 @probe("milestone.admin", roads=(("PATCH", "/api/milestones/{ref}"),))
 def _milestone_admin(w: World, who: Any, state: str | None) -> Any:
     ms = milestone(w)
-    return w.send(
+    got = w.send(
         who,
         "PATCH",
         f"/api/milestones/{ms['key']}",
         json={"revision": ms["revision"], "title": "Renamed"},
     )
+    wrote(got, lambda b: b["milestone"]["title"] == "Renamed")
+    return got
 
 
 @probe("project.admin_fields", roads=(("PATCH", "/api/projects/{slug}"),))
 def _admin_fields(w: World, who: Any, state: str | None) -> Any:
     """A field only a human admin changes (the release setting that stays on the project)."""
     p = new_project(w)
-    return w.send(
+    got = w.send(
         who,
         "PATCH",
         f"/api/projects/{p['slug']}",
         json={"revision": p["revision"], "appNote": "own"},
     )
+    wrote(got, lambda b: b["project"]["appNote"] == "own")
+    return got
 
 
 @probe("project.configure", roads=(("PATCH", "/api/projects/{slug}"),))
 def _configure(w: World, who: Any, state: str | None) -> Any:
     """A field a project_admin right reaches (name, description, colour, icon)."""
     p = new_project(w)
-    return w.send(
+    got = w.send(
         who,
         "PATCH",
         f"/api/projects/{p['slug']}",
         json={"revision": p["revision"], "description": "Changed"},
     )
+    wrote(got, lambda b: b["project"]["description"] == "Changed")
+    return got
 
 
 @probe("project.labels", roads=(("PATCH", "/api/projects/{slug}/labels/{label_id}"),))
@@ -908,18 +929,20 @@ def _labels(w: World, who: Any, state: str | None) -> Any:
     )
     assert made.status_code == 201, made.text
     label = made.json()["label"]
-    return w.send(
+    got = w.send(
         who,
         "PATCH",
         f"/api/projects/{PROJECT}/labels/{label['id']}",
         json={"revision": label["revision"], "name": f"pl{n}b"},
     )
+    wrote(got, lambda b: b["label"]["name"] == f"pl{n}b")
+    return got
 
 
-def new_repo(w: World) -> dict[str, Any]:
+def new_repo(w: World, project: str = PROJECT) -> dict[str, Any]:
     made = w.admin(
         "POST",
-        f"/api/projects/{PROJECT}/repos",
+        f"/api/projects/{project}/repos",
         json={"owner": "acme", "name": f"r{next(COUNTER)}"},
     )
     assert made.status_code == 201, made.text
@@ -929,24 +952,31 @@ def new_repo(w: World) -> dict[str, Any]:
 @probe("project.repos", roads=(("PATCH", "/api/projects/{slug}/repos/{repo_id}"),))
 def _repos(w: World, who: Any, state: str | None) -> Any:
     repo = new_repo(w)
-    return w.send(
+    got = w.send(
         who,
         "PATCH",
         f"/api/projects/{PROJECT}/repos/{repo['id']}",
         json={"revision": repo["revision"], "defaultBranch": "dev"},
     )
+    wrote(got, lambda b: b["repo"]["defaultBranch"] == "dev")
+    return got
 
 
 @probe("project.repo_admin", roads=(("POST", "/api/projects/{slug}/repos/{repo_id}/retire"),))
 def _repo_admin(w: World, who: Any, state: str | None) -> Any:
-    """Retiring a repo of its own (never the project's release target)."""
-    repo = new_repo(w)
-    return w.send(
-        who,
-        "POST",
-        f"/api/projects/{PROJECT}/repos/{repo['id']}/retire",
-        json={"revision": repo["revision"]},
-    )
+    """Retiring a repo of its own, in a project of its own (never a release target); a retirement is undone, the
+    unretire sent before any assertion so it cannot hide the first failure."""
+    slug = new_project(w)["slug"]
+    repo = new_repo(w, slug)
+    base = f"/api/projects/{slug}/repos/{repo['id']}"
+    got = w.send(who, "POST", f"{base}/retire", json={"revision": repo["revision"]})
+    if got.status_code < 300:
+        revision = got.json()["repo"]["revision"]
+        back = w.admin("POST", f"{base}/unretire", json={"revision": revision})
+        wrote(got, lambda b: b["repo"]["retiredAt"] is not None)
+        assert back.status_code == 200, back.text
+        assert back.json()["repo"]["retiredAt"] is None, back.text
+    return got
 
 
 def new_project(w: World) -> dict[str, Any]:
