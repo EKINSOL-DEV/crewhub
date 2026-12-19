@@ -8,7 +8,7 @@ the plugin declares **no secret and no outside host**.
 
 | file | what it is |
 |---|---|
-| `plugin.json` | id `bitbucket`, one project tab `pull-requests`, `hostTasks: ["twg.bitbucket.prs"]` (a name of the core's closed list), no secrets, no hosts |
+| `plugin.json` | id `bitbucket`, `sdk` 2 with `requires.hooks` and its one command `host_task.ask`, one project tab `pull-requests`, `hostTasks: ["twg.bitbucket.prs"]` (a name of the core's closed list), no secrets, no hosts |
 | `plugin.py` | the routes below; `ctx.host_task` / `ctx.host_task_result`, `ctx.write()` for its own tables, `ctx.this_machine()` for this computer and its twg state |
 | `migrations/001_bitbucket.sql` | `p_bitbucket_repos` (project to workspace/repo), `p_bitbucket_last` (per project: the task it waits for, the last `ok` answer kept, the word of the last answer); `p_bitbucket_machine` (the machine an admin once picked) is no longer read or written since CL-768: an applied migration is never edited |
 | `web/index.tsx`, `i18n/en.json` | the tab, with a plain sentence for every state, and the settings of this plugin |
