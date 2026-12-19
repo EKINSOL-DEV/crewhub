@@ -2,8 +2,9 @@
 
 `reading()` gives a `ReadTx` (no connection, no cursor; dead after its block and unusable from
 another thread); `exclusive(reason)` is the one named door to the raw connection. A module outside
-`db/` that names `_shared_conn` fails the scan below, with no list of exceptions: `tests/raw_conn.py`
-is the only file of the tests that may (a second thread must meet the plugin authorizer)."""
+`db/` that names `_shared_conn` or takes `.conn` of anything but an own handle fails the scan below
+(source and tests alike), with no list of exceptions: `tests/raw_conn.py` is the only file of the
+tests that may name `_shared_conn` (a second thread must meet the plugin authorizer)."""
 
 import ast
 import copy
@@ -31,12 +32,10 @@ def _receiver(text: str, at: int) -> str:
     return text[start:at]
 
 
-def _may_name(text: str, alias: bool) -> bool:
+def _may_name(text: str) -> bool:
     if NAME in text:
         return True
-    if not alias:
-        return False
-    # an own handle (`self.conn`, `tx.conn`, `self._tx.conn`) is not the alias: skip those matches
+    # an own handle (`self.conn`, `tx.conn`, `self._tx.conn`) is not the shared connection: skip those matches
     # (plain `find`: a regex over every file is the slow part)
     for quote in ("'conn'", '"conn"'):
         if quote in text:
@@ -50,10 +49,10 @@ def _may_name(text: str, alias: bool) -> bool:
     return False
 
 
-def violations(text: str, *, alias: bool) -> list[str]:
+def violations(text: str) -> list[str]:
     """What names the shared connection in `text`: `_shared_conn` in any spelling (a name, an
-    attribute, a constant string), and, when `alias`, `.conn` of anything but the own handles."""
-    if not _may_name(text, alias):
+    attribute, a constant string), and `.conn` of anything but the own handles."""
+    if not _may_name(text):
         return []
     out: list[str] = []
     for n in ast.walk(ast.parse(text)):
@@ -63,7 +62,7 @@ def violations(text: str, *, alias: bool) -> list[str]:
             or (isinstance(n, ast.Constant) and n.value == NAME)
         ):
             out.append(f"line {n.lineno}: {NAME}")
-        elif alias and isinstance(n, ast.Attribute) and n.attr == "conn":
+        elif isinstance(n, ast.Attribute) and n.attr == "conn":
             v = n.value
             own = (isinstance(v, ast.Name) and v.id in _OWN) or (
                 isinstance(v, ast.Attribute) and v.attr in _OWN
@@ -71,8 +70,7 @@ def violations(text: str, *, alias: bool) -> list[str]:
             if not own:
                 out.append(f"line {n.lineno}: .conn")
         elif (
-            alias
-            and isinstance(n, ast.Call)
+            isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
             and n.func.id in _REFLECT
             and len(n.args) > 1
@@ -94,10 +92,9 @@ def test_the_guard_sees_every_spelling_and_leaves_the_own_handles_alone() -> Non
         "def f(ctx):\n    with ctx.lock:\n        return ctx.conn",
         "return ctx.conn",
     ):
-        assert violations(bad, alias=True), bad
-    assert not violations("db.conn", alias=False)  # (the tests keep the alias until the last slice)
+        assert violations(bad), bad
     for fine in ("tx.conn.in_transaction", "self._tx.conn", "self.conn", "conn = 1"):
-        assert not violations(fine, alias=True), fine
+        assert not violations(fine), fine
 
 
 def test_no_module_outside_the_database_package_names_the_shared_connection() -> None:
@@ -106,13 +103,13 @@ def test_no_module_outside_the_database_package_names_the_shared_connection() ->
         f"{p.relative_to(API)} {v}"
         for p in src.rglob("*.py")
         if p.relative_to(src).parts[0] != "db"
-        for v in violations(p.read_text(encoding="utf-8"), alias=True)
+        for v in violations(p.read_text(encoding="utf-8"))
     ]
     found += [
         f"{p.relative_to(API)} {v}"
         for p in (API / "tests").rglob("*.py")
         if p.relative_to(API).as_posix() not in _ALLOWED
-        for v in violations(p.read_text(encoding="utf-8"), alias=False)
+        for v in violations(p.read_text(encoding="utf-8"))
     ]
     assert not found, f"use query/write/reading/exclusive, not the connection: {found}"
 
