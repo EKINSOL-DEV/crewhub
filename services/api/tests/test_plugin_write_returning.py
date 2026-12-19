@@ -113,6 +113,7 @@ def test_ctx_read_writes_nothing_and_still_reads_everywhere() -> None:
         "UPDATE tickets SET title = 'x' RETURNING id",
         "DELETE FROM p_mine_notes RETURNING id",  # not even its own table: it is a reader
         "INSERT INTO p_mine_notes (id) VALUES (9) RETURNING id",
+        "VACUUM",  # SQLite asks to ATTACH its temporary copy: refused
     ):
         with pytest.raises(PluginError):
             read.query_one(sql)
