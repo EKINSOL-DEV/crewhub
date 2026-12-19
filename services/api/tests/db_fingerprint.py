@@ -25,7 +25,11 @@ PINS = Path(__file__).resolve().parent / "db_fingerprints.json"
 
 
 def _strip_docstring(node: ast.AST) -> None:
-    body = getattr(node, "body", None)
+    """Take the docstring out of a function or class (once). A MODULE docstring stays: a file may read
+    it (`__doc__`, the CLI help of drain.py), so a change to it is a change."""
+    if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return
+    body = node.body
     if (
         isinstance(body, list)
         and body
@@ -62,7 +66,6 @@ def _walk(body: list[ast.stmt], prefix: str, out: dict[str, str]) -> None:
             key = f"{prefix}{_label(st)}#{n}"
             n += 1
         if isinstance(st, ast.ClassDef):
-            _strip_docstring(st)
             head = ast.ClassDef(  # the class's own line: bases, keywords, decorators
                 name=st.name,
                 bases=st.bases,
@@ -74,21 +77,23 @@ def _walk(body: list[ast.stmt], prefix: str, out: dict[str, str]) -> None:
             out[key] = _hash(head)
             _walk(st.body, key + ".", out)
         else:
-            _strip_docstring(st)
             out[key] = _hash(st)
 
 
 def fingerprints(sources: dict[str, str]) -> dict[str, str]:
-    """{`path::name`: hash} of the given files ({`db/x.py`: its text}), plus one `path::<file>` entry per file."""
+    """{`path::name`: hash} of the given files ({`db/x.py`: its text}), plus one `path::<file>` entry per file: the hash of the whole ordered module (module docstring
+    included), so a reorder changes a pin as well."""
     out: dict[str, str] = {}
     for rel in sorted(sources):
         tree = ast.parse(sources[rel])
         for node in ast.walk(tree):
-            _strip_docstring(node)
+            _strip_docstring(node)  # (every function and class, once; the module's stays)
         part: dict[str, str] = {}
         _walk(tree.body, "", part)
         out.update({f"{rel}::{k}": v for k, v in part.items()})
-        out[f"{rel}::<file>"] = ""  # a new or removed file shows by its path
+        # the file's own entry: the ORDERED module (its statements and class members in order), so a
+        # reorder that no per-name entry shows still changes a pin; the names above say what moved
+        out[f"{rel}::<file>"] = _hash(tree)
     return out
 
 

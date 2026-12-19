@@ -846,6 +846,11 @@ def _changed(rel: str, text: str) -> list[str]:
     return compare(fingerprints({rel: text}), pinned)
 
 
+def _named(rel: str, text: str) -> list[str]:
+    """The same, without the entry of the ordered file (every change moves that one too): the names."""
+    return [line for line in _changed(rel, text) if not line.endswith("::<file>")]
+
+
 def test_db_matches_its_pins_in_every_file_and_name() -> None:
     diff = compare(fingerprints(read_sources()), _pins())
     assert not diff, explain(diff)
@@ -853,7 +858,7 @@ def test_db_matches_its_pins_in_every_file_and_name() -> None:
 
 def test_the_detector_names_the_path_and_the_name_and_says_how_to_update() -> None:
     message = explain(
-        _changed(
+        _named(
             CONNECTION,
             (API / "src/crewhub_loops" / CONNECTION).read_text().replace("def owns(", "def owns2("),
         )
@@ -866,33 +871,33 @@ def test_the_detector_names_the_path_and_the_name_and_says_how_to_update() -> No
 
 def test_the_detector_refuses_the_rounds_honest_shapes_in_reading_py() -> None:
     real = (API / "src/crewhub_loops" / READING).read_text(encoding="utf-8")
-    assert _changed(READING, real) == []
+    assert _named(READING, real) == []
     cached = real.replace(
         "        self.__owner = threading.get_ident()\n",
         "        self.__owner = threading.get_ident()\n        self.__cursor = conn.cursor()\n",
     )
-    assert _changed(READING, cached) == ["CHANGED db/reading.py::ReadTx.__init__"]
+    assert _named(READING, cached) == ["CHANGED db/reading.py::ReadTx.__init__"]
     prop = real + "    handle = property(__use)\n"
-    assert _changed(READING, prop) == ["ADDED   db/reading.py::ReadTx.handle"]
+    assert _named(READING, prop) == ["ADDED   db/reading.py::ReadTx.handle"]
     lazy = (
         real + "\n    def iter_rows(self, sql):\n        return iter(self.__use().execute(sql))\n"
     )
-    assert _changed(READING, lazy) == ["ADDED   db/reading.py::ReadTx.iter_rows"]
+    assert _named(READING, lazy) == ["ADDED   db/reading.py::ReadTx.iter_rows"]
 
 
 def test_the_detector_refuses_the_rounds_honest_shapes_in_connection_py() -> None:
     real = (API / "src/crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
-    assert _changed(CONNECTION, real) == []
+    assert _named(CONNECTION, real) == []
     tuples = real + (
         "\n    def query_tuples(self, sql):\n        with self.write_tx() as conn:\n"
         "            cursor = conn.cursor()\n            cursor.execute(sql)\n"
         "        return cursor.fetchall()\n"
     )
-    assert _changed(CONNECTION, tuples) == ["ADDED   db/connection.py::Database.query_tuples"]
+    assert _named(CONNECTION, tuples) == ["ADDED   db/connection.py::Database.query_tuples"]
     held = real.replace("self.lock._is_owned()", "not self.lock._is_owned()")
-    assert _changed(CONNECTION, held) == ["CHANGED db/connection.py::Database.lock_held"]
+    assert _named(CONNECTION, held) == ["CHANGED db/connection.py::Database.lock_held"]
     moved = real.replace("check_opened(self._shared_conn)", "pass")
-    assert _changed(CONNECTION, moved) == ["CHANGED db/connection.py::Database.__init__"]
+    assert _named(CONNECTION, moved) == ["CHANGED db/connection.py::Database.__init__"]
 
 
 def test_the_detector_ignores_only_docstrings_and_comments() -> None:
@@ -901,15 +906,13 @@ def test_the_detector_ignores_only_docstrings_and_comments() -> None:
         '"""Whether THIS thread holds', '"""Is it true that THIS thread holds'
     ).replace("    def owns(", "    # a comment\n    def owns(")
     assert quiet != real
-    assert _changed(CONNECTION, quiet) == []
+    assert _named(CONNECTION, quiet) == []
     # a decorator, a module-level statement, a class attribute and a removed method all show
-    assert _changed(
+    assert _named(
         CONNECTION, real.replace("    @contextmanager\n    def exclusive", "    def exclusive")
     ) == ["CHANGED db/connection.py::Database.exclusive"]
-    assert _changed(CONNECTION, real + "\nBOOM = _AUTHORIZED\n") == [
-        "ADDED   db/connection.py::BOOM"
-    ]
-    assert _changed(
+    assert _named(CONNECTION, real + "\nBOOM = _AUTHORIZED\n") == ["ADDED   db/connection.py::BOOM"]
+    assert _named(
         CONNECTION,
         real.replace(
             "    def owns(self, conn: sqlite3.Connection) -> bool:\n        return conn is self._shared_conn\n",
@@ -927,3 +930,27 @@ def test_a_new_or_removed_file_of_db_fails() -> None:
     fewer = {k: v for k, v in now.items() if k != "db/drain.py"}
     gone = compare(fingerprints(fewer), _pins())
     assert gone and all(line.startswith("REMOVED db/drain.py::") for line in gone)
+
+
+def test_a_reorder_changes_a_pin_in_a_file_and_in_a_class() -> None:
+    drain = (API / "src/crewhub_loops" / "db/drain.py").read_text(encoding="utf-8")
+    tail = 'if __name__ == "__main__":\n    sys.exit(main())\n'
+    assert drain.count(tail) == 1
+    moved = drain.replace(tail, "").replace("def main(", tail + "\n\ndef main(", 1)
+    assert _changed("db/drain.py", moved) == ["CHANGED db/drain.py::<file>"]
+    # a dataclass-style field swap: every member keeps its own entry, the ordered file entry moves
+    before = "class Row:\n    a: int = 1\n    b: str = ''\n"
+    after = "class Row:\n    b: str = ''\n    a: int = 1\n"
+    pins = fingerprints({"db/x.py": before})
+    assert compare(fingerprints({"db/x.py": after}), pins) == ["CHANGED db/x.py::<file>"]
+
+
+def test_only_function_and_class_docstrings_are_ignored_not_a_module_docstring_or_a_string() -> (
+    None
+):
+    real = (API / "src/crewhub_loops" / "db/drain.py").read_text(encoding="utf-8")
+    assert real.startswith('"""')  # drain.py reads it as the CLI help
+    assert _changed("db/drain.py", real.replace('"""', '"""Changed. ', 1)) != []
+    pins = fingerprints({"db/x.py": "def f():\n    if 1:\n        'a string statement'\n"})
+    other = "def f():\n    if 1:\n        'another string statement'\n"
+    assert compare(fingerprints({"db/x.py": other}), pins)
