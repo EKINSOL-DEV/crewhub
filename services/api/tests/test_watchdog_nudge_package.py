@@ -133,6 +133,13 @@ def test_the_package_imports_only_what_it_may_and_names_no_route_timer_or_sdk1_c
                 used = node.id if isinstance(node, ast.Name) else node.attr
                 assert used not in FORBIDDEN_NAMES, (name, used)
         assert {i.rstrip(".") or "." for i in imported} <= allowed | {"."}, (name, imported)
+    for name in (
+        "plugin.py",
+        "decide.py",
+    ):  # which names of the hooks package, not only which module
+        for node in ast.walk(ast.parse((PACKAGE / name).read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module == "crewhub_loops.hooks":
+                assert {a.name for a in node.names} == {"hookimpl"}, name
     manifest = json.loads((PACKAGE / "plugin.json").read_text())
     assert (manifest["sdk"], manifest["commands"], manifest["contributes"]) == (2, [], {})
     assert not manifest["secrets"] and not manifest["hosts"]
