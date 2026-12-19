@@ -300,7 +300,10 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     monkeypatch.setattr(wj, "_covered", lambda *_a: 1 / 0)  # the failure path
     create_ticket(db, None, actor_id="nick", project="demo", title="u")
     assert len(seen) > 20
-    assert all(wj._TEMP_ONLY.match(sql) for sql in seen)
+    triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
+    assert len(triggers) == 7  # the sequence trigger, three per governed table
+    assert all(wj._trigger_ok(q) for q in triggers)  # the bodies, not only the prefixes
+    assert all(wj._TEMP_ONLY.match(q) for q in seen if q not in triggers)
     assert not any(" main." in sql.lower() for sql in seen if not sql.startswith("CREATE"))
     kinds = {sql.split("temp.")[0].split(" ")[0] for sql in seen}
     assert {"CREATE", "INSERT", "UPDATE", "DELETE"} <= kinds
@@ -404,3 +407,59 @@ def test_a_move_and_a_reorder_on_an_old_schema_pass_with_the_journal_off(
         after_id=str(t["id"]),
     )  # fmt: skip
     assert reordered["status"] == "in_progress"
+
+
+def test_only_the_generated_trigger_forms_are_accepted() -> None:
+    db, _ = world()
+    with db.write() as conn:
+        good = wj._trigger_sql(conn, "tickets", wj.GOVERNED["tickets"])
+    assert good and all(wj._trigger_ok(q) for q in good)
+    assert wj._trigger_ok(wj._SEQ_TRIGGER)
+    first = good[0]
+    for bad in (
+        first.replace("main.tickets", "main.labels"),  # not a governed table
+        first.replace("SELECT wj_own();", "UPDATE tickets SET title = 'x'; SELECT wj_own();"),
+        first.replace("VALUES (", "VALUES ((SELECT 1 FROM tickets), "),  # reads a main table
+        first.replace("INSERT INTO write_journal", "INSERT INTO write_scope_open"),
+        first.replace("AFTER INSERT", "BEFORE INSERT"),
+        wj._SEQ_TRIGGER.replace("RAISE(ABORT", "RAISE(IGNORE") + "; DROP TABLE tickets",
+        "CREATE TEMP TRIGGER wj_x AFTER INSERT ON main.tickets BEGIN DELETE FROM tickets; END",
+    ):
+        assert not wj._trigger_ok(bad), bad
+        with pytest.raises(ValueError):
+            wj._temp_only(bad)
+
+
+def test_a_reused_connection_id_never_inherits_the_old_count() -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE t (a)")
+    wj._own[id(conn)] = (5, 100)  # a dead connection's entry, left under the id this one reuses
+    assert wj.own_changes(conn) == 0  # its total_changes is below the stored one: reset
+    conn.executemany(
+        "INSERT INTO t VALUES (?)", [(i,) for i in range(150)]
+    )  # crosses the old total
+    assert wj.net_changes(conn) == 150
+    wj._own[id(conn)] = (7, conn.total_changes)  # a live connection's count stays
+    assert wj.own_changes(conn) == 7
+
+
+def test_a_failed_statement_after_a_journal_row_does_not_look_like_a_change() -> None:
+    import sqlite3
+
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = ready_ticket(db)  # the journal is installed; the label row exists
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # the 2nd row repeats the 1st: the statement rolls back
+            with pytest.raises(sqlite3.IntegrityError):
+                tx.execute(
+                    "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?), (?, ?)",
+                    (t["id"], "lb_x", t["id"], "lb_x"),
+                )
+    finally:
+        delegated_in_flight.reset(token)  # no delegation_not_consumed: nothing changed
