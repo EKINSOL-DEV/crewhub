@@ -22,7 +22,9 @@ The authorizer belongs to a CONNECTION, which the whole server shares. So:
 - the judge also answers OK for any thread but the one that set it (a second net, for a core
   statement that slipped past the lock: it is never judged by a plugin's rule);
 - the rule is set for ONE statement, by the thread that runs it, with no `await` in between, and is
-  always put back. Python cannot read the authorizer that was set before, and the server sets none
+  always put back. Setting an authorizer expires the connection's cached statements (a statement that
+  is running on another thread finishes first), so the plugin's statement is always compiled under the
+  rule. Python cannot read the authorizer that was set before, and the server sets none
   of its own, so none is put back; a window inside a window is refused.
 """
 

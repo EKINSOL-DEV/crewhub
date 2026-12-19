@@ -72,6 +72,8 @@ EVERY_MIN_SECONDS = 60
 EVERY_MAX_SECONDS = 86400
 EVERY_MAX_PER_PLUGIN = 4
 
+# The SHAPE of a write through `execute` (it must BEGIN with a write on an own table): a first, plain message only.
+# The rule itself is SQLite's authorizer (`plugins/sql_guard.py`), which every method here runs under.
 _WRITE = re.compile(
     r"""^\s*(?:insert\s+(?:or\s+\w+\s+)?into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["`\[]?([\w.]+)""",
     re.I,
