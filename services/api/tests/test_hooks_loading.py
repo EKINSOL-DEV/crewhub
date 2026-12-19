@@ -1012,3 +1012,41 @@ def test_plugin_source_may_not_name_ctx_internals_or_the_loaders_table(tmp_path:
     with pytest.raises(PluginError) as refused:
         _load_module(manifest, folder)
     assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "peeker")
+
+
+def _loader_alone(tmp_path: Path, plugins: Path) -> Any:
+    """What `setup_plugins` returns for a fresh migrated database and a bare app."""
+    db = Database(":memory:")
+    migrated(db)
+    state = AppState(
+        settings=Settings(
+            state_dir=tmp_path,
+            db_path=Path(":memory:"),
+            uploads_dir=tmp_path / "uploads",
+            config_dir=ROOT / "config",
+            plugins_dir=plugins,
+            watchdog_mode="off",
+        ),
+        db=db,
+        bus=Bus(),
+    )
+    return setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+
+
+def test_every_start_says_once_for_each_sdk1_plugin_and_for_no_sdk2_one(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "old-a", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_a_t (x TEXT);")
+    plugin(plugins, "old-b", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_b_t (x TEXT);")
+    plugin(plugins, "new", SDK2_PLUGIN, sql="CREATE TABLE p_new_t (x TEXT);")
+    line = "plugin {}: sdk 1 is deprecated; see docs/plugins.md, section 12"
+    for start in range(2):  # a second start in the same process says it again
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="crewhub_loops.plugins.loader"):
+            registry = _loader_alone(tmp_path / f"start{start}", plugins)
+        assert [r.getMessage() for r in caplog.records] == [
+            line.format("old-a"),
+            line.format("old-b"),
+        ]
+        assert [i.manifest.id for i in registry.list()] == ["new", "old-a", "old-b"]  # all load

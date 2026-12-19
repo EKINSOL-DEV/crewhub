@@ -310,6 +310,16 @@ def _warn_once(plugin_id: str, kind: str) -> None:
         log.warning("plugin %s: its project switch could not be read (%s)", plugin_id, kind)
 
 
+def _warn_sdk1_deprecated(plugin_id: str) -> None:
+    """CL-858 S10a: SDK 1 is deprecated. One line per SDK 1 plugin at every start (discovery
+    already refuses a duplicate id): the id only, nothing of the plugin's own text. It loads
+    exactly as before."""
+    log.warning(
+        "plugin %s: sdk 1 is deprecated; see docs/plugins.md, section 12",
+        plugin_id,
+    )
+
+
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
@@ -444,6 +454,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
                 stopped_at = folder.name
+                _warn_sdk1_deprecated(manifest.id)
                 _load_one(app, state, registry, secrets, transport, folder, manifest)
         stopped_at = ""  # an SDK 2 refusal names its own plugin
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
