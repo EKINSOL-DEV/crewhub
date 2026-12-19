@@ -86,8 +86,9 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
     )
     ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
-    # ANOTHER plugin's block opened inside (the same plugin's is refused, CL-880): its commit ends the
-    # transaction of the first, whose own commit then finds none
+    # SQLite ends the first transaction itself (the `INSERT OR ROLLBACK` below). ANOTHER plugin's block opened
+    # inside then commits on its own (the same plugin's is refused, CL-880), and the first block's own commit
+    # finds no transaction
     db.conn.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
     other_manifest = PluginManifest.model_validate(
         {"id": "other", "version": "1.0.0", "title": "Other", "sdk": 1}
@@ -136,3 +137,33 @@ def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes(
     with ctx.write() as later:  # a sequential block works
         later.execute("INSERT INTO p_mine_notes (id, text) VALUES (4, 'later')")
     assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3, 4]
+
+
+def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_nothing() -> None:
+    # the original CL-880 failure: the plugin catches `INSERT OR ROLLBACK` (SQLite ended the transaction, so the
+    # connection is NOT in one), then opens another block of the SAME plugin and lets the refusal out of the outer block
+    db = Database(":memory:")
+    migrate(db.conn)
+    db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+    db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+    )
+    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    with pytest.raises(PluginError, match="inside another ctx.write") as refused:
+        with ctx.write() as outer:
+            with pytest.raises(sqlite3.IntegrityError):
+                outer.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
+            assert (
+                not db.conn.in_transaction
+            )  # SQLite ended it: a check on in_transaction alone would let the next in
+            with ctx.write() as inner:
+                inner.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'inner')")
+    assert (
+        isinstance(refused.value, ApiError) and refused.value.status == 409
+    )  # what escaped is the 409
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1]
+    assert not db.conn.in_transaction
+    with ctx.write() as later:  # the plugin's next block works
+        later.execute("INSERT INTO p_mine_notes (id, text) VALUES (3, 'later')")
+    assert [r[0] for r in db.conn.execute("SELECT id FROM p_mine_notes ORDER BY id")] == [1, 3]
