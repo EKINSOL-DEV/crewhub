@@ -15,8 +15,8 @@ from crewhub_loops.auth import setup_token as st
 from crewhub_loops.auth.setup import SetupService
 from crewhub_loops.auth.store import UserExistsError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.settings import Settings
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
@@ -28,7 +28,7 @@ def settings(*, flag: bool, owner_id: str = "owner") -> Settings:
 
 def database(completed_by: str | None = None) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     if completed_by is not None:
         with db.write() as conn:
             st.put(conn, st.COMPLETED_BY, completed_by)

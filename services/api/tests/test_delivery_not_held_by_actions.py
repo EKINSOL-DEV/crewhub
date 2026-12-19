@@ -7,15 +7,15 @@ row would have held its lane's deliveries for ever. In memory: the real migratio
 import sqlite3
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import deliveries
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def world(open_action: bool) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("PRAGMA foreign_keys = OFF")  # only the rows that matter, not the graph
     now = now_iso()
     with db.write() as conn:

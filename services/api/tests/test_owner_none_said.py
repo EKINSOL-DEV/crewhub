@@ -18,6 +18,7 @@ from test_service_commands import (
     fake_tools,  # noqa: F401  (the autouse fixture: the status cases find no real tool)
 )
 from test_service_status_probe import PROBE, WHEN, linux, main_lines, props, run_status
+from world_db import migrated
 
 
 def _settings(tmp_path: Path, owner_id: str, *, service: bool) -> Settings:
@@ -108,10 +109,9 @@ def test_a_normal_install_prints_nothing_new(
 def test_an_install_whose_setup_is_open_waits_as_before_and_says_nothing(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from conftest import runner
 
     db = Database(":memory:")
-    runner.migrate(db.conn)  # wholly empty: migration 035 opens setup
+    migrated(db)  # wholly empty: migration 035 opens setup
     assert st.get(db, st.STATE) == "open"
     with caplog.at_level(logging.DEBUG, logger="crewhub_loops.auth.owner"):
         assert (

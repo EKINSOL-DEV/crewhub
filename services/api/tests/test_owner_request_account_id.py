@@ -8,18 +8,18 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.owner_requests import LaneSetPayload, LeadNewPayload
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import owner_requests as requests
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 LANE = dict(session="s", kind="claude", model="opus", cwd=f"{HOME}/proj")
 
 
 def test_an_owner_request_can_name_the_standard_account_and_never_shows_the_string_none() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute(  # migration 024 seeds account 2 under one machine's home; this test judges folders against its own
         "UPDATE claude_accounts SET config_dir = ? WHERE id = 2", (f"{HOME}/.claude-acme",)
     )

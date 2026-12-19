@@ -37,6 +37,7 @@ from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live i
     pytest_collection_modifyitems,
 )
 from owner_id import OWNER_ID  # CL-491: the owner's id in one name (tests/owner_id.py)
+from world_db import migrated
 
 # CL-752 and CL-491.2 PR-2d: the repository's root config/ holds no register (users, agents, projects): an install seeds from
 # config/generic. The tests' world is in tests/fixtures: its users (the owner and two members named by role) in seed-users/users.yaml,
@@ -478,7 +479,8 @@ _real_database_init = _connection.Database.__init__
 def _database_init(self: Any, path: Any, *args: Any, **kwargs: Any) -> None:
     _real_database_init(self, path, *args, **kwargs)
     if str(path) != ":memory:":
-        self.conn.execute("PRAGMA synchronous = OFF")
+        with self.exclusive("a test world: a file database trades durability for speed") as conn:
+            conn.execute("PRAGMA synchronous = OFF")
 
 
 _connection.Database.__init__ = _database_init  # type: ignore[method-assign]
@@ -1239,7 +1241,8 @@ class _DoorWorld:
             self.app
         )  # CL-638: a limiter-shaped type with no clearing fails the BUILD of the world (see `clear_limiters`)
         self.snapshot = _sqlite3.connect(":memory:")
-        self.db.conn.backup(self.snapshot)
+        with self.db.exclusive("a test world: the snapshot copy") as conn:
+            conn.backup(self.snapshot)
 
     def reset(self) -> None:
         """Before each test: what lives OUTSIDE the database is put back too, then the database. (1) The viewer-key read log counts in process-wide pending
@@ -1274,7 +1277,8 @@ class _DoorWorld:
         clear_limiters(
             self.app
         )  # CL-638: the pacing in process memory (found again now: one is made on first use), as the recorder and the read log above
-        self.snapshot.backup(self.db.conn)
+        with self.db.exclusive("a test world: the restore of the snapshot") as conn:
+            self.snapshot.backup(conn)
 
     def _fresh_recorder(self) -> None:
         services = self.app.state.chl.services  # type: ignore[attr-defined]
@@ -1548,7 +1552,7 @@ def project_db() -> Any:
     from crewhub_loops.timeutil import now_iso
 
     database = Database(":memory:")
-    runner.migrate(database.conn)  # the snapshot copy of this file's `migrate` (see the top)
+    migrated(database)  # the snapshot copy of this file's `migrate` (see the top)
     now = now_iso()
     with database.write() as conn:
         for who, kind in (("ada", "user"), ("leader", "agent")):

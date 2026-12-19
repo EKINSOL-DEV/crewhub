@@ -10,16 +10,16 @@ import pytest
 
 import crewhub_loops.domain
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 
 @pytest.fixture
 def db() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for who, kind in (("ada", "user"), ("lead-a", "agent")):

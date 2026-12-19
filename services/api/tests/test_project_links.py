@@ -10,10 +10,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.project_links import link_writer
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import project_links as pl
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def person(id_: str = OWNER_ID, role: str = "admin", via: str = "session") -> Principal:
@@ -34,7 +34,7 @@ def agent(id_: str, scope: str = "agent", role: str = "lead") -> Principal:
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in (

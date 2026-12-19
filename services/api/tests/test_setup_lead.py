@@ -12,12 +12,12 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.setup_lead import choose_lead, lead_pending
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -39,7 +39,7 @@ def owner(db: Database) -> None:
 
 def fresh(**names: str) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     return db
 
 

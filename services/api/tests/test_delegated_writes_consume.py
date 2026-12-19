@@ -22,11 +22,11 @@ import crewhub_loops.domain as domain_package
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database, delegated_in_flight
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 for module in pkgutil.walk_packages(domain_package.__path__, prefix="crewhub_loops.domain."):
     importlib.import_module(module.name)  # every decorator has run, in nested packages too
@@ -47,7 +47,7 @@ ASK = dataclasses.replace(LEAD, request_message="dm_1")
 def world() -> Database:
     """The owner, the crewhub lead (admin key), a plain lead agent `worker`, the lead's chat thread and the owner's message in it."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in ((OWNER, "user"), ("ops-lead", "agent"), ("worker", "agent")):

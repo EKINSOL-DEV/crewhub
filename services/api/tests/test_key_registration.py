@@ -10,9 +10,9 @@ from crewhub_loops.api.routers.agents import KeyRegisterRequest, register_key
 from crewhub_loops.auth.authorize import require_admin_or_lead
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 CREW = Principal(
     id="crew", kind="agent", display_name="crew", via="key", agent_role="lead", key_scope="admin"
@@ -22,7 +22,7 @@ PLAIN = Principal(id="plain", kind="agent", display_name="plain", via="key", age
 
 def world() -> tuple[Database, SimpleNamespace]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
