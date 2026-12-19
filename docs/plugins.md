@@ -228,7 +228,9 @@ A hook's kind is its failure policy: `veto` (the exception reaches the write), `
 
 **The boot check.** Every hook has exactly one of a known call site (an observing site counts) and `declared_only`; a hook with neither, or with both, stops the start.
 
-**The description of the API** (`describe_api`: the version, the hooks with their kind, arguments and whether the server calls them, the declared event types, the closed command names and the job limits) is plain, sorted data that depends on code only, and is the input of the generated docs of a later step. What THIS installation registered (`describe_installed`: implementations, declarations, jobs, capabilities) is separate and changes with every plugin installed.
+**The description of the API** (`describe_api`: the version, the hooks with their kind, arguments and whether the server calls them, the declared event types, the closed command names, the job limits and what is NOT a hook) is plain, sorted data that depends on code only, and is the input of the generated docs of a later step. What THIS installation registered (`describe_installed`: implementations, the routes every plugin mounts, the undos of an SDK 1 plugin as `declared`, jobs, capabilities) is separate and changes with every plugin installed.
+
+**Routes are not hooks.** A plugin's routes are FastAPI routes of its guarded router: the web framework calls them with a request and the dispatcher never does, so there is no `route` hook. `describe_api` says so (`not_hooks`), and `describe_installed` lists the routes of every plugin, SDK 1 or SDK 2, under `routes` (feature, method, path inside the plugin).
 
 ### Policy: pending the owner's decision
 

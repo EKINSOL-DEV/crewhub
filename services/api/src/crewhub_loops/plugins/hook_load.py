@@ -32,9 +32,10 @@ from crewhub_loops.hooks.jobs import check_job
 from crewhub_loops.hooks.registry import Registration, Registry, check_pending
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookContext
-from crewhub_loops.plugins.sdk1_adapter import declarations, timer_jobs
+from crewhub_loops.plugins.sdk1_adapter import undo_declarations
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.context import PluginContext
@@ -123,10 +124,10 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
     start that worked before (the plugin is then registered with no declarations)."""
     try:
-        jobs = timer_jobs(ctx)
-        for job in jobs:  # the registry's own check, here, where a refusal cannot stop a start
+        reg = registration(ctx, plugin_id, rank, declared=undo_declarations(ctx))
+        for job in reg.jobs:  # the registry's own check, here, where a refusal cannot stop a start
             check_job(plugin_id, job, core=False)
-        return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=jobs)
+        return reg
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
         failure = type(exc).__name__  # the sentence is built outside the handler's text
         observation_lost(f"plugin {plugin_id}: its contributions were not recorded ({failure})")

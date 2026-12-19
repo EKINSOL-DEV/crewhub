@@ -32,20 +32,40 @@ from crewhub_loops.hooks.jobs import (
 )
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
-# What an SDK 1 plugin declares, named after the SDK 2 spec each becomes. `route` has no SDK 2 spec
-# yet: the gap shows in `describe_installed()` as `spec: None`. Timers are jobs (`Table.jobs`).
-DECLARATION_SPEC: dict[str, str | None] = {"route": None, "on_unload": "on_unload"}
+# What an SDK 1 plugin declares that is not a callable of a hook, named after the SDK 2 spec it
+# becomes: its `ctx.on_unload` undos. Timers are jobs (`Table.jobs`), routes are `Table.routes`.
+DECLARATION_SPEC: dict[str, str | None] = {"on_unload": "on_unload"}
 DECLARATION_KINDS = frozenset(DECLARATION_SPEC)
+
+# CL-858: what the hook API says it is NOT. A route is a FastAPI route of the plugin's own guarded
+# router: the web framework calls it with a request, the dispatcher never does, so a hook for it
+# would be one nothing dispatches. Routes are listed as `routes` in `describe_installed()` instead.
+NOT_HOOKS: tuple[tuple[str, str], ...] = (
+    (
+        "route",
+        "a route is a FastAPI route of the plugin's guarded router, called by the web framework,"
+        " never by the dispatcher; the routes a plugin mounts are listed under `routes`",
+    ),
+)
 
 
 @dataclass(frozen=True)
 class Declaration:
     """Something a feature already contributes that is not a callable of a hook: an SDK 1 plugin's
-    route or undo, written down for observation (its timers are jobs, `Table.jobs`). Plain data;
-    nothing here is ever called."""
+    undo, written down for observation. Plain data; nothing here is ever called."""
 
     kind: str  # one of DECLARATION_KINDS
     name: str  # unique within the feature and kind
+
+
+@dataclass(frozen=True)
+class Route:
+    """One route a feature mounts, by method and path INSIDE the plugin (`/projects/{slug}/repo`).
+    An inventory for operations and the generated docs, never a hook and never checked for
+    uniqueness (the web framework allows a route twice). Plain data."""
+
+    method: str
+    path: str
 
 
 @dataclass(frozen=True)
@@ -59,6 +79,7 @@ class Registration:
     rank: int = 0
     core: bool = False
     declared: tuple[Declaration, ...] = ()
+    routes: tuple[Route, ...] = ()  # CL-858: the routes this feature mounts (not hooks: NOT_HOOKS)
     commands: tuple[str, ...] = ()  # the commands of `hooks.commands` this feature may ask for
     # the host tasks `host_task.ask` may ask for. For an SDK 2 plugin the loader (step 13) must pass
     # EXACTLY `manifest.host_tasks`, and the commands from the manifest too, so the list a plugin
@@ -98,6 +119,7 @@ class Table:
 
     impls: Mapping[str, tuple[Impl, ...]] = field(default_factory=lambda: MappingProxyType({}))
     declared: tuple[tuple[str, Declaration], ...] = ()  # (feature ID, declaration), sorted
+    routes: tuple[tuple[str, Route], ...] = ()  # (feature ID, route), sorted
     capabilities: Mapping[str, Capabilities] = field(
         default_factory=lambda: MappingProxyType({})
     )  # only the features that declared a command
@@ -105,6 +127,14 @@ class Table:
     # and registration order; this order is deliberately not that one (the comparison is of the
     # set), and the scheduler of step 16 decides its own.
     jobs: tuple[JobEntry, ...] = ()
+
+
+def _routes(reg: Registration) -> tuple[Route, ...]:
+    if not isinstance(reg.routes, tuple) or not all(
+        isinstance(r, Route) and r.method and r.path for r in reg.routes
+    ):
+        raise HookRegistrationError(f"feature {reg.feature_id}: routes are a tuple of routes")
+    return reg.routes
 
 
 def _sort_key(i: Impl) -> tuple[int, int, int, str, str]:
@@ -133,6 +163,7 @@ class Registry:
         regs = tuple(registrations)
         built: dict[str, list[Impl]] = {}
         declared: list[tuple[str, Declaration]] = []
+        routes: list[tuple[str, Route]] = []
         capabilities: dict[str, Capabilities] = {}
         jobs: list[tuple[int, JobEntry]] = []
         features: set[str] = set()
@@ -147,6 +178,7 @@ class Registry:
                     raise HookRegistrationError(f"feature {reg.feature_id}: core is True or False")
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
+                routes.extend((reg.feature_id, r) for r in _routes(reg))
                 declared.extend((reg.feature_id, d) for d in _declarations(reg))
                 caps = _capabilities(reg)
                 if caps.commands:
@@ -182,6 +214,7 @@ class Registry:
                 {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
             ),
             declared=tuple(sorted(declared, key=lambda p: (p[0], p[1].kind, p[1].name))),
+            routes=tuple(sorted(routes, key=lambda p: (p[0], p[1].method, p[1].path))),
             capabilities=MappingProxyType(dict(sorted(capabilities.items()))),
             jobs=tuple(e for _, e in sorted(jobs, key=lambda p: (p[0], p[1].feature_id, p[1].id))),
         )
@@ -232,8 +265,8 @@ class Registry:
         """THE HOOK API as plain, sorted data: the input of the generated docs of a later step. It
         depends on code only, never on what was loaded: the specs (with a status word, `called` or
         `declared_only`, never the internal call site), the closed command names and the job
-        limits. The dispatcher adds the event declarations and the version
-        (`Dispatcher.describe_api`)."""
+        limits, and what is NOT a hook (`not_hooks`: the route). The dispatcher adds the event
+        declarations and the version (`Dispatcher.describe_api`)."""
         return {
             "specs": [
                 {
@@ -250,6 +283,7 @@ class Registry:
                 for s in sorted(self._specs.values(), key=lambda s: s.name)
             ],
             "commands": sorted(COMMAND_NAMES),
+            "not_hooks": [{"name": n, "why": why} for n, why in NOT_HOOKS],
             "job_limits": {
                 "min": JOB_MIN_SECONDS,
                 "core_min": CORE_JOB_MIN_SECONDS,
@@ -259,7 +293,8 @@ class Registry:
 
     def describe_installed(self) -> dict[str, Any]:
         """What THIS installation registered, as plain, sorted data (for the observation and for
-        operations; it changes with every plugin installed, and `declared` goes at step 13)."""
+        operations; it changes with every plugin installed). `routes` is the inventory of what
+        every plugin mounts (routes are not hooks); `declared` holds only the SDK 1 undos."""
         return {
             "impls": [
                 {
@@ -283,6 +318,10 @@ class Registry:
                     "spec": DECLARATION_SPEC.get(d.kind),
                 }
                 for fid, d in self._table.declared
+            ],
+            "routes": [
+                {"feature": fid, "method": r.method, "path": r.path}
+                for fid, r in self._table.routes
             ],
             "jobs": [
                 {
