@@ -21,9 +21,9 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db import connection
 from crewhub_loops.db.connection import OBSERVED_WORD, Database, NestedWriteBlockError
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.context import NestedWriteError, PluginContext
+from world_db import migrated
 
 HERE = "tests/test_nested_write_block.py:"
 
@@ -211,7 +211,7 @@ def test_a_failed_begin_and_a_closed_block_leave_the_next_block_free(
 
 def plugin_world() -> tuple[Database, PluginContext]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
         {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1, "hostTasks": [TASK]}

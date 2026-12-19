@@ -111,7 +111,7 @@ def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() 
     # a new transaction): a raw transaction opened on the connection after SQLite ended the block's does not make
     # the old handle usable again, although `in_transaction` is true.
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     db.conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
