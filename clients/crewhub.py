@@ -12094,6 +12094,8 @@ def start_lead(
     except Answer as answer:  # CL-556: the pane the start made is kept, and so is herdr's refusal text
         made = outcome.pane
         word, detail, facts = answer.word, answer.detail + (f" (herdr: {answer.text})" if answer.text else ""), ({"pane": made, "session": lane["session"]} if isinstance(made, str) else {})
+    if word == "no_key" and not by_person:  # CL-840: the host watch's log and the lane's RESULT line name the agent, never where its key lies
+        detail = f"the key file of agent {name} is not in its secrets folder: `lead start` never makes or registers a key"
     if detail:
         err_line(_lead_line(detail, word, outcome.pane, lane["session"]))
     outcome.word, outcome.detail, outcome.facts = word, detail, facts  # the runner reads the whole outcome (its RESULT line)

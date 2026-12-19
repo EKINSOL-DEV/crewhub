@@ -102,6 +102,9 @@ UNWATCHED_MAX = 20  # CL-735: the server names at most this many unwatched sessi
 
 
 def log(message: str) -> None:
+    folder = os.environ.get("CREWHUB_SECRETS_DIR", "").rstrip("/")
+    if len(folder) > 1 and folder in message:  # CL-840: the last line of defence: a path into the secrets folder never reaches the log
+        message = message.replace(folder, "<the secrets folder>")
     print(f"lane-watch: {message}", file=sys.stderr, flush=True)
 
 
