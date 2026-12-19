@@ -8,6 +8,7 @@ A refusal in (2) or (3) stops the start before any SDK 2 migration, with one sen
 plugin and the reason word `hooks_invalid`. The dispatcher it returns has every hook in `observe`
 mode; nothing in a request path calls it."""
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
@@ -104,6 +105,20 @@ def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registra
     return Registration(manifest.id, impls, rank=rank)
 
 
+_LOST: set[str] = set()  # the observation lines already logged in this process
+
+
+def observation_lost(what: str) -> None:
+    """A step of observation failed where a start must go on: ONE log line per process for each
+    kind, and the log call itself can never leave (a faulty handler stops nothing)."""
+    if what not in _LOST:
+        _LOST.add(what)
+        try:
+            log.warning("plugins: %s", what)
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
+
+
 def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
     """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
     start that worked before (the plugin is then registered with no declarations)."""
@@ -112,10 +127,9 @@ def _declared(plugin_id: str, ctx: "PluginContext", rank: int) -> Registration:
         for job in jobs:  # the registry's own check, here, where a refusal cannot stop a start
             check_job(plugin_id, job, core=False)
         return Registration(plugin_id, declared=declarations(ctx), rank=rank, jobs=jobs)
-    except Exception as exc:  # noqa: BLE001
-        log.warning(
-            "plugin %s: its contributions were not recorded (%s)", plugin_id, type(exc).__name__
-        )
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+        failure = type(exc).__name__  # the sentence is built outside the handler's text
+        observation_lost(f"plugin {plugin_id}: its contributions were not recorded ({failure})")
         return Registration(plugin_id, rank=rank)
 
 

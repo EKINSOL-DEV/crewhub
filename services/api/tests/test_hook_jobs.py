@@ -12,6 +12,7 @@ import pytest
 from fastapi import APIRouter
 
 from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry, hookimpl
+from crewhub_loops.hooks import dispatch as dispatch_module
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.jobs import CORE_JOB_MIN_SECONDS, JOB_MAX_SECONDS, Job
 from crewhub_loops.hooks.specs import SPECS
@@ -33,7 +34,55 @@ def plugin_ctx(plugin_id: str, *seconds: int) -> Any:
     )
 
 
+def _a_failed_observation_never_stops_a_start() -> None:
+    """A SDK 1 plugin whose jobs fail the check, or whose timers cannot even be read (a cancelled
+    task), still loads, with no jobs: the log call raising changes nothing."""
+
+    class Cancelled:
+        router = APIRouter(prefix="/api/plugins/c")
+        undo: list[Any] = []
+
+        @property
+        def timers(self) -> Any:
+            raise asyncio.CancelledError
+
+    contexts = {"bad": plugin_ctx("bad", True), "cc": Cancelled()}  # True: not a cadence
+    original = hook_load.log.warning
+
+    def broken_log(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the log call itself fails")
+
+    hook_load.log.warning = broken_log  # type: ignore[method-assign]
+    hook_load._LOST.clear()
+    try:
+        services: dict[str, object] = {}
+        hook_load.load(
+            manifests=[
+                SimpleNamespace(id=i, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
+                for i in contexts
+            ],
+            sdk1_contexts=contexts,
+            sdk2=[],
+            load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
+            migrate=lambda m, f: None,
+            services=services,
+        )
+    finally:
+        hook_load.log.warning = original  # type: ignore[method-assign]
+    dispatcher = services["hooks"]
+    assert isinstance(dispatcher, Dispatcher)
+    assert dispatcher.registry.table.jobs == ()  # both loaded, registered without jobs
+    # the dispatcher's own warning is guarded the same way: a log call that raises is not seen
+    original_dispatch = dispatch_module.log.warning
+    dispatch_module.log.warning = broken_log  # type: ignore[method-assign]
+    try:
+        dispatcher.observe_start_list([("zz", 60)])  # a mismatch: it warns, the log raises
+    finally:
+        dispatch_module.log.warning = original_dispatch  # type: ignore[method-assign]
+
+
 def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() -> None:
+    _a_failed_observation_never_stops_a_start()
     contexts = {
         "git": plugin_ctx("git", 60, 60, 300),
         "hello": plugin_ctx("hello"),

@@ -217,7 +217,12 @@ class Dispatcher:
         key = (spec, what)
         if key not in self._warned:
             self._warned.add(key)
-            log.warning("hooks: %s: %s%s", spec, what, f" ({type(exc).__name__})" if exc else "")
+            try:
+                log.warning(
+                    "hooks: %s: %s%s", spec, what, f" ({type(exc).__name__})" if exc else ""
+                )
+            except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+                pass
 
 
 _lost_logged: list[bool] = []  # a lost observation record is logged once per process
