@@ -8,8 +8,6 @@ one an ASCII marker of its own length (`[***]`). In memory; every shaped value i
 from base64 import urlsafe_b64encode
 from pathlib import Path
 
-from fastapi import APIRouter
-
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth.token_shapes import TOKEN_PREFIXES
 from crewhub_loops.domain import automation_run, grill, releases
@@ -25,12 +23,12 @@ from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.richtext.profiles import TICKET
 from crewhub_loops.richtext.sanitize import _json_bytes
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from sdk2_context import opened_sdk2_context
 from test_report_system import _world
 
 HEX = "0123456789abcdef"
@@ -341,7 +339,7 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     _person(db)
     key, _ = _open_ticket(db, 5)
     folder = Path(__file__).resolve().parents[3] / "plugins" / "hello"
-    ctx = PluginContext(read_manifest(folder), db, Bus(), APIRouter(), lambda _name: None)
+    ctx = opened_sdk2_context(read_manifest(folder), db, Bus())
     row = ctx.comment(
         key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
     )
