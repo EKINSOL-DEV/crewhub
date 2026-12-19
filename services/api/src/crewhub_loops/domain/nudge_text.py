@@ -62,3 +62,61 @@ def group_line(
     if reminder >= 2:
         line += f" (reminder {reminder})"
     return f"{line}: {link}"
+
+
+def attention_line(*, tickets: str, who: str, minutes: int) -> str:
+    """`postman: attention CL-1,CL-2: lane-a blocked 30 min`: the coordinator's notice that lanes
+    are blocked (names already checked against the strict pattern by the caller)."""
+    return f"postman: attention {tickets}: {who} blocked {minutes} min"
+
+
+def unanswered_line(
+    *, tickets: str, lead: str, minutes: int, since: str, count: int, delivery: str
+) -> str:
+    """`postman: stalled CL-1 unanswered: lead quiet 91 min (since 10:29 UTC), 2 nudges, d_1`: a
+    nudge that stayed unanswered (rule 9)."""
+    return (
+        f"postman: stalled {tickets} unanswered: {lead} quiet"
+        f" {minutes} min"
+        f" (since {since} UTC), {count} nudges, {delivery}"
+    )
+
+
+def alert_line(
+    *,
+    tickets: str,
+    code: str,
+    lead: str,
+    minutes: int,
+    since: str,
+    count: int,
+    delivery: str,
+    detail: str,
+) -> str:
+    """`postman: stalled CL-1 nudge uncertain: lead quiet 91 min (since 10:29 UTC), nudge 2, d_1
+    (detail)`: the alert of a nudge's own delivery that could not be sent."""
+    return (
+        f"postman: stalled {tickets}"
+        f" nudge {code}: {lead} quiet"
+        f" {minutes} min (since {since} UTC), nudge {count},"
+        f" {delivery} ({detail})"
+    )
+
+
+def planned_agent_line(*, n: int, minutes: int, keys: str, more: str) -> str:
+    """The agent's Planned summary: `planned: 7 tickets in Planned > 30 min: CL-1,CL-2 (+2 more) —
+    start each or say why on the ticket` (an em dash)."""
+    noun = "ticket" if n == 1 else "tickets"
+    return (
+        f"postman: planned: {n} {noun} in Planned > {minutes} min: {keys}{more}"
+        f" \u2014 start {'it' if n == 1 else 'each'} or say why on the ticket"
+    )
+
+
+def planned_coordinator_line(*, n: int, minutes: int, keys: str, more: str, holders: str) -> str:
+    """The coordinator's Planned summary: `planned: 4 tickets in Planned > 120 min: CL-1,CL-2, held
+    by a,b`."""
+    noun = "ticket" if n == 1 else "tickets"
+    return (
+        f"postman: planned: {n} {noun} in Planned > {minutes} min: {keys}{more}, held by {holders}"
+    )

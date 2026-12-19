@@ -438,12 +438,12 @@ def stall_send_check(
 def nudging_allowed(reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None") -> bool:
     """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
     Without a config the answer is no: an unconfigured caller must never send."""
-    from crewhub_loops.domain.features import WATCHDOG_NUDGE, feature_enabled
+    from crewhub_loops.domain.nudge_switch import intervenes
 
     if cfg is None or cfg.mode != "nudge":
         return False
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
-    return ticket is not None and feature_enabled(reader, str(ticket["project_id"]), WATCHDOG_NUDGE)
+    return ticket is not None and intervenes(reader, str(ticket["project_id"]))
 
 
 WATCHDOG_ALERT_CODES = frozenset({"attention", "stalled_unanswered"})

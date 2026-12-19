@@ -11,6 +11,7 @@ in `watchdog.py`; what moves here is the part that decides whether a lead is TOL
 
 `watchdog.decide` calls these and keeps the order of its rules, so no decision changes."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -72,7 +73,7 @@ def may_nudge(
 def stalled_step(
     *,
     unattended: bool,
-    may: bool,
+    may: Callable[[], bool],
     nudges: int,
     max_nudges: int,
     now: datetime,
@@ -84,11 +85,13 @@ def stalled_step(
     """Rules 8 and 9 of the table for an open `stalled` episode in mode `nudge`.
 
     While the budget lasts (rule 8): the next nudge, only when the ticket is unattended (never into
-    an approval dialog: blocked is attention) and `may` allows it, else nothing. Once it is spent
-    (rule 9): the coordinator's escalation when the last nudge was forwarded and stayed unanswered
-    for `escalate_after_min`, once."""
+    an approval dialog: blocked is attention) and `may()` allows it, else nothing. `may` is a
+    function, asked only then (and never in rule 9): its arithmetic on stored times must not run
+    for a ticket the rule has already settled. Once the budget is spent (rule 9): the
+    coordinator's escalation when the last nudge was forwarded and stayed unanswered for
+    `escalate_after_min`, once."""
     if nudges < max_nudges:
-        return "nudge" if unattended and may else "none"
+        return "nudge" if unattended and may() else "none"
     if (
         delivery_state == "forwarded"
         and delivery_updated_at is not None

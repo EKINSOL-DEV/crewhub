@@ -24,11 +24,10 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import nudge_policy
+from crewhub_loops.domain import nudge_policy, nudge_switch
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
-from crewhub_loops.domain.features import WATCHDOG_NUDGE
 from crewhub_loops.domain.progress import (
     key_pattern,
     snapshot_is_fresh,
@@ -918,7 +917,7 @@ def decide(f: Facts) -> Decision:
     if f.state == "stalled" and f.cfg.mode == "nudge":  # 8 and 9: `nudge_policy`'s (pure)
         step = nudge_policy.stalled_step(
             unattended=f.verdict.kind == "unattended",  # never into an approval dialog (Q3)
-            may=_may_nudge(f),
+            may=lambda: _may_nudge(f),  # asked only when rule 8 needs it (as it always was)
             nudges=f.nudges,
             max_nudges=f.cfg.max_nudges,
             now=f.now,
@@ -996,34 +995,6 @@ def _rows_by_id(reader: Reader, table: str, key: str, ids: Iterable[str]) -> dic
 
 def _opt(value: object) -> datetime | None:
     return None if value is None else parse_iso(str(value))
-
-
-def _switched_on(value: object) -> bool:
-    """The one reading of a stored switch: only the JSON `true` is on (default off)."""
-    return json.loads(str(value)) is True
-
-
-def intervenes(reader: Reader, project_id: str) -> bool:
-    """Whether the watchdog may tell a lead anything about this project's tickets: the project
-    switched the `watchdog_nudge` feature on (no row = off). The ONE place that reads the switch for
-    one project; a later slice moves the reading to the feature-state table here, nowhere else."""
-    row = reader.query_one(
-        "SELECT value FROM project_features WHERE key = ? AND project_id = ?",
-        (WATCHDOG_NUDGE, project_id),
-    )
-    return row is not None and _switched_on(row["value"])
-
-
-def nudge_projects(reader: Reader) -> set[str]:
-    """Projects that switched the `watchdog_nudge` feature on (default off: no row = off): one
-    tick's snapshot of `intervenes` for every project."""
-    return {
-        str(r["project_id"])
-        for r in reader.query(
-            "SELECT project_id, value FROM project_features WHERE key = ?", (WATCHDOG_NUDGE,)
-        )
-        if _switched_on(r["value"])
-    }
 
 
 def _child_attended(
@@ -1214,7 +1185,7 @@ def _tick(
         tx, "deliveries", "id", [str(w["delivery_id"]) for w in watch.values() if w["delivery_id"]]
     )
 
-    nudging = nudge_projects(tx)
+    nudging = nudge_switch.intervening_projects(tx)
     observe_only = replace(cfg, mode="observe")
     # CL-76: what one lead is told in this tick is one message, so the nudges and the attention
     # notices are collected per lead here and applied after the loop.
@@ -1622,8 +1593,7 @@ _PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_no
         (n.level = 'agent' AND t.assignee_id = :recipient AND {TELLABLE})
         OR (n.level = 'coordinator' AND t.assignee_id != :recipient)
       )
-      AND EXISTS (SELECT 1 FROM project_features f WHERE f.project_id = t.project_id
-                  AND f.key = :feature AND json_extract(f.value, '$') = 1)
+      AND t.project_id IN (SELECT value FROM json_each(:nudging))
     ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION).replace(
     "{TELLABLE}", _TELLABLE
 )
@@ -1645,7 +1615,7 @@ def planned_members(
         {
             "notification": notification_id,
             "recipient": recipient_id,
-            "feature": WATCHDOG_NUDGE,
+            "nudging": _ids_json(nudge_switch.intervening_projects(reader)),
             "park_now": now or to_iso(utcnow()),
         },
     )

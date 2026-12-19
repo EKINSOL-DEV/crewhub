@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from crewhub_loops.domain import nudge_text
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deliveries import one_line
 from crewhub_loops.domain.subtasks import compress_keys
@@ -135,7 +136,9 @@ def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | N
     )
     who = _names(payload.get("members"), "blocked") or _short(payload.get("agent") or "lane")
     tickets = _tickets(reader, row, "attention")
-    return f"postman: attention {tickets}: {who} blocked {_minutes(now, row['created_at'])} min"
+    return nudge_text.attention_line(
+        tickets=tickets, who=who, minutes=_minutes(now, row["created_at"])
+    )
 
 
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
@@ -167,10 +170,13 @@ def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | 
         return None
     count = nudges if isinstance(nudges, int) and 0 <= nudges < 100 else 0
     lead = _short(row["delivery_recipient_id"] or payload.get("agent") or "lane")
-    return (
-        f"postman: stalled {_tickets(reader, row, 'stalled')} unanswered: {lead} quiet"
-        f" {_minutes(now, since)} min"
-        f" (since {at} UTC), {count} nudges, {_safe(delivery_id)}"
+    return nudge_text.unanswered_line(
+        tickets=_tickets(reader, row, "stalled"),
+        lead=lead,
+        minutes=_minutes(now, since),
+        since=at,
+        count=count,
+        delivery=_safe(delivery_id),
     )
 
 
@@ -197,11 +203,15 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     count = nudges if isinstance(nudges, int) and 0 <= nudges < 100 else 0
     lead = _short(row["delivery_recipient_id"] or payload.get("agent") or "lane")
     detail = _short(row["last_error"]) if row["last_error"] else "?"
-    return (
-        f"postman: stalled {_tickets(reader, row, 'stalled', by_delivery=True)}"
-        f" nudge {_safe(row['code'])}: {lead} quiet"
-        f" {_minutes(now, since)} min (since {at} UTC), nudge {count},"
-        f" {_safe(delivery_id)} ({detail})"
+    return nudge_text.alert_line(
+        tickets=_tickets(reader, row, "stalled", by_delivery=True),
+        code=_safe(row["code"]),
+        lead=lead,
+        minutes=_minutes(now, since),
+        since=at,
+        count=count,
+        delivery=_safe(delivery_id),
+        detail=detail,
     )
 
 
@@ -226,19 +236,14 @@ def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | Non
         _safe(m["key"]) for m in members[:PLANNED_SHOWN]
     )  # a family names its root once
     more = f" (+{n - PLANNED_SHOWN} more)" if n > PLANNED_SHOWN else ""
-    noun = "ticket" if n == 1 else "tickets"
     if row["code"] == "planned_stale":
-        return (
-            f"postman: planned: {n} {noun} in Planned > {PLANNED_AGENT_MIN} min: {keys}{more}"
-            f" \u2014 start {'it' if n == 1 else 'each'} or say why on the ticket"
-        )
+        return nudge_text.planned_agent_line(n=n, minutes=PLANNED_AGENT_MIN, keys=keys, more=more)
     who = sorted({_short(m["assignee_id"]) for m in members})
     shown = ",".join(who[:MAX_NAMES]) + (
         f",+{len(who) - MAX_NAMES}" if len(who) > MAX_NAMES else ""
     )
-    return (
-        f"postman: planned: {n} {noun} in Planned > {PLANNED_COORDINATOR_MIN} min:"
-        f" {keys}{more}, held by {shown}"
+    return nudge_text.planned_coordinator_line(
+        n=n, minutes=PLANNED_COORDINATOR_MIN, keys=keys, more=more, holders=shown
     )
 
 

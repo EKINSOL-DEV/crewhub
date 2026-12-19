@@ -178,6 +178,19 @@ def test_the_stall_lines_of_today_are_pinned(monkeypatch: pytest.MonkeyPatch) ->
         " no one on them \u2014 reply on each ticket or move it (CL-41: open subtasks 1 open)"
         " (reminder 3): https://h.example/p/acme/tickets/CL-21"
     )
+    pair = [
+        member("t1", "CL-21", "2026-12-19T11:13:00Z", 2),
+        member("t2", "CL-41", "2026-12-19T10:29:00Z", 1),
+    ]
+    assert _text(monkeypatch, pair, {}, payload).endswith(
+        " (reminder 2): https://h.example/p/acme/tickets/CL-21"
+    )
+    pair[0]["nudges"] = 1  # the highest of the group is 1: no reminder
+    assert "reminder" not in _text(monkeypatch, pair, {}, payload)
+    assert _text(monkeypatch, [], {}, None) == (
+        "postman: [ev 7] stalled : quiet 0 min (since ? UTC), no one on it"
+        " \u2014 reply on the ticket or move it: https://h.example/p/acme/tickets/CL-21"
+    )
     other = [member("t9", "CL-9", "2026-12-19T11:00:00Z", 1)]  # the ticket it sits on has resumed
     assert _text(monkeypatch, other, {}, payload) == (
         "postman: [ev 7] stalled CL-9: quiet 60 min (since 11:00 UTC), no one on it"
@@ -193,3 +206,61 @@ GOLDEN_BLOCKS: tuple[int, str] = (
     216,
     "0eae1520a3d35c99845f2a0f62e15d961aef9269a7178f044030c09eedf30e42",
 )
+
+
+def test_a_rule_that_is_settled_never_asks_whether_one_more_nudge_may_go() -> None:
+    """Rule 8 asks `may_nudge` only for an unattended ticket with budget left, rule 9 never: an
+    attention verdict, or a spent budget, with a stored time of the wrong kind (naive, against the
+    tick's aware clock) is still `none`, not a TypeError."""
+    naive = datetime(2026, 12, 19, 11, 0)
+    base = {
+        "now": NOW,
+        "cfg": WatchdogConfig(mode="nudge"),
+        "last_activity": NOW,
+        "state": "stalled",
+        "last_nudge_at": naive,
+    }
+    assert decide(Facts(verdict=Verdict("attention"), nudges=1, **base)).action == "none"  # type: ignore[arg-type]
+    assert decide(Facts(verdict=Verdict("unattended"), nudges=2, **base)).action == "none"  # type: ignore[arg-type]
+
+
+def _stalled(**more: Any) -> Any:
+    facts: dict[str, Any] = {
+        "now": NOW,
+        "cfg": WatchdogConfig(mode="nudge"),
+        "verdict": Verdict("unattended"),
+        "last_activity": NOW - timedelta(minutes=90),
+        "state": "stalled",
+        "detected_at": _minutes(60),
+        "nudges": 1,
+        "last_nudge_at": _minutes(30),
+        **more,
+    }
+    return decide(Facts(**facts)).action
+
+
+def test_the_boundaries_of_the_waits_are_pinned() -> None:
+    """The exact minute of each wait (a `<` that became `<=` would pass the grid above)."""
+    assert _stalled() == "nudge" and _stalled(last_nudge_at=_minutes(29)) == "none"  # re-nudge 30
+    spent = {"nudges": 2, "nudge_delivery_state": "forwarded"}
+    assert _stalled(**spent, nudge_delivery_updated_at=_minutes(15)) == "escalate"  # escalate 15
+    assert _stalled(**spent, nudge_delivery_updated_at=_minutes(14)) == "none"
+    assert _stalled(**spent, nudge_delivery_updated_at=None) == "none"  # no time: never
+    assert _stalled(**spent, nudge_delivery_updated_at=_minutes(15), escalated=True) == "none"
+    # activity must be AFTER the detection to resume the episode, not at it
+    assert _stalled(last_activity=_minutes(60)) == "nudge"
+    assert _stalled(last_activity=_minutes(59)) == "resume"
+    assert _stalled(last_activity=_minutes(61)) == "nudge"
+    cfg = WatchdogConfig()
+
+    def blocked(last: int | None) -> tuple[str, ...]:
+        return send_block_reasons(
+            open_delivery=False,
+            last_stall_nudge_at=_minutes(last),
+            agent_nudges_last_hour=0,
+            tick_nudges=0,
+            now=NOW,
+            cfg=cfg,
+        )
+
+    assert blocked(30) == () and blocked(29) == ("ticket_cooldown",)  # cooldown 30
