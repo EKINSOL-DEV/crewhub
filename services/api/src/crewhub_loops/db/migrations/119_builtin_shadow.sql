@@ -47,7 +47,7 @@ CREATE TABLE builtin_shadow (
     outcome    TEXT    NOT NULL CHECK (outcome IN ('equal', 'differ', 'missing', 'error', 'skipped')),
     day        TEXT    NOT NULL CHECK (length(day) = 10),
     boot_id    INTEGER NOT NULL REFERENCES builtin_shadow_boots (boot_id),
-    count      INTEGER NOT NULL CHECK (count >= 1),
+    count      INTEGER NOT NULL CHECK (typeof(count) = 'integer' AND count >= 1),
     PRIMARY KEY (feature_id, hook, kind, outcome, day, boot_id)
 ) WITHOUT ROWID;
 
@@ -71,7 +71,7 @@ BEGIN
     SELECT RAISE(ABORT, 'builtin_shadow: evidence is kept, nothing is deleted');
 END;
 
--- a case: ONE non-equal result (or a slow one), as a digest of the two answers, never the data; capped per key by the writer.
+-- a case: ONE result that differs (or a slow one: an equal answer too), as a digest of the two answers, never the data; capped per key by the writer.
 CREATE TABLE builtin_shadow_cases (
     id         TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
     feature_id TEXT    NOT NULL CHECK (feature_id IN ('watchdog-nudge', 'release-report')),

@@ -11,7 +11,12 @@ and a taint are plain INSERTs (their triggers refuse a second of the same id and
 
 Only fixed words and numbers are stored: a feature id, a hook, a kind, an outcome, a day, a boot,
 a count and a digest of the two answers.
-Never a ticket, a person, a name or a text."""
+Never a ticket, a person, a name or a text.
+
+The DAY of a row is the day the thing happened, not the day it was written: a result carries the day
+of its comparison, a loss the day of the drop, a taint the day it was raised (`Result.day`, the
+`skipped` and `taints` entries of `record_batch`); only a caller that gives none gets the
+batch's own time, read ONCE per batch (so its own writing never splits a batch over midnight)."""
 
 from __future__ import annotations
 
@@ -69,6 +74,7 @@ class Result:
     outcome: Outcome
     digest: str = ""  # sha256 of the two answers (hex); empty: no case is wanted
     slow: bool = False
+    day: str = ""  # the UTC day of the comparison; empty: the batch's own day
 
 
 def start_boot(db: Database) -> int:
@@ -89,17 +95,25 @@ def stop_boot(tx: Tx, boot_id: int) -> None:
     )
 
 
-def _day() -> str:
+def today() -> str:
+    """The UTC day now (what a caller captures at the moment of an event)."""
     return now_iso()[:10]
 
 
 def raise_counter(
-    tx: Tx, boot_id: int, feature_id: str, hook: str, kind: str, outcome: Outcome, n: int = 1
+    tx: Tx,
+    boot_id: int,
+    feature_id: str,
+    hook: str,
+    kind: str,
+    outcome: Outcome,
+    n: int = 1,
+    day: str = "",
 ) -> None:
     """UPDATE-then-INSERT: the counter of the key goes up by `n`, or is created with `n`."""
     if n < 1 or outcome not in OUTCOMES or feature_id not in FEATURES:
         raise ValueError("a counter step is at least 1, of a known outcome and feature")
-    key = (feature_id, word(hook), word(kind), outcome, _day(), boot_id)
+    key = (feature_id, word(hook), word(kind), outcome, day or today(), boot_id)
     moved = tx.execute(
         "UPDATE builtin_shadow SET count = count + ? WHERE feature_id = ? AND hook = ? AND kind = ?"
         " AND outcome = ? AND day = ? AND boot_id = ?",
@@ -113,7 +127,7 @@ def raise_counter(
         )
 
 
-def add_case(tx: Tx, boot_id: int, result: Result) -> bool:
+def add_case(tx: Tx, boot_id: int, result: Result, stamp: str = "") -> bool:
     """A case row for a non-equal or slow result, unless the key already holds `CASES_PER_KEY` in
     this boot.
     Returns whether a row was written."""
@@ -137,21 +151,30 @@ def add_case(tx: Tx, boot_id: int, result: Result) -> bool:
             result.outcome,
             1 if result.slow else 0,
             result.digest,
-            _day(),
+            result.day or stamp[:10] or today(),
             boot_id,
-            now_iso(),
+            stamp or now_iso(),
         ),
     )
     return True
 
 
-def add_taint(tx: Tx, boot_id: int, feature_id: str, reason: TaintReason) -> None:
+def add_taint(
+    tx: Tx, boot_id: int, feature_id: str, reason: TaintReason, day: str = "", stamp: str = ""
+) -> None:
     if reason not in TAINT_REASONS or feature_id not in FEATURES:
         raise ValueError("a taint has a known reason and feature")
     tx.execute(
         "INSERT INTO builtin_shadow_taints (id, feature_id, reason, day, boot_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?)",
-        (uuid.uuid4().hex, feature_id, reason, _day(), boot_id, now_iso()),
+        (
+            uuid.uuid4().hex,
+            feature_id,
+            reason,
+            day or stamp[:10] or today(),
+            boot_id,
+            stamp or now_iso(),
+        ),
     )
 
 
@@ -159,21 +182,26 @@ def record_batch(
     db: Database,
     boot_id: int,
     results: Iterable[Result],
-    taints: Iterable[tuple[str, TaintReason]] = (),
+    taints: Iterable[tuple[str, TaintReason, str]] = (),
+    skipped: Iterable[tuple[str, str, str, str, int]] = (),
     *,
     stop: bool = False,
 ) -> None:
-    """ONE ordinary write transaction for a batch: its counters, its cases and its taints
-    (feature, reason). A
-    failure rolls the whole batch back and is the caller's to count as a taint: nothing here
-    retries. `stop` marks the
-    boot's clean stop in the same transaction."""
+    """ONE ordinary write transaction for a batch: its counters, its cases, its taints
+    (feature, reason, day) and its skipped counts (feature, hook, kind, day, n). A failure rolls the
+    whole batch back and is the caller's to count as a taint: nothing here retries. `stop` marks
+    the boot's clean stop in the same transaction. The batch's own time is read once."""
+    stamp = now_iso()
     with write_tx(db) as tx:
         for r in results:
-            raise_counter(tx, boot_id, r.feature_id, r.hook, r.kind, r.outcome)
+            raise_counter(
+                tx, boot_id, r.feature_id, r.hook, r.kind, r.outcome, 1, r.day or stamp[:10]
+            )
             if r.digest and (r.outcome != "equal" or r.slow):
-                add_case(tx, boot_id, r)
-        for feature_id, reason in taints:
-            add_taint(tx, boot_id, feature_id, reason)
+                add_case(tx, boot_id, r, stamp)
+        for feature_id, hook, kind, day, n in skipped:
+            raise_counter(tx, boot_id, feature_id, hook, kind, "skipped", n, day or stamp[:10])
+        for feature_id, reason, day in taints:
+            add_taint(tx, boot_id, feature_id, reason, day, stamp)
         if stop:
             stop_boot(tx, boot_id)

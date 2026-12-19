@@ -1417,10 +1417,14 @@ def test_a_members_own_who_beats_the_inputs_names_and_each_chunk_names_its_own_f
     )  # chunk 2 starts at ticket 27 (y)
 
 
-def test_decide_holds_no_module_level_state():
-    """The shadow runs this code on every tick: a module-level list, dict, set or any call result (other than a compiled
-    pattern or a frozenset of constants) would be state kept between ticks. Constants, tuples of constants and defs only."""
-    tree = ast.parse((PACKAGE / "decide.py").read_text())
+def state_problems(source: str) -> list[str]:
+    """What in a module's text would be state kept between calls (the shadow runs `decide.py` on
+    every tick): a module-level list, dict, set or any call result (other than a compiled pattern
+    or a frozenset of constants); a function default (or keyword default) that is not a constant;
+    `global`; a class (its body is state the guard does not read); a decorator (it may cache).
+    Constants, tuples of constants, imports and plain defs only."""
+    tree = ast.parse(source)
+    problems: list[str] = []
 
     def fixed(node: ast.AST) -> bool:
         if isinstance(node, ast.Constant) or (
@@ -1438,16 +1442,44 @@ def test_decide_holds_no_module_level_state():
         if isinstance(node, ast.Assign | ast.AnnAssign):
             value = node.value
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-            if (
-                isinstance(target, ast.Name) and target.id == "__all__"
-            ):  # the export list: names only
-                assert isinstance(value, ast.List) and all(fixed(e) for e in value.elts)
+            if isinstance(target, ast.Name) and target.id == "__all__":  # the export list: names
+                if not (isinstance(value, ast.List) and all(fixed(e) for e in value.elts)):
+                    problems.append("__all__")
                 continue
-            assert value is not None and fixed(value), ast.unparse(node)[:60]
-        else:
-            assert isinstance(
-                node,
-                ast.Import | ast.ImportFrom | ast.FunctionDef | ast.ClassDef | ast.Expr,
-            ), type(node).__name__
-            if isinstance(node, ast.Expr):  # only the docstring
-                assert isinstance(node.value, ast.Constant)
+            if value is None or not fixed(value):
+                problems.append(ast.unparse(node)[:60])
+        elif isinstance(node, ast.ClassDef):
+            problems.append(f"class {node.name}")
+        elif isinstance(node, ast.Expr):  # only the docstring
+            if not isinstance(node.value, ast.Constant):
+                problems.append(ast.unparse(node)[:60])
+        elif not isinstance(node, ast.Import | ast.ImportFrom | ast.FunctionDef):
+            problems.append(type(node).__name__)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            defaults = [*node.args.defaults, *node.args.kw_defaults]
+            if any(d is not None and not fixed(d) for d in defaults):
+                problems.append(f"a default of {getattr(node, 'name', 'a lambda')}")
+            if not isinstance(node, ast.Lambda) and node.decorator_list:
+                problems.append(f"a decorator on {node.name}")
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            problems.append("global")
+    return problems
+
+
+def test_decide_holds_no_module_level_state():
+    assert state_problems((PACKAGE / "decide.py").read_text()) == []
+
+
+def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
+    assert state_problems("X = (1, 2)\ndef f(a, b=None, *, c=3): return a\n") == []
+    for source in (
+        "def f(x, seen=[]): seen.append(x)",
+        "def f(x, *, cache={}): return x",
+        "class Cache:\n    seen = []",
+        "def f(x):\n    global last\n    last = x",
+        "import functools\n@functools.cache\ndef f(x): return x",
+        "SEEN = []",
+        "g = lambda x, seen=[]: seen",
+    ):
+        assert state_problems(source), source
