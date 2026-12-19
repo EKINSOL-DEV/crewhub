@@ -1,0 +1,46 @@
+"""CL-858 (S3): the ONE table of what the loader decides with, per plugin context.
+
+Everything authoritative about a context lives here, keyed by the context object, and not on the
+context: the window state and the control that moves it, the frozen reviewed manifest, the router
+the loader built, the plugin id, the secret reader. The context decides nothing by itself: every
+decision (the database gate, table ownership, `ctx.http` hosts, `ctx.comment`, `ctx.host_task`, the
+published registry, the route check) asks this table. Replacing an attribute of a context
+therefore changes no decision.
+
+The limit, said plainly: a plugin runs in the server's process, so code that deliberately imports
+this module can change anything. The model holds against honest mistakes; the review (and later the
+signature) keeps hostile code out. A scan refuses `ctx._...` and an import of this module in
+plugin code."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from weakref import WeakKeyDictionary
+
+from fastapi import APIRouter
+
+from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.plugins.window import WindowControl
+
+
+@dataclass(frozen=True)
+class State:
+    plugin_id: str
+    reviewed: ReviewedManifest
+    router: APIRouter
+    secret: Callable[[str], str | None]
+    control: WindowControl
+    shut_until_opened: bool
+
+
+_TABLE: "WeakKeyDictionary[object, State]" = WeakKeyDictionary()
+
+
+def register(ctx: object, state: State) -> None:
+    """Once, from the context's own constructor."""
+    if ctx in _TABLE:
+        raise RuntimeError("a context is registered once")
+    _TABLE[ctx] = state
+
+
+def of(ctx: object) -> State:
+    return _TABLE[ctx]

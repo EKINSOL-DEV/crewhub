@@ -9,7 +9,6 @@ the core for (commands and host tasks) is taken from its manifest into an immuta
 its code runs: `ctx.comment` needs `comment.create` and `ctx.host_task` needs `host_task.ask` and
 the task in the snapshot, whatever the manifest object says later."""
 
-import sqlite3
 from collections.abc import Callable
 
 import httpx
@@ -21,8 +20,6 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.reviewed import ReviewedManifest
-from crewhub_loops.plugins.window import Window
 
 
 class HookCollector:
@@ -81,10 +78,9 @@ SDK2_CTX_NAMES: tuple[str, ...] = (
 
 class Sdk2Context(ContextBase):
     """What the plugin sees as `ctx.manifest` is its own deep copy: a change to it changes nothing
-    the loader or the context decides with. Those decisions read ONE frozen `ReviewedManifest`,
-    taken from the loader's manifest when the context is built, before any plugin code runs; the
-    loader publishes and checks the routes from the same object. `ctx.router` is the loader's
-    router: the loader refuses a start where it is not the router it built."""
+    anything decides with. Every decision reads the loader's table (`loader_state`): the frozen
+    reviewed manifest, the router the loader built, the window. `ctx.comment` and `ctx.host_task`
+    check the frozen copy in the base class."""
 
     def __init__(
         self,
@@ -95,43 +91,8 @@ class Sdk2Context(ContextBase):
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
-        window: Callable[[], Window] | None = None,
     ) -> None:
-        self._reviewed = ReviewedManifest.of(manifest)
         super().__init__(
-            manifest.model_copy(deep=True),
-            db,
-            bus,
-            router,
-            secret,
-            transport,
-            feature_states,
-            window,
+            manifest.model_copy(deep=True), db, bus, router, secret, transport, feature_states
         )
-        self._plugin_id = self._reviewed.id  # decided from the frozen copy
-        self.hooks = HookCollector(self._reviewed.id)
-
-    def _set_router(self, router: APIRouter) -> None:
-        self._router = router
-
-    @property
-    def router(self) -> APIRouter:  # type: ignore[override]
-        return self._router
-
-    def _allowed_hosts(self) -> list[str]:
-        return list(self._reviewed.hosts)
-
-    def _require(self, command: str) -> None:
-        if command not in self._reviewed.commands:
-            raise PluginError(
-                f"plugin {self._plugin_id}: it does not declare the command {command}"
-                " in plugin.json",
-                plugin=self._plugin_id,
-            )
-
-    def _declared_host_tasks(self) -> tuple[str, ...]:
-        return self._reviewed.host_tasks if "host_task.ask" in self._reviewed.commands else ()
-
-    def comment(self, ref: str, *, actor_id: str, text: str) -> sqlite3.Row:
-        self._require("comment.create")
-        return super().comment(ref, actor_id=actor_id, text=text)
+        self.hooks = HookCollector(manifest.id)
