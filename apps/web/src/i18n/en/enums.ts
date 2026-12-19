@@ -126,6 +126,7 @@ const enums = {
   "error.disk_low": "The computer running crewhub is low on disk space. Free some space and try again.",
   "error.owner_only": "Only the owner can do this.",
   "error.owner_protected": "The owner account cannot be demoted or disabled here.",
+  "error.convert_first": "This person is restricted: convert them back before making them an admin.",
   "error.authority_files": "The files are the source of this setting for now: change it there.",
   "error.internal_error": "crewhub hit an unexpected error. Try again in a moment.",
 } satisfies Record<string, string>; // literal keys stay: errorSentences.ts reads them
