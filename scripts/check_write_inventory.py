@@ -476,7 +476,7 @@ def _bites(fx: Fixture) -> list[str]:
         wi(planted("def f(tx):\n    tx.execute('UPDATE no_such_table SET a = 1')\n")),
         "no_such_table",
     )
-    quoted = 'def f(tx):\n    tx.execute(\'UPDATE "main"."tickets" SET title = 1\')\n'
+    quoted = 'def f(tx):\n    tx.execute(\'UPDATE "main"."tickets" SET version = 1\')\n'
     expect("WRITE_INVENTORY a quoted and qualified write", wi(planted(quoted)), "planted.py:f")
     const = "Q = 'DELETE FROM ticket_labels WHERE 1'\ndef f(tx):\n    tx.execute(Q)\n"
     expect("WRITE_INVENTORY SQL kept in a module constant", wi(planted(const)), "planted.py:f")
@@ -506,7 +506,7 @@ def _bites(fx: Fixture) -> list[str]:
     trg = _copy(fx.conn)
     trg.execute(
         "CREATE TRIGGER zz_bite AFTER INSERT ON labels BEGIN "
-        "UPDATE tickets SET title = title WHERE 0; END"
+        "UPDATE tickets SET version = version WHERE 0; END"
     )
     expect(
         "WRITE_INVENTORY a trigger that writes a governed table",
