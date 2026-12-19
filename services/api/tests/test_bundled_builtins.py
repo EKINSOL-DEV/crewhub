@@ -455,6 +455,15 @@ def test_an_absolute_import_of_a_sibling_makes_the_package_not_genuine(tmp_path,
         ("from helper import X\n", False),
         ("import json, helper\n", False),
         ("def f(:\n", False),
+        ("import importlib\nimportlib.import_module('helper')\n", False),
+        ("from importlib import import_module\nimport_module('helper')\n", False),
+        ("__import__('helper')\n", False),
+        ("import importlib\nimportlib.import_module(name)\n", False),  # not a literal
+        ("__import__(name)\n", False),
+        ("import importlib\nimportlib.import_module('json')\n", True),
+        ("import importlib\nimportlib.import_module('.helper', __package__)\n", True),
+        ("import importlib\nimportlib.import_module('.helper')\n", False),  # no package
+        ("__import__('helper', globals(), None, (), 1)\n", True),
     ):
         (folder / "plugin.py").write_text(source)
         assert bundled.absolute_imports_known(folder) is genuine, source
@@ -473,3 +482,32 @@ def test_a_builtin_that_changes_sys_path_leaves_it_unchanged_after_load_and_afte
     with TestClient(app):
         assert sys.path == before
     _forget_package()
+
+
+def test_a_builtin_that_replaces_sys_path_by_a_tuple_is_its_own_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "path", list(sys.path))  # whatever happens, the test ends with a list
+    before = list(sys.path)
+    app = _start_with(
+        tmp_path, monkeypatch, "import sys\ndef register(ctx):\n    sys.path = tuple(sys.path)\n"
+    )
+    with TestClient(app):
+        assert isinstance(sys.path, list) and sys.path == before
+        assert [b.state for b in app.state.chl.services["plugins"].builtins] == ["unavailable"]
+    _forget_package()
+
+
+def test_an_unreadable_distribution_list_is_a_named_refusal(monkeypatch):
+    import importlib.metadata
+
+    bundled._allowed_top_level.cache_clear()
+    monkeypatch.setattr(
+        importlib.metadata, "packages_distributions", lambda: (_ for _ in ()).throw(OSError("x"))
+    )
+    try:
+        with pytest.raises(PluginError) as caught:
+            bundled._allowed_top_level()
+        assert caught.value.reason == "bundled_unreadable"
+    finally:
+        monkeypatch.undo()
+        bundled._allowed_top_level.cache_clear()
+        bundled._allowed_top_level()

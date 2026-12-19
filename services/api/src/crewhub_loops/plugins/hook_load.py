@@ -356,7 +356,7 @@ def prepare(
     for folder, manifest in ordered:
         phase = "import_failed"  # the loader's word for the running step, never the plugin's
         try:
-            with _sys_path_kept(manifest.id in isolated):
+            with _sys_path_kept(manifest.id in isolated, manifest.id):
                 module = load_module(manifest, folder)
                 phase = "register_failed"
                 regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
@@ -402,15 +402,25 @@ def prepare(
 
 
 @contextmanager
-def _sys_path_kept(keep: bool) -> Iterator[None]:
+def _sys_path_kept(keep: bool, plugin_id: str = "") -> Iterator[None]:
     """For a genuine built-in: `sys.path` is what it was before its import and `register(ctx)`,
-    after a success and after a failure alike (CL-859 R1a)."""
+    after a success and after a failure alike (CL-859 R1a). Restored by ASSIGNMENT of a copy, so a
+    plugin that replaced `sys.path` by another object (a tuple, say) is undone too, and that alone
+    is the plugin's own failure."""
     saved = list(sys.path)
+    replaced = False
     try:
         yield
     finally:
         if keep:
-            sys.path[:] = saved
+            replaced = not isinstance(sys.path, list)
+            sys.path = list(saved)
+    if replaced:
+        raise PluginOwnFailure(
+            f"plugin {plugin_id}: it replaced sys.path by something that is not a list",
+            reason="register_failed",
+            plugin=plugin_id,
+        )
 
 
 def release_modules(folder: Path) -> None:

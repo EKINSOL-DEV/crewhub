@@ -514,6 +514,7 @@ REASONS = frozenset(
         "hooks_invalid",
         "import_failed",
         "bundled_changed",
+        "bundled_unreadable",
         "invalid_folder_name",
         "invalid_manifest",
         "missing_manifest",

@@ -142,8 +142,45 @@ def package_sha256(folder: Path) -> str | None:
 def _allowed_top_level() -> frozenset[str]:
     """The top-level names an absolute import in a bundled package may name: the standard library,
     the program's own package, and what an installed distribution provides."""
-    installed = set(importlib.metadata.packages_distributions())
+    try:
+        installed = set(importlib.metadata.packages_distributions())
+    except Exception as exc:  # noqa: BLE001 - whatever the metadata says, it is a named refusal
+        raise PluginError(
+            f"the installed distributions could not be read ({type(exc).__name__}): a bundled"
+            " built-in cannot be judged",
+            reason="bundled_unreadable",
+        ) from None
     return frozenset(sys.stdlib_module_names) | installed | {"crewhub_loops"}
+
+
+def _dynamic_import_names(call: ast.Call) -> list[str] | None:
+    """For a call of `__import__(...)` or `import_module(...)` (by any spelling: bare, or an
+    attribute such as `importlib.import_module`): the absolute module name it imports, `[]` for a
+    relative one (a literal `.name` WITH a package argument, or `__import__` with a literal
+    `level` above 0) and for every other call; None when it imports by a name that is not a literal
+    string (not decidable: fail closed)."""
+    func = call.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    if name not in ("__import__", "import_module"):
+        return []
+    first = (
+        call.args[0]
+        if call.args
+        else next((k.value for k in call.keywords if k.arg == "name"), None)
+    )
+    if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+        return None
+    if name == "import_module":
+        has_package = len(call.args) > 1 or any(k.arg == "package" for k in call.keywords)
+        return [] if first.value.startswith(".") and has_package else [first.value]
+    level = (
+        call.args[4]
+        if len(call.args) > 4
+        else next((k.value for k in call.keywords if k.arg == "level"), None)
+    )
+    if isinstance(level, ast.Constant) and isinstance(level.value, int) and level.value > 0:
+        return []
+    return [first.value]
 
 
 def absolute_imports_known(folder: Path) -> bool:
@@ -163,6 +200,11 @@ def absolute_imports_known(folder: Path) -> bool:
                     names = [a.name for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                     names = [node.module]
+                if isinstance(node, ast.Call):
+                    dynamic = _dynamic_import_names(node)
+                    if dynamic is None:
+                        return False  # a call that imports by a name we cannot read
+                    names = dynamic
                 if any(n.partition(".")[0] not in allowed for n in names):
                     return False
     except (OSError, SyntaxError, ValueError):
