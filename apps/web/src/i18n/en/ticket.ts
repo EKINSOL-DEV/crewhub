@@ -341,6 +341,8 @@ const ticket = {
   "grill.state.open": "Open",
   "grill.state.answered": "Answered",
   "grill.state.sent": "Sent",
+  "grill.state.withdrawn": "Withdrawn",
+  "grill.withdrawnBy": "Withdrawn by {name} {when}. This question is not answered and the agent is not told.",
   "grill.answer": "Your answer",
   "grill.save": "Save answer",
   "grill.change": "Change",
