@@ -44,7 +44,8 @@ NOT_HOOKS: tuple[tuple[str, str], ...] = (
     (
         "route",
         "a route is a FastAPI route of the plugin's guarded router, called by the web framework,"
-        " never by the dispatcher; the routes a plugin mounts are listed under `routes`",
+        " never by the dispatcher; an installation lists the routes its plugins mount"
+        " in its own report",
     ),
 )
 

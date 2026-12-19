@@ -31,7 +31,10 @@ AFTER_EVENT = HookSpec(
     Kind.DEFERRED,
     args=("event_type", "ticket_id"),
     caller="hooks.dispatch.Dispatcher.observe_event",
-    doc="An event of the project of the call was committed (a durable worker, step 14).",
+    doc=(
+        "An event of the project of the call was committed."
+        " Not executed yet: the server observes it."
+    ),
 )
 EVENT_HOOKS = (ON_EVENT, AFTER_EVENT)
 

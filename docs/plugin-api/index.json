@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "hook_api": "2.1.0",
+  "sdks": [
+    1,
+    2
+  ],
+  "status": {
+    "called": "the server reaches this hook; while the hook API is in observe mode it records the call and runs no plugin code",
+    "declared_only": "the hook is declared and may be registered, and the server does not reach it yet"
+  }
+}

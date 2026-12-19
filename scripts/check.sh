@@ -115,6 +115,7 @@ gen_types_ts|contracts: types.generated.ts is current
 gen_route_access|access: docs/route-access.txt is current
 gen_design_mirror|design: design/{tokens,kit}.css are byte-identical to apps/web/src/styles/
 gen_schemas|schemas: docs/host-report.schema.json, docs/team.schema.json and docs/team-inputs.schema.json are what the models give
+gen_plugin_docs|plugin docs: docs/plugin-api/ is what the hook API and the manifest model give, and holds only public text
 GENERATORS
 # Every compose file is read as YAML (7/10: an unquoted value with ": " in compose.mac.yaml stopped every Mac install, and nothing here
 # parsed it; docker is not needed for this, only the YAML reader the API already has).

@@ -1,0 +1,564 @@
+{
+  "commands": [
+    "audit.record",
+    "comment.create",
+    "host_task.ask"
+  ],
+  "ctx": [
+    "active_project",
+    "comment",
+    "enabled_by",
+    "enabled_projects",
+    "every",
+    "first_repo",
+    "hooks",
+    "host_task",
+    "host_task_result",
+    "http",
+    "id",
+    "manifest",
+    "now",
+    "person",
+    "project",
+    "read",
+    "router",
+    "secret",
+    "this_machine",
+    "ticket",
+    "timers",
+    "twg_installed",
+    "user",
+    "write"
+  ],
+  "events": [
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "ticket.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "ticket.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "ticket.moved"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "comment.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "comment.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "comment.deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "link.added"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "link.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "link.removed"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "attachment.added"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "dm.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "dm.answered"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "DeliveryCreatedPayload",
+      "type": "delivery.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "DeliveryUpdatedPayload",
+      "type": "delivery.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "team.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "agent_action.ambiguous"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "agent_action.expired"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "agent-action.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "ticket.progress"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "ticket.archived"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "ticket.unarchived"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReleaseCreatedPayload",
+      "type": "release.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReleaseUpdatedPayload",
+      "type": "release.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReleasePublishedPayload",
+      "type": "release.published"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReleaseDeletedPayload",
+      "type": "release.deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": null,
+      "type": "deploy.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "TicketStalledPayload",
+      "type": "ticket.stalled"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "TicketResumedPayload",
+      "type": "ticket.resumed"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "project.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "project.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "project.reordered"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "project.archived"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "project.restored"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "label.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "label.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "label.deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "repo.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "repo.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "repo.retired"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "repo.unretired"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.completed"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.cancelled"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.archived"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.restored"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.tickets_attached"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.tickets_detached"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.handoff"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "milestone.handoff_withdrawn"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "LaneAlertPayload",
+      "type": "lane.alert"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "LaneUpdatedPayload",
+      "type": "lane-watch.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "host.reported"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "onboarding.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "owner-request.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "agent.created"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "AgentUpdatedPayload",
+      "type": "agent.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "agent-membership.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "agent-right.granted"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "agent-right.revoked"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "lane.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "profile.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "policy.created"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "feature.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": null,
+      "type": "delegation.consumed"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "automation.ran"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "ticket.quiet"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReportEventPayload",
+      "type": "report.created"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "ReportEventPayload",
+      "type": "report.updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "ReportEventPayload",
+      "type": "report.deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": true,
+      "payload": "ReportEventPayload",
+      "type": "report.commented"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "report.comment_updated"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "report.comment_deleted"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "ReportEventPayload",
+      "type": "report.archived"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": "ReportEventPayload",
+      "type": "report.restored"
+    },
+    {
+      "in_admin_list": false,
+      "in_feed": false,
+      "payload": null,
+      "type": "scheduled.run"
+    }
+  ],
+  "job_limits": {
+    "core_min": 20,
+    "max": 86400,
+    "min": 60
+  },
+  "not_hooks": [
+    {
+      "name": "route",
+      "why": "a route is a FastAPI route of the plugin's guarded router, called by the web framework, never by the dispatcher; an installation lists the routes its plugins mount in its own report"
+    }
+  ],
+  "specs": [
+    {
+      "args": [
+        "event_type",
+        "ticket_id"
+      ],
+      "doc": "An event of the project of the call was committed. Not executed yet: the server observes it.",
+      "firstresult": false,
+      "kind": "deferred",
+      "name": "after_event",
+      "result": null,
+      "reverse": false,
+      "scope": "project",
+      "status": "called"
+    },
+    {
+      "args": [
+        "event_type",
+        "ticket_id"
+      ],
+      "doc": "An event was emitted in the project of the call (before the commit, in its transaction).",
+      "firstresult": false,
+      "kind": "isolate",
+      "name": "on_event",
+      "result": null,
+      "reverse": false,
+      "scope": "project",
+      "status": "called"
+    },
+    {
+      "args": [
+        "feature_id",
+        "enabled"
+      ],
+      "doc": "A feature was switched on or off for the project of the call.",
+      "firstresult": false,
+      "kind": "isolate",
+      "name": "on_state_changed",
+      "result": null,
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
+    },
+    {
+      "args": [],
+      "doc": "The server is stopping: release what the feature holds.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "on_unload",
+      "result": null,
+      "reverse": true,
+      "scope": "installation",
+      "status": "called"
+    }
+  ],
+  "version": "2.1.0"
+}
