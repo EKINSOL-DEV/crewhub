@@ -13,9 +13,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
+import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -181,6 +184,91 @@ class Reporter(threading.Thread):
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------- macOS: a job behind the scrubber
+KEY_WAIT_S = 95.0  # match service_cmd.startup_wait_s on macOS, including the port wait
+
+
+def _watcher(command: list[str]) -> str | None:
+    """Recognise only the three launchd watcher commands, including already installed plists."""
+    if sys.platform != "darwin":
+        return None
+    if len(command) >= 3 and command[-3].endswith("/clients/crewhub.py") and command[-2:] == ["host", "watch"]:
+        return "host-watch"
+    for name in ("postman-watch", "lane-watch"):
+        if command[-1].endswith("/scripts/" + name):
+            return name
+    return None
+
+
+def _lane_key_ready() -> bool:
+    """Lane registration is independent of keys-ready. Check metadata only, never open a key."""
+    folder = Path(os.environ.get("CREWHUB_SECRETS_DIR", ""))
+    if not folder.is_absolute():
+        return False
+    try:
+        key = (folder / "agent-lane-watch.key").lstat()
+        if not (stat.S_ISREG(key.st_mode) and key.st_uid == os.getuid() and stat.S_IMODE(key.st_mode) == 0o400 and key.st_nlink == 1):
+            return False
+        # Provisioning writes the file before registering the digest with the API.
+        try:
+            (folder / ".pending-agent-lane-watch").lstat()
+        except FileNotFoundError:
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _waiting_for(watcher: str) -> str | None:
+    """Return a fixed, path-free reason while provisioning or a restart is in progress."""
+    path = Path(os.environ.get("CREWHUB_SOCKET", ""))
+    if not path.is_absolute() or not path.name:
+        return "the service socket"
+    try:
+        endpoint = path.lstat()
+        if not stat.S_ISSOCK(endpoint.st_mode) or endpoint.st_uid != os.getuid():
+            return "the service socket"
+    except OSError:
+        return "the service socket"
+    try:
+        marker = path.with_name("keys-ready").lstat()
+        if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid():
+            return "the service keys"
+    except OSError:
+        return "the service keys"
+    if watcher == "lane-watch" and not _lane_key_ready():
+        return "the lane watcher key"
+    # A crash can leave both the old socket and marker behind. Send no data.
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            probe.connect(os.fspath(path))
+    except OSError:
+        return "the service socket"
+    return None
+
+
+def _wait_for_keys(watcher: str, stopped: Callable[[], int]) -> int:
+    deadline = time.monotonic() + KEY_WAIT_S
+    announced = False
+    missing = "the service"
+    while not stopped() and time.monotonic() < deadline:
+        reason = _waiting_for(watcher)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if reason is None:
+            return 0
+        missing = reason
+        if not announced:
+            print(f"{watcher}: waiting for {missing}.", file=sys.stderr, flush=True)
+            announced = True
+        time.sleep(min(0.25, remaining))
+    if stopped():
+        return 128 + stopped()
+    print(f"{watcher}: timed out waiting for {missing}.", file=sys.stderr, flush=True)
+    return 1  # retryable like crewhub-wait-ready. Exit 3 would report a rejected key.
+
+
 def scrub_run(command: list[str]) -> int:
     """CL-536 slice 7 (outside review r1): `service_jobs.py scrub-run -- <command>`: the macOS launch agents of the three jobs run through this, so their stdout and stderr (a RESULT line holds a folder) pass the SAME log
     scrubber as the service's before they are written to the agent's log file. The scrubber is the ACTIVE release's own (`XD/current/services/api/src`, `XD` = the folder above this file's). A scrubber that cannot be
@@ -196,15 +284,29 @@ def scrub_run(command: list[str]) -> int:
         return 6
     if not command:
         return 2
-    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True)  # noqa: S603 - an argv list from the plist, no shell
-    assert child.stdout is not None and child.stderr is not None
+    child: subprocess.Popen[bytes] | None = None
+    stopped = 0
 
     def forward(signum: int, _frame: object) -> None:
-        if child.poll() is None:
+        nonlocal stopped
+        stopped = signum
+        if child is not None and child.poll() is None:
             child.send_signal(signum)
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
+    watcher = _watcher(command)
+    if watcher:
+        result = _wait_for_keys(watcher, lambda: stopped)
+        if result:
+            return result
+    env = {**os.environ, "CHL_LANE_SERVICE_START": "1"} if watcher == "lane-watch" else None
+    if stopped:
+        return 128 + stopped
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, env=env)  # noqa: S603 - an argv list from the plist, no shell
+    if stopped:  # termination arrived while Popen was starting the child
+        forward(stopped, None)
+    assert child.stdout is not None and child.stderr is not None
     try:
         pumps = logscrub.pump(os.dup(child.stdout.fileno()), os.dup(1)) + logscrub.pump(os.dup(child.stderr.fileno()), os.dup(2))  # the pumps close their own copies; the pipes close with the process objects
     except Exception:  # noqa: BLE001 - never run unscrubbed: stop the job

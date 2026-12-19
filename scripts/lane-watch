@@ -744,6 +744,18 @@ def follow_wanted(env: dict[str, str] | None = None) -> bool:
     raise ConfigProblem(f"{FOLLOW_SETTING} is empty (watch only CHL_LANE_SESSIONS) or server (also watch the sessions the server knows)")
 
 
+def open_spool(path: Path, *, once: bool) -> lane_spool.Spool:
+    """Only a macOS service restart gets a grace period for its predecessor to close the spool."""
+    if once or sys.platform != "darwin" or os.environ.get("CHL_LANE_SERVICE_START") != "1":
+        return lane_spool.Spool(path)
+    try:
+        return lane_spool.Spool(path, wait_for_lock=True)
+    except OSError as exc:
+        # The service log must not include a path from the OS exception.
+        detail = type(exc).__name__ if exc.errno is None else f"{type(exc).__name__}, errno {exc.errno}"
+        raise ConfigProblem(f"cannot open the lane spool ({detail})") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="lane-watch", description=__doc__.split("\n\n")[0])
     parser.add_argument("--once", action="store_true", help="sweep once, deliver, exit")
@@ -757,10 +769,10 @@ def main(argv: list[str] | None = None) -> int:
         herdr_path = resolve_herdr_binary(client.hostpath)
         if herdr_path is None:
             raise ConfigProblem("herdr is not on the PATH")
-        log(f"herdr: {herdr_path}")
+        log("herdr is available")
         api = client.Api(client.agent_name())
         client.read_key(api.agent)  # fail at start, not at the first PUT
-        spool = lane_spool.Spool(spool_path)
+        spool = open_spool(spool_path, once=args.once)
     except (ConfigProblem, lane_signals.ConfigError, lane_spool.SpoolLocked, lane_spool.SpoolDirError, OSError) as exc:
         log(f"configuration: {type(exc).__name__}: {exc}")
         return 3
