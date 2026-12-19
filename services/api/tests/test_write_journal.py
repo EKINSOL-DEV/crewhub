@@ -228,3 +228,37 @@ def test_a_scope_with_the_wrong_action_does_not_cover_a_row_that_names_another()
         ):  # no action at all
             tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (t["id"],))
     assert wj.counts() == {("tickets", "update", "uncovered"): 2}
+
+
+def test_a_no_op_delegated_write_inside_a_scope_still_passes_the_consume_guard() -> None:
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    create_ticket(db, None, actor_id="nick", project="demo", title="t")  # the journal is installed
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with write_tx(db, None) as tx:  # changes no row of its own: only the journal writes (temp)
+            with wj.authorize(tx, ("ticket.set_fields",), ()):
+                pass
+    finally:
+        delegated_in_flight.reset(token)
+
+
+def test_the_consume_guard_still_refuses_a_real_change_that_does_not_consume() -> None:
+    from crewhub_loops.api.errors import ApiError
+    from crewhub_loops.db.connection import delegated_in_flight
+    from crewhub_loops.domain.delegations import _InFlight
+
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    token = delegated_in_flight.set(_InFlight("dl_none"))
+    try:
+        with pytest.raises(ApiError) as refused:
+            with write_tx(db, None) as tx:  # a MAIN-table change, the request not consumed
+                with wj.authorize(tx, ("ticket.set_fields",), ()):
+                    tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (t["id"],))
+    finally:
+        delegated_in_flight.reset(token)
+    assert refused.value.code == "delegation_not_consumed"
+    assert db.query_one("SELECT title FROM tickets WHERE id = ?", (t["id"],))["title"] == "t"

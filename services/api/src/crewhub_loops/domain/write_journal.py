@@ -61,6 +61,29 @@ def enabled() -> bool:
     return not _dead and os.environ.get(ENV, "on").strip().lower() != "off"
 
 
+_own: dict[int, int] = {}  # connection id -> rows the journal's own statements changed
+
+
+def own_changes(conn: sqlite3.Connection) -> int:
+    """How many rows the journal's own statements wrote on this connection (state, scope rows).
+    `conn.total_changes` counts them; a guard that reads it as "this transaction changed data"
+    (`delegations._InFlight`) reads `net_changes` instead."""
+    return _own.get(id(conn), 0)
+
+
+def net_changes(conn: sqlite3.Connection) -> int:
+    return conn.total_changes - own_changes(conn)
+
+
+def _run(conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()) -> None:
+    """One statement of the journal's own, its row changes counted as the journal's."""
+    before = conn.total_changes
+    try:
+        conn.execute(sql, params)
+    finally:
+        _own[id(conn)] = _own.get(id(conn), 0) + conn.total_changes - before
+
+
 def _say(message: str, *args: object) -> None:
     """A log line that can never raise (a failing handler must not reach a user write)."""
     try:
@@ -190,7 +213,7 @@ def install(conn: sqlite3.Connection) -> bool:
         statements.extend(_trigger_sql(conn, table, g))
     try:
         for sql in statements:
-            conn.execute(sql)
+            _run(conn, sql)
     except sqlite3.Error:
         _drop(conn)
         for name in ("write_journal", "write_scope_open", "write_state"):
@@ -224,9 +247,9 @@ def begin(tx: Tx) -> None:
                 return
             left = None
         if left is not None:
-            conn.execute("DELETE FROM temp.write_journal")
-            conn.execute("DELETE FROM temp.write_scope_open")
-        conn.execute("UPDATE temp.write_state SET active = 1")
+            _run(conn, "DELETE FROM temp.write_journal")
+            _run(conn, "DELETE FROM temp.write_scope_open")
+        _run(conn, "UPDATE temp.write_state SET active = 1")
         tx.write_journal_on = True
     except Exception:  # noqa: BLE001 - observing never breaks the write it watches
         tx.write_journal_on = False
@@ -253,7 +276,7 @@ def authorize(
         scope_id = len(scopes) + 1
         scopes[scope_id] = Scope(actions, footprint, own_state)
         # ids rise with nesting, so the innermost open scope is the highest id
-        tx.conn.execute("INSERT INTO temp.write_scope_open VALUES (?)", (scope_id,))
+        _run(tx.conn, "INSERT INTO temp.write_scope_open VALUES (?)", (scope_id,))
     except Exception:  # noqa: BLE001
         tx.write_journal_on = False
         _fail(tx.conn, "scope")
@@ -264,8 +287,8 @@ def authorize(
         if scope_id:
             try:
                 if tx.conn.in_transaction:  # a rollback has emptied the temp rows with the rest
-                    tx.conn.execute(
-                        "DELETE FROM temp.write_scope_open WHERE scope_id = ?", (scope_id,)
+                    _run(
+                        tx.conn, "DELETE FROM temp.write_scope_open WHERE scope_id = ?", (scope_id,)
                     )
             except Exception:  # noqa: BLE001
                 tx.write_journal_on = False
@@ -309,7 +332,7 @@ def observe(tx: Tx) -> None:
         rows = tx.conn.execute(
             "SELECT tbl, op, object_id, row_key, cols, val, scope_id FROM temp.write_journal"
         ).fetchall()
-        tx.conn.execute("UPDATE temp.write_state SET active = 0")
+        _run(tx.conn, "UPDATE temp.write_state SET active = 0")
         if not rows:
             return
         bad: Counter[tuple[str, str]] = Counter()
@@ -320,8 +343,8 @@ def observe(tx: Tx) -> None:
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
-        tx.conn.execute("DELETE FROM temp.write_journal")
-        tx.conn.execute("DELETE FROM temp.write_scope_open")
+        _run(tx.conn, "DELETE FROM temp.write_journal")
+        _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
             with _lock:
                 first = table not in _logged

@@ -15,6 +15,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import delegated_in_flight
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.write_journal import net_changes
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, parse_iso, to_iso, utcnow
 
@@ -657,7 +658,8 @@ DELEGATED_WRITES: list[DelegatedWrite] = []
 
 class _InFlight:
     """What `Database.write` asks of a transaction made while a delegated write runs (CL-643): if it
-    changed any row, the confirmed request must have been consumed in THIS transaction (it was
+    changed any row (`net_changes`: the write journal's own temp rows do not count), the
+    confirmed request must have been consumed in THIS transaction (it was
     unused when the transaction began, it is used when it ends). Else 500 `delegation_not_consumed`
     and the transaction rolls back: a decorated function that forgot its guard (through `write_tx`
     or a bare `db.write`) would otherwise leave the request usable until it expires."""
@@ -672,11 +674,11 @@ class _InFlight:
         return row is not None and row[0] is not None
 
     def begin(self, conn: sqlite3.Connection) -> tuple[int, bool]:
-        return conn.total_changes, self._used(conn)
+        return net_changes(conn), self._used(conn)
 
     def finish(self, conn: sqlite3.Connection, state: tuple[int, bool]) -> None:
         changes, used_before = state
-        if conn.total_changes != changes and (used_before or not self._used(conn)):
+        if net_changes(conn) != changes and (used_before or not self._used(conn)):
             raise ApiError(
                 "delegation_not_consumed",
                 "A delegated write must consume its confirmed request in the transaction that"
