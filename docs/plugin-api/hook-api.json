@@ -492,6 +492,30 @@
       "in_feed": false,
       "payload": null,
       "type": "scheduled.run"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "ProjectAccessRevisedPayload",
+      "type": "project-access.revised"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "ProjectAccessLeadTriagePayload",
+      "type": "project-access.lead_triage"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "ProjectAccessDefinitionSavedPayload",
+      "type": "project-access.definition_saved"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "RestrictionUpdatedPayload",
+      "type": "restriction.updated"
     }
   ],
   "job_limits": {
