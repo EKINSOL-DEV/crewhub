@@ -169,7 +169,6 @@ def test_a_load_installs_the_observer_for_the_core_and_a_later_load_with_none_cl
         sdk1_contexts={},
         sdk2=[],
         load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-        migrate=lambda m, f: None,
         services=services,
         db=project_db,
         states=FeatureStateStore(),

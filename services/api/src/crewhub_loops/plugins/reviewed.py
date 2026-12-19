@@ -1,0 +1,33 @@
+"""CL-858 (S3): the reviewed manifest of an SDK 2 plugin, frozen ONCE before any plugin code runs.
+Everything the loader and the context decide with (the plugin id, the commands, the host tasks,
+the hosts, the installation-wide routes, the secrets) is read from this object, never from a
+manifest object a plugin can reach."""
+
+from dataclasses import dataclass
+
+from crewhub_loops.contracts.plugins import PluginManifest
+
+
+@dataclass(frozen=True)
+class ReviewedManifest:
+    id: str
+    title: str
+    sdk: int
+    commands: tuple[str, ...]
+    host_tasks: tuple[str, ...]
+    hosts: tuple[str, ...]
+    installation_wide: tuple[str, ...]
+    secrets: tuple[str, ...]
+
+    @classmethod
+    def of(cls, manifest: PluginManifest) -> "ReviewedManifest":
+        return cls(
+            manifest.id,
+            manifest.title,
+            manifest.sdk,
+            tuple(manifest.commands),
+            tuple(manifest.host_tasks),
+            tuple(manifest.hosts),
+            tuple(manifest.installation_wide),
+            tuple(manifest.secrets),
+        )

@@ -1035,6 +1035,30 @@ def assert_host_routes(app: FastAPI) -> None:
         )
 
 
+def special_guard_problems(app: FastAPI) -> list[str]:
+    """Routes of THIS app that depend on a guard only the core's allowlisted routes may use (a
+    host key, the deploy operator, a pairing or login). The allowlist checks above compare whole
+    sets and so run at the end of the start; a plugin's own router is judged with this, before
+    anything of it is migrated or mounted: no plugin route is on those lists, so any such
+    dependency on it is a refusal."""
+    from crewhub_loops.auth.deps import require_deploy_operator
+
+    special = (
+        require_host,
+        require_deploy_operator,
+        require_pairing,
+        require_owner_or_login,
+        require_reader_or_login,
+        require_owner_terminal_login,
+    )
+    return [
+        f"{method} {route.path}"
+        for route in iter_api_routes(app)
+        if any(_depends_on(route.dependant, guard) for guard in special)
+        for method in sorted(route.methods or ())
+    ]
+
+
 def assert_pairing_routes(app: FastAPI) -> None:
     """The login allowlist and the routes that accept a login are the same set (CL-246): every
     `pairing_routes()` entry is a mounted route that depends on `require_pairing`, and no other

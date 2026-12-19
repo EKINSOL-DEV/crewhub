@@ -48,7 +48,6 @@ def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check(
             sdk1_contexts={},
             sdk2=[],
             load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-            migrate=lambda m, f: None,
             services={},
         )
     assert stopped.value.reason == "hooks_invalid"
@@ -77,6 +76,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
     assert json.loads(json.dumps(api)) == api  # plain data all the way down
     assert sorted(api) == [  # pinned
         "commands",
+        "ctx",
         "events",
         "job_limits",
         "not_hooks",
