@@ -121,7 +121,9 @@ GENERATORS
 # deprecation that shipped in a full release; compared with the committed baseline of the last release (docs/plugin-api/released/).
 # It runs only when the plugin docs step above passed (its patterns and ledger cleared every published text of the folder) and the record
 # of failed steps can be trusted; otherwise it is not run and counts as failed. Its own lines never hold a text of the files either.
-if [ "$mark_lost" -eq 0 ] && ! grep -qF 'scripts/gen_plugin_docs.py --check' "$failed_file" 2>/dev/null; then
+docs_step_rc=0
+grep -qF 'scripts/gen_plugin_docs.py --check' "$failed_file" 2>/dev/null || docs_step_rc=$?  # 1 = not failed; 0 = failed, 2 = unreadable
+if [ "$mark_lost" -eq 0 ] && [ "$docs_step_rc" -eq 1 ]; then
   run "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
 else
   step "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)"

@@ -405,7 +405,9 @@ def promote(blobs: dict[str, bytes]) -> int:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-    os.rename(RELEASED, old)  # the swap: two renames in one folder; a stop between them leaves a folder that --check refuses
+    # the swap: two renames in one folder. A stop between them leaves released.old and no released/: both checks refuse that
+    # state, and renaming released.old back to released restores the previous baseline.
+    os.rename(RELEASED, old)
     os.rename(new, RELEASED)
     for name in RELEASED_FILES:
         if os.path.lexists(old / name):
