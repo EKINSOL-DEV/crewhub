@@ -18,7 +18,9 @@ origin/develop and HEAD; in the merge tool's local merge commit, HEAD^1, develop
 removed lines need nothing. The baselines are read from these three fixed paths only.
 
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
-check fails and says what to fetch; it never guesses a base and never fetches by itself.
+check fails and says what to fetch; it never guesses a base and never fetches by itself. The ONE
+exception: GITHUB_ACTIONS=true with an unreadable base prints a NOTE and passes (CI has no base in a
+one-commit checkout and can never hold the word); a readable base is checked in CI too.
 """
 
 from __future__ import annotations
@@ -97,6 +99,12 @@ def main() -> int:
         base = _base()
         diff = _git("diff", "--no-renames", "--unified=0", base, "HEAD", "--", *FILES)
     except RuntimeError:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            # CI can never hold the coordinator's word, and a one-commit checkout has no base: the
+            # check is enforced locally and by the merge tool. NARROW: only here, only when the
+            # base is really unreadable; a readable base is checked in CI too.
+            print(f"NOTE: no merge base of {BASE_REF} in this CI checkout: not checked here")
+            return 0
         print(
             f"FAIL: the merge base of {BASE_REF} and HEAD cannot be read (a missing ref, a shallow "
             f"clone): fetch it (git fetch origin develop, with enough history for the merge base) "

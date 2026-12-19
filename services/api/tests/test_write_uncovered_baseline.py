@@ -176,10 +176,11 @@ def test_the_baseline_is_read_from_its_two_fixed_paths_only() -> None:
 def test_the_off_tests_list_has_a_reason_per_line_and_every_test_exists() -> None:
     from conftest import wj_off_tests
 
-    source = (Path(__file__).resolve().parent / "test_write_journal.py").read_text("utf-8")
+    here = Path(__file__).resolve().parent
     for test_id, reason in wj_off_tests().items():
         assert reason, test_id
-        assert f"def {test_id.rsplit('::', 1)[1]}(" in source, test_id
+        path, _, name = test_id.partition("::")
+        assert f"def {name.split('[')[0]}(" in (here.parent / path).read_text("utf-8"), test_id
 
 
 def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
@@ -244,3 +245,23 @@ def test_the_growth_check_reads_only_the_fixed_baseline_paths_and_a_bad_word_fil
     for bad in (tmp_path / "missing", tmp_path):  # absent, or not a plain file
         with pytest.raises(OSError):
             growth.read_worded(str(bad))
+
+
+def test_an_unreadable_base_fails_locally_and_is_only_a_note_in_ci_and_a_readable_base_is_checked_in_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    growth = _growth()
+
+    def unreadable(*_args: str) -> str:
+        raise RuntimeError("no base")
+
+    monkeypatch.setattr(growth, "_git", unreadable)
+    monkeypatch.delenv(growth.WORD_ENV, raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert growth.main() == 1  # locally: always a failure
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    assert growth.main() == 1
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert growth.main() == 0  # CI, base really unreadable: a note
+    monkeypatch.setattr(growth, "_git", lambda *a: DIFF if a[0] == "diff" else "abc123")
+    assert growth.main() == 1  # CI with a readable base: checked, and the added lines fail
