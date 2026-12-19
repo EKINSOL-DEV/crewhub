@@ -13,7 +13,9 @@ import asyncio
 import builtins
 import contextlib
 import io
+import ipaddress
 import os
+import socket
 import sqlite3
 import sys
 import sysconfig
@@ -22,7 +24,7 @@ import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from fastapi import FastAPI, Response
@@ -106,7 +108,26 @@ ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", r
 # Allowed on disk, by the exact function that makes it (`ALLOWED_DISK`), each made for every test of the
 # repo, not by the world: pytest's own temporary folder of a test (`make_numbered_dir`, an empty folder)
 # and conftest's private home of a test (`child_env.set_safe_defaults`, an empty folder).
-# Not watched: sockets, child processes (conftest guards those per module) and an anonymous memory file.
+# - outgoing network made through Python's `socket` module, recorded AND refused before the real call:
+#   - a connection: `socket.socket.connect` and `connect_ex` (an `ssl` socket uses both), and
+#     `socket.create_connection` (sync httpx, `http.client` and `urllib` use it);
+#   - a datagram with a destination: `socket.socket.sendto`, and `sendmsg` given an address;
+#   - a name lookup: `socket.getaddrinfo` (asyncio, so anyio and async httpx, runs it on an executor
+#     thread at call time), `gethostbyname`, `gethostbyname_ex` and `gethostbyaddr`.
+#   Local (`local_address`) is a unix socket, by its family only; an Internet address only as a loopback
+#   IP (127.0.0.0/8, ::1, and an IPv4-mapped loopback `::ffff:127.x.y.z`, which is this machine too); and
+#   the name `localhost`, which the world answers itself as numeric loopback (127.0.0.1, ::1 for an IPv6
+#   socket): the system resolver is never asked for it. Any other host name is refused at its lookup,
+#   before the resolver runs (`socket.gaierror`); an IP literal needs no lookup (the resolver gets it with
+#   `AI_NUMERICHOST`, which forbids one) and is judged where it is connected or sent to
+#   (`ConnectionRefusedError`). An app that catches the refusal still leaves its record.
+# - proxies: every environment key whose name, in any case, ends in `_proxy` (`proxy_keys`: what urllib's
+#   `getproxies_environment`, and so httpx, reads, `no_proxy` included) is unset for the world's life, so
+#   no HTTP client sends a request to a local proxy that would carry it outside; all are restored after.
+# The test client needs no socket: it calls the app in the process.
+# Not watched: child processes (conftest guards those per module), an anonymous memory file, and a
+# network road that does not go through Python's `socket` module (a C extension's own socket, or an event
+# loop that is not the standard library's: the test client's loop is plain asyncio).
 ALLOWED_DISK = (
     ("/_pytest/pathlib.py", "make_numbered_dir"),
     ("/tests/child_env.py", "set_safe_defaults"),
@@ -144,6 +165,19 @@ class Watch:
     def disk(self, what: str) -> None:
         self.note(what, self.chain())
 
+    def network(self, what: str) -> None:
+        """Recorded directly (no disk allowlist), from the app's or the test's own line when there is one."""
+        chain = self.chain()
+        ours = [f for f in chain if "/crewhub_loops/" in f[0] or "/tests/" in f[0]]
+        where = ours[0] if ours else chain[0] if chain else ("?", "?", 0)
+        label = (
+            where[0]
+            .rsplit("/site-packages/", 1)[-1]
+            .rsplit("/src/", 1)[-1]
+            .rsplit("/services/api/", 1)[-1]
+        )
+        self.found.append(f"{what}: outgoing network (from {label}:{where[2]})")
+
     def thread(self, thread: threading.Thread) -> None:
         chain = self.chain()
         portal = (
@@ -171,6 +205,48 @@ class Watch:
         )
 
 
+def proxy_keys() -> list[str]:
+    """The environment's proxy keys, in any case (`Https_Proxy` too), as urllib reads them."""
+    return sorted(name for name in os.environ if name.lower().endswith("_proxy"))
+
+
+def loopback_ip(host: Any) -> bool:
+    """127.0.0.0/8, ::1, or an IPv4-mapped loopback (`::ffff:127.0.0.1`: this machine as well)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
+
+
+def ip_literal(host: Any) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def local_address(family: int, address: Any) -> bool:
+    """A unix socket (by its family), or an Internet address whose host is `localhost` or a loopback IP:
+    the only places the world may connect or send to."""
+    if family == getattr(socket, "AF_UNIX", None):
+        return True
+    if not (isinstance(address, tuple) and address and isinstance(address[0], str)):
+        return False
+    return address[0] == "localhost" or loopback_ip(address[0])
+
+
+def numeric(family: int, address: Any) -> Any:
+    """`localhost` as numeric loopback, so the system resolver is never asked for it."""
+    if isinstance(address, tuple) and address and address[0] == "localhost":
+        host = "::1" if family == socket.AF_INET6 else "127.0.0.1"
+        return (host, *address[1:])
+    return address
+
+
 def in_memory_sqlite(database: Any, uri: bool) -> bool:
     """`:memory:`, or a `file:` URI opened with `uri=True` whose query's `mode` is exactly `memory`."""
     name = str(database)
@@ -187,6 +263,18 @@ def in_memory_sqlite(database: Any, uri: bool) -> bool:
 def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     real_open, real_os_open, real_mkdir = builtins.open, os.open, os.mkdir
     real_connect, real_start = sqlite3.connect, threading.Thread.start
+    real_sock_connect, real_sock_connect_ex = socket.socket.connect, socket.socket.connect_ex
+    real_create_connection = socket.create_connection
+    real_sendto, real_sendmsg = socket.socket.sendto, socket.socket.sendmsg
+    real_getaddrinfo, real_gethostbyname = socket.getaddrinfo, socket.gethostbyname
+    real_gethostbyname_ex = socket.gethostbyname_ex
+
+    def outside(what: str, address: Any, lookup: bool = False) -> NoReturn:
+        watch.network(f"{what}({address!r})")
+        text = f"the parity world refuses outgoing network: {address!r}"
+        if lookup:
+            raise socket.gaierror(socket.EAI_NONAME, text)
+        raise ConnectionRefusedError(text)
 
     def w_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
         if not isinstance(file, int) and any(c in mode for c in "wax+"):
@@ -211,10 +299,84 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
         watch.thread(thread)
         real_start(thread)
 
+    def w_sock_connect(sock: socket.socket, address: Any) -> None:
+        if not local_address(sock.family, address):
+            outside("socket.connect", address)
+        real_sock_connect(sock, numeric(sock.family, address))
+
+    def w_sock_connect_ex(sock: socket.socket, address: Any) -> int:
+        if not local_address(sock.family, address):
+            outside("socket.connect_ex", address)
+        return real_sock_connect_ex(sock, numeric(sock.family, address))
+
+    def w_create_connection(address: Any, *a: Any, **k: Any) -> socket.socket:
+        if not local_address(socket.AF_INET, address):
+            outside("socket.create_connection", address)
+        return real_create_connection(numeric(socket.AF_INET, address), *a, **k)
+
+    def w_sendto(sock: socket.socket, data: Any, *a: Any) -> int:
+        address = a[-1] if a else None  # sendto(data, address) or sendto(data, flags, address)
+        if not local_address(sock.family, address):
+            outside("socket.sendto", address)
+        return real_sendto(sock, data, *a[:-1], numeric(sock.family, address))
+
+    def w_sendmsg(sock: socket.socket, buffers: Any, *a: Any) -> int:
+        if len(a) < 3 or a[2] is None:  # no destination: a connected socket, judged at its connect
+            return real_sendmsg(sock, buffers, *a)
+        if not local_address(sock.family, a[2]):
+            outside("socket.sendmsg", a[2])
+        return real_sendmsg(sock, buffers, a[0], a[1], numeric(sock.family, a[2]), *a[3:])
+
+    def lookup_host(what: str, host: Any, family: int = 0) -> Any:
+        """The host the real resolver may be given: `None`, numeric loopback for `localhost`, or an IP
+        literal (no lookup for one); any other name is recorded and refused before the resolver runs."""
+        name = host.decode() if isinstance(host, bytes) else host
+        if name is None or ip_literal(name):
+            return name
+        if name == "localhost":
+            return "::1" if family == socket.AF_INET6 else "127.0.0.1"
+        outside(what, name, lookup=True)
+
+    def w_getaddrinfo(
+        host: Any, port: Any, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0
+    ) -> Any:
+        name = lookup_host("socket.getaddrinfo", host, family)
+        return real_getaddrinfo(name, port, family, type, proto, flags | socket.AI_NUMERICHOST)
+
+    def w_gethostbyname(host: Any) -> str:
+        name = lookup_host("socket.gethostbyname", host, socket.AF_INET)
+        return real_gethostbyname(name)
+
+    def w_gethostbyname_ex(host: Any) -> Any:
+        name = lookup_host("socket.gethostbyname_ex", host, socket.AF_INET)
+        return real_gethostbyname_ex(name)
+
+    def w_gethostbyaddr(host: Any) -> Any:
+        if not loopback_ip(host):  # a reverse lookup of any other address goes to the network
+            outside("socket.gethostbyaddr", host, lookup=True)
+        return (host, [], [host])  # answered here: the system resolver is not asked
+
     watch.wrappers.update(
         f.__code__
-        for f in (w_open, w_os_open, w_mkdir, w_connect, w_start)
-        + (Watch.chain, Watch.note, Watch.disk, Watch.thread)
+        for f in (
+            w_open,
+            w_os_open,
+            w_mkdir,
+            w_connect,
+            w_start,
+            w_sock_connect,
+            w_sock_connect_ex,
+            w_create_connection,
+            w_sendto,
+            w_sendmsg,
+            w_getaddrinfo,
+            w_gethostbyname,
+            w_gethostbyname_ex,
+            w_gethostbyaddr,
+            lookup_host,
+            outside,
+        )
+        + (Watch.chain, Watch.note, Watch.disk, Watch.network, Watch.thread)
     )
     mp.setattr(builtins, "open", w_open)
     mp.setattr(io, "open", w_open)
@@ -222,6 +384,17 @@ def _watched(watch: Watch, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(os, "mkdir", w_mkdir)
     mp.setattr(sqlite3, "connect", w_connect)
     mp.setattr(threading.Thread, "start", w_start)
+    mp.setattr(socket.socket, "connect", w_sock_connect)
+    mp.setattr(socket.socket, "connect_ex", w_sock_connect_ex)
+    mp.setattr(socket, "create_connection", w_create_connection)
+    mp.setattr(socket.socket, "sendto", w_sendto)
+    mp.setattr(socket.socket, "sendmsg", w_sendmsg)
+    mp.setattr(socket, "getaddrinfo", w_getaddrinfo)
+    mp.setattr(socket, "gethostbyname", w_gethostbyname)
+    mp.setattr(socket, "gethostbyname_ex", w_gethostbyname_ex)
+    mp.setattr(socket, "gethostbyaddr", w_gethostbyaddr)
+    for name in proxy_keys():
+        mp.delenv(name, raising=False)
 
 
 def app_tasks(client: TestClient) -> list[str]:
