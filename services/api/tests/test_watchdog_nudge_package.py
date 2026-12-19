@@ -30,6 +30,7 @@ from crewhub_loops.domain import notification_lines as nl
 from crewhub_loops.domain.subtasks import compress_keys
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
+from crewhub_loops.domain.watchdog_shadow import freeze_item
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
 from crewhub_loops.plugins import bundled, hook_load
@@ -1642,6 +1643,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
     assert made == (1, 1)
     (first,) = sink
     item = shadow_setup.planned_item(first)
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
     got = planned(item.facts["batch"])
     assert [(i.ticket_key, i.level) for i in item.core.items] == [
         ("CL-1", "agent"),
@@ -1659,6 +1661,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
         )
     assert again == (0, 0)
     item = shadow_setup.planned_item(sink[0])
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
     assert item.core.items == () and planned(item.facts["batch"]) == item.core
     # a third ticket, another agent's, falls due in the same window: core makes ITS notice only
     # (the first agent is still inside its window), and the built-in agrees on that answer
@@ -1670,6 +1673,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(
         )
     assert some == (1, 0)
     item = shadow_setup.planned_item(sink[0])
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
     assert [(i.ticket_key, i.level) for i in item.core.items] == [("CL-3", "agent")]
     assert planned(item.facts["batch"]) == item.core
 
@@ -1757,6 +1761,7 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     differing = []
     for raw in raws:
         item = shadow_setup.compose_item(raw)
+        assert freeze_item(item).core == item.core  # what the shadow's submit would keep
         got = compose(item.facts["input"])
         if got != item.core:
             differing.append((raw.kind, raw.core_text, got))
@@ -1834,6 +1839,7 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(
         assert len(raws) == (0 if mode is None else 2)
         for raw in raws:
             item = shadow_setup.delivery_item(raw)
+            assert freeze_item(item).core == item.core  # what the shadow's submit would keep
             got = shadow_setup.normalise(check(item.facts["facts"]))
             assert got == shadow_setup.normalise(item.core), (mode, raw)
             assert item.project_id == "pr_1" and raw.ticket_key == "CL-1"

@@ -766,6 +766,8 @@ def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_sha
         watchdog.tick(db, None, now=NOW, cfg=cfg, first_tick=False, sink=into)
     assert sink, "the stalled episode was asked about"
     items = shadow_setup.items_of(sink, cfg)
+    for built in items:
+        assert ws.freeze_item(built).core == built.core  # none is refused at the submit
     assert [(i.hook, i.project_id) for i in items] == [("on_observation", "pr_1")] * len(sink)
     assert dump(plain) == dump(shadowed)  # every table, every column
 
