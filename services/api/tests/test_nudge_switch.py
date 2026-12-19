@@ -25,25 +25,25 @@ VALUES = {
 
 class Db:
     def __init__(self) -> None:
-        self.conn = sqlite3.connect(":memory:")
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(
+        self.lite = sqlite3.connect(":memory:")
+        self.lite.row_factory = sqlite3.Row
+        self.lite.executescript(
             "CREATE TABLE project_features (project_id TEXT, key TEXT, value TEXT);"
             "CREATE TABLE tickets (id TEXT, project_id TEXT);"
         )
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-        return self.conn.execute(sql, params).fetchall()
+        return self.lite.execute(sql, params).fetchall()
 
     def query_one(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Row | None:
-        return self.conn.execute(sql, params).fetchone()
+        return self.lite.execute(sql, params).fetchone()
 
 
 @pytest.mark.parametrize("stored", list(VALUES))
 def test_only_the_literal_true_is_on_at_every_site(stored: str) -> None:
     db = Db()
-    db.conn.execute("INSERT INTO project_features VALUES ('p', 'watchdog_nudge', ?)", (stored,))
-    db.conn.execute("INSERT INTO tickets VALUES ('t', 'p')")
+    db.lite.execute("INSERT INTO project_features VALUES ('p', 'watchdog_nudge', ?)", (stored,))
+    db.lite.execute("INSERT INTO tickets VALUES ('t', 'p')")
     want = VALUES[stored]
     assert intervenes(db, "p") is want  # type: ignore[arg-type]
     assert (intervening_projects(db) == {"p"}) is want  # type: ignore[arg-type]
