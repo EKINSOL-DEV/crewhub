@@ -317,9 +317,10 @@ class EventsResponse(Response):
 
 
 class ProjectAccessRevisedPayload(Response):
-    """`project-access.revised` (CL-853): a project's access got a new revision (a seed, a save, a
-    restore, a conversion, a marking, a legacy recomputation, a Lead triage sync, a definition
-    save). Ids only: what changed is read from the revision."""
+    """`project-access.revised` (CL-853): a project's access got a new revision. `plan_kind` is
+    one of migration 115's closed list: seed, new_project, new_person, demotion, promotion, save,
+    restore, compat (a legacy recomputation), lead_triage, marking, conversion, definition. Ids
+    only: what changed is read from the revision."""
 
     project_id: str
     revision: int

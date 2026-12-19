@@ -12,6 +12,8 @@
 --   new_project  a project created after the seed: its revision 1, in its creating transaction (S5)
 --   new_person   an ordinary person created after the seed: Q1's mapping, a revision per project (S5)
 --   demotion     an admin demoted to member after the seed: the person mapping, a revision per project (S5)
+--   promotion    a member promoted to admin after the seed: the person's live `standard` and `admin` rows end (a human admin holds no
+--                project role, §2.3), a revision per project where a row ends (S5)
 --   save         an admin's save of role assignments (S5)
 --   restore      a restore of revision N, re-validated (S5)
 --   compat       the legacy recomputation of an agent's rows when a supporting fact changes (S5)
@@ -19,7 +21,7 @@
 --   marking      marking a person restricted (S3)
 --   conversion   converting a restricted person back (S3)
 --   definition   a role-definition or status-rule save (§2.13, S7 and S8)
--- `source` (project_roles): `standard` (Q1's person mapping: seed, new_project, new_person, demotion, save), `admin` (an admin's save), `legacy`
+-- `source` (project_roles): `standard` (Q1's person mapping: seed, new_project, new_person, demotion, save; ended by a promotion), `admin` (an admin's save), `legacy`
 -- (an agent's facts: seed, new_project, compat), `conversion` (a conversion), `auto` (the Lead triage sync). `event` (restriction_events,
 -- migration 116): `set` (marking, created restricted) and `cleared` (conversion). No writer of the plan needs another value.
 --
@@ -58,7 +60,7 @@ CREATE TABLE project_access_revisions (
     revision     INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 1),
     operation_id TEXT NOT NULL CHECK (length(operation_id) BETWEEN 1 AND 64 AND operation_id NOT GLOB '*[^A-Za-z0-9_-]*'),
     plan_kind    TEXT NOT NULL
-                 CHECK (plan_kind IN ('seed', 'new_project', 'new_person', 'demotion', 'save', 'restore', 'compat', 'lead_triage',
+                 CHECK (plan_kind IN ('seed', 'new_project', 'new_person', 'demotion', 'promotion', 'save', 'restore', 'compat', 'lead_triage',
                                       'marking', 'conversion', 'definition')),
     saved_by     TEXT NOT NULL CHECK (length(saved_by) BETWEEN 1 AND 64),
     saved_at     TEXT NOT NULL,

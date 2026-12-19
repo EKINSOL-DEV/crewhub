@@ -202,14 +202,22 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
     first is dropped for that case, inside a savepoint); the state follows the seed's row."""
     assert project_access.access_state(project_db) == "unseeded"
     assert not project_access.writes_access_rows(project_db)
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError) as refused:
         project_access.require_seeded(project_db)
+    assert (refused.value.code, refused.value.status) == ("conflict", 409)
     with project_db.write() as conn:
         assert _error(conn, REV.format(""), (1, "seed1", "seed")) == "access_not_seeded"
+        # a person's first event is never `cleared`
+        assert _error(conn, EVENT.format(""), (1, "cleared")) == "restriction_unchanged"
         for table in TABLES:  # no hidden rowid to reuse or alias
             assert _error(conn, f"SELECT rowid FROM {table}", ()) == "no such column: rowid"
+        reader = Tx(conn)  # the domain reads inside a writer's transaction too
+        # the seed's row ALONE is the fact: seeded before any revision (an installation without a project)
+        assert _error(conn, SEED.format(""), ()) == "written"
+        assert project_access.access_state(reader) == "seeded"
+        assert project_access.require_seeded(reader) == "seeded"
+        assert project_access.writes_access_rows(reader) is True
         for sql, args in (
-            (SEED.format(""), ()),
             (REV.format(""), (1, "seed1", "seed")),
             (REV.format(""), (2, "op2", "save")),
             (ROLE.format(""), ("planner", 2)),
@@ -227,7 +235,6 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
             conn.execute("ROLLBACK TO k")
             conn.execute("RELEASE k")
         assert got == {name: error for name, *_, error in CASES}
-        reader = Tx(conn)  # the domain reads inside a writer's transaction too
         states = {}
         for value in ("1", "true"):  # only exactly JSON `true` switches enforcement on
             conn.execute(
@@ -244,7 +251,16 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
         assert project_access.restricted_ids(reader) == ["u_r"]
         assert _error(conn, EVENT.format(""), (2, "cleared")) == "written"
         assert not project_access.is_restricted(reader, "u_r")
-        assert project_access.last_restriction_seq(reader) == 2
+        # the alternation is per person: a second person's first `cleared` is refused, a `set` written
+        other = EVENT.replace("'u_r'", "'u_s'").format("")
+        assert _error(conn, other, (3, "cleared")) == "restriction_unchanged"
+        assert _error(conn, other, (3, "set")) == "written"
+        assert (
+            project_access.is_restricted(reader, "u_s"),
+            project_access.is_restricted(reader, "u_r"),
+        ) == (True, False)
+        assert project_access.restricted_ids(reader) == ["u_s"]
+        assert project_access.last_restriction_seq(reader) == 3
 
 
 def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
