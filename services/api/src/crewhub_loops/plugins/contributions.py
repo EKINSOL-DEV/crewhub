@@ -17,6 +17,7 @@ from fastapi import APIRouter
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.hooks.jobs import Job
 from crewhub_loops.hooks.registry import Declaration, Registration, Route
+from crewhub_loops.plugins.reviewed import ReviewedManifest
 
 
 class Contributor(Protocol):
@@ -57,7 +58,7 @@ def route_declarations(ctx: Contributor) -> tuple[Route, ...]:
 
 def registration(
     ctx: Contributor,
-    manifest: PluginManifest,
+    manifest: PluginManifest | ReviewedManifest,
     rank: int,
     *,
     impls: tuple[Callable[..., object], ...] = (),

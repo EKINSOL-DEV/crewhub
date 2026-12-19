@@ -21,6 +21,8 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.plugins.window import Window
 
 
 class HookCollector:
@@ -78,11 +80,11 @@ SDK2_CTX_NAMES: tuple[str, ...] = (
 
 
 class Sdk2Context(ContextBase):
-    """What the plugin sees as `ctx.manifest` is its OWN deep copy: a change to it changes nothing
-    the loader or the context decides with. The reviewed lists are taken from the manifest the
-    loader holds, when the context is built, before any plugin code runs: the commands as the
-    original tuple (the registry checks it for duplicates), the host tasks and the hosts as tuples.
-    `ctx.router` is the loader's router: it cannot be replaced."""
+    """What the plugin sees as `ctx.manifest` is its own deep copy: a change to it changes nothing
+    the loader or the context decides with. Those decisions read ONE frozen `ReviewedManifest`,
+    taken from the loader's manifest when the context is built, before any plugin code runs; the
+    loader publishes and checks the routes from the same object. `ctx.router` is the loader's
+    router: the loader refuses a start where it is not the router it built."""
 
     def __init__(
         self,
@@ -93,7 +95,9 @@ class Sdk2Context(ContextBase):
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
+        window: Callable[[], Window] | None = None,
     ) -> None:
+        self._reviewed = ReviewedManifest.of(manifest)
         super().__init__(
             manifest.model_copy(deep=True),
             db,
@@ -102,11 +106,10 @@ class Sdk2Context(ContextBase):
             secret,
             transport,
             feature_states,
+            window,
         )
-        self.hooks = HookCollector(manifest.id)
-        self._commands: tuple[str, ...] = tuple(manifest.commands)
-        self._host_tasks: tuple[str, ...] = tuple(manifest.host_tasks)
-        self._hosts: tuple[str, ...] = tuple(manifest.hosts)
+        self._plugin_id = self._reviewed.id  # decided from the frozen copy
+        self.hooks = HookCollector(self._reviewed.id)
 
     def _set_router(self, router: APIRouter) -> None:
         self._router = router
@@ -116,17 +119,18 @@ class Sdk2Context(ContextBase):
         return self._router
 
     def _allowed_hosts(self) -> list[str]:
-        return list(self._hosts)
+        return list(self._reviewed.hosts)
 
     def _require(self, command: str) -> None:
-        if command not in self._commands:
+        if command not in self._reviewed.commands:
             raise PluginError(
-                f"plugin {self.id}: it does not declare the command {command} in plugin.json",
-                plugin=self.id,
+                f"plugin {self._plugin_id}: it does not declare the command {command}"
+                " in plugin.json",
+                plugin=self._plugin_id,
             )
 
     def _declared_host_tasks(self) -> tuple[str, ...]:
-        return self._host_tasks if "host_task.ask" in self._commands else ()
+        return self._reviewed.host_tasks if "host_task.ask" in self._reviewed.commands else ()
 
     def comment(self, ref: str, *, actor_id: str, text: str) -> sqlite3.Row:
         self._require("comment.create")

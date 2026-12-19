@@ -59,7 +59,7 @@ from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
-from crewhub_loops.plugins.window import Window, WindowControl
+from crewhub_loops.plugins.window import Window
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -174,9 +174,10 @@ class OwnTables:
 class ContextBase:
     """What a plugin context gives under every SDK: the router, the readers and writers, the
     helpers, the timers and the secret handle. When it may touch the database is ONE state
-    (`window.Window`), moved only by the loader through the control it holds (`_control`: the
-    window around `register(ctx)`, then the opening after validation and migrations), never by a
-    plugin's own call. `_SHUT_UNTIL_OPENED` is the policy of a class (read from the class): a
+    (`window.Window`), moved only by the loader, which holds the `WindowControl` (the window around
+    `register(ctx)`, then the opening after validation and migrations); the context is given a
+    function that READS the state, nothing that moves it. `_SHUT_UNTIL_OPENED` is the policy of
+    a class (read from the class): a
     context that registers BEFORE its migrations ran (the SDK 2 contexts) refuses every database
     road, `ctx.secret` included, until the window is OPEN. An SDK 1 context never refuses: its
     migrations ran before `register`."""
@@ -192,8 +193,12 @@ class ContextBase:
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
+        window: Callable[[], Window] | None = None,
     ) -> None:
         self.id = manifest.id
+        self._plugin_id = (
+            manifest.id
+        )  # what the context DECIDES with: ctx.id is the plugin's to read
         # CL-852 (S3): who is switched on where is read through the feature state store; a context
         # built without the app's own (a test) gets one of its own, which checks as it reads
         self._states = feature_states if feature_states is not None else FeatureStateStore()
@@ -206,7 +211,8 @@ class ContextBase:
         self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
-        self._control = WindowControl()
+        # the loader keeps the control that moves it; the context only reads the state
+        self._state_of = window if window is not None else (lambda: Window.BUILT)
         self._warned: set[str] = set()
 
     def _set_router(self, router: APIRouter) -> None:
@@ -217,32 +223,32 @@ class ContextBase:
 
     @property
     def _in_register(self) -> bool:
-        return self._control.state is Window.REGISTERING
+        return self._state_of() is Window.REGISTERING
 
-    def _gate(self) -> None:
+    def _gate_database(self) -> None:
         """Called before EVERY use of the database. While the database is shut it refuses here, in
         one place, for every name present and future (a plugin that registered before its tables
         exist must not touch the database, so the start stops with `hooks_invalid`)."""
-        if type(self)._SHUT_UNTIL_OPENED and self._control.state is not Window.OPEN:
+        if type(self)._SHUT_UNTIL_OPENED and self._state_of() is not Window.OPEN:
             raise PluginError(
-                f"plugin {self.id}: the database is not open yet: use it in a route or a timer,"
-                " not while register(ctx) runs",
+                f"plugin {self._plugin_id}: the database is not open yet: use it in a route or"
+                " a timer, not while register(ctx) runs",
                 reason="hooks_invalid",
-                plugin=self.id,
+                plugin=self._plugin_id,
             )
 
     def secret(self, name: str) -> str | None:
         """The value of a secret this plugin declares (a human admin set it on the Settings
         screen), None when it is not set or cannot be opened; any other name is refused. It reads
         the secret store, so it passes the same gate as every database road."""
-        self._gate()
+        self._gate_database()
         return self._secret(name)
 
     @property
     def _db(self) -> Database:
         """The database, the ONLY way a context reaches it (a test reads the source for any other
         use of `_database`)."""
-        self._gate()
+        self._gate_database()
         return self._database
 
     def _removed(self, name: str) -> NoReturn:
@@ -256,16 +262,16 @@ class ContextBase:
             log.warning(
                 "plugin %s: %s was removed in CL-768 (crewhub runs on one computer):"
                 " use ctx.this_machine()",
-                self.id,
+                self._plugin_id,
                 name,
             )
         if self._in_register:
             raise PluginError(
-                f"plugin {self.id}: {REMOVED_SENTENCE} (it uses {name}, removed in CL-768)",
+                f"plugin {self._plugin_id}: {REMOVED_SENTENCE} (it uses {name}, removed in CL-768)",
                 reason="sdk_removed",
-                plugin=self.id,
+                plugin=self._plugin_id,
             )
-        raise ApiError("conflict", REMOVED_SENTENCE, {"plugin": self.id, "removed": name})
+        raise ApiError("conflict", REMOVED_SENTENCE, {"plugin": self._plugin_id, "removed": name})
 
     @property
     def read(self) -> Reader:
@@ -274,7 +280,7 @@ class ContextBase:
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
         with write_tx(self._db, self._bus) as tx:
-            yield OwnTables(tx, self.id)
+            yield OwnTables(tx, self._plugin_id)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""
@@ -357,13 +363,13 @@ class ContextBase:
         CL-713. Read through the feature state store (CL-852 S3): the same rows as before."""
         return [
             EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
-            for r in feature_enablement.enabled_in(self._db, self._states, self.id, limit)
+            for r in feature_enablement.enabled_in(self._db, self._states, self._plugin_id, limit)
         ]
 
     def enabled_by(self, project_id: str) -> str | None:
         """Who switched THIS plugin on (or last changed it) for the project, enabled or not; None
         when there is no row. CL-713."""
-        return feature_enablement.enabled_by(self._db, self._states, project_id, self.id)
+        return feature_enablement.enabled_by(self._db, self._states, project_id, self._plugin_id)
 
     def _declared_host_tasks(self) -> tuple[str, ...]:
         """The host tasks this plugin may ask for: its manifest's list (SDK 1). An SDK 2 context
@@ -389,7 +395,7 @@ class ContextBase:
         plugin: plugins are trusted code."""
         host = host_tasks.plugin_ask_host(
             self._db,
-            plugin=self.id,
+            plugin=self._plugin_id,
             declared=self._declared_host_tasks(),
             task=name,
             is_human=asked_by.is_human,
@@ -398,7 +404,7 @@ class ContextBase:
         return host_tasks.ask(
             self._db,
             self._bus,
-            plugin=self.id,
+            plugin=self._plugin_id,
             task=name,
             values=values,
             host_id=host,
@@ -408,27 +414,30 @@ class ContextBase:
     def host_task_result(self, task_id: str) -> dict[str, Any] | None:
         """One of THIS plugin's tasks as it stands now (`state`, `answer`, and with `ok` its
         `version` and `result`), or None (an unknown id, or another plugin's)."""
-        return host_tasks.result_of(self._db, self.id, task_id)
+        return host_tasks.result_of(self._db, self._plugin_id, task_id)
 
     def http(self) -> httpx.Client:
         """An HTTP client that reaches only the hosts declared in plugin.json."""
-        return plugin_client(self.id, self._allowed_hosts(), self._transport)
+        return plugin_client(self._plugin_id, self._allowed_hosts(), self._transport)
 
     def every(self, seconds: int, fn: Callable[[], None]) -> None:
         """Run `fn()` every `seconds` (60 to 86400), called from `register(ctx)`. The timer is
         started by the loader after every plugin loaded, and stops with the app. `fn` is plain
         sync code (the database is synchronous): it runs in a worker thread, one run at a time."""
         if isinstance(seconds, bool) or not isinstance(seconds, int):
-            raise PluginError(f"plugin {self.id}: ctx.every takes a whole number of seconds")
+            raise PluginError(
+                f"plugin {self._plugin_id}: ctx.every takes a whole number of seconds"
+            )
         if not EVERY_MIN_SECONDS <= seconds <= EVERY_MAX_SECONDS:
             raise PluginError(
-                f"plugin {self.id}: ctx.every runs at most once a minute and at least once a day"
+                f"plugin {self._plugin_id}: ctx.every runs at most once a minute and at least"
+                " once a day"
                 f" ({EVERY_MIN_SECONDS} to {EVERY_MAX_SECONDS} seconds), not {seconds}"
             )
         if not callable(fn):
-            raise PluginError(f"plugin {self.id}: ctx.every takes a function to call")
+            raise PluginError(f"plugin {self._plugin_id}: ctx.every takes a function to call")
         if len(self.timers) >= EVERY_MAX_PER_PLUGIN:
-            raise PluginError(f"plugin {self.id}: at most {EVERY_MAX_PER_PLUGIN} timers")
+            raise PluginError(f"plugin {self._plugin_id}: at most {EVERY_MAX_PER_PLUGIN} timers")
         self.timers.append((seconds, fn))
 
 
@@ -448,8 +457,9 @@ class PluginContext(ContextBase):
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
+        window: Callable[[], Window] | None = None,
     ) -> None:
-        super().__init__(manifest, db, bus, router, secret, transport, feature_states)
+        super().__init__(manifest, db, bus, router, secret, transport, feature_states, window)
         self.undo: list[Callable[[], None]] = []
 
     @property

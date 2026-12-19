@@ -7,7 +7,7 @@ context shows the state read-only, and a test fails when any module besides the 
 the control, the state or the policy."""
 
 import enum
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 
@@ -26,6 +26,10 @@ class WindowControl:
     @property
     def state(self) -> Window:
         return self._state
+
+    def reader(self) -> Callable[[], Window]:
+        """The ONLY thing a context is given: a function that reads the state."""
+        return lambda: self._state
 
     @contextmanager
     def register(self) -> Iterator[None]:

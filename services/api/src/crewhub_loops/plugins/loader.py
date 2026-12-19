@@ -41,7 +41,9 @@ from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
+from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.secrets import SecretStore
+from crewhub_loops.plugins.window import WindowControl
 from crewhub_loops.semver import satisfies
 from crewhub_loops.settings import Settings
 
@@ -302,7 +304,9 @@ def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     return found is not None and found.enabled
 
 
-def _refuse_routes_without_a_project(manifest: PluginManifest, router: APIRouter) -> None:
+def _refuse_routes_without_a_project(
+    manifest: PluginManifest | ReviewedManifest, router: APIRouter
+) -> None:
     """CL-273: the project switch is checked from `{slug}` or `{ref}` in the path. A route with
     neither is not held to it, so the start stops (like every other plugin refusal, one sentence
     naming the plugin and the route) unless plugin.json declares it under `installationWide`."""
@@ -411,7 +415,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 stopped_at = folder.name
                 _load_one(app, state, registry, secrets, transport, folder, manifest)
         stopped_at = ""  # an SDK 2 refusal names its own plugin
-        guards: dict[str, params.Depends] = {}
+        built: dict[str, _Built] = {}  # the loader's own record of what it built per SDK 2 plugin
         prepared = hook_load.prepare(
             manifests=[m for _, m in found],
             sdk1_contexts={
@@ -421,15 +425,13 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             },
             sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
             load_module=_load_module,
-            make_context=lambda manifest: _sdk2_context(
-                state, secrets, transport, manifest, guards
-            ),
-            refuse_routes=lambda manifest, ctx: _refuse_sdk2_routes(manifest, ctx, guards),
+            make_context=lambda manifest: _sdk2_context(state, secrets, transport, manifest, built),
+            refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, built),
         )
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through
-            _mount_sdk2(app, registry, manifest, prepared.contexts[manifest.id])
+            _mount_sdk2(app, registry, manifest, prepared, built[manifest.id])
         hook_load.activate(
             prepared, services=state.services, db=state.db, states=state.feature_states
         )
@@ -499,6 +501,15 @@ def _migrate_sdk2(
     )
 
 
+@dataclass
+class _Built:
+    """What the loader built for one SDK 2 plugin, kept in its OWN table: the router object it
+    mounts and the guard on it. Nothing here is reachable from the plugin's context."""
+
+    router: APIRouter
+    guard: params.Depends
+
+
 def _plugin_router(manifest: PluginManifest) -> APIRouter:
     """A plugin's router, prefixed and guarded when it is BUILT (before its `register` runs): the
     guard cannot be added later through `include_router`, which the boot checks forbid."""
@@ -509,7 +520,7 @@ def _plugin_router(manifest: PluginManifest) -> APIRouter:
 
 
 def _refuse_sdk2_routes(
-    manifest: PluginManifest, ctx: Sdk2Context, guards: dict[str, params.Depends]
+    manifest: ReviewedManifest, ctx: Sdk2Context, built: dict[str, _Built]
 ) -> None:
     """Every route check of the start, run on ONE SDK 2 plugin's router before anything is
     published or migrated: the router is the loader's own (the context cannot replace it); each
@@ -523,8 +534,9 @@ def _refuse_sdk2_routes(
     )
 
     prefix = f"/api/plugins/{manifest.id}"
-    guard = guards[manifest.id]
-    for route in ctx.router.routes:
+    router, guard = built[manifest.id].router, built[manifest.id].guard
+    _refuse_a_replaced_router(manifest.id, ctx, router)
+    for route in router.routes:
         path = getattr(route, "path", "")
         if isinstance(route, APIRoute) and not (
             path.startswith(prefix + "/") and guard in route.dependencies
@@ -535,10 +547,10 @@ def _refuse_sdk2_routes(
                 reason="hooks_invalid",
                 plugin=manifest.id,
             )
-    _refuse_routes_without_a_project(manifest, ctx.router)
+    _refuse_routes_without_a_project(manifest, router)
     scratch = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     try:
-        scratch.include_router(ctx.router)
+        scratch.include_router(router)
         assert_plain_inclusions(scratch)
         assert_routes_guarded(scratch)
         assert_route_kinds_known(scratch)
@@ -548,6 +560,15 @@ def _refuse_sdk2_routes(
             reason="hooks_invalid",
             plugin=manifest.id,
         ) from None
+
+
+def _refuse_a_replaced_router(plugin_id: str, ctx: Sdk2Context, router: APIRouter) -> None:
+    if ctx.router is not router:
+        raise PluginError(
+            f"plugin {plugin_id}: ctx.router is not the router the loader built",
+            reason="hooks_invalid",
+            plugin=plugin_id,
+        )
 
 
 def _mount_router(app: FastAPI, router: APIRouter) -> None:
@@ -565,11 +586,12 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
     secrets: SecretStore,
     transport,
     manifest: PluginManifest,
-    guards: dict[str, params.Depends],
-) -> Sdk2Context:
+    built: dict[str, _Built],
+) -> tuple[Sdk2Context, WindowControl]:
     router = _plugin_router(manifest)
-    guards[manifest.id] = router.dependencies[0]  # the loader's own record of its guard
-    return Sdk2Context(
+    built[manifest.id] = _Built(router, router.dependencies[0])  # the loader's own record
+    control = WindowControl()  # the loader keeps it; the context is given a reader only
+    ctx = Sdk2Context(
         manifest,
         state.db,
         state.bus,
@@ -577,16 +599,25 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
         secrets.reader_for(manifest.id, manifest.secrets),
         transport,
         state.feature_states,
+        control.reader(),
     )
+    return ctx, control
 
 
 def _mount_sdk2(
-    app: FastAPI, registry: PluginRegistry, manifest: PluginManifest, ctx: Sdk2Context
+    app: FastAPI,
+    registry: PluginRegistry,
+    manifest: PluginManifest,
+    prepared: hook_load.Prepared,
+    built: _Built,
 ) -> None:
-    """After every SDK 2 migration: open the plugin's database, mount the same router object, and
-    keep the context the timers read."""
-    ctx._control.open()  # noqa: SLF001  (validated and migrated: the loader opens it)
-    _mount_router(app, ctx.router)
+    """After every SDK 2 migration: refuse a context whose router is not the loader's, open the
+    plugin's database, mount the loader's own router object, and keep the context the timers
+    read."""
+    ctx = prepared.contexts[manifest.id]
+    _refuse_a_replaced_router(manifest.id, ctx, built.router)
+    prepared.controls[manifest.id].open()  # validated and migrated: the loader opens it
+    _mount_router(app, built.router)
     registry.installed[manifest.id].context = ctx
 
 
@@ -604,6 +635,7 @@ def _load_one(  # type: ignore[no-untyped-def]
     installed, before = _migrate(state, manifest, folder)
     module = _load_module(manifest, folder)
     router = _plugin_router(manifest)
+    control = WindowControl()
     ctx = PluginContext(
         manifest,
         state.db,
@@ -612,10 +644,11 @@ def _load_one(  # type: ignore[no-untyped-def]
         secrets.reader_for(manifest.id, manifest.secrets),
         transport,
         state.feature_states,
+        control.reader(),
     )
     try:
         # a name the SDK removed refuses with `sdk_removed` inside the window (CL-768)
-        with ctx._control.register():  # noqa: SLF001
+        with control.register():
             module.register(ctx)
     except PluginError:
         raise

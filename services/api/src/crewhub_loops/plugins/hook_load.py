@@ -42,7 +42,9 @@ from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
+from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.sdk1_adapter import undo_declarations
+from crewhub_loops.plugins.window import WindowControl
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.context import PluginContext
@@ -98,7 +100,11 @@ def refuse_bad_capabilities(manifest: PluginManifest) -> None:
 
 
 def collect(
-    manifest: PluginManifest, module: ModuleType, ctx: Sdk2Context, rank: int
+    manifest: PluginManifest,
+    module: ModuleType,
+    ctx: Sdk2Context,
+    control: WindowControl,
+    rank: int,
 ) -> Registration:
     """Run `register(ctx)` of one SDK 2 plugin, inside the context's registration window (the
     database is shut, nothing is migrated yet), and return what it contributed: its hook
@@ -107,7 +113,7 @@ def collect(
     an `async def` or a generator would return an object and run no code, which would look like
     "registered nothing"."""
     try:
-        with ctx._control.register():  # noqa: SLF001  (the loader's window)
+        with control.register():  # the loader's window
             returned = module.register(ctx)
     except PluginError as exc:
         exc.plugin = manifest.id  # whatever the plugin wrote, the folder being loaded is named
@@ -129,7 +135,7 @@ def collect(
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    return registration(ctx, manifest, rank, impls=impls)
+    return registration(ctx, ctx._reviewed, rank, impls=impls)  # noqa: SLF001  (the frozen one)
 
 
 _LOST: set[str] = set()  # the observation lines already logged in this process
@@ -260,6 +266,7 @@ class Prepared:
     graph: Graph
     ordered: list[tuple[Path, PluginManifest]]
     contexts: dict[str, Sdk2Context]
+    controls: dict[str, WindowControl]  # the loader's: it opens each plugin's window
 
 
 def prepare(
@@ -268,8 +275,10 @@ def prepare(
     sdk1_contexts: Mapping[str, "PluginContext"],
     sdk2: Sequence[tuple[Path, PluginManifest]],
     load_module: Callable[[PluginManifest, Path], ModuleType],
-    make_context: Callable[[PluginManifest], Sdk2Context] = lambda manifest: _no_sdk2(),
-    refuse_routes: Callable[[PluginManifest, Sdk2Context], None] = lambda manifest, ctx: None,
+    make_context: Callable[[PluginManifest], tuple[Sdk2Context, WindowControl]] = lambda m: (
+        _no_sdk2()
+    ),
+    refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
 ) -> Prepared:
     """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
     come from the whole dependency graph, a path through an SDK 1 plugin included);
@@ -290,14 +299,16 @@ def prepare(
     by_id = {m.id: m for m in manifests}
     regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
-    contexts = {
-        manifest.id: make_context(manifest) for _, manifest in ordered
-    }  # every router first
+    built = {m.id: make_context(m) for _, m in ordered}  # every router first
+    contexts = {pid: ctx for pid, (ctx, _) in built.items()}
+    controls = {pid: control for pid, (_, control) in built.items()}
     for folder, manifest in ordered:
         module = load_module(manifest, folder)
-        regs.append(collect(manifest, module, contexts[manifest.id], ranks[manifest.id]))
+        ctx, control = built[manifest.id]
+        regs.append(collect(manifest, module, ctx, control, ranks[manifest.id]))
     for _, manifest in ordered:  # every route check, before anything is published or migrated
-        refuse_routes(manifest, contexts[manifest.id])
+        ctx = contexts[manifest.id]
+        refuse_routes(ctx._reviewed, ctx)  # noqa: SLF001  (the frozen manifest)
     regs.append(Registration(AUTOMATIONS_ID, (_automations_observed,), graph.ranks[AUTOMATIONS_ID]))
     registry = Registry(SPECS)
     refused: HookRegistrationError | None = None
@@ -314,10 +325,10 @@ def prepare(
             reason="hooks_invalid",
             plugin=who or "",
         )
-    return Prepared(registry, graph, ordered, contexts)
+    return Prepared(registry, graph, ordered, contexts, controls)
 
 
-def _no_sdk2() -> Sdk2Context:
+def _no_sdk2() -> tuple[Sdk2Context, WindowControl]:
     raise RuntimeError("an SDK 2 plugin needs the loader's make_context")
 
 
