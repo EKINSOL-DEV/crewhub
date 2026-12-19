@@ -28,7 +28,11 @@ class ChildStartedError(Exception):
 
 
 class RejectedError(Exception):
-    """What the release client raises for a 401 (a CliError there)."""
+    """What the release client raises for an API error (its CliError: "code: message", and the HTTP status)."""
+
+    def __init__(self, code, status=401):
+        super().__init__(f"{code}: refused")
+        self.status = status
 
 
 @pytest.fixture
@@ -38,7 +42,7 @@ def mac(monkeypatch):
     )
     state.presented = []  # when the launcher presented the lane key to the API (the fake release client below)
     # the API that answers now
-    state.answer = lambda: {"principal": {"id": "lane-watch", "kind": "agent"}}
+    state.answer = lambda: {"lanes": [], "watcher_age_s": None}
 
     class FakePath(PosixPath):
         def resolve(self):
@@ -58,16 +62,16 @@ def mac(monkeypatch):
     monkeypatch.setattr(service_jobs, "Path", FakePath)
     monkeypatch.setattr(service_jobs, "__file__", f"{XD}/bin/service_jobs.py")
 
-    class FakeApi:  # the release's client: `GET /api/auth/me` with the agent's own key file
+    class FakeApi:  # the release's client: the lane state read with the agent's own key file
         def __init__(self, agent, **_options):
             assert agent == "lane-watch"
 
         def request(self, method, path, timeout):
-            assert (method, path) == ("GET", "/api/auth/me") and timeout <= 2.0
+            assert (method, path) == ("GET", "/api/lane-watch/state") and timeout <= 2.0
             state.presented.append(state.now)
             return state.answer()
 
-    client = SimpleNamespace(agent_name=lambda: "lane-watch", Api=FakeApi)
+    client = SimpleNamespace(Api=FakeApi)
     monkeypatch.setattr(service_jobs, "_release_client", lambda: client)
     monkeypatch.setattr(
         service_jobs, "sys", SimpleNamespace(platform="darwin", path=[], stderr=state.log)
@@ -217,18 +221,19 @@ def test_a_stop_that_arrives_while_the_child_is_created_reaches_it_exactly_once(
     [
         # an older key file restored, or the key revoked or replaced since provisioning
         RejectedError("invalid_api_key"),
-        {"principal": {"id": "host-watch", "kind": "agent"}},  # the file holds another agent's key
-        {"principal": {"id": "lane-watch", "kind": "user"}},
-        {},
+        RejectedError("agent_disabled", 403),
+        RejectedError("too_many_attempts", 429),
+        RejectedError("internal_error", 500),
+        ConnectionResetError(),
     ],
 )
-def test_lane_watch_starts_only_on_a_key_the_live_api_accepts_now_and_backs_off(mac, answer):
-    """CL-843 (review r1): a fit lane key file (0400, no pending marker) and keys-ready are not enough: the key itself must be
-    the one the API that answers now registers for lane-watch. A rejected key is presented at most seven times in the 95 s
-    wait: the API's invalid-key limit is shared by every key (20 a minute)."""
+def test_lane_watch_waits_on_a_key_the_live_api_refuses_and_backs_off(mac, answer):
+    """CL-843 (review r1, r2): a fit lane key file (0400, no pending marker) and keys-ready are not enough: the API that
+    answers now must take the key itself. A refused key is presented at most seven times in the 95 s wait (the API paces
+    invalid keys in one limit shared by every caller). The real API's answers: `test_lane_watch_live_key.py`."""
     mac.files[READY] = stat.S_IFREG
     mac.files[KEY] = stat.S_IFREG | 0o400
-    mac.answer = Mock(side_effect=answer) if isinstance(answer, Exception) else (lambda: answer)
+    mac.answer = Mock(side_effect=answer)
     assert service_jobs.scrub_run(LANE) == 1
     mac.start.assert_not_called()
     assert mac.presented == [0, 2, 6, 14, 30, 62, 94]
@@ -237,16 +242,16 @@ def test_lane_watch_starts_only_on_a_key_the_live_api_accepts_now_and_backs_off(
 
 def test_an_api_restart_between_checks_is_judged_by_the_new_api_before_the_start(mac):
     """CL-843 (review r1): the API is replaced while the launcher waits. The lane key is judged at the moment of use, by the API
-    that answers then: the start follows the new API's own confirmation, never an earlier one."""
+    that answers then: the start follows the new API's own answer, never an earlier one."""
     mac.files[READY] = stat.S_IFREG
     mac.files[KEY] = stat.S_IFREG | 0o400
-    # the old API goes, the new one is not ready yet
+    # the old API goes, the new one does not know the key yet
     answers = iter([ConnectionResetError(), RejectedError("invalid_api_key")])
 
     def answer():
         reply = next(answers, None)
         if reply is None:
-            return {"principal": {"id": "lane-watch", "kind": "agent"}}
+            raise RejectedError("forbidden", 403)  # the new API: lane-watch before its first batch
         raise reply
 
     mac.answer = answer

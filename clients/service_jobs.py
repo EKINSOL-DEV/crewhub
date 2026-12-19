@@ -231,9 +231,14 @@ def _lane_key_ready() -> bool:
 
 
 LANE_CONFIRM = "the service to confirm the lane watcher key"
-# CL-843 (review r1): the gaps between two live checks of the lane key. The API counts every rejected key in ONE limit for all
-# keys (20 a minute, then 60 s locked for everyone: `auth/agents.py` BearerLimiter), so a key it rejects is presented at most
-# seven times in one 95 s wait (at 0, 2, 6, 14, 30, 62 and 94 s), and launchd's 30 s restart gap keeps it under four a minute.
+LANE_AGENT = "lane-watch"  # the lane plist's CREWHUB_AGENT, pinned here: the check never takes the agent from the environment
+# CL-843 (review r2): the read the lane key is presented with. lane-watch is a probe key that reads only its three
+# `/api/lane-watch` routes (`lane_watch_read.py` ACCESS); `/api/auth/me` is refused to it (403).
+LANE_CHECK_PATH = "/api/lane-watch/state"
+# CL-843 (review r1, r2): the gaps between two live checks of the lane key. The API paces only INVALID keys, in one limit for
+# all of them (20 a minute, then refused for 60 s; a valid key is never refused by it: `auth/deps.py`). A rejected key is
+# presented at most seven times in one 95 s wait (at 0, 2, 6, 14, 30, 62 and 94 s): this launcher adds few failures to that
+# shared count, while every other launcher, and every other caller with a wrong key, still counts too.
 LIVE_KEY_GAPS = (2.0, 4.0, 8.0, 16.0, 32.0)
 
 
@@ -248,22 +253,31 @@ def _release_client() -> Any:
 
 
 def _lane_key_live(deadline: float) -> bool:
-    """CL-843 (review r1): the key in the lane watcher's key file is the one the service has registered NOW, checked at the moment
-    of use: one `GET /api/auth/me` with that file, through the release's client, to the API that answers now, must name the agent
-    `CREWHUB_AGENT`. No marker file can go stale: a key revoked or replaced, a key file restored from an older install, or an API
-    restarted since an earlier check is judged on this request. The key is never printed; any failure is False."""
+    """CL-843 (review r1, r2): the key in the lane watcher's key file is a key the service has registered NOW, checked at the
+    moment of use: one `GET /api/lane-watch/state` with that file, through the release's client (the code and the connection
+    lane-watch itself uses a moment later), to the API that answers now. No marker file can go stale: a key revoked or
+    replaced, a key file restored from an older install, or an API restarted since an earlier check is judged on this request.
+
+    What the answer proves: 401 is not confirmed (an unknown, revoked or replaced key), and so is every answer but the two
+    below (a disabled agent's 403 `agent_disabled`, the limiter's 429, a server error, no answer). 200, or 403 `forbidden`
+    from the route itself, is a live registered key: the route answers 200 to an operator, a lead and lane-watch with a host
+    label, and 403 `forbidden` to lane-watch BEFORE its first batch binds that label (`lane_reads.scope_of`), to any other
+    agent and to another probe key. So this does NOT prove that the key is lane-watch's own. The gap, kept on purpose (the
+    threat is an honest mistake, and the file is written only by provisioning, 0400): another agent's VALID key inside
+    lane-watch's key file starts the watcher; its first write is then refused (`PUT /api/lane-watch/observations` takes only
+    the lane-watch key: `routers/lane_watch.py`, held at boot by `api/security.py` assert_lane_watch_write) and it exits 3, as
+    before this check existed. The key is never printed."""
     budget = deadline - time.monotonic()
     if budget <= 0:
         return False
     try:
         client = _release_client()
-        agent = client.agent_name()
-        api = client.Api(agent, labelled=False, wait_for_socket=False)
-        data = api.request("GET", "/api/auth/me", timeout=min(2.0, budget))
-    except Exception:  # noqa: BLE001 - a missing client, a refused key file, a 401 or a lost connection: not confirmed
-        return False
-    principal = data.get("principal") if isinstance(data, dict) else None
-    return isinstance(principal, dict) and principal.get("kind") == "agent" and principal.get("id") == agent
+        api = client.Api(LANE_AGENT, labelled=False, wait_for_socket=False)
+        api.request("GET", LANE_CHECK_PATH, timeout=min(2.0, budget))
+    except Exception as exc:  # noqa: BLE001 - a missing client, a refused key file, a refusal or a lost connection
+        status = getattr(exc, "status", None)
+        return status == 403 and str(exc).split(":", 1)[0] == "forbidden"
+    return True
 
 
 def _waiting_for(watcher: str, deadline: float, live_due: bool = True) -> str | None:
