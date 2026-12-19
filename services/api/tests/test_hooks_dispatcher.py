@@ -47,8 +47,8 @@ class Unit:
     misbehave: `enter` (cannot isolate), `restore` (cannot undo), `swallow` (hides the failure)."""
 
     def __init__(self, on: dict[str, set[str]] | None = None, fail: str = "") -> None:
-        self.conn = sqlite3.connect(":memory:", isolation_level=None)
-        self.conn.execute("CREATE TABLE t (v TEXT)")
+        self.connection = sqlite3.connect(":memory:", isolation_level=None)
+        self.connection.execute("CREATE TABLE t (v TEXT)")
         self.counter = 0
         self.on = on or {}
         self.fail = fail
@@ -63,22 +63,22 @@ class Unit:
         if self.fail == "enter":
             raise RuntimeError("no savepoint here")
         snapshot = self.counter
-        self.conn.execute("SAVEPOINT s")
+        self.connection.execute("SAVEPOINT s")
         try:
             yield
         except BaseException:
-            self.conn.execute("ROLLBACK TO s")
-            self.conn.execute("RELEASE s")
+            self.connection.execute("ROLLBACK TO s")
+            self.connection.execute("RELEASE s")
             if self.fail == "restore":
                 raise RuntimeError("cannot restore") from None
             self.counter = snapshot
             if self.fail == "swallow":
                 return
             raise
-        self.conn.execute("RELEASE s")
+        self.connection.execute("RELEASE s")
 
     def rows(self) -> list[str]:
-        return [r[0] for r in self.conn.execute("SELECT v FROM t ORDER BY rowid")]
+        return [r[0] for r in self.connection.execute("SELECT v FROM t ORDER BY rowid")]
 
 
 def setup(
@@ -480,8 +480,7 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     @hookimpl("note")
     def broken(log: list[str]) -> None:
-        with unit.write() as w:
-            w.execute("INSERT INTO t VALUES ('broken')")
+        unit.connection.execute("INSERT INTO t VALUES ('broken')")
         unit.counter += 10
         raise RuntimeError("secret text of a person")
 
@@ -492,8 +491,7 @@ def test_an_isolated_failure_rolls_back_its_savepoint_and_its_bookkeeping_and_th
 
     @hookimpl("note")
     def fine(log: list[str]) -> None:
-        with unit.write() as w:
-            w.execute("INSERT INTO t VALUES ('fine')")
+        unit.connection.execute("INSERT INTO t VALUES ('fine')")
         unit.counter += 1
         log.append("fine")
 
