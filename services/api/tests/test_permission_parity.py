@@ -50,7 +50,10 @@ from permission_parity_world import (
     Probe,
     World,
     as_,
+    built_since,
+    in_memory,
     make_client,
+    process_now,
 )
 
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
@@ -60,9 +63,23 @@ PROBED = ("member", "admin", "agent", "designated_lead", "operator", "router")
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
-    with record_in_memory_for_module_app():  # no write-boundary database on disk (test rule 2)
-        for client in make_client(tmp_path_factory.mktemp("parity")):
-            yield World(client)
+    # no database, key file or worker of the app's own (test rule 2; `in_memory`)
+    folder = tmp_path_factory.mktemp("parity")
+    before = process_now()
+    with record_in_memory_for_module_app(), in_memory():
+        for client in make_client(folder):
+            yield World(client, built=built_since(before, folder))
+
+
+def test_building_the_world_writes_no_file_and_starts_no_thread(world: World) -> None:
+    """Test rule 2 for the world itself: building it (the app's start and the world's seeds) opens
+    no file, starts no worker and leaves only the upload store's two empty folders."""
+    assert world.built is not None
+    assert world.built.threads == (), f"building the world started {world.built.threads}"
+    assert world.built.open_files == 0, (
+        f"building the world left {world.built.open_files} files open"
+    )
+    assert world.built.folder == ("uploads/", "uploads/.tmp/"), f"on disk: {world.built.folder}"
 
 
 def soon() -> str:

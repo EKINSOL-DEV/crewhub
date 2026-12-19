@@ -9,12 +9,14 @@ state (400, 404, 409, 422), which is not a refusal of the caller.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -81,17 +83,92 @@ CREWHUB_LEAD = Principal(
 ADMIN2 = Principal(id="admin-b", kind="user", display_name="B", via="session", role="admin")
 
 
+# The app's own workers and files that building the world would start or write (test rule 2): the
+# permission observer's database and thread, the write-boundary record's thread (its database is
+# already in memory, `conftest.record_in_memory_for_module_app`), the uploads janitor's thread, the
+# device-cookie key file and the plugin-secrets key file. Each key is generated here, in memory, once
+# per world (never a real key). Left: the uploads folder and its `.tmp` (two empty folders the
+# upload store makes at start; a probe that uploads writes there).
+@contextlib.contextmanager
+def in_memory() -> Iterator[None]:
+    from crewhub_loops.api.routers import events
+    from crewhub_loops.auth import setup as auth_setup
+    from crewhub_loops.auth.permission_observer import Observer
+    from crewhub_loops.auth.write_boundary_record import Recorder
+    from crewhub_loops.plugins import secrets as plugin_secrets
+    from crewhub_loops.uploads.janitor import Janitor
+
+    device_key = os.urandom(32)
+    secrets_key = plugin_secrets.Key(os.urandom(32))
+    with contextlib.ExitStack() as stack:
+        mp = stack.enter_context(pytest.MonkeyPatch.context())
+        for worker in (Observer, Recorder, Janitor):
+            mp.setattr(worker, "start", lambda self: None)
+        for module in (auth_setup, events):
+            mp.setattr(module, "load_or_create_key", lambda state_dir: device_key)
+        mp.setattr(plugin_secrets, "read_key_file", lambda path: ("ready", secrets_key))
+        yield
+
+
+# The test client's own threads (its event loop's portal and that loop's worker pool): not the app's.
+CLIENT_THREADS = ("asyncio-portal-", "AnyIO worker thread")
+
+
+@dataclass(frozen=True)
+class Process:
+    """What the test process holds at one moment: its threads and its open regular files."""
+
+    threads: frozenset[int]
+    files: frozenset[tuple[int, int]]
+
+
+def process_now() -> Process:
+    import stat
+    import threading
+
+    fd_dir = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"
+    files = set()
+    for name in os.listdir(fd_dir):
+        try:
+            info = os.fstat(int(name))
+        except OSError:  # the listing's own descriptor, closed by now
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.add((info.st_dev, info.st_ino))
+    return Process(frozenset(t.ident or 0 for t in threading.enumerate()), frozenset(files))
+
+
+@dataclass(frozen=True)
+class Built:
+    """What building the world left: new threads (by name), new open files, the folder's entries."""
+
+    threads: tuple[str, ...]
+    open_files: int
+    folder: tuple[str, ...]
+
+
+def built_since(before: Process, folder: Path) -> Built:
+    import threading
+
+    after = process_now()
+    names = sorted(
+        t.name
+        for t in threading.enumerate()
+        if (t.ident or 0) not in before.threads and not t.name.startswith(CLIENT_THREADS)
+    )
+    entries = sorted(
+        str(p.relative_to(folder)) + ("/" if p.is_dir() else "") for p in folder.rglob("*")
+    )
+    return Built(tuple(names), len(after.files - before.files), tuple(entries))
+
+
 def make_client(tmp: Path) -> Iterator[TestClient]:
-    # generated here: a plugin secret is stored under it (never a real key)
-    key = tmp / "plugin-secrets.key"
-    key.write_bytes(os.urandom(32))
-    key.chmod(0o400)
     settings = Settings(
         state_dir=tmp,
         db_path=Path(":memory:"),
         uploads_dir=tmp / "uploads",
         config_dir=CONFIG,
-        plugin_secrets_key_file=key,
+        plugin_secrets_key_file=tmp / "plugin-secrets.key",  # never made: `in_memory` gives the key
         watchdog_mode="off",
     )
     app = create_app(settings)
@@ -147,6 +224,7 @@ class World:
     features_on: set[tuple[str, str]] = field(
         default_factory=set
     )  # (project, feature) switched on by a probe's setup, so it is switched once
+    built: Built | None = None  # what building this world left behind (`built_since`)
 
     def send(self, who: Principal, method: str, url: str, **kw: Any) -> Any:
         as_(self.client, who)
