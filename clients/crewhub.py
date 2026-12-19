@@ -12955,6 +12955,9 @@ GH_LABELS, GH_LABEL_MAX = 5, 40
 GH_PR_FIELDS = "number,title,author,headRefName,baseRefName,createdAt,updatedAt,isDraft,url"
 GH_ISSUE_FIELDS = "number,title,author,createdAt,updatedAt,labels,url"
 GH_SEARCH_COMMIT_FIELDS = "sha,commit,author,url"
+# CL-888: gh itself cuts a commit down to what `reduce_gh_commits` reads (the sha, the FIRST line of the message, the commit author's name and date, the login). Without it gh prints the full commit objects, and a squash merge carries its whole PR body:
+# one page of the crewhub develop branch was 263,127 bytes against the 256 KiB read cap, `too_big`. The reducer is unchanged and still checks every field.
+GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | split("\n")[0]), author: {name: .commit.author.name, date: .commit.author.date}}, author: {login: .author.login}}]'
 GH_SEARCH_PR_FIELDS = "number,title,author,createdAt,updatedAt,isDraft,state,url"
 GH_EXIT_NOT_SIGNED_IN = 4
 
@@ -13687,7 +13690,7 @@ def run_gh_commits(values: Any, run: Callable[..., tuple[str, bytes, int | None]
     """`git.gh.commits`: ONE page (30) of the commits of a branch. The branch is percent-encoded in the query (nothing in it can end the query)."""
     from urllib.parse import quote
 
-    return _run_gh(values, {"owner", "repo", "branch", "page"}, lambda v: ["api", f"repos/{v['owner']}/{v['repo']}/commits?per_page={GH_ROWS}&page={v['page']}&sha={quote(v['branch'], safe='')}"], reduce_gh_commits, run)
+    return _run_gh(values, {"owner", "repo", "branch", "page"}, lambda v: ["api", f"repos/{v['owner']}/{v['repo']}/commits?per_page={GH_ROWS}&page={v['page']}&sha={quote(v['branch'], safe='')}", "--jq", GH_COMMITS_JQ], reduce_gh_commits, run)
 
 
 def run_gh_prs(values: Any, run: Callable[..., tuple[str, bytes, int | None]] = run_bounded_code) -> tuple[str, dict[str, Any] | None]:
@@ -13720,7 +13723,7 @@ def run_gh_search(values: Any, run: Callable[..., tuple[str, bytes, int | None]]
     where = ["--repo", f"{checked['owner']}/{checked['repo']}", "--limit", str(GH_ROWS)]
     phrase = f'"{checked["key"]}"'
     runs: tuple[tuple[str, list[str], Callable[..., dict[str, Any] | None]], ...] = (
-        ("commits", ["search", "commits", *where, "--sort", "committer-date", "--order", "desc", "--json", GH_SEARCH_COMMIT_FIELDS, "--", phrase], reduce_gh_commits),
+        ("commits", ["search", "commits", *where, "--sort", "committer-date", "--order", "desc", "--json", GH_SEARCH_COMMIT_FIELDS, "--jq", GH_COMMITS_JQ, "--", phrase], reduce_gh_commits),
         ("pullRequests", ["search", "prs", *where, "--match", "title", "--sort", "created", "--order", "desc", "--json", GH_SEARCH_PR_FIELDS, "--", phrase], reduce_gh_search_prs),
     )
     result: dict[str, list[dict[str, Any]]] = {}
