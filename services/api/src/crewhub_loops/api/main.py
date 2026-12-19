@@ -95,7 +95,8 @@ def build_state(settings: Settings) -> AppState:
     db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)
-    backup_gate.migrate(db.conn, settings)
+    with db.exclusive("start-up: the gated migration, before the app serves") as conn:
+        backup_gate.migrate(conn, settings)
     return AppState(settings=settings, db=db, bus=Bus())
 
 
@@ -229,7 +230,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # one sentence. HERE: the first point after the migrations (`build_state`), and before the
         # lifespan ends, so before uvicorn serves a request (the sockets `serve.py` bound earlier
         # only queue connections until then). As the plugin loader's refusal: logged, then raised.
-        problem, newer = owner_requests.operations_at_start(state.db.conn)
+        with state.db.exclusive("start-up: one read before the first request is served") as conn:
+            problem, newer = owner_requests.operations_at_start(conn)
         if problem is not None:
             logger.error("%s", problem)  # our own sentence (code names and table rows)
             state.db.close()

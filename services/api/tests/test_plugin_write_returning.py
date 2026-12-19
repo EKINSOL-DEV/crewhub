@@ -17,6 +17,7 @@ from crewhub_loops.plugins import sql_guard
 from crewhub_loops.plugins.context import OwnTables, PluginContext, PluginReader
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.sql_guard import authorized
+from raw_conn import unlocked
 
 
 def _world() -> Database:
@@ -41,7 +42,7 @@ def _rows(db: Database, table: str) -> list[tuple[Any, ...]]:
 
 def _own(db: Database) -> Any:
     db.conn.execute("BEGIN")  # what `write_tx` does before its block
-    return OwnTables(Tx(db.conn), "mine", db.lock)
+    return OwnTables(Tx(db.conn), "mine", db)
 
 
 def test_a_plugin_statement_writes_its_own_tables_only_whatever_it_looks_like() -> None:
@@ -144,13 +145,13 @@ def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged(
             seen["took_the_lock"] = db.lock.acquire(
                 blocking=False
             )  # the window holds it: it must NOT get it
-            db.conn.execute(
+            unlocked(db).execute(
                 "INSERT INTO tickets VALUES (2, 'slipped past the lock')"
             )  # the second net
             tried.set()
             closed.wait(5)
             with db.lock:  # after the window the lock is free and the core goes on
-                db.conn.execute("INSERT INTO tickets VALUES (3, 'after')")
+                unlocked(db).execute("INSERT INTO tickets VALUES (3, 'after')")
         except BaseException as exc:  # noqa: BLE001 - handed to the test thread
             failure.append(exc)
             tried.set()
@@ -159,10 +160,12 @@ def test_a_core_thread_waits_for_the_window_and_a_slipped_one_is_not_judged(
     worker.start()
     try:
         with pytest.raises(PluginError):
-            with authorized(db.conn, db.lock, "mine", "p_mine_", may_write=True):
+            with authorized(db, "mine", "p_mine_", may_write=True):
                 inside.set()  # the plugin's rule is set now
                 assert tried.wait(5)
-                db.conn.execute("DELETE FROM p_other_notes")  # then the plugin's own foreign write
+                unlocked(db).execute(
+                    "DELETE FROM p_other_notes"
+                )  # then the plugin's own foreign write
     finally:
         closed.set()  # (a failed assert above must not leave the worker waiting)
         worker.join(5)
@@ -216,8 +219,8 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
     other.join(5)
     assert len(outcome) == 1 and isinstance(outcome[0], PluginError)  # another thread: refused
     with pytest.raises(PluginError, match="inside a statement"):  # a window inside a window
-        with authorized(db.conn, db.lock, "mine", "p_mine_", may_write=True):
-            with authorized(db.conn, db.lock, "mine", "p_mine_", may_write=True):
+        with authorized(db, "mine", "p_mine_", may_write=True):
+            with authorized(db, "mine", "p_mine_", may_write=True):
                 pass
     tx.query("SELECT 1")  # (the refused nesting put nothing wrong back)
     tx._tx.ended = True  # what `write_tx` sets when its block is over
@@ -242,9 +245,8 @@ def test_a_transaction_sqlite_rolled_back_itself_takes_no_more_writes() -> None:
 
 def test_a_failed_window_leaves_no_nesting_mark_behind() -> None:
     db = Database(":memory:")
-    conn = db.conn
-    conn.close()
+    db.conn.close()
     with pytest.raises(sqlite3.ProgrammingError):
-        with authorized(conn, db.lock, "mine", "p_mine_", may_write=True):
+        with authorized(db, "mine", "p_mine_", may_write=True):
             pass
-    assert id(conn) not in sql_guard._OPEN  # noqa: SLF001 - the point of the case
+    assert not db.authorizer_open  # (the failed set left nothing marked)

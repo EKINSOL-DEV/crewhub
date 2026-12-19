@@ -602,7 +602,7 @@ def is_external(reader: Any, name: str) -> bool:
     return row is not None and bool(row["external"])
 
 
-def not_a_plain_lead_for(tx: Tx, actor_id: str, name: str, agent: Any) -> bool:
+def not_a_plain_lead_for(tx: Reader, actor_id: str, name: str, agent: Any) -> bool:
     """Whether an agent caller (the crewhub lead's key) may NOT write or start the lane of `name`:
     itself, anything but a plain lead (a successor, a coordinator, an operator, a launcher, the
     crewhub lead) or a protected agent. `agent` holds those columns of `name`'s row. The one list
@@ -974,8 +974,7 @@ def lane_program_dir_for_start(db: Database, *, actor: Any, name: str) -> dict[s
     none). `GET /api/lanes` is unchanged."""
     refuse_pairing(actor)
     denied = "only the owner, an operator or the crewhub lead (for a plain lead) may read this"
-    with db.lock:  # one hold for the whole read: no raw use of the shared connection outside it
-        tx = Tx(db.conn)
+    with db.reading() as tx:  # one hold for the whole read
         agent = tx.query_one(
             "SELECT role, successor_id, is_coordinator, is_operator, is_launcher, is_crewhub_lead,"
             " disabled FROM agents WHERE principal_id = ?",

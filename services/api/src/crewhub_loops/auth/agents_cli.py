@@ -174,11 +174,13 @@ def open_for_import(settings: Settings, *, dry_run: bool) -> Database:
         source = sqlite3.connect(uri, uri=True, timeout=settings.busy_timeout_ms / 1000)
         copy = Database(":memory:")
         try:
-            source.backup(copy.conn)
+            with copy.exclusive("a private in-memory copy: the backup target") as copy_conn:
+                source.backup(copy_conn)
         finally:
             source.close()
         try:
-            migrate(copy.conn)
+            with copy.exclusive("a private in-memory copy: its own migration") as copy_conn:
+                migrate(copy_conn)
         except DrainRequired as exc:  # the drain rule holds for a copy too: say it plainly
             raise inventory.ImportRefused("drain", str(exc)) from None
         except SchemaNewer as exc:  # CL-292: the database is newer than this program
@@ -188,7 +190,9 @@ def open_for_import(settings: Settings, *, dry_run: bool) -> Database:
         db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
     except SchemaNewer as exc:  # CL-292: refused before any write, exit 3
         exit_newer(exc)
-    if current_version(db.conn) != expected:
+    with db.exclusive("command line: one read of the schema version") as conn:
+        version = current_version(conn)
+    if version != expected:
         db.close()
         raise inventory.ImportRefused(
             "schema", "the database is not at the schema of this code: start the API first"

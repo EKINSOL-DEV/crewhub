@@ -304,7 +304,8 @@ def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
     backup and the switch of the release."""
     db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
     try:
-        return backup_gate.migrate(db.conn, settings, directory)
+        with db.exclusive("one-shot migrate behind the backup gate: no other thread") as conn:
+            return backup_gate.migrate(conn, settings, directory)
     finally:
         db.close()
 
