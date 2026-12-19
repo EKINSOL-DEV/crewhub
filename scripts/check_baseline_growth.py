@@ -13,7 +13,8 @@ The ONE skip is the file named by CHL_BASELINE_ADDITIONS_WORDED_FILE. Only the m
 it writes the file itself from that word (never from a file of the PR). When it is set the file
 must be a readable plain file (else this check FAILS, never skips) and every added non-blank line
 must appear in it as a whole line; a line that does not is refused. Added = a `+` line inside a
-hunk of `git diff --no-renames --unified=0 <merge base> HEAD -- <the three files>`; blank lines and
+hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the three files>` (base: the merge base of
+origin/develop and HEAD; in the merge tool's local merge commit, HEAD^1, develop's side); blank lines and
 removed lines need nothing. The baselines are read from these three fixed paths only.
 
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
@@ -71,6 +72,18 @@ def _git(*args: str) -> str:
     return done.stdout
 
 
+def _base() -> str:
+    """The revision the baselines are compared with. In the merge tool's throwaway worktree HEAD is
+    a local merge commit (HEAD^1 = develop, HEAD^2 = the PR head): develop's side, so what counts
+    is exactly what the PR adds to develop. In an ordinary run: the merge base of origin/develop
+    and HEAD."""
+    try:
+        _git("rev-parse", "--verify", "--quiet", "HEAD^2")
+    except RuntimeError:
+        return _git("merge-base", BASE_REF, "HEAD").strip()
+    return _git("rev-parse", "HEAD^1").strip()
+
+
 def main() -> int:
     worded: set[str] | None = None
     path = os.environ.get(WORD_ENV)
@@ -81,7 +94,7 @@ def main() -> int:
             print(f"FAIL: {WORD_ENV} is set but is not a readable plain file (never a skip)")
             return 1
     try:
-        base = _git("merge-base", BASE_REF, "HEAD").strip()
+        base = _base()
         diff = _git("diff", "--no-renames", "--unified=0", base, "HEAD", "--", *FILES)
     except RuntimeError:
         print(
