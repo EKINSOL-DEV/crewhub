@@ -41,7 +41,7 @@ from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
-from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS
 from crewhub_loops.hooks.registry import (
     Registration,
     Registry,
@@ -117,7 +117,12 @@ def refuse_bad_capabilities(manifest: PluginManifest) -> None:
 
 
 def collect(
-    manifest: PluginManifest, module: ModuleType, ctx: Sdk2Context, rank: int
+    manifest: PluginManifest,
+    module: ModuleType,
+    ctx: Sdk2Context,
+    rank: int,
+    *,
+    decision_owner: bool = False,
 ) -> Registration:
     """Run `register(ctx)` of one SDK 2 plugin, inside the context's registration window (the
     database is shut, nothing is migrated yet), and return what it contributed: its hook
@@ -167,7 +172,9 @@ def collect(
             and (key := spec_key(mark)) in DECISION_HOOKS
         }
     )
-    if taken:  # however a function was marked: these hooks are not open to a plugin yet (CL-859 W1)
+    # however a function was marked: these hooks are not open to a plugin yet (CL-859 W1), except to
+    # the one genuine built-in the loader names `decision_owner` (W3b)
+    if taken and not decision_owner:
         raise PluginError(
             f"plugin {manifest.id}: the hook {taken[0]} is not open to plugins yet",
             reason="hooks_invalid",
@@ -374,7 +381,15 @@ def prepare(
             with _sys_path_kept(manifest.id in isolated, manifest.id):
                 module = load_module(manifest, folder)
                 phase = "register_failed"
-                registered = collect(manifest, module, contexts[manifest.id], ranks[manifest.id])
+                registered = collect(
+                    manifest,
+                    module,
+                    contexts[manifest.id],
+                    ranks[manifest.id],
+                    # CL-859 W3b: the decision hooks are open to ONE feature, and only while it
+                    # is a genuine bundled built-in (the loader's one verdict, R1a), never by id
+                    decision_owner=manifest.id in DECISION_OWNERS and manifest.id in isolated,
+                )
             regs.append(registered)  # only after the `sys.path` check: a discard never publishes
         except PluginOwnFailure:
             if manifest.id not in isolated:

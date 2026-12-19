@@ -29,6 +29,9 @@ from typing import Any, Literal
 # then only the built-in `watchdog-nudge` (`plugins.hook_load.collect` refuses the rest). A test
 # holds this set equal to the names of `specs.DECISION_SPECS`.
 DECISION_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
+# The ONE feature that may implement them (CL-859 W3b), and only as a genuine bundled built-in
+# (`plugins/bundled.py`). Closed: a second id is a decision of the coordinator, and a test pins it.
+DECISION_OWNERS = frozenset({"watchdog-nudge"})
 
 
 @dataclass(frozen=True)

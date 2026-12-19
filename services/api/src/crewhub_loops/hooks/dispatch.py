@@ -27,7 +27,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from crewhub_loops.hooks.commands import (
     COMMAND_NAMES,
@@ -39,6 +39,7 @@ from crewhub_loops.hooks.commands import (
 )
 from crewhub_loops.hooks.errors import HookError, classify
 from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
@@ -78,6 +79,17 @@ class Outcome:
     @property
     def degraded(self) -> bool:
         return bool(self.failures)
+
+
+@dataclass(frozen=True)
+class Targeted:
+    """What `Session.run_targeted` answers. `ok` has the validated `value` (an instance of the
+    hook's result class); every other status has none and a fixed `reason` word (never a plugin's
+    text): the caller's own fail-closed path (a deny, a "nothing") is what runs."""
+
+    status: Literal["ok", "missing", "failed", "malformed"]
+    value: object = None
+    reason: str = ""
 
 
 class Dispatcher:
@@ -369,6 +381,8 @@ class Session:
         spec = d.registry.spec(spec_name)
         if spec is None:
             raise HookError(f"there is no hook named {spec_name!r}")
+        if spec.name in DECISION_HOOKS:  # CL-859 W3b: only `run_targeted` runs these, in any mode
+            raise HookError(f"hook {spec.name}: it runs only through run_targeted")
         mode = d.mode(spec.name)
         try:
             return self._call(spec, mode, project_id, kwargs)
@@ -376,6 +390,57 @@ class Session:
             if mode is not Mode.OBSERVE:
                 raise
             return self._noted(spec, "a call that could not be observed", exc)
+
+    def run_targeted(
+        self, spec_name: str, feature_id: str, *, project_id: str | None = None, **kwargs: Any
+    ) -> Targeted:
+        """CL-859 W3b: run ONE implementation of a decision hook, named by feature, and nothing
+        else: the hook must be one of `DECISION_HOOKS`, the feature one of `DECISION_OWNERS`, and
+        the table (the published registry: a discarded, removed or unavailable built-in is not in
+        it, and the dependency graph is never read) must hold exactly one implementation of that
+        hook by that feature, enabled for the project when the hook is a project hook. The mode is
+        not read: this is how the watchdog's plugin is asked, in any mode. Every refusal is a
+        `Targeted` with a fixed reason, logged once per kind and process; nothing raises into the
+        caller."""
+        d = self._d
+        spec = d.registry.spec(spec_name)
+        if spec is None or spec.name not in DECISION_HOOKS or feature_id not in DECISION_OWNERS:
+            return self._refused("not_open")
+        if set(kwargs) != set(spec.args):
+            return self._refused("bad_arguments")
+        mine = [i for i in d.registry.table.impls.get(spec.name, ()) if i.feature_id == feature_id]
+        if len(mine) != 1 or mine[0].wrapper:
+            return self._refused("absent")
+        impl = mine[0]
+        if spec.scope is Scope.PROJECT:
+            if not project_id:
+                return self._refused("bad_arguments")
+            try:
+                if not impl.core and impl.feature_id not in self.effective(project_id):
+                    return self._refused("not_enabled")
+            except Exception:  # noqa: BLE001 - the features could not be read: closed
+                return self._refused("not_enabled")
+        try:
+            result = self._run(spec, impl, kwargs)
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+            failure = Failure(
+                spec.name, impl.feature_id, project_id, classify(exc), type(exc).__name__
+            )
+            try:
+                d.observation.failure(failure)
+            except Exception:  # noqa: BLE001
+                self._noted(spec, "a failure that could not be recorded", exc)
+            return self._refused("malformed" if isinstance(exc, HookError) else "failed", exc)
+        if result is None:
+            return self._refused("malformed")
+        return Targeted("ok", result)
+
+    def _refused(self, kind: str, exc: BaseException | None = None) -> Targeted:
+        """The one refusal: a fixed word, one log line per kind and process (the exception CLASS
+        only, never a plugin's text)."""
+        self._d.warn_once("run_targeted", f"refused: {kind}", exc, key=kind)
+        status = "failed" if kind == "failed" else "malformed" if kind == "malformed" else "missing"
+        return Targeted(status, None, kind)  # type: ignore[arg-type]
 
     def _noted(self, spec: HookSpec, what: str, exc: BaseException) -> Outcome:
         try:
