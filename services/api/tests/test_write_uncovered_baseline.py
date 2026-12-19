@@ -277,6 +277,11 @@ def test_the_file_is_published_after_a_later_hook_changed_the_exit_status(
     assert _document(target)["complete"] is False
 
 
+def test_the_publisher_wraps_the_session_end_from_the_outside(finishing: Any) -> None:
+    options = finishing._WjPublisher.pytest_sessionfinish.pytest_impl
+    assert options["wrapper"] and options["tryfirst"]  # outermost: it sees every later verdict
+
+
 def test_the_publisher_is_registered_for_a_full_controller_only(finishing: Any) -> None:
     import pluggy
 
