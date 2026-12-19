@@ -9,10 +9,10 @@ import pytest
 
 from crewhub_loops.contracts.hosts import HostReportIn
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import hosts as host_service
 from crewhub_loops.domain import onboarding
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 HOST = "hs_AAAAAAAAAAAA"
 
@@ -28,7 +28,7 @@ def cli():
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(

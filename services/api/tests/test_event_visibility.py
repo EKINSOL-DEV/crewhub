@@ -12,10 +12,10 @@ from collections.abc import Iterable
 from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.contracts.events import EVENT_TYPES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import activity
 from crewhub_loops.domain.event_visibility import Viewer, feed_clause, stream_clause
 from owner_id import OWNER_ID
+from world_db import migrated
 
 TS = "2026-01-01T00:00:00.000Z"
 # the viewer classes: the feed reads `viewer_id`; the stream reads the whole `Viewer`
@@ -68,7 +68,7 @@ def _ranges(seqs: Iterable[int]) -> str:
 
 def _database() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         for pid, kind in (
             (OWNER_ID, "user"),

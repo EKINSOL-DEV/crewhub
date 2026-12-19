@@ -13,7 +13,6 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.auth import PatchAgentRequest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import (  # noqa: F401 - imported here, not inside the first test
     agent_access,
     agent_admin,
@@ -25,6 +24,7 @@ from crewhub_loops.domain import agents as agent_service
 from crewhub_loops.domain.routing import Party, route_comment, route_stalled, route_ticket_created
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 OTHER_ADMIN = Principal(
@@ -37,7 +37,7 @@ LEAD = Principal(
 
 def make() -> tuple[Database, Any]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for name, role in ((OWNER_ID, "admin"), ("other-admin", "admin")):

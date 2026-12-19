@@ -17,12 +17,12 @@ from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.plugins.context import REMOVED_SENTENCE, PluginContext, ThisMachine
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.settings import Settings
 from test_plugins import ADMIN, A, app_for, make_plugin, switch
+from world_db import migrated
 
 TABLE = "CREATE TABLE p_old_choice (host_id TEXT);"
 
@@ -105,7 +105,7 @@ def test_a_removed_call_in_register_stops_the_start_with_sdk_removed_naming_the_
 
 def test_this_machine_is_never_the_folders_only_key_and_none_without_a_local_host() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     manifest = PluginManifest.model_validate(
         {"id": "old", "version": "0.1.0", "title": "Old", "sdk": 1}
     )

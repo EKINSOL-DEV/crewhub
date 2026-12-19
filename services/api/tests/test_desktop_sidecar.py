@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from world_db import on_conn
+
 ROOT = Path(__file__).resolve().parents[3]
 ENTRY = ROOT / "apps" / "desktop" / "sidecar" / "entry.py"
 
@@ -84,7 +86,7 @@ def migrated(db) -> None:  # noqa: ANN001
     """The migrated, empty database from the set's one template (conftest: sqlite backup, 2 ms) instead of 60 migration files (70 ms)."""
     from conftest import template
 
-    template().backup(db.conn)
+    on_conn(db, template().backup)
 
 
 def test_the_serve_environment_is_names_and_paths_on_loopback_and_the_parent_watch_fires(

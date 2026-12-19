@@ -14,11 +14,11 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import report_archive, report_export, reports
 from crewhub_loops.timeutil import now_iso, utcnow
 from crewhub_loops.uploads import store
 from owner_id import OWNER_ID
+from world_db import migrated
 
 HOLDER = "abcdef0123456789"
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -43,7 +43,7 @@ def test_the_export_holds_the_live_and_archived_reports_with_their_files_and_not
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -242,7 +242,7 @@ def test_the_sweep_spares_the_live_export_and_the_janitor_never_touches_the_fold
     tmp_path: Path,
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     folder = report_export.exports_dir(tmp_path)
     store.ensure_root(tmp_path)
     folder.mkdir()
@@ -279,7 +279,7 @@ def test_an_exports_folder_that_is_a_link_is_refused_and_the_sweep_touches_only_
     tmp_path: Path,
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     store.ensure_root(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -348,6 +348,6 @@ def test_without_directory_descriptors_the_same_checks_run_path_based(
     os.utime(folder.path / "a-1.zip", (1, 1))
     os.utime(folder.path / "nested", (1, 1))
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     assert report_export.sweep_stale(db, tmp_path) == 1
     assert (folder.path / "nested").is_dir() and not (folder.path / "a-1.zip").exists()

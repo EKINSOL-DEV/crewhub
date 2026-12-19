@@ -15,11 +15,11 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.uploads import decode_worker as dw
 from crewhub_loops.uploads.intake import Received
 from crewhub_loops.uploads.service import UploadService
 from owner_id import OWNER_ID
+from world_db import migrated
 
 # a worker that greets with the given limit, then answers every job by echoing the pixel cap it was given (or sits on the job: `hang`)
 CHILD = """
@@ -154,7 +154,7 @@ def test_the_api_answers_501_with_a_sentence_not_a_500(tmp_path: Path) -> None:
         def close(self) -> None: ...
 
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     service = UploadService(db, tmp_path, worker=Refusing(), janitor=False)  # type: ignore[arg-type]
     png = tmp_path / "x.tmp"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)

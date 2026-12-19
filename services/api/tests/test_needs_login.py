@@ -13,10 +13,10 @@ from crewhub_loops.contracts.lanes import (
     ObservedSignal,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import deliveries, lanes, needs_login
 from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
+from world_db import migrated
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "clients"))
 import lane_signals  # noqa: E402
@@ -28,7 +28,7 @@ HEALTHY = "Working on AS-9.\nDone: tests pass.\n" + BOX
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     db.conn.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     with db.write() as conn:

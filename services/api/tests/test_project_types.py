@@ -13,12 +13,13 @@ from conftest import TEST_HOME, copy_tests_seed
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
+from crewhub_loops.db.migrate import MIGRATIONS_DIR
 from crewhub_loops.domain import project_types
 from crewhub_loops.domain.project_types import read_project_types
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 REPO = Path(__file__).resolve().parents[3]
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -137,7 +138,7 @@ def test_migration_061_adds_a_nullable_type_and_keeps_every_project(tmp_path: Pa
         if int(path.name.split("_")[0]) <= 60:
             shutil.copy(path, old / path.name)
     db = Database(":memory:")
-    assert migrate(db.conn, old) == 60
+    assert migrated(db, old) == 60
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -149,7 +150,7 @@ def test_migration_061_adds_a_nullable_type_and_keeps_every_project(tmp_path: Pa
             " VALUES ('p1', 'old', 'OLD', 'Old', 'lead', ?, ?)",
             (now, now),
         )
-    assert migrate(db.conn) >= 61
+    assert migrated(db) >= 61
     assert db.query_one("SELECT type FROM projects WHERE id = 'p1'")["type"] is None
     with pytest.raises(Exception, match="CHECK"):
         with db.write() as conn:

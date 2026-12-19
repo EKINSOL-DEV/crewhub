@@ -4,15 +4,16 @@ import shutil
 from pathlib import Path
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
+from crewhub_loops.db.migrate import MIGRATIONS_DIR
 from crewhub_loops.domain import features
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def test_a_fresh_database_has_chat_on(tmp_path: Path) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     assert features.get_global_feature(db, features.BUBBLES).value is True
 
 
@@ -23,7 +24,7 @@ def test_an_install_with_people_keeps_its_stored_value(tmp_path: Path) -> None:
         if int(path.name[:3]) <= 58:
             shutil.copy(path, before / path.name)
     db = Database(":memory:")
-    migrate(db.conn, before)  # an install as it was before this migration: the seeded 'false'
+    migrated(db, before)  # an install as it was before this migration: the seeded 'false'
     with db.write() as conn:
         now = now_iso()
         conn.execute(
@@ -34,7 +35,7 @@ def test_an_install_with_people_keeps_its_stored_value(tmp_path: Path) -> None:
             f"INSERT INTO users (principal_id, role, updated_at) VALUES ('{OWNER_ID}', 'admin', ?)",
             (now,),
         )
-    migrate(db.conn)  # the new migration: it finds a person and changes nothing
+    migrated(db)  # the new migration: it finds a person and changes nothing
     assert features.get_global_feature(db, features.BUBBLES).value is False
 
 
@@ -65,20 +66,20 @@ def test_keep_your_leads_going_is_on_in_a_new_install_and_never_switched_in_an_o
 ) -> None:
     """CL-455: lane wakes (mode nudge) is seeded for a fresh database only; an install with people and no stored value keeps the code default (off), a stored value stays."""
     fresh = Database(":memory:")
-    migrate(fresh.conn)
+    migrated(fresh)
     assert features.get_global_feature(fresh, features.LANE_WAKES).value == "nudge"
     assert (
         features.GLOBAL_REGISTRY[features.LANE_WAKES].default == "off"
     )  # the code default is untouched
     old = Database(":memory:")
     before = _before(tmp_path, 82)
-    migrate(old.conn, before)
+    migrated(old, before)
     _a_person(old)
-    migrate(old.conn)  # the new migration finds a person
+    migrated(old)  # the new migration finds a person
     assert features.get_global_feature(old, features.LANE_WAKES).value == "off"
     assert features.get_global_feature(old, features.LANE_WAKES).revision == 0  # nothing was stored
     kept = Database(":memory:")
-    migrate(kept.conn, before)
+    migrated(kept, before)
     with (
         kept.write() as conn
     ):  # a stored choice on a database without people (as a test or a restored copy could have)
@@ -87,5 +88,5 @@ def test_keep_your_leads_going_is_on_in_a_new_install_and_never_switched_in_an_o
             " VALUES ('lane_wakes', '\"observe\"', 3, ?, 'system')",
             (now_iso(),),
         )
-    migrate(kept.conn)
+    migrated(kept)
     assert features.get_global_feature(kept, features.LANE_WAKES).value == "observe"

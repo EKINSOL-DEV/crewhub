@@ -9,15 +9,15 @@ from crewhub_loops.api.routers.agents import agent_out
 from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
+from world_db import migrated
 
 
 def world() -> tuple[Database, dict[str, str]]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     hosts = {}
     for label in ("mac-a", "mac-off", "mac-nokey", FOLDERS_ONLY_LABEL):

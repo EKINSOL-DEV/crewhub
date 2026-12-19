@@ -21,10 +21,10 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import setup_token
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import desktop_assistant as assistant
 from crewhub_loops.domain import desktop_jobs, service_command
 from crewhub_loops.settings import Settings
+from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
 RID = "v1+" + "a" * 40
@@ -457,7 +457,7 @@ def test_every_start_drops_a_setup_code_that_was_shown_before(
 ) -> None:
     monkeypatch.setenv("CHL_AGENT_HOME", str(tmp_path))
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     setup_token.issue(db)
     assert setup_token.get(db, setup_token.DIGEST) is not None
     settings = Settings(
@@ -536,7 +536,7 @@ def test_a_readiness_file_of_an_earlier_run_never_admits_a_job(
     run_dir.mkdir(parents=True)
     (run_dir / "keys-ready").write_text("")
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     settings = Settings(
         config_dir=GENERIC, state_dir=tmp_path / "xs2/state", uploads_dir=tmp_path / "uploads", socket_path=run_dir / "api.sock",
         db_path=Path(":memory:"), watchdog_mode="off", service_profile=True,

@@ -12,6 +12,7 @@ import pytest
 
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
 from owner_id import OWNER_ID
+from world_db import on_conn
 
 LATEST = max(int(path.name.split("_")[0]) for path in MIGRATIONS_DIR.glob("*.sql"))
 _templates: dict[int, sqlite3.Connection] = {}
@@ -288,7 +289,7 @@ def test_a_fresh_database_through_the_servers_own_start_keeps_no_path_of_the_mac
     from crewhub_loops.api.main import build_state
 
     fresh = build_state(_settings(tmp_path, tmp_path / "fresh.db"))
-    assert _seeded_rows(fresh.db.conn) == 0
+    assert on_conn(fresh.db, _seeded_rows) == 0
     assert (
         fresh.db.conn.execute("SELECT id FROM claude_accounts").fetchall()[0][0] == 1
     )  # the standard account stays
@@ -304,14 +305,14 @@ def test_a_database_made_by_an_admin_tool_first_keeps_no_path_and_the_server_lat
 
     by_cli = open_db(_settings(tmp_path, tmp_path / "by_cli.db"))
     assert (
-        _seeded_rows(by_cli.conn) == 0
+        on_conn(by_cli, _seeded_rows) == 0
         and by_cli.conn.execute("SELECT COUNT(*) FROM claude_accounts").fetchone()[0] == 1
     )
     by_cli.close()
     started = build_state(
         _settings(tmp_path, tmp_path / "by_cli.db")
     )  # the server later: version > 0, nothing to settle, still none
-    assert _seeded_rows(started.db.conn) == 0
+    assert on_conn(started.db, _seeded_rows) == 0
     started.db.close()
 
 

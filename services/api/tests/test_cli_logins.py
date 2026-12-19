@@ -849,7 +849,8 @@ def test_the_request_rows_only_move_forward_and_a_demotion_voids_what_waits(app:
             "model": "opus", "effort": None, "cwd": "/home/tester/Work/x", "where": "split",
             "accountId": 1,
         }  # fmt: skip
-        assert not engine.delegations.is_protected(engine.Tx(db.conn), name), name
+        with db.reading() as reader:
+            assert not engine.delegations.is_protected(reader, name), name
         row = engine.submit(db, None, again, "lane.set", lane_body, OWNER)
         engine.decide(db, None, owner, row["id"], approve=True, owner_user_id=OWNER)
         with db.write() as conn:

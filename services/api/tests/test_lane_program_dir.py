@@ -16,7 +16,6 @@ from crewhub_loops.api.routers.inventory import lane_out
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.owner_requests import LaneSetPayload, LeadNewPayload
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import agents, export
 from crewhub_loops.domain import inventory as inv
@@ -25,6 +24,7 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 from test_lane_account import OTHER_TEAM, OWNER, STALE, world
+from world_db import migrated
 
 HOME_DIR = f"{HOME}/.codex-two"
 _spec = importlib.util.spec_from_file_location(
@@ -214,7 +214,7 @@ def test_the_export_writes_the_home_as_codex_home_and_the_import_and_the_restore
     assert f"CODEX_HOME={HOME_DIR}" in rows["press-lead"][7].split(";")
     assert "CODEX_HOME" not in rows["loop-lead"][7]
     scratch = Database(":memory:")
-    migrate(scratch.conn)
+    migrated(scratch)
     report = inv.import_inventory(
         scratch, {**sources, export.TSV: tsv}, home=HOME, timezone=inv.TIMEZONE, now=now
     )

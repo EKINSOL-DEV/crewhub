@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import features, releases
 from crewhub_loops.domain.automation_run import _apply_send_to
 from crewhub_loops.domain.comments import create_comment
@@ -24,13 +23,14 @@ from crewhub_loops.domain.release_actions import patch_release
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import to_iso
+from world_db import migrated
 
 AGENTS = ("lead", "lead2", "a1", "a2")
 
 
 def world() -> tuple[Database, str]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = to_iso(datetime(2026, 1, 1, tzinfo=UTC))
     with db.write() as conn:
         conn.execute(

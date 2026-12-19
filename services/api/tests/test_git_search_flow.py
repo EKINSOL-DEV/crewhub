@@ -16,7 +16,6 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import host_tasks
 from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.domain.projects import create_project
@@ -25,6 +24,7 @@ from crewhub_loops.plugins import migrations as plugin_migrations
 from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 FOLDER = Path(__file__).resolve().parents[3] / "plugins" / "git"
 MEMBER = Principal(
@@ -42,7 +42,7 @@ def _world(
     """A migrated in-memory database with the project `demo` (a repo, the plugin on, switched on by a member), ONE enrolled local host
     labelled `local_label`, and the Git plugin's own code registered on a bare router: (db, ctx, routes, the host's id, a ticket key)."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     plugin_migrations.apply(db, "git", FOLDER)
     now = now_iso()
     with db.write() as conn:

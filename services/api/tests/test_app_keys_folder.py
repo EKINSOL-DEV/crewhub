@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from world_db import on_conn
+
 ROOT = Path(__file__).resolve().parents[3]
 SIDECAR = ROOT / "apps" / "desktop" / "sidecar"
 
@@ -63,7 +65,7 @@ class SimpleWorld:
         from crewhub_loops.db.connection import Database
 
         db = Database(self.data / "state" / "crewhub.db")
-        template().backup(db.conn)
+        on_conn(db, template().backup)
         return db
 
     def name_lead(self, name="boing", session="default"):

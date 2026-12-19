@@ -6,10 +6,10 @@ import pytest
 
 from crewhub_loops.contracts.events import EVENT_TYPES, FEED_TYPES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import activity
 from crewhub_loops.domain.activity import REPORT_ROWS, list_activity
 from owner_id import OWNER_ID
+from world_db import migrated
 
 TS = "2026-01-01T00:00:00.000Z"
 
@@ -18,7 +18,7 @@ def test_a_type_that_is_not_in_feed_types_is_not_a_feed_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         conn.execute(
             f"INSERT INTO principals (id, kind, display_name, created_at) VALUES ('{OWNER_ID}', 'user', 'n', ?), ('boss', 'agent', 'b', ?)",

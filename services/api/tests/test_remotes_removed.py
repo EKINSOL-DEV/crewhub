@@ -27,7 +27,6 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.service import SESSION_COOKIE
 from crewhub_loops.contracts.owner_requests import RETIRED_OPERATIONS, Operation
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain import owner_requests as engine
 from crewhub_loops.domain.tx import write_tx
@@ -35,6 +34,7 @@ from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from test_cli_logins import OWNER, RAW, REPO_CONFIG, make_login, project_and_new_lead
+from world_db import migrated, on_conn
 
 ROUTE_ACCESS = Path(__file__).resolve().parents[3] / "docs" / "route-access.txt"
 GONE = (
@@ -272,7 +272,7 @@ def test_a_stored_open_request_of_a_retired_operation_is_never_listed_approved_o
 @pytest.fixture
 def db() -> Database:
     database = Database(":memory:")
-    migrate(database.conn)
+    migrated(database)
     return database
 
 
@@ -281,11 +281,11 @@ def test_the_start_check_ignores_only_the_retired_names(
 ) -> None:
     table = {str(r[0]) for r in db.conn.execute("SELECT id FROM owner_request_operations")}
     assert set(RETIRED_OPERATIONS) <= table, "the two rows stay (no migration)"
-    engine.check_operations(db.conn)  # the table holds them, the code does not: the API starts
+    on_conn(db, engine.check_operations)  # the table holds them, the code does not: the API starts
 
     db.conn.execute("INSERT INTO owner_request_operations (id) VALUES ('other.op')")
     with pytest.raises(engine.OperationsDiffer) as refused:  # a THIRD unknown name still stops it
-        engine.check_operations(db.conn)
+        on_conn(db, engine.check_operations)
     assert str(refused.value) == (
         "the owner-request operations differ: the table owner_request_operations has too many: other.op"
     )
@@ -294,7 +294,7 @@ def test_the_start_check_ignores_only_the_retired_names(
     db.conn.execute("PRAGMA foreign_keys = OFF")  # the test removes a row the table's FK would keep
     db.conn.execute("DELETE FROM owner_request_operations WHERE id = 'lane.set'")
     with pytest.raises(engine.OperationsDiffer) as refused:  # a missing name still stops it
-        engine.check_operations(db.conn)
+        on_conn(db, engine.check_operations)
     assert str(refused.value) == (
         "the owner-request operations differ: the table owner_request_operations lacks lane.set"
     )
@@ -302,7 +302,7 @@ def test_the_start_check_ignores_only_the_retired_names(
 
     for name in RETIRED_OPERATIONS:  # after the later clean-up: the table without them starts too
         db.conn.execute("DELETE FROM owner_request_operations WHERE id = ?", (name,))
-    engine.check_operations(db.conn)
+    on_conn(db, engine.check_operations)
 
     # both code lists offer a retired name again, while the table still holds its row: refused, and the sentence names the code
     for name in RETIRED_OPERATIONS:
@@ -311,7 +311,7 @@ def test_the_start_check_ignores_only_the_retired_names(
     monkeypatch.setattr(engine, "Operation", wider)
     monkeypatch.setitem(engine.ADAPTERS, "remote.add", engine.ADAPTERS["lane.set"])
     with pytest.raises(engine.OperationsDiffer) as refused:
-        engine.check_operations(db.conn)
+        on_conn(db, engine.check_operations)
     assert str(refused.value) == (
         "the owner-request operations differ:"
         " the Operation list (contracts/owner_requests.py) has too many: remote.add;"

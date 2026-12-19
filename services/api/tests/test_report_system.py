@@ -7,18 +7,18 @@ import json
 import secrets
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import automation_run, reports
 from crewhub_loops.domain import automations as rules
 from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 
 def _world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
