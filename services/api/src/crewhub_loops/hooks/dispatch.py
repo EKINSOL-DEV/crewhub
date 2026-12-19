@@ -157,12 +157,14 @@ class Dispatcher:
                 self.record_lost()
             return 0
 
-    def describe_api(self, version: str) -> dict[str, Any]:
+    def describe_api(self, version: str, ctx_names: Iterable[str] = ()) -> dict[str, Any]:
         """The hook API for a generated page: the registry's specs, commands and job limits, plus
-        the version (the caller's: this package imports nothing of the server) and every declared
-        event type. Code only; never what was loaded."""
+        the version and the names an SDK 2 plugin may use on its `ctx` (both the caller's: this
+        package imports nothing of the server) and every declared event type. Code only; never
+        what was loaded."""
         data = self.registry.describe_api()
         data["version"] = version
+        data["ctx"] = sorted(ctx_names)
         data["events"] = [
             {
                 "type": e.type,

@@ -23,8 +23,13 @@ from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.hook_context import HookContext
-from crewhub_loops.plugins.loader import _load_module, discover_plugins, read_manifest
+from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
+from crewhub_loops.plugins.loader import (
+    _load_module,
+    discover_plugins,
+    read_manifest,
+    unload_plugins,
+)
 from crewhub_loops.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -77,6 +82,11 @@ def plugin(
     if sql:
         (folder / "migrations" / "001_init.sql").write_text(sql)
     return folder
+
+
+def bare(manifest: PluginManifest) -> Sdk2Context:
+    """An SDK 2 context with no database behind it: its gate is shut, which is all `collect` meets."""
+    return Sdk2Context(manifest, None, None, APIRouter(), lambda name: None)  # type: ignore[arg-type]
 
 
 def app_for(tmp_path: Path, plugins: Path) -> Any:
@@ -187,6 +197,17 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
         if isinstance(node, ast.Attribute) and node.attr == "_database"
     }
     assert users == {("context.py", "__init__"), ("context.py", "_db")}
+    # CL-858 (S3): the registration window and the opening of the database are the loader's: no
+    # other module of the server, and no plugin folder, names them
+    window = {
+        str(path.relative_to(ROOT))
+        for base in ("services/api/src", "plugins")
+        for path in (ROOT / base).rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Attribute) and node.attr in {"_register_window", "_open_database"}
+    }
+    src = "services/api/src/crewhub_loops/plugins/"
+    assert window == {src + n for n in ("hook_load.py", "loader.py")}
     manifest = PluginManifest.model_validate(
         {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 1}
     )
@@ -196,11 +217,21 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
         with pytest.raises(PluginError) as refused:
             road()
         assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "probe")
+    with pytest.raises(RuntimeError):
+        shut._open_database()  # noqa: SLF001  (only after the registration window has closed)
+    with shut._register_window():  # noqa: SLF001
+        with pytest.raises(PluginError):
+            shut.read  # noqa: B018  (still shut inside the window)
+        with pytest.raises(RuntimeError):
+            with shut._register_window():  # noqa: SLF001  (one window, once)
+                pass
+    with pytest.raises(PluginError):
+        shut.read  # noqa: B018  (and shut after it, until the loader opens it)
     shut._open_database()  # noqa: SLF001  (the loader's call)
     assert shut.read is database and shut.secret("x") == "secret"
     old = PluginContext(manifest, database, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
     assert old.read is database  # SDK 1: open from the start
-    with pytest.raises(RuntimeError), old.registering():
+    with pytest.raises(RuntimeError), old._register_window():  # noqa: SLF001
         assert old.in_register
         raise RuntimeError
     assert not old.in_register  # closed in a finally
@@ -273,7 +304,7 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
             ("new", 2, 1),
             ("old", 1, 1),
         ]
-        assert loaded.get("old").context is not None and loaded.get("new").context is None
+        assert loaded.get("old").context is not None and loaded.get("new").context is not None
         dispatcher = services["hooks"]
         assert {s.name: dispatcher.mode(s.name) for s in SPECS} == {
             s.name: Mode.OBSERVE for s in SPECS
@@ -309,13 +340,13 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     boom = plugin(plugins, "boom", "def register(ctx):\n    raise ValueError('no')\n")
     manifest = discover_plugins(plugins)[0][1]
     with pytest.raises(PluginError, match=r"plugin boom: register\(ctx\) failed") as failed:
-        hook_load.collect(manifest, _load_module(manifest, boom), 0)
+        hook_load.collect(manifest, _load_module(manifest, boom), bare(manifest), 0)
     assert failed.value.reason == "register_failed"
-    ctx = HookContext("late")
+    ctx = bare(manifest)
     ctx.hooks.close()
     with pytest.raises(PluginError, match="inside register") as late:
         ctx.hooks.register(lambda: None)
-    assert (late.value.reason, late.value.plugin) == ("hooks_invalid", "late")
+    assert (late.value.reason, late.value.plugin) == ("hooks_invalid", "boom")
     # ranks come from the WHOLE graph: aa needs old (SDK 1), which needs zz (SDK 2)
     graph = {"aa": ["old"], "old": ["zz"], "zz": []}
     assert hook_load.dependency_ranks(graph, {"aa", "zz"}) == {"aa": 2, "old": 1, "zz": 0}
@@ -338,7 +369,7 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
         folder = plugin(plugins, name, code)
         manifest = read_manifest(folder)
         with pytest.raises(PluginError, match="returns nothing") as bad:
-            hook_load.collect(manifest, _load_module(manifest, folder), 0)
+            hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
         assert (bad.value.reason, bad.value.plugin) == ("hooks_invalid", name)
     # a failed register leaves its context closed, and its own PluginError names its folder
     kept: list[Any] = []
@@ -348,7 +379,7 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     module = _load_module(read_manifest(own), own)
     module.KEPT, module.PluginError = kept, PluginError
     with pytest.raises(PluginError) as own_error:
-        hook_load.collect(read_manifest(own), module, 0)
+        hook_load.collect(read_manifest(own), module, bare(read_manifest(own)), 0)
     assert own_error.value.plugin == "own"
     with pytest.raises(PluginError, match="inside register"):
         kept[0].hooks.register(lambda: None)
@@ -422,7 +453,8 @@ def test_an_sdk2_manifests_commands_and_host_tasks_reach_the_published_registry_
     module.register = lambda ctx: None  # type: ignore[attr-defined]
     registry = Registry(SPECS)
     if refused is None:
-        registry.publish([hook_load.collect(read_manifest(folder), module, 0)])
+        manifest = read_manifest(folder)
+        registry.publish([hook_load.collect(manifest, module, bare(manifest), 0)])
         expected = [{"feature": "asks", "commands": held[0], "host_tasks": held[1]}] if held else []
         # a feature that declares nothing holds no capabilities, and is not listed
         assert registry.describe_installed()["capabilities"] == (
@@ -438,6 +470,122 @@ def test_an_sdk2_manifests_commands_and_host_tasks_reach_the_published_registry_
         )  # only the case that bypasses the manifest read expects the registry's own class
         manifest = PluginManifest.model_validate(json.loads((folder / "plugin.json").read_text()))
         with pytest.raises(refused) as stopped_by_registry:
-            registry.publish([hook_load.collect(manifest, module, 0)])
+            registry.publish([hook_load.collect(manifest, module, bare(manifest), 0)])
         assert stopped_by_registry.value.feature_id == "asks"
         assert registry.describe_installed()["capabilities"] == []  # nothing was published
+
+
+TWIN_BODY = """
+    @ctx.router.get("/projects/{slug}/notes")
+    def notes(slug: str):
+        return {}
+
+    ctx.every(120, lambda: None)
+"""
+TWIN_SDK1 = "def register(ctx):" + TWIN_BODY + "    ctx.on_unload(lambda: None)\n"
+TWIN_SDK2 = "def register(ctx):" + TWIN_BODY
+
+
+def test_an_sdk2_plugin_contributes_routes_and_timers_exactly_as_its_sdk1_twin_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-858 (S3): the same plugin under both SDKs: its route is mounted under its own prefix
+    with the same guard and answers the same, its timer is registered, the SDK 2 context has no
+    `ctx.on_unload`, and the real unload runs with an SDK 2 plugin beside an SDK 1 one. A plugin
+    that touches the database inside `register`, even after closing its own hooks, stops the
+    start with one reason."""
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "one", TWIN_SDK1, sdk=1, sql="CREATE TABLE p_one_t (x TEXT);")
+    plugin(plugins, "two", TWIN_SDK2, sql="CREATE TABLE p_two_t (x TEXT);")
+    monkeypatch.setattr("crewhub_loops.api.main.start_plugin_timers", lambda registry: None)
+    app = app_for(tmp_path, plugins)
+    with TestClient(app) as client:
+        loaded = app.state.chl.services["plugins"]
+        data = app.state.chl.services["hooks"].registry.describe_installed()
+        assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
+            ("one", "GET", "/projects/{slug}/notes"),
+            ("two", "GET", "/projects/{slug}/notes"),
+        ]
+        assert [(j["feature"], j["cadence"]) for j in data["jobs"]] == [("one", 120), ("two", 120)]
+        mounted = {getattr(r, "path", "") for r in app.state.plugin_routes}
+        assert mounted == {f"/api/plugins/{n}/projects/{{slug}}/notes" for n in ("one", "two")}
+        answers = {n: client.get(f"/api/plugins/{n}/projects/nosuch/notes") for n in ("one", "two")}
+        assert answers["one"].status_code == answers["two"].status_code
+        assert answers["one"].json() == answers["two"].json()
+        two = loaded.installed["two"].context
+        assert [seconds for seconds, _ in two.timers] == [120]
+        assert not hasattr(two, "on_unload") and not hasattr(two, "undo")
+        unload_plugins(loaded)  # SDK 1's undo runs; an SDK 2 context has none and is skipped
+    shut = plugin(
+        tmp_path / "bad", "three", "def register(ctx):\n    ctx.hooks.close()\n    ctx.read\n"
+    )
+    manifest = read_manifest(shut)
+    with pytest.raises(PluginError) as refused:  # `read` is the database: shut while registering
+        hook_load.collect(manifest, _load_module(manifest, shut), bare(manifest), 0)
+    assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", "three")
+
+
+def test_a_refused_sdk2_route_stops_the_start_before_any_sdk2_migration_or_mounted_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-858 (S3): the first SDK 2 plugin is fine, the second names a route with no project:
+    the start stops with that reason, NO SDK 2 migration ran and no SDK 2 route was mounted."""
+    plugins = tmp_path / "plugins"
+    plugin(plugins, "aaa", TWIN_SDK2, sql="CREATE TABLE p_aaa_t (x TEXT);")
+    open_route = TWIN_SDK2.replace("/projects/{slug}/notes", "/open")
+    plugin(plugins, "zzz", open_route, sql="CREATE TABLE p_zzz_t (x TEXT);")
+    ran: list[str] = []
+    real = migrations.apply
+
+    def spy(db: Any, plugin_id: str, folder: Path) -> int:
+        ran.append(plugin_id)
+        return real(db, plugin_id, folder)
+
+    monkeypatch.setattr(migrations, "apply", spy)
+    app = app_for(tmp_path, plugins)
+    with pytest.raises(PluginError) as stopped, TestClient(app):
+        pass
+    assert (stopped.value.reason, stopped.value.plugin) == ("route_without_project", "zzz")
+    assert ran == [] and not getattr(app.state, "plugin_routes", [])
+
+
+def test_an_sdk2_context_holds_the_permissions_it_was_reviewed_with() -> None:
+    """CL-858 (S3): `ctx.comment` needs `comment.create` and a host task needs `host_task.ask`
+    and its name, read from a snapshot taken when the context was built: a later change of the
+    manifest object widens nothing. SDK 1 contexts keep reading the manifest as ever."""
+    body = {"id": "perm", "version": "1.0.0", "title": "Perm", "sdk": 2}
+    manifest = PluginManifest.model_validate(
+        body | {"requires": {"hooks": ">=2.1.0 <3.0.0"}, "hostTasks": ["git.fetch"]}
+    )
+    ctx = Sdk2Context(manifest, None, None, APIRouter(), lambda name: None)  # type: ignore[arg-type]
+    manifest.commands.append("comment.create")
+    manifest.commands.append("host_task.ask")
+    with pytest.raises(PluginError, match="comment.create") as refused:
+        ctx.comment("T-1", actor_id="a", text="x")
+    assert refused.value.plugin == "perm"
+    assert ctx._declared_host_tasks() == ()  # noqa: SLF001  (asking needs host_task.ask)
+    reviewed = PluginManifest.model_validate(
+        body
+        | {
+            "requires": {"hooks": ">=2.1.0 <3.0.0"},
+            "hostTasks": ["git.fetch"],
+            "commands": ["host_task.ask"],
+        }
+    )
+    both = Sdk2Context(reviewed, None, None, APIRouter(), lambda name: None)  # type: ignore[arg-type]
+    reviewed.host_tasks.append("git.pull")
+    assert both._declared_host_tasks() == ("git.fetch",)  # noqa: SLF001
+
+
+def test_the_sdk2_context_names_are_one_closed_list_without_the_removed_sdk1_names() -> None:
+    """CL-858 (S3): what an SDK 2 plugin may call on `ctx` is `SDK2_CTX_NAMES`, equal to the public
+    names of a context (a new name on the base class is a deliberate change of the hook API); the
+    CL-768 stubs and SDK 1's undo road are not among them."""
+    manifest = PluginManifest.model_validate(
+        {"id": "names", "version": "1.0.0", "title": "Names", "sdk": 2}
+    )
+    ctx = Sdk2Context(manifest, None, None, APIRouter(), lambda name: None)  # type: ignore[arg-type]
+    public = {n for n in dir(ctx) if not n.startswith("_")}
+    assert public == set(SDK2_CTX_NAMES) and len(SDK2_CTX_NAMES) == len(set(SDK2_CTX_NAMES))
+    for gone in ("on_unload", "undo", "in_register", "usable_machine", "machine_label"):
+        assert gone not in SDK2_CTX_NAMES

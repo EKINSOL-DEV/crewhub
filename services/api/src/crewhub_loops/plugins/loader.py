@@ -36,8 +36,9 @@ from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import hook_load, migrations
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
 from crewhub_loops.plugins.secrets import SecretStore
 from crewhub_loops.semver import satisfies
@@ -59,7 +60,7 @@ class Installed:
     manifest: PluginManifest
     folder: Path
     version_applied: int = 0
-    context: PluginContext | None = None
+    context: ContextBase | None = None
 
 
 @dataclass
@@ -412,11 +413,18 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         hook_load.load(
             manifests=[m for _, m in found],
             sdk1_contexts={
-                i.manifest.id: i.context for i in registry.list() if i.context is not None
+                i.manifest.id: i.context
+                for i in registry.list()
+                if isinstance(i.context, PluginContext)
             },
             sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
             load_module=_load_module,
+            make_context=lambda manifest: _sdk2_context(state, secrets, transport, manifest),
+            refuse_routes=lambda manifest, ctx: _refuse_routes_without_a_project(
+                manifest, ctx.router
+            ),
             migrate=lambda manifest, folder: _migrate_sdk2(state, registry, manifest, folder),
+            mount=lambda manifest, ctx: _mount_sdk2(app, registry, manifest, ctx),
             services=state.services,
             db=state.db,
             states=state.feature_states,
@@ -487,6 +495,47 @@ def _migrate_sdk2(
     )
 
 
+def _plugin_router(manifest: PluginManifest) -> APIRouter:
+    """A plugin's router, prefixed and guarded when it is BUILT (before its `register` runs): the
+    guard cannot be added later through `include_router`, which the boot checks forbid."""
+    return APIRouter(
+        prefix=f"/api/plugins/{manifest.id}",
+        dependencies=[_enforced(manifest.id, manifest.title)],
+    )
+
+
+def _mount_router(app: FastAPI, router: APIRouter) -> None:
+    """The route objects THIS loader registers, by identity (CL-847: the permission catalogue's
+    boot check exempts exactly these, a core route is never among them), then the router."""
+    registered: list[Any] | None = getattr(app.state, "plugin_routes", None)
+    if registered is None:
+        registered = app.state.plugin_routes = []
+    registered.extend(router.routes)
+    app.include_router(router)
+
+
+def _sdk2_context(  # type: ignore[no-untyped-def]
+    state: AppState, secrets: SecretStore, transport, manifest: PluginManifest
+) -> Sdk2Context:
+    return Sdk2Context(
+        manifest,
+        state.db,
+        state.bus,
+        _plugin_router(manifest),
+        secrets.reader_for(manifest.id, manifest.secrets),
+        transport,
+        state.feature_states,
+    )
+
+
+def _mount_sdk2(
+    app: FastAPI, registry: PluginRegistry, manifest: PluginManifest, ctx: Sdk2Context
+) -> None:
+    """After the plugin's migrations: the same router object, and the context the timers read."""
+    _mount_router(app, ctx.router)
+    registry.installed[manifest.id].context = ctx
+
+
 def _load_one(  # type: ignore[no-untyped-def]
     app: FastAPI,
     state: AppState,
@@ -500,10 +549,7 @@ def _load_one(  # type: ignore[no-untyped-def]
     version, own schema version, migrations applied now)."""
     installed, before = _migrate(state, manifest, folder)
     module = _load_module(manifest, folder)
-    router = APIRouter(
-        prefix=f"/api/plugins/{manifest.id}",
-        dependencies=[_enforced(manifest.id, manifest.title)],
-    )
+    router = _plugin_router(manifest)
     ctx = PluginContext(
         manifest,
         state.db,
@@ -514,7 +560,8 @@ def _load_one(  # type: ignore[no-untyped-def]
         state.feature_states,
     )
     try:
-        with ctx.registering():  # a name the SDK removed refuses with `sdk_removed` here (CL-768)
+        # a name the SDK removed refuses with `sdk_removed` inside the window (CL-768)
+        with ctx._register_window():  # noqa: SLF001
             module.register(ctx)
     except PluginError:
         raise
@@ -525,13 +572,7 @@ def _load_one(  # type: ignore[no-untyped-def]
             plugin=manifest.id,
         ) from None
     _refuse_routes_without_a_project(manifest, router)
-    # CL-847: the route objects THIS loader registers, by identity: the permission catalogue's
-    # boot check exempts exactly these (a core route is never among them)
-    registered: list[Any] | None = getattr(app.state, "plugin_routes", None)
-    if registered is None:
-        registered = app.state.plugin_routes = []
-    registered.extend(router.routes)
-    app.include_router(router)
+    _mount_router(app, router)
     installed.context = ctx
     registry.installed[manifest.id] = installed
     log.info(
@@ -548,10 +589,12 @@ def unload_plugins(registry: PluginRegistry) -> None:
     routes stay mounted until then: a switch-off is the project's, not the process's."""
     try:
         for installed in registry.list():
-            if installed.context is not None:
-                for undo in reversed(installed.context.undo):
+            if installed.context is not None and not isinstance(installed.context, Sdk2Context):
+                # SDK 1 only: an SDK 2 context has no undo list (its `on_unload` is a hook)
+                undos: list[Callable[[], None]] = getattr(installed.context, "undo")  # noqa: B009
+                for undo in reversed(undos):
                     undo()
-                installed.context.undo.clear()
+                undos.clear()
     finally:  # an SDK 1 undo that raises still propagates as ever, and the registry's step runs
         if registry.unload_registered is not None:
             try:  # observation-grade: never stops a shutdown, a cancellation included

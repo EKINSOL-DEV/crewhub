@@ -77,6 +77,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
     assert json.loads(json.dumps(api)) == api  # plain data all the way down
     assert sorted(api) == [  # pinned
         "commands",
+        "ctx",
         "events",
         "job_limits",
         "not_hooks",

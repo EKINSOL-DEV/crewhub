@@ -33,6 +33,7 @@ unloaded.
 
 A plugin is TRUSTED Python: these are rules the loader and review check, not a wall."""
 
+import enum
 import logging
 import re
 import sqlite3
@@ -170,17 +171,28 @@ class OwnTables:
         return self._tx.query_one(sql, params)
 
 
+class Window(enum.Enum):
+    """The ONE state of a context's registration window, moved only by the loader and only forward:
+    BUILT, then REGISTERING (inside `register(ctx)`), then REGISTERED (it returned or failed: the
+    plugin is not yet validated and migrated), then OPEN (the loader opened the database)."""
+
+    BUILT = "built"
+    REGISTERING = "registering"
+    REGISTERED = "registered"
+    OPEN = "open"
+
+
 class ContextBase:
     """What a plugin context gives under every SDK: the router, the readers and writers, the
-    helpers, the timers and the secret handle. Two private facts about WHEN, both set by the loader
-    and never by a plugin's own call: the registration window (`registering()`: `in_register` is
-    true only inside it, and it closes in a `finally`), and whether the database is open yet.
-    `SHUT_UNTIL_OPENED` is the policy of a class: a context that starts with the database shut
-    (the SDK 2 contexts of S3: they register BEFORE their migrations ran) refuses every database
-    road, `ctx.secret` included, until the loader calls `_open_database()` after the plugin was
-    validated and migrated. An SDK 1 context starts open: its migrations ran before `register`."""
+    helpers, the timers and the secret handle. When it may touch the database is ONE state
+    (`Window`), moved only by the loader (`_register_window()` around `register(ctx)`, closed in a
+    `finally`; `_open_database()` after the plugin was validated and its migrations ran) and never
+    by a plugin's own call. `_SHUT_UNTIL_OPENED` is the policy of a class: a context that registers
+    BEFORE its migrations ran (the SDK 2 contexts) refuses every database road, `ctx.secret`
+    included, until the window is OPEN. An SDK 1 context never refuses: its migrations ran before
+    `register`."""
 
-    SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) starts open
+    _SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) never is
 
     def __init__(
         self,
@@ -205,36 +217,37 @@ class ContextBase:
         self._database = db  # reached only through `_db` (the one gate), see below
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
-        self._registering = False  # true only inside `registering()` (CL-768's `in_register`)
-        self._shut = self.SHUT_UNTIL_OPENED
+        self._window = Window.BUILT
         self._warned: set[str] = set()
 
     @property
-    def in_register(self) -> bool:
-        """True while the loader runs this plugin's `register(ctx)` (CL-768: a name the SDK removed
-        refuses with `sdk_removed` there). Read-only: the window is the loader's."""
-        return self._registering
+    def _in_register(self) -> bool:
+        return self._window is Window.REGISTERING
 
     @contextmanager
-    def registering(self) -> Iterator[None]:
-        """The loader's registration window: open for exactly the call of `register(ctx)`, closed
-        in a `finally` whatever happens inside."""
-        self._registering = True
+    def _register_window(self) -> Iterator[None]:
+        """The loader's: open for exactly the call of `register(ctx)`, closed in a `finally`
+        whatever happens inside. Once per context: a second call (a plugin's own) is refused."""
+        if self._window is not Window.BUILT:
+            raise RuntimeError("the registration window is the loader's, and opens once")
+        self._window = Window.REGISTERING
         try:
             yield
         finally:
-            self._registering = False
+            self._window = Window.REGISTERED
 
     def _open_database(self) -> None:
-        """The loader's, once the plugin was validated and its migrations ran (S3). Nothing a
-        plugin does reaches this: it is not part of the SDK's names."""
-        self._shut = False
+        """The loader's, once the plugin was validated and its migrations ran: only from
+        REGISTERED. Nothing a plugin does reaches this, and it is not one of the SDK's names."""
+        if self._window is not Window.REGISTERED:
+            raise RuntimeError("the database is opened once, after the registration window closed")
+        self._window = Window.OPEN
 
     def _gate(self) -> None:
         """Called before EVERY use of the database. While the database is shut it refuses here, in
         one place, for every name present and future (a plugin that registered before its tables
         exist must not touch the database, so the start stops with `hooks_invalid`)."""
-        if self._shut:
+        if self._SHUT_UNTIL_OPENED and self._window is not Window.OPEN:
             raise PluginError(
                 f"plugin {self.id}: the database is not open yet: use it in a route or a timer,"
                 " not while register(ctx) runs",
@@ -270,7 +283,7 @@ class ContextBase:
                 self.id,
                 name,
             )
-        if self.in_register:
+        if self._in_register:
             raise PluginError(
                 f"plugin {self.id}: {REMOVED_SENTENCE} (it uses {name}, removed in CL-768)",
                 reason="sdk_removed",
@@ -376,6 +389,11 @@ class ContextBase:
         when there is no row. CL-713."""
         return feature_enablement.enabled_by(self._db, self._states, project_id, self.id)
 
+    def _declared_host_tasks(self) -> tuple[str, ...]:
+        """The host tasks this plugin may ask for: its manifest's list (SDK 1). An SDK 2 context
+        answers from the snapshot it took before any plugin code ran."""
+        return tuple(self.manifest.host_tasks)
+
     def host_task(
         self,
         name: str,
@@ -396,7 +414,7 @@ class ContextBase:
         host = host_tasks.plugin_ask_host(
             self._db,
             plugin=self.id,
-            declared=self.manifest.host_tasks,
+            declared=self._declared_host_tasks(),
             task=name,
             is_human=asked_by.is_human,
             host=host,
@@ -443,7 +461,7 @@ class PluginContext(ContextBase):
     removed (a refusal in words, for a plugin made for the older SDK). Its behaviour is exactly what
     `PluginContext` was before it was split. Its database is open from the start."""
 
-    SHUT_UNTIL_OPENED = False
+    _SHUT_UNTIL_OPENED = False
 
     def __init__(
         self,
@@ -457,6 +475,12 @@ class PluginContext(ContextBase):
     ) -> None:
         super().__init__(manifest, db, bus, router, secret, transport, feature_states)
         self.undo: list[Callable[[], None]] = []
+
+    @property
+    def in_register(self) -> bool:
+        """True while the loader runs this plugin's `register(ctx)` (CL-768: a name the SDK removed
+        refuses with `sdk_removed` there). Read-only: the window is the loader's."""
+        return self._in_register
 
     def on_unload(self, undo: Callable[[], None]) -> None:
         self.undo.append(undo)

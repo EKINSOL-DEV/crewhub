@@ -40,7 +40,7 @@ from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.hook_context import HookContext
+from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.sdk1_adapter import undo_declarations
 
 if TYPE_CHECKING:
@@ -96,14 +96,18 @@ def refuse_bad_capabilities(manifest: PluginManifest) -> None:
         )
 
 
-def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registration:
-    """Run `register(ctx)` of one SDK 2 plugin (no database, no router) and return what it
-    registered. `register` is a plain function that returns nothing: an `async def` or a
-    generator would return an object and run no code, which would look like "registered
-    nothing"."""
-    ctx = HookContext(manifest.id)
+def collect(
+    manifest: PluginManifest, module: ModuleType, ctx: Sdk2Context, rank: int
+) -> Registration:
+    """Run `register(ctx)` of one SDK 2 plugin, inside the context's registration window (the
+    database is shut, nothing is migrated yet), and return what it contributed: its hook
+    functions, the routes on its router, its timers, and the commands and host tasks of its
+    manifest (`contributions.registration`). `register` is a plain function that returns nothing:
+    an `async def` or a generator would return an object and run no code, which would look like
+    "registered nothing"."""
     try:
-        returned = module.register(ctx)
+        with ctx._register_window():  # noqa: SLF001  (the loader's window)
+            returned = module.register(ctx)
     except PluginError as exc:
         exc.plugin = manifest.id  # whatever the plugin wrote, the folder being loaded is named
         raise
@@ -124,15 +128,7 @@ def collect(manifest: PluginManifest, module: ModuleType, rank: int) -> Registra
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    # CL-858: the lists the plugin was reviewed with are the lists it can reach, as TUPLES (what
-    # the registry checks), taken whole from the manifest
-    return Registration(
-        manifest.id,
-        impls,
-        rank=rank,
-        commands=tuple(manifest.commands),
-        host_tasks=tuple(manifest.host_tasks),
-    )
+    return registration(ctx, manifest, rank, impls=impls)
 
 
 _LOST: set[str] = set()  # the observation lines already logged in this process
@@ -262,14 +258,19 @@ def load(
     load_module: Callable[[PluginManifest, Path], ModuleType],
     migrate: Callable[[PluginManifest, Path], None],
     services: MutableMapping[str, object],
+    make_context: Callable[[PluginManifest], Sdk2Context] | None = None,
+    refuse_routes: Callable[[PluginManifest, Sdk2Context], None] | None = None,
+    mount: Callable[[PluginManifest, Sdk2Context], None] | None = None,
     db: Database | None = None,
     states: FeatureStateStore | None = None,
 ) -> None:
     """The order is in the module docstring. `manifests` are ALL plugins (the ranks come from the
     whole dependency graph, a path through an SDK 1 plugin included); `sdk1_contexts` the contexts
-    of the loaded SDK 1 plugins by ID; `migrate` applies one plugin's own migrations. The
-    dispatcher is put in `services` (this module is the only one that names the key), after the
-    migrations."""
+    of the loaded SDK 1 plugins by ID. For an SDK 2 plugin the loader's callbacks are:
+    `make_context` (its prefixed, guarded router and its context, built BEFORE its `register`),
+    `refuse_routes` (the route checks), `migrate` (its own migrations) and `mount` (the SAME
+    router objects, after the migrations). The dispatcher is put in `services` (this module is the
+    only one that names the key), after the migrations."""
     pending = check_pending(SPECS)  # the boot check: no hook declared and forgotten
     if pending:
         raise PluginError(
@@ -282,8 +283,23 @@ def load(
     by_id = {m.id: m for m in manifests}
     regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
+    contexts: dict[str, Sdk2Context] = {}
+    if ordered and (make_context is None or refuse_routes is None or mount is None):
+        raise RuntimeError("an SDK 2 plugin needs the loader's make_context, refuse_routes, mount")
     for folder, manifest in ordered:
-        regs.append(collect(manifest, load_module(manifest, folder), ranks[manifest.id]))
+        assert make_context is not None
+        contexts[manifest.id] = make_context(manifest)  # the router is built and guarded first
+        regs.append(
+            collect(
+                manifest,
+                load_module(manifest, folder),
+                contexts[manifest.id],
+                ranks[manifest.id],
+            )
+        )
+    for _, manifest in ordered:  # every route check, before anything is published or migrated
+        assert refuse_routes is not None
+        refuse_routes(manifest, contexts[manifest.id])
     regs.append(Registration(AUTOMATIONS_ID, (_automations_observed,), graph.ranks[AUTOMATIONS_ID]))
     registry = Registry(SPECS)
     refused: HookRegistrationError | None = None
@@ -302,6 +318,9 @@ def load(
         )
     for folder, manifest in ordered:  # only now does an SDK 2 plugin touch the database
         migrate(manifest, folder)
+        contexts[manifest.id]._open_database()  # noqa: SLF001  (validated and migrated: open it)
+        assert mount is not None
+        mount(manifest, contexts[manifest.id])  # the same router objects, after the migrations
     dispatcher = Dispatcher(
         registry, events=[EventDecl(*declared) for declared in event_declarations()]
     )
