@@ -122,7 +122,9 @@ def test_another_round_and_the_wait_stay_until_no_open_round_is_left(client: Tes
     key = _press_ticket(client)
     one = _ask(client, key, PRESS_LEAD, ["First?"])
     two = _ask(client, key, PRESS_LEAD, ["Second?"])
-    as_(client, PERSON)  # the person asked, an admin: withdrawing round 1 is no reply to round 2
+    as_(
+        client, PERSON
+    )  # an admin (here also the person asked): withdrawing round 1 is no reply to round 2
     assert client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw").status_code == 200
     assert _waiting_on(client, key) == OWNER_ID  # round 2 is still open
     as_(client, PERSON)
@@ -133,6 +135,23 @@ def test_another_round_and_the_wait_stay_until_no_open_round_is_left(client: Tes
     assert _waiting_on(client, key) is None  # no open round left: the ticket waits on nobody
     as_(client, PRESS_LEAD)
     assert client.post(f"/api/tickets/{key}/grill/rounds/9/withdraw").status_code == 404
+
+    # a wait somebody else put after the round (the assignee asked member-b) is not the round's: it stays
+    other = _press_ticket(client, assignee="catalog-lead")
+    mine = _ask(client, other, PRESS_LEAD, ["Lead's?"])
+    as_(client, PERSON)
+    version = client.get(f"/api/tickets/{other}").json()["ticket"]["version"]
+    cleared = client.patch(f"/api/tickets/{other}", json={"version": version, "waitingOnId": None})
+    assert cleared.status_code == 200, cleared.text
+    as_(client, CATALOG)
+    version = cleared.json()["ticket"]["version"]
+    put = client.patch(
+        f"/api/tickets/{other}", json={"version": version, "waitingOnId": "member-b"}
+    )
+    assert put.status_code == 200, put.text
+    as_(client, PRESS_LEAD)
+    assert client.post(f"/api/tickets/{other}/grill/rounds/{mine}/withdraw").status_code == 200
+    assert _waiting_on(client, other) == "member-b"
 
 
 def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestClient) -> None:
@@ -150,3 +169,50 @@ def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestC
     assert client.post(f"/api/tickets/{key}/grill/rounds/{two}/withdraw").status_code == 200
     as_(client, PERSON)  # an admin person
     assert client.post(f"/api/tickets/{key}/grill/rounds/{one}/withdraw").status_code == 200
+    notes = [
+        c["id"]
+        for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]
+        if f"Round {one} withdrawn" in str(c["body"])
+    ]
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        told = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT recipient_id FROM deliveries WHERE comment_id = ?", (notes[0],)
+            )
+        }
+    assert {"press-lead", "catalog-lead"} <= told  # the asker, not only the assignee
+
+    closed = _press_ticket(client)
+    three = _ask(client, closed, PRESS_LEAD, ["Late?"])
+    as_(client, PERSON)
+    version = client.get(f"/api/tickets/{closed}").json()["ticket"]["version"]
+    moved = client.post(f"/api/tickets/{closed}/move", json={"status": "done", "version": version})
+    assert moved.status_code == 200, moved.text
+    as_(client, CATALOG)  # no right: 403 before the closed ticket's 409, like the other grill roads
+    assert client.post(f"/api/tickets/{closed}/grill/rounds/{three}/withdraw").status_code == 403
+
+
+@pytest.mark.parametrize("answered,withdrawn", [(1, 2), (2, 1)], ids=["first-kept", "second-kept"])
+def test_a_withdraw_that_leaves_only_answered_questions_sends_them(
+    client: TestClient, answered: int, withdrawn: int
+) -> None:
+    """Nothing is stranded: the saved answer of the round that stays is sent at once, as the last answer would."""
+    key = _press_ticket(client)
+    _ask(client, key, PRESS_LEAD, ["First?"])
+    _ask(client, key, PRESS_LEAD, ["Second?"])
+    as_(client, PERSON)
+    saved = client.post(f"/api/tickets/{key}/grill/{answered}/answer", json={"text": "Kept."})
+    assert saved.status_code == 200 and saved.json()["grill"]["unsent"] == 1  # held: one is open
+    as_(client, PRESS_LEAD)
+    gone = client.post(f"/api/tickets/{key}/grill/rounds/{withdrawn}/withdraw")
+    assert gone.status_code == 200, gone.text
+    grill = gone.json()["grill"]
+    assert (grill["total"], grill["answered"], grill["unsent"]) == (1, 1, 0)
+    as_(client, PERSON)
+    thread = [str(c["body"]) for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]]
+    pairs = [t for t in thread if "Answers to the questions" in t]
+    assert len(pairs) == 1 and "Kept." in pairs[0] and "1 of 1 questions answered" in pairs[0]
+    assert (
+        _waiting_on(client, key) == "press-lead"
+    )  # the asker has the ball, as after a last answer
