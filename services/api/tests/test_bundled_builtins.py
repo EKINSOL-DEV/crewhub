@@ -149,6 +149,22 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
 
 
+def _bundled_with_helper(tmp_path, monkeypatch, name: str, top: str, body: str):
+    """A genuine bundled package whose plugin.py can import a sibling `<name>.py`."""
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    (folder / f"{name}.py").write_text("VALUE = 'new'\n")
+    (folder / "plugin.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
+        f"{top}def register(ctx):\n    {body}\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    monkeypatch.syspath_prepend(str(folder))
+    return app_for(tmp_path, program)
+
+
 def _start_with(tmp_path, monkeypatch, source: str, id_: str = "release-report"):
     program = tmp_path / "program"
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
@@ -238,32 +254,27 @@ def test_only_a_refusal_core_recorded_is_fatal_a_builtins_own_plugin_error_is_it
     sys.modules.pop("helper", None)
 
 
-def test_a_sibling_module_of_a_bundled_package_runs_from_source_not_a_stale_cache(
-    tmp_path, monkeypatch
-):
-    import os
-    import py_compile
-
+def test_a_package_holding_a_cache_file_is_not_genuine(tmp_path, monkeypatch):
+    """The reviewed hash is made from a clean tree and covers every file, `.pyc` included: a package
+    with a cached file in it (which could be stale) gets no exemption, so no stale bytecode can run."""
     program = tmp_path / "program"
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
     make(program, "release-report")
     folder = program / "release-report"
-    helper = folder / "helper.py"
-    helper.write_text("VALUE = 'old'\n")
-    py_compile.compile(str(helper), doraise=True)  # a cache of the OLD code
-    stamp = helper.stat().st_mtime_ns
-    helper.write_text("VALUE = 'new'\n")  # same size, same timestamp: the cache still "matches"
-    os.utime(helper, ns=(stamp, stamp))
-    (folder / "plugin.py").write_text(
-        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
-        "import helper\ndef register(ctx):\n    pass\n"
-    )
     inventory(program, {"release-report": str(bundled.package_sha256(folder))})
-    monkeypatch.syspath_prepend(str(folder))
-    app = app_for(tmp_path, program)
+    assert [m.id for _, m in discover_plugins(program)] == ["release-report"]
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "plugin.cpython-313.pyc").write_bytes(b"stale")
+    with pytest.raises(PluginError, match="release-report"):
+        discover_plugins(program)  # not genuine: judged as any plugin (a reserved id)
+
+
+def test_a_sibling_module_runs_from_source_and_writes_no_bytecode(tmp_path, monkeypatch):
+    app = _bundled_with_helper(tmp_path, monkeypatch, "helper", "import helper\n", "pass")
     try:
         with TestClient(app):
             assert sys.modules["helper"].VALUE == "new"
+            assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
         sys.modules.pop("helper", None)
 
@@ -290,30 +301,14 @@ def test_an_absent_builtin_gives_no_depth_to_what_requires_it():
     assert "release-report" not in gone.ranks and "release-report" not in gone.requires
 
 
-def test_a_module_imported_inside_register_also_runs_from_source(tmp_path, monkeypatch):
-    import os
-    import py_compile
-
-    program = tmp_path / "program"
-    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
-    make(program, "release-report")
-    folder = program / "release-report"
-    late = folder / "late.py"
-    late.write_text("VALUE = 'old'\n")
-    py_compile.compile(str(late), doraise=True)
-    stamp = late.stat().st_mtime_ns
-    late.write_text("VALUE = 'new'\n")
-    os.utime(late, ns=(stamp, stamp))
-    (folder / "plugin.py").write_text(
-        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
-        "def register(ctx):\n    import late\n"
-    )
-    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
-    monkeypatch.syspath_prepend(str(folder))
-    app = app_for(tmp_path, program)
+def test_a_module_imported_inside_register_runs_from_source_and_writes_no_bytecode(
+    tmp_path, monkeypatch
+):
+    app = _bundled_with_helper(tmp_path, monkeypatch, "late", "", "import late")
     try:
         with TestClient(app):
             assert sys.modules["late"].VALUE == "new"
+            assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
         sys.modules.pop("late", None)
 
@@ -339,36 +334,28 @@ def test_a_window_notes_refusals_only_while_register_runs():
     assert [str(r) for r in control.refusals] == ["during"]
 
 
-def test_a_helper_imported_lazily_after_the_start_runs_from_source(tmp_path, monkeypatch):
-    import os
-    import py_compile
+def test_the_source_only_finder_sits_between_the_builtin_finders_and_the_path_finder():
+    import importlib.machinery
 
-    program = tmp_path / "program"
-    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
-    make(program, "release-report")
-    folder = program / "release-report"
-    lazy = folder / "lazyhelp.py"
-    lazy.write_text("VALUE = 'old'\n")
-    py_compile.compile(str(lazy), doraise=True)
-    stamp = lazy.stat().st_mtime_ns
-    lazy.write_text("VALUE = 'new'\n")
-    os.utime(lazy, ns=(stamp, stamp))
-    (folder / "plugin.py").write_text(
-        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
-        "def register(ctx):\n"
-        "    @ctx.router.get('/projects/{slug}/lazy')\n"
-        "    def lazy(slug: str) -> dict:\n"
-        "        import lazyhelp\n        return {'v': lazyhelp.VALUE}\n"
-    )
-    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
-    monkeypatch.syspath_prepend(str(folder))
-    app = app_for(tmp_path, program)
+    from crewhub_loops.plugins import loader
+
+    loader._serve_bundled_from_source(loader.Found())
+    meta = sys.meta_path
+    at = meta.index(loader._FINDER)
+    assert meta.index(importlib.machinery.PathFinder) == at + 1  # right before the path finder
+    assert at > meta.index(importlib.machinery.BuiltinImporter)  # never shadows a builtin
+    assert at > meta.index(importlib.machinery.FrozenImporter)
+
+
+def test_a_helper_imported_lazily_after_the_start_runs_from_source(tmp_path, monkeypatch):
+    app = _bundled_with_helper(tmp_path, monkeypatch, "lazyhelp", "", "pass")
     try:
         with TestClient(app, base_url="http://localhost"):
             assert "lazyhelp" not in sys.modules  # not imported at the start
             import importlib
 
-            assert importlib.import_module("lazyhelp").VALUE == "new"  # after the start: source
+            assert importlib.import_module("lazyhelp").VALUE == "new"
+            assert not (tmp_path / "program" / "release-report" / "__pycache__").exists()
     finally:
         sys.modules.pop("lazyhelp", None)
 
@@ -391,3 +378,26 @@ def test_a_discarded_builtin_releases_every_module_of_its_package(tmp_path, monk
 
     assert second.WHO == "two"  # the next package gets its own
     release_modules(two)
+
+
+def test_a_discard_also_drops_the_child_from_a_namespace_parent(tmp_path, monkeypatch):
+    """Two packages use `from helpers import report` with no `__init__.py` (a namespace package):
+    the first is released, and the second gets its own `report`, not the first's kept attribute."""
+    from crewhub_loops.plugins.hook_load import release_modules
+
+    one, two = tmp_path / "one", tmp_path / "two"
+    for folder in (one, two):
+        (folder / "helpers").mkdir(parents=True)
+        (folder / "helpers" / "report.py").write_text(f"WHO = {folder.name!r}\n")
+    monkeypatch.syspath_prepend(str(one))
+    from helpers import report
+
+    assert report.WHO == "one"
+    release_modules(one)
+    assert "helpers.report" not in sys.modules
+    monkeypatch.syspath_prepend(str(two))
+    from helpers import report as second
+
+    assert second.WHO == "two"
+    release_modules(two)
+    sys.modules.pop("helpers", None)

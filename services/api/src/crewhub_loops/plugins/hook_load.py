@@ -395,13 +395,18 @@ def release_modules(folder: Path) -> None:
     """Remove EVERY module whose file lies inside this package folder from `sys.modules` (the entry,
     its helpers, its sub-packages), so nothing of a discarded built-in stays in the process and a
     helper of the same name in another package is imported on its own."""
-    prefix = (
-        str(folder.resolve()) + os.sep
-    )  # a package holds no symlink, so a plain prefix is exact
+    prefix = str(folder.resolve()) + os.sep  # a package holds no symlink: a prefix is exact
+    purged = []
     for name, module in list(sys.modules.items()):
         origin = getattr(module, "__file__", None)
         if isinstance(origin, str) and origin.startswith(prefix):
-            sys.modules.pop(name, None)
+            purged.append(name)
+    for name in purged:
+        sys.modules.pop(name, None)
+    for name in purged:  # a parent that stays (a namespace package) must not keep the child
+        parent, _, child = name.rpartition(".")
+        if parent in sys.modules and hasattr(sys.modules[parent], child):
+            delattr(sys.modules[parent], child)
 
 
 def _discard(

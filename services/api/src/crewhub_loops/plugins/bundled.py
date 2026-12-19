@@ -102,9 +102,11 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
 
 def package_sha256(folder: Path) -> str | None:
     """The SHA-256 of a package's whole content: for every regular file under the folder, in path
-    order, its relative path and the hash of its bytes (`__pycache__` and `.pyc` files left out:
-    they are made by running). None when the package holds a symlink or anything that is not a plain
-    file or folder, is over the size limits, or cannot be read: such a package is never genuine."""
+    order, its relative path and the hash of its bytes. `__pycache__` and `.pyc` files COUNT: the
+    reviewed inventory is made from a clean tree, so a package with a cached file in it (which could
+    be stale) is simply not genuine and gets no exemption. None when the package holds a symlink or
+    anything that is not a plain file or folder, is over the size limits, or cannot be read: such a
+    package is never genuine."""
     digest = hashlib.sha256()
     total = 0
     try:
@@ -112,8 +114,6 @@ def package_sha256(folder: Path) -> str | None:
         count = 0
         for path in paths:
             rel = path.relative_to(folder)
-            if "__pycache__" in rel.parts or path.suffix == ".pyc":
-                continue
             if path.is_symlink() or not (path.is_file() or path.is_dir()):
                 return None
             if path.is_dir():

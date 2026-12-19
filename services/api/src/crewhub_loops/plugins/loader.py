@@ -415,7 +415,13 @@ _FINDER = _PackageSourceOnly()
 def _serve_bundled_from_source(found: "Found") -> None:
     """Install the one finder (once per process) and tell it which package folders are genuine."""
     if _FINDER not in sys.meta_path:
-        sys.meta_path.insert(0, _FINDER)
+        # just BEFORE the path finder, after the builtin and frozen finders: a module those serve
+        # is never shadowed by a helper of a package
+        at = next(
+            (i for i, f in enumerate(sys.meta_path) if f is importlib.machinery.PathFinder),
+            len(sys.meta_path),
+        )
+        sys.meta_path.insert(at, _FINDER)
     _FINDER.set_folders(f for f, m in found if m.id in found.genuine)
 
 
