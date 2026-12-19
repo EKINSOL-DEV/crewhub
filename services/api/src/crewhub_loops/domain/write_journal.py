@@ -52,6 +52,10 @@ INSERT, UPDATE, DELETE = "insert", "update", "delete"
 
 _lock = threading.Lock()
 _logged: set[str] = set()  # tables already named in the log, this process (tests clear it)
+STRICT_ENV = (
+    "CHL_WRITE_JOURNAL_STRICT"  # tests only: an uncovered row is also kept for the test to judge
+)
+_strict_rows: list[tuple[str, str, str | None, str]] = []  # (table, operation, object, call site)
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
 _dead: list[bool] = []  # a failure switched the journal off for this process
 _off_logged: list[bool] = []  # the off line is said once per process
@@ -457,6 +461,8 @@ def observe(tx: Tx) -> None:
                 else:
                     _counts[(table, op, "uncovered")] += 1
                     bad[(table, op)] += 1
+                    if os.environ.get(STRICT_ENV) == "1":
+                        _strict_rows.append((table, op, obj, tx.site))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
         for (table, op), n in sorted(bad.items()):
@@ -475,6 +481,14 @@ def observe(tx: Tx) -> None:
         _fail(tx.conn, "observation")
 
 
+def strict_take() -> list[tuple[str, str, str | None, str]]:
+    """Tests: the uncovered rows kept in strict mode since the last call (and forget them)."""
+    with _lock:
+        taken = list(_strict_rows)
+        _strict_rows.clear()
+    return taken
+
+
 def counts() -> dict[tuple[str, str, str], int]:
     """The observation window so far: (table, operation, covered | uncovered) -> rows."""
     with _lock:
@@ -486,6 +500,7 @@ def reset_process_state() -> None:
     with _lock:
         _logged.clear()
         _counts.clear()
+        _strict_rows.clear()
         _dead.clear()
         _off_logged.clear()
         _unsupported.clear()

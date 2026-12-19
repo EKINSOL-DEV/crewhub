@@ -1746,3 +1746,41 @@ def project_db() -> Any:
             (now, now),
         )
     return database
+
+
+@pytest.fixture(autouse=True)
+def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
+    """CL-853 B1: with CHL_WRITE_JOURNAL_STRICT=1 an uncovered governed write inside a `write_tx` fails the test that made it
+    (named: table, operation, object, call site). A test that plants one on purpose carries `@pytest.mark.uncovered_ok`.
+    With CHL_WRITE_JOURNAL_STRICT_REPORT=<file> the rows are appended there (one JSON line each) and nothing fails: the first
+    survey of the unscoped writes. Off (the default): nothing is recorded and this costs one environment read."""
+    from crewhub_loops.domain import write_journal as _wj
+
+    if os.environ.get(_wj.STRICT_ENV) != "1":
+        yield
+        return
+    _wj.strict_take()
+    yield
+    rows = _wj.strict_take()
+    report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
+    if rows and report:
+        import json as _json
+
+        with open(report, "a", encoding="utf-8") as out:
+            for table, op, obj, site in rows:
+                out.write(
+                    _json.dumps(
+                        {
+                            "test": request.node.nodeid,
+                            "table": table,
+                            "op": op,
+                            "object": obj,
+                            "site": site,
+                        }
+                    )
+                    + "\n"
+                )
+        return
+    if rows and request.node.get_closest_marker("uncovered_ok") is None:
+        shown = "; ".join(f"{t} {o} {obj} at {s}" for t, o, obj, s in rows[:5])
+        pytest.fail(f"{len(rows)} governed write(s) outside an authorized scope: {shown}")

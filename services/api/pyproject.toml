@@ -75,6 +75,7 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = ["uncovered_ok: this test plants an unscoped governed write on purpose (strict write-journal mode, CL-853 B)"]
 # A passing run leaves no tmp_path directories in /tmp/pytest-of-<user> (the API suite writes ~25 MB per test dir; three kept
 # runs filled the per-user /tmp quota). Failed tests keep theirs, for the last run only.
 tmp_path_retention_policy = "failed"

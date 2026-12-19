@@ -693,3 +693,33 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
         if str(path.relative_to(src)) not in allowed and direct.search(path.read_text())
     )
     assert found == []
+
+
+def test_strict_mode_keeps_an_uncovered_write_with_its_call_site_and_a_scoped_one_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(wj.STRICT_ENV, "1")
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    tid = str(t["id"])
+    wj.strict_take()
+    with write_tx(db, None) as tx:  # a governed write no scope covers
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
+    rows = wj.strict_take()
+    assert [(r[0], r[1], r[2]) for r in rows] == [("tickets", "update", tid)]
+    assert rows[0][3].startswith(
+        "tests/test_write_journal.py:"
+    )  # the opening line, never a home path
+    with write_tx(db, None) as tx:  # the same write inside its scope
+        with wj.authorize(tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", tid),)):
+            tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (tid,))
+    assert wj.strict_take() == []
+
+
+def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(wj.STRICT_ENV, raising=False)
+    db, _ = world()
+    t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
+    assert wj.strict_take() == []
