@@ -17,6 +17,14 @@ def _switched_on(value: object) -> bool:
     return json.loads(str(value)) is True
 
 
+def on_sql(column: str) -> str:
+    """The same rule as `_switched_on`, as a SQL condition on a column that holds the stored JSON:
+    on only for the literal `true` (`json_type` is `'true'`). The one definition for a query that
+    must read the switch in the SAME statement as what it selects (the Planned members), so a
+    switch-off and a move in between cannot give a set no single moment ever held."""
+    return f"json_type({column}) = 'true'"
+
+
 def intervenes(reader: Reader, project_id: str) -> bool:
     """The project switched `watchdog_nudge` on (default off: no row = off)."""
     row = reader.query_one(

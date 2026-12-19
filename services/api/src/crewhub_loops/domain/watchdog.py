@@ -28,6 +28,7 @@ from crewhub_loops.domain import nudge_policy, nudge_switch
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
+from crewhub_loops.domain.features import WATCHDOG_NUDGE
 from crewhub_loops.domain.progress import (
     key_pattern,
     snapshot_is_fresh,
@@ -1581,7 +1582,8 @@ def _prune_planned_notices(tx: Tx) -> None:
     )
 
 
-_PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
+_PLANNED_MEMBERS = (
+    """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
     JOIN tickets t ON t.id = n.ticket_id JOIN projects p ON p.id = t.project_id
     WHERE n.notification_id = :notification AND t.status = 'planned'
       AND t.status_changed_at = n.since
@@ -1593,9 +1595,11 @@ _PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_no
         (n.level = 'agent' AND t.assignee_id = :recipient AND {TELLABLE})
         OR (n.level = 'coordinator' AND t.assignee_id != :recipient)
       )
-      AND t.project_id IN (SELECT value FROM json_each(:nudging))
-    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION).replace(
-    "{TELLABLE}", _TELLABLE
+      AND EXISTS (SELECT 1 FROM project_features f WHERE f.project_id = t.project_id
+                  AND f.key = :feature AND {NUDGE_ON})
+    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+    .replace("{TELLABLE}", _TELLABLE)
+    .replace("{NUDGE_ON}", nudge_switch.on_sql("f.value"))
 )
 
 
@@ -1615,7 +1619,7 @@ def planned_members(
         {
             "notification": notification_id,
             "recipient": recipient_id,
-            "nudging": _ids_json(nudge_switch.intervening_projects(reader)),
+            "feature": WATCHDOG_NUDGE,
             "park_now": now or to_iso(utcnow()),
         },
     )

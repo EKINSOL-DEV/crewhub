@@ -4,12 +4,15 @@ three old readings differed for a stored value that is not a bool (the API write
 memory."""
 
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
 from crewhub_loops.domain import deliveries
-from crewhub_loops.domain.nudge_switch import intervenes, intervening_projects
-from crewhub_loops.domain.watchdog import WatchdogConfig
+from crewhub_loops.domain.nudge_switch import intervenes, intervening_projects, on_sql
+from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.watchdog import WatchdogConfig, planned_members, planned_pass
+from test_park_in_planned import T0, nudged_world, planned
 
 VALUES = {
     "true": True,
@@ -50,3 +53,30 @@ def test_only_the_literal_true_is_on_at_every_site(stored: str) -> None:
     allowed = deliveries.nudging_allowed(db, "t", WatchdogConfig(mode="nudge"))  # type: ignore[arg-type]
     assert allowed is want
     assert intervenes(db, "other") is False  # no row = off  # type: ignore[arg-type]
+
+
+def test_the_sql_and_the_python_rule_agree() -> None:
+    db = Db()
+    for stored, want in VALUES.items():
+        row = db.query_one(f"SELECT {on_sql('?')} AS on_", (stored,))
+        assert row is not None and bool(row["on_"]) is want, stored
+
+
+def test_a_planned_notice_names_the_ticket_only_for_the_literal_true() -> None:
+    world_db, project = nudged_world()
+    ticket = planned(world_db, "waits")
+    with write_tx(world_db, None) as tx:
+        planned_pass(
+            tx, now=T0 + timedelta(minutes=31), cfg=WatchdogConfig(mode="nudge"), nudging={project}
+        )
+        note = tx.query_one("SELECT id, recipient_id FROM notifications WHERE sent_at IS NULL")
+        assert note is not None
+        for stored, want in (("true", True), ("1", False), ('"yes"', False), ("false", False)):
+            tx.execute(
+                "UPDATE project_features SET value = ? WHERE key = 'watchdog_nudge'", (stored,)
+            )
+            named = {
+                str(r["id"])
+                for r in planned_members(tx, str(note["id"]), str(note["recipient_id"]))
+            }
+            assert (named == {ticket}) is want, stored
