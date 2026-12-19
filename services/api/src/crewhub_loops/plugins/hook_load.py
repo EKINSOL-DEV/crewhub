@@ -29,7 +29,7 @@ from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
-from crewhub_loops.hooks.registry import Registration, Registry
+from crewhub_loops.hooks.registry import Registration, Registry, check_pending
 from crewhub_loops.hooks.spec import hookimpl
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins.errors import PluginError
@@ -148,6 +148,27 @@ def _automations_observed(event_type: str) -> None:
     dispatcher's view (`Observation.mismatches`) before step 14 lets the dispatcher decide."""
 
 
+def report_observer(services: Mapping[str, object]) -> Callable[[], None]:
+    """What the loader calls ONCE when the server stops: the observation as one INFO line. In
+    memory only (no table, no route); never raises, the log call included."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+
+    def report() -> None:
+        if not isinstance(dispatcher, Dispatcher):
+            return
+        try:
+            line = dispatcher.report_line()
+        except Exception:  # noqa: BLE001 - a bug in the report leaves ONE trace, never a stop
+            observation_lost("the observation report could not be built")
+            return
+        try:
+            log.info("%s", line)
+        except BaseException:  # noqa: BLE001, S110 - not even the log call may leave
+            pass
+
+    return report
+
+
 def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[str, int]]], None]:
     """What the loader calls with the timers it started (feature, seconds): the registry's job list
     is compared with them, in observation. Nothing when the registry is not there."""
@@ -214,6 +235,12 @@ def load(
     of the loaded SDK 1 plugins by ID; `migrate` applies one plugin's own migrations. The
     dispatcher is put in `services` (this module is the only one that names the key), after the
     migrations."""
+    pending = check_pending(SPECS)  # the boot check: no hook declared and forgotten
+    if pending:
+        raise PluginError(
+            f"hooks {', '.join(pending)}: each names exactly one of a call site and declared_only",
+            reason="hooks_invalid",
+        )
     sdk2_ids = {m.id for _, m in sdk2}
     graph = _graph(manifests, sdk2_ids)  # the ONE ranking
     ranks = graph.ranks

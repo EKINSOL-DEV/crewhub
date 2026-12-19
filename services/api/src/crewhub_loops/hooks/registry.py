@@ -23,16 +23,26 @@ from typing import Any
 
 from crewhub_loops.hooks.commands import COMMAND_NAMES, Capabilities
 from crewhub_loops.hooks.errors import HookRegistrationError
-from crewhub_loops.hooks.jobs import Job, check_job
+from crewhub_loops.hooks.jobs import (
+    CORE_JOB_MIN_SECONDS,
+    JOB_MAX_SECONDS,
+    JOB_MIN_SECONDS,
+    Job,
+    check_job,
+)
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority
 
-DECLARATION_KINDS = frozenset({"route", "job", "shutdown"})
+# What an SDK 1 plugin declares, named after the SDK 2 spec each becomes. `route` has no SDK 2 spec
+# yet: the gap shows in `describe_installed()` as `spec: None`. Timers are jobs (`Table.jobs`).
+DECLARATION_SPEC: dict[str, str | None] = {"route": None, "on_unload": "on_unload"}
+DECLARATION_KINDS = frozenset(DECLARATION_SPEC)
 
 
 @dataclass(frozen=True)
 class Declaration:
     """Something a feature already contributes that is not a callable of a hook: an SDK 1 plugin's
-    route, timer or undo, written down for observation. Plain data; nothing here is ever called."""
+    route or undo, written down for observation (its timers are jobs, `Table.jobs`). Plain data;
+    nothing here is ever called."""
 
     kind: str  # one of DECLARATION_KINDS
     name: str  # unique within the feature and kind
@@ -218,9 +228,12 @@ class Registry:
             rank=rank,
         )
 
-    def describe(self) -> dict[str, Any]:
-        """The specs and the registered implementations as plain data, sorted: the input of the
-        generated docs and of a snapshot test."""
+    def describe_api(self) -> dict[str, Any]:
+        """THE HOOK API as plain, sorted data: the input of the generated docs of a later step. It
+        depends on code only, never on what was loaded: the specs (with a status word, `called` or
+        `declared_only`, never the internal call site), the closed command names and the job
+        limits. The dispatcher adds the event declarations and the version
+        (`Dispatcher.describe_api`)."""
         return {
             "specs": [
                 {
@@ -230,10 +243,24 @@ class Registry:
                     "result": None if s.result is None else s.result.__name__,
                     "firstresult": s.firstresult,
                     "scope": s.scope.value,
+                    "reverse": s.reverse,
+                    "status": "declared_only" if s.declared_only else "called",
                     "doc": s.doc,
                 }
                 for s in sorted(self._specs.values(), key=lambda s: s.name)
             ],
+            "commands": sorted(COMMAND_NAMES),
+            "job_limits": {
+                "min": JOB_MIN_SECONDS,
+                "core_min": CORE_JOB_MIN_SECONDS,
+                "max": JOB_MAX_SECONDS,
+            },
+        }
+
+    def describe_installed(self) -> dict[str, Any]:
+        """What THIS installation registered, as plain, sorted data (for the observation and for
+        operations; it changes with every plugin installed, and `declared` goes at step 13)."""
+        return {
             "impls": [
                 {
                     "spec": i.spec,
@@ -249,7 +276,22 @@ class Registry:
                 for i in impls
             ],
             "declared": [
-                {"feature": fid, "kind": d.kind, "name": d.name} for fid, d in self._table.declared
+                {
+                    "feature": fid,
+                    "kind": d.kind,
+                    "name": d.name,
+                    "spec": DECLARATION_SPEC.get(d.kind),
+                }
+                for fid, d in self._table.declared
+            ],
+            "jobs": [
+                {
+                    "feature": e.feature_id,
+                    "id": e.id,
+                    "cadence": e.cadence,
+                    "budget": e.budget,
+                }
+                for e in self._table.jobs
             ],
             "capabilities": [
                 {
@@ -260,6 +302,13 @@ class Registry:
                 for fid, c in self._table.capabilities.items()
             ],
         }
+
+
+def check_pending(specs: Iterable[HookSpec]) -> list[str]:
+    """The boot check: the names of the specs that have neither a known call site (`caller`) nor
+    `declared_only`, or both. Empty is a healthy registry. A hook nobody calls and nobody marked as
+    waiting is a mistake a builder would really make."""
+    return sorted(s.name for s in specs if bool(s.caller) == s.declared_only)
 
 
 def _name(fn: Callable[..., object]) -> str:
@@ -327,4 +376,4 @@ def _declarations(reg: Registration) -> tuple[Declaration, ...]:
     return reg.declared
 
 
-__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table"]
+__all__ = ["Declaration", "Impl", "JobEntry", "Registration", "Registry", "Table", "check_pending"]

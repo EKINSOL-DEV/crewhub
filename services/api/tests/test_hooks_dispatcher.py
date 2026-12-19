@@ -212,11 +212,11 @@ def test_registration_refuses_what_cannot_be_dispatched(
 def test_a_failed_publish_keeps_the_live_registry_and_the_table_is_read_only() -> None:
     registry = Registry(SPECS)
     good = registry.publish([feature("a", logger("guard", "a"))])
-    before = registry.describe()
+    before = registry.describe_installed()
     with pytest.raises(HookRegistrationError):
         registry.publish([feature("b", logger("guard", "b")), feature("c", _unmarked)])
     assert registry.table is good
-    assert registry.describe() == before
+    assert registry.describe_installed() == before
     with pytest.raises(TypeError):
         registry.table.impls["guard"] = ()  # type: ignore[index]
     with pytest.raises(TypeError):
@@ -233,9 +233,11 @@ def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> Non
     with pytest.raises(HookRegistrationError, match="not declarable"):
         registry.publish([feature("a", declared=(Declaration("web", "x"),))])
     with pytest.raises(HookRegistrationError, match="twice"):
-        registry.publish([feature("a", declared=(Declaration("job", "x"),) * 2)])
+        registry.publish([feature("a", declared=(Declaration("route", "x"),) * 2)])
     registry.publish([feature("b", rank=2, declared=(Declaration("route", "GET /x"),))])
-    assert registry.describe()["declared"] == [{"feature": "b", "kind": "route", "name": "GET /x"}]
+    assert registry.describe_installed()["declared"] == [
+        {"feature": "b", "kind": "route", "name": "GET /x", "spec": None}
+    ]
 
 
 # ---- order, wrappers, filter ------------------------------------------------------------------
@@ -571,9 +573,10 @@ def test_observing_calls_nothing_records_who_would_run_and_a_broken_record_never
 def test_the_registry_describes_itself_as_plain_data_and_a_spec_reads_its_words() -> None:
     registry = Registry(SPECS)
     registry.publish([feature("a", logger("guard", "a", priority=Priority.TRYFIRST))])
-    data = registry.describe()
+    data = registry.describe_installed()
     assert json.loads(json.dumps(data)) == data  # plain, and stable for a generated page
-    assert [s["name"] for s in data["specs"]] == ["first", "guard", "job", "note", "read"]
+    api = registry.describe_api()
+    assert [s["name"] for s in api["specs"]] == ["first", "guard", "job", "note", "read"]
     assert data["impls"] == [
         {
             "spec": "guard",

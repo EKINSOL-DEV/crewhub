@@ -157,6 +157,61 @@ class Dispatcher:
                 self.record_lost()
             return 0
 
+    def describe_api(self, version: str) -> dict[str, Any]:
+        """The hook API for a generated page: the registry's specs, commands and job limits, plus
+        the version (the caller's: this package imports nothing of the server) and every declared
+        event type. Code only; never what was loaded."""
+        data = self.registry.describe_api()
+        data["version"] = version
+        data["events"] = [
+            {
+                "type": e.type,
+                "in_admin_list": e.in_admin_list,
+                "in_feed": e.in_feed,
+                "payload": e.payload,
+            }
+            for e in self._events.values()
+        ]
+        return dict(sorted(data.items()))
+
+    def describe_installed(self) -> dict[str, Any]:
+        """What this installation registered (`Registry.describe_installed`)."""
+        return self.registry.describe_installed()
+
+    def report(self) -> dict[str, object]:
+        """The observation as plain, bounded data (the input of the one INFO line at shutdown):
+        what WOULD have been called, by hook (calls, and how many different feature/project
+        pairs), the mismatches and failures, and what was lost. In memory; nothing is stored."""
+        seen = self.observation.snapshot()
+        calls: dict[str, int] = {}
+        pairs: dict[str, set[tuple[str, str | None]]] = {}
+        for (spec, feature_id, project_id), n in seen["calls"].items():  # type: ignore[attr-defined]
+            calls[spec] = calls.get(spec, 0) + n
+            pairs.setdefault(spec, set()).add((feature_id, project_id))
+        mismatches: dict[str, int] = {}
+        for (spec, _feature, _project), n in seen["mismatches"].items():  # type: ignore[attr-defined]
+            mismatches[spec] = mismatches.get(spec, 0) + n
+        return {
+            "calls": dict(sorted(calls.items())),
+            "pairs": {k: len(v) for k, v in sorted(pairs.items())},
+            "mismatches": dict(sorted(mismatches.items())),
+            "undeclared": sum(seen["undeclared"].values()),  # type: ignore[attr-defined]
+            "failures": seen["failure_count"],
+            "errors": seen["errors"],
+            "dropped": seen["dropped"],
+        }
+
+    def report_line(self) -> str:
+        """`report()` as ONE line: fixed words and numbers only (no person's or ticket's name)."""
+        r = self.report()
+
+        def part(name: str, value: object) -> str:
+            if isinstance(value, dict):
+                value = ",".join(f"{k}={v}" for k, v in value.items()) or "none"
+            return f"{name}: {value}"
+
+        return "hooks observation: " + "; ".join(part(k, v) for k, v in r.items())
+
     def observing(self, ctx: Context) -> "Session":
         """The session an observer keeps for one unit of work (its events share one enablement)."""
         return Session(self, ctx)

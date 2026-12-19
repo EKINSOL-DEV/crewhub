@@ -1,48 +1,25 @@
-"""CL-848: the SDK 1 adapter. An existing plugin (`sdk: 1`) says its version, and may say a channel
-and what it requires; this wraps that into the metadata every feature of the catalogue carries.
-It only reads the manifest: nothing about loading, enablement or installation goes through it.
+"""CL-852: the SDK 1 adapter, and ONLY what step 13 deletes with it: it writes down what a loaded
+SDK 1 plugin already contributes (its routes, its `ctx.every` timers as jobs, its `ctx.on_unload`
+undos) for observation. It only READS the context the loader built; nothing a plugin does
+changes, and nothing here is ever called by the registry. (The catalogue metadata of a manifest,
+which lives on, is `domain/feature_catalogue.manifest_meta`.)
 
-A plugin whose manifest names no channel is `stable`, and one that requires nothing has no
-dependencies, so every plugin installed before CL-848 is `stable`, compatible, dependency-free.
+A timer is named in ONE place, `timer_jobs` (`every 60s`, then `every 60s #2`): `declarations`
+does not repeat it, and `describe_installed()` lists timers from the registry's job table."""
 
-CL-852 (S2): `declarations` writes down what a loaded SDK 1 plugin already contributes (its routes,
-timers and undos) for observation. It only READS the context the loader built; nothing a plugin does
-changes, and nothing here is ever called."""
-
-from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from crewhub_loops.contracts.feature_catalogue import FeatureCompatibility, FeatureMeta
-from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SDK_VERSION, PluginManifest
-from crewhub_loops.domain.feature_inventory import evaluate
 from crewhub_loops.hooks.jobs import Job
 from crewhub_loops.hooks.registry import Declaration
-from crewhub_loops.semver import normalise, satisfies
 
 if TYPE_CHECKING:  # the context pulls in the whole write path; the adapter only reads attributes
     from crewhub_loops.plugins.context import PluginContext
 
 
-def adapt(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
-    """`available` maps each feature ID this installation has to its normalised version."""
-    hooks = manifest.requires.hooks
-    if manifest.sdk == SDK_VERSION:
-        # an SDK 1 plugin does not use hooks: one that asks for a range of them cannot be met
-        compatible = hooks is None
-    else:  # SDK 2 names the range (the loader refuses one that does not); it must hold here
-        compatible = hooks is not None and satisfies(HOOK_API_VERSION, hooks)
-    return FeatureMeta(
-        version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
-        channel=manifest.channel,
-        compatibility=FeatureCompatibility(sdk=manifest.sdk, hooks=hooks, compatible=compatible),
-        dependencies=evaluate(manifest.requires.features, available),
-    )
-
-
 def timer_jobs(ctx: "PluginContext") -> tuple[Job, ...]:
     """The `ctx.every` timers as jobs, for the start-list comparison only (the handler is the
-    plugin's own function and is never called through the registry). Named as `declarations`
-    names them: `every 60s`, then `every 60s #2`."""
+    plugin's own function and is never called through the registry). The ONE place a timer is
+    named: `every 60s`, then `every 60s #2`."""
     seen: dict[int, int] = {}
     out: list[Job] = []
     for raw, fn in ctx.timers:
@@ -54,8 +31,8 @@ def timer_jobs(ctx: "PluginContext") -> tuple[Job, ...]:
 
 
 def declarations(ctx: "PluginContext") -> tuple[Declaration, ...]:
-    """The routes (by method and path inside the plugin), the `ctx.every` timers and the
-    `ctx.on_unload` undos the plugin registered. A name that repeats gets a counter, so a plugin
+    """The routes (by method and path inside the plugin) and the `ctx.on_unload` undos the
+    plugin registered (the timers are `timer_jobs`). A name that repeats gets a counter, so a plugin
     that registers one twice (it works today) is never refused."""
     prefix = ctx.router.prefix
     names: list[tuple[str, str]] = []
@@ -64,8 +41,7 @@ def declarations(ctx: "PluginContext") -> tuple[Declaration, ...]:
         local = path[len(prefix) :] if path.startswith(prefix) else path
         for method in sorted(getattr(route, "methods", None) or ()):
             names.append(("route", f"{method} {local or '/'}"))
-    names.extend(("job", f"every {seconds}s") for seconds, _ in ctx.timers)
-    names.extend(("shutdown", f"undo {n}") for n, _ in enumerate(ctx.undo, 1))
+    names.extend(("on_unload", f"undo {n}") for n, _ in enumerate(ctx.undo, 1))
     seen: dict[tuple[str, str], int] = {}
     out: list[Declaration] = []
     for kind, name in names:
