@@ -105,22 +105,25 @@ def rule_hits(text: str) -> list[str]:
     return hits
 
 
-def _walk(node: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str, bool]]:
-    """(the path to the PARENT for a key, or to the value; the string; is it a key)."""
+Path = tuple[str | int, ...]  # a list index is an int; every str part is a published key
+
+
+def _walk(node: Any, path: Path = ()) -> Iterator[tuple[Path, str, bool]]:
+    """Over PARSED JSON only (see `render`): (the path to the PARENT for a key, or to the value; the string; is it a key)."""
     if isinstance(node, dict):
         for key, value in node.items():
-            yield path, str(key), True
-            yield from _walk(value, (*path, str(key)))
+            yield path, key, True
+            yield from _walk(value, (*path, key))
     elif isinstance(node, list):
         for i, value in enumerate(node):
-            yield from _walk(value, (*path, str(i)))
+            yield from _walk(value, (*path, i))
     elif isinstance(node, str):
         yield path, node, False
 
 
-def _shown(path: tuple[str, ...], reviewed: frozenset[str]) -> str:
-    """A JSON path in which every part that is not a reviewed, rule-clean key is replaced by its hash."""
-    parts = [p if p.isdigit() or (_sha(p) in reviewed and not rule_hits(p)) else f"<sha256:{_sha(p)[:16]}>" for p in path]
+def _shown(path: Path, reviewed: frozenset[str]) -> str:
+    """A JSON path in which every key that is not reviewed and rule-clean is replaced by its hash (a key "0" too); indices stay."""
+    parts = [str(p) if isinstance(p, int) or (_sha(p) in reviewed and not rule_hits(p)) else f"<sha256:{_sha(p)[:16]}>" for p in path]
     return "/" + "/".join(parts)
 
 
@@ -166,9 +169,12 @@ def index() -> dict[str, Any]:
     }
 
 
-def render() -> dict[str, Any]:
-    """The data of the three files, rendered ONCE: what is checked is what is written."""
-    return {"hook-api.json": hook_api(), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
+def render() -> tuple[dict[str, bytes], dict[str, Any]]:
+    """Each file serialized ONCE, and those exact bytes parsed back: the patterns and the ledger read the parsed bytes (a tuple, a
+    non-string key, anything the serializer turns into text is checked as the text it becomes), and the same bytes are written."""
+    data = {"hook-api.json": hook_api(), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
+    blobs = {name: _json(value).encode("utf-8") for name, value in data.items()}
+    return blobs, {name: json.loads(blob) for name, blob in blobs.items()}
 
 
 # The lists the hook API must hold. The generator repeats `activate`'s assembly of the dispatcher, whose inputs default to empty: a
@@ -262,6 +268,14 @@ def self_test(files: dict[str, Any]) -> list[str]:
             failures.append(f"self-test: {label} was not refused as unreviewed, or its text was printed")
     if text_finds(files, ledger):
         failures.append("self-test: the real output is not clean against a ledger of itself")
+    raw = {"doc": ("zz-tuple-text",), "flags": {True: "v"}, "map": {"0": "x"}}  # a tuple, a bool key, a numeric key
+    reviewed = frozenset({_sha(s) for s in ("doc", "flags", "v", "map")})  # "x" not: its path must hide the key "0"
+    finds = "\n".join(text_finds({"f": json.loads(_json(raw))}, reviewed))  # as `render` does: serialized, then parsed
+    for label, text in (("a tuple's string", "zz-tuple-text"), ("a non-string key", "true"), ("a numeric key", "0")):
+        if f"not reviewed (sha256 {_sha(text)})" not in finds:
+            failures.append(f"self-test: {label} was not checked as published text")
+    if "/map/<sha256:" not in finds:
+        failures.append("self-test: an unreviewed numeric key was shown in a path")
     for name in REQUIRED_LISTS:
         data = json.loads(json.dumps(files))
         data["hook-api.json"][name] = []
@@ -276,7 +290,7 @@ def main() -> int:
     mode.add_argument("--check", action="store_true", help="exit 1 when a file is stale, a text is not reviewed or a file is unknown")
     mode.add_argument("--record-reviewed", action="store_true", help="add every current text to the ledger, after reading it")
     args = parser.parse_args()
-    files = render()  # once: the self-test, the patterns, the ledger and the written bytes all use this
+    blobs, files = render()  # once: the self-test, the patterns and the ledger read `files`, the parsed `blobs` that are written
     failures = self_test(files)
     if failures:
         print("\n".join(failures))
@@ -291,6 +305,10 @@ def main() -> int:
         print("the generated plugin docs hold text that may not be public (above: file, path and rule only); fix the text in the code")
         return 1
     if args.record_reviewed:
+        unseen = [name for name, blob in blobs.items() if not (OUT / name).exists() or (OUT / name).read_bytes() != blob]
+        if unseen:
+            print(f"not recorded: {', '.join(unseen)} differ from the code; run `{GEN}`, read `git diff docs/plugin-api/`, then record")
+            return 1
         hashes = sorted(_all_hashes(files))
         LEDGER.write_text(_json({"format": 1, "sha256": hashes}), encoding="utf-8")
         print(f"{LEDGER.relative_to(ROOT)}: {len(hashes)} reviewed texts")
@@ -298,7 +316,7 @@ def main() -> int:
     if not args.check:
         OUT.mkdir(parents=True, exist_ok=True)
     stale = sum(
-        emit(OUT / name, _json(data), check=args.check, fix=FIX, source="from the code", show_diff=False) for name, data in files.items()
+        emit(OUT / name, blob, check=args.check, fix=FIX, source="from the code", show_diff=False) for name, blob in blobs.items()
     )
     unreviewed = [f for f in text_finds(files, read_ledger()) if "not reviewed" in f]
     if unreviewed:
