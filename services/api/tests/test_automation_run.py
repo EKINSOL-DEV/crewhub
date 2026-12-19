@@ -6,35 +6,27 @@ import json
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.domain import automation_quiet, automation_run, deliveries, waits
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 from owner_id import OWNER_ID
-from test_automations import ADMIN, AGENT, CONFIG, P, as_, codes, rule
+from shared_app import served, shared_app
+from test_automations import ADMIN, AGENT, P, as_, codes, rule
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    with TestClient(
-        create_app(settings), base_url="http://localhost", headers={"origin": settings.public_url}
-    ) as c:
-        yield c
+def client(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """One app for the module (tests/shared_app.py): before every test its database and what a test may leave on it are put back."""
+    for app in shared_app(real_door, monkeypatch):
+        origin = app.state.chl.settings.public_url  # type: ignore[attr-defined]
+        with served(app, headers={"origin": origin}) as c:
+            yield c
 
 
 def switch_on(client: TestClient) -> None:
