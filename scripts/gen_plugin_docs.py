@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""CL-864: write docs/plugin-api/, the generated plugin and hook docs that docs.crewhub.dev renders, from the server's own code.
+
+    cd services/api && uv run python ../../scripts/gen_plugin_docs.py                    # write the files
+    cd services/api && uv run python ../../scripts/gen_plugin_docs.py --check            # exit 1: a file stale, a text not reviewed
+    cd services/api && uv run python ../../scripts/gen_plugin_docs.py --record-reviewed  # after reading every new text: the ledger
+
+- `hook-api.json` is `Dispatcher.describe_api(HOOK_API_VERSION)` on a dispatcher built from CODE only: the declared hook specs, the
+  event declarations and the SDK 2 `ctx` names. No plugin is loaded and no installation is read, so the file is the same everywhere.
+- `plugin-manifest.schema.json` is the JSON Schema of `contracts.plugins.PluginManifest` (`plugin.json`).
+- `index.json` names the versions inside (the hook API, the supported SDKs, this folder's format) and what a hook's status means.
+
+PUBLIC TEXT ONLY. Every key and every string of these files is published, and many come from docstrings and descriptions in the code.
+Two locks, both run before anything is written or compared:
+1. REVIEW (the lock that holds): `reviewed-text.json` is a committed ledger of the sha256 of every string a reviewer has read and
+   accepted for publication. A reviewer is an agent or a person; the ledger does not say which, the PR that changes it does.
+   `--check` fails on any string whose hash is not in it, naming only its JSON path and the hash, never the text. The reviewer
+   reads the new text in the generated file (`git diff docs/plugin-api/`), and only then runs `--record-reviewed`; the ledger
+   change is part of the same reviewed PR.
+2. PATTERNS (an early catch, not a proof): `RULES` refuse URLs other than the allowed sites and the public repository, other host
+   names, IP addresses, home folders, lane-shaped agent names, ticket keys and internal build steps, in every mode.
+A finding never prints the text: a key that is not reviewed is shown as its hash, and a stale file is reported without a diff. Files
+in the folder that this generator does not write are refused. The maintainers' private word list is not here (it is not public).
+
+The crewhub version is not written here: the git tag is the version (a release tag is "stable", develop is "next"). Nothing is
+written by hand except the ledger, through `--record-reviewed`. `check.sh` runs `--check`. Standard library plus the API itself.
+Deterministic: the same code gives the same bytes.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from gen_lib import emit  # noqa: E402
+
+from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest  # noqa: E402
+from crewhub_loops.domain.hook_events import event_declarations  # noqa: E402
+from crewhub_loops.hooks.dispatch import Dispatcher  # noqa: E402
+from crewhub_loops.hooks.events import EventDecl  # noqa: E402
+from crewhub_loops.hooks.registry import Registry  # noqa: E402
+from crewhub_loops.hooks.specs import SPECS  # noqa: E402
+from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES  # noqa: E402
+
+FORMAT = 1  # the layout of docs/plugin-api/; the website's reader checks it, a change is a new number
+OUT = ROOT / "docs" / "plugin-api"
+LEDGER = OUT / "reviewed-text.json"
+GENERATED = ("hook-api.json", "plugin-manifest.schema.json", "index.json")
+KNOWN_FILES = frozenset({*GENERATED, LEDGER.name})  # anything else in the folder is refused
+GEN = "cd services/api && uv run python ../../scripts/gen_plugin_docs.py"
+FIX = f"run `{GEN}` and commit the result (docs.crewhub.dev renders this folder)"
+REVIEW = f"read the new text in `git diff docs/plugin-api/`; only if all of it may be public, run `{GEN} --record-reviewed` and commit"
+
+# The only sites a URL may point to; the code repository only under its own public path.
+ALLOWED_HOSTS = frozenset({"json-schema.org", "crewhub.dev", "docs.crewhub.dev"})
+REPO_URL = "https://github.com/EKINSOL-DEV/crewhub"
+_TLDS = r"com|org|net|io|dev|app|cloud|local|lan|internal|home|be|nl|de|fr|eu|ai|sh|ts\.net"
+RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("a URL", re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'`<>()]+", re.IGNORECASE)),
+    ("a host name", re.compile(rf"\b(?:[a-z0-9-]+\.)+(?:{_TLDS})\b", re.IGNORECASE)),
+    ("an IP address", re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}\b", re.IGNORECASE)),
+    ("a home folder", re.compile(r"(?:/home/|/Users/|/root/|~/|[A-Za-z]:\\Users\\)")),
+    ("an agent lane name", re.compile(r"\b(?:acc\d+-[a-z0-9-]+|[a-z][a-z0-9]*-(?:lead|dev|design|review|postman|sol)(?:-\d+)?)\b")),
+    ("a ticket key", re.compile(r"\b[A-Z]{2,}-\d+\b")),
+    ("an internal build step", re.compile(r"\bstep \d+\b", re.IGNORECASE)),
+)
+_PUNCT = ".,;:!?"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _url_allowed(url: str) -> bool:
+    url = url.rstrip(_PUNCT)
+    host = url.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0].lower()
+    if host in ALLOWED_HOSTS:
+        return True
+    return url == REPO_URL or url.startswith((REPO_URL + "/", REPO_URL + "#"))
+
+
+def _inside_allowed_url(text: str, at: int) -> bool:
+    return any(m.start() <= at < m.end() and _url_allowed(m.group(0)) for m in RULES[0][1].finditer(text))
+
+
+def rule_hits(text: str) -> list[str]:
+    """The names of the rules a text breaks (never the text)."""
+    hits = []
+    for rule, pattern in RULES:
+        for match in pattern.finditer(text):
+            found = match.group(0)
+            if rule == "a URL" and _url_allowed(found):
+                continue
+            if rule == "a host name" and (found.rstrip(_PUNCT).lower() in ALLOWED_HOSTS or _inside_allowed_url(text, match.start())):
+                continue
+            hits.append(rule)
+            break
+    return hits
+
+
+Path = tuple[str | int, ...]  # a list index is an int; every str part is a published key
+
+
+def _walk(node: Any, path: Path = ()) -> Iterator[tuple[Path, str, bool]]:
+    """Over PARSED JSON only (see `render`): (the path to the PARENT for a key, or to the value; the string; is it a key)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield path, key, True
+            yield from _walk(value, (*path, key))
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _walk(value, (*path, i))
+    elif isinstance(node, str):
+        yield path, node, False
+
+
+def _shown(path: Path, reviewed: frozenset[str]) -> str:
+    """A JSON path in which every key that is not reviewed and rule-clean is replaced by its hash (a key "0" too); indices stay."""
+    parts = [str(p) if isinstance(p, int) or (_sha(p) in reviewed and not rule_hits(p)) else f"<sha256:{_sha(p)[:16]}>" for p in path]
+    return "/" + "/".join(parts)
+
+
+def text_finds(files: dict[str, Any], reviewed: frozenset[str] | None) -> list[str]:
+    """Rule hits always; with a ledger, also every string not in it. Each find: file, path (redacted), what; never the text."""
+    finds = []
+    known = reviewed or frozenset()
+    for name, data in files.items():
+        for path, text, is_key in _walk(data):
+            where = f"{name} {_shown(path, known)}" + (" (a key in it)" if is_key else "")
+            finds += [f"{where}: {rule}" for rule in rule_hits(text)]
+            if reviewed is not None and _sha(text) not in reviewed:
+                finds.append(f"{where}: not reviewed (sha256 {_sha(text)})")
+    return finds
+
+
+def hook_api() -> dict[str, Any]:
+    """The hook API as the server declares it: the construction of `plugins.hook_load.activate`, with only the specs registered."""
+    dispatcher = Dispatcher(
+        Registry(SPECS),
+        events=[EventDecl(*declared) for declared in event_declarations()],
+        ctx_names=SDK2_CTX_NAMES,
+    )
+    return dispatcher.describe_api(HOOK_API_VERSION)
+
+
+def manifest_schema() -> dict[str, Any]:
+    schema = PluginManifest.model_json_schema(by_alias=True)
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["$id"] = f"crewhub-plugin-manifest-sdk-{max(SUPPORTED_SDKS)}"
+    return schema
+
+
+def index() -> dict[str, Any]:
+    return {
+        "format": FORMAT,
+        "hook_api": HOOK_API_VERSION,
+        "sdks": list(SUPPORTED_SDKS),
+        "status": {
+            "called": "the server reaches this hook; while the hook API is in observe mode it records the call and runs no plugin code",
+            "declared_only": "the hook is declared and may be registered, and the server does not reach it yet",
+        },
+    }
+
+
+def render() -> tuple[dict[str, bytes], dict[str, Any]]:
+    """Each file serialized ONCE, and those exact bytes parsed back: the patterns and the ledger read the parsed bytes (a tuple, a
+    non-string key, anything the serializer turns into text is checked as the text it becomes), and the same bytes are written."""
+    data = {"hook-api.json": hook_api(), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
+    blobs = {name: _json(value).encode("utf-8") for name, value in data.items()}
+    return blobs, {name: json.loads(blob) for name, blob in blobs.items()}
+
+
+# The lists the hook API must hold. The generator repeats `activate`'s assembly of the dispatcher, whose inputs default to empty: a
+# forgotten input would give an empty list and a green check. (A shared assembly function for both is a later refactor.)
+REQUIRED_LISTS = ("specs", "events", "ctx", "commands")
+
+
+def empty_lists(files: dict[str, Any]) -> list[str]:
+    api = files["hook-api.json"]
+    return [
+        f"hook-api.json: the list {name!r} is empty (an input of the dispatcher was not passed)"
+        for name in REQUIRED_LISTS
+        if not api.get(name)
+    ]
+
+
+def _json(data: Any) -> str:
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def _all_hashes(files: dict[str, Any]) -> frozenset[str]:
+    return frozenset(_sha(text) for data in files.values() for _path, text, _key in _walk(data))
+
+
+def read_ledger() -> frozenset[str]:
+    """The reviewed hashes; no ledger is an empty one (every text is then not reviewed)."""
+    if not LEDGER.exists():
+        return frozenset()
+    data = json.loads(LEDGER.read_text(encoding="utf-8"))
+    hashes = data.get("sha256") if isinstance(data, dict) and data.get("format") == 1 else None
+    if not isinstance(hashes, list) or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
+        raise SystemExit(f"{LEDGER.relative_to(ROOT)} is not a ledger (format 1, a list of sha256 hex)")
+    return frozenset(hashes)
+
+
+def orphans() -> list[str]:
+    """Files in the folder that this generator does not write, named by the hash of their name."""
+    if not OUT.exists():
+        return []
+    return [
+        f"docs/plugin-api/ holds a file this generator does not write (name sha256 {_sha(p.name)})"
+        for p in sorted(OUT.iterdir())
+        if p.name not in KNOWN_FILES
+    ]
+
+
+def self_test(files: dict[str, Any]) -> list[str]:
+    """The bites. Every rule has a planted example and catches it alone, naming the rule; allowed texts pass; a key is never printed;
+    and against a ledger of the real output, a new description, a new enum value and a renamed key are each not reviewed."""
+    planted = {
+        "a URL": "see https://example-host.example/x",
+        "a host name": "runs on build-box.de",
+        "an IP address": "at fd00::1234",
+        "a home folder": "in /home/someone/x",
+        "an agent lane name": "asked by " + "-".join(("xy", "review")),  # built here: the push guard refuses the shape in a diff
+        "a ticket key": "as " + "-".join(("AB", "123")) + " says",
+        "an internal build step": "until " + " ".join(("step", "7")),
+    }
+    failures = []
+    if set(planted) != {rule for rule, _ in RULES}:
+        failures.append("self-test: every rule needs exactly one planted example")
+    for rule, text in planted.items():
+        if rule_hits(text) != [rule]:
+            failures.append(f"self-test: {rule!r} did not catch its example alone ({rule_hits(text)})")
+    allowed = (
+        "https://json-schema.org/draft/2020-12/schema",
+        f"{REPO_URL}/tree/develop/docs",
+        "see https://crewhub.dev.",
+        "ticket.created",
+        "host_task.ask",
+        "2.1.0",
+    )
+    failures += [f"self-test: an allowed text was refused ({rule_hits(t)})" for t in allowed if rule_hits(t)]
+    if not rule_hits("https://github.com/someone/else") or not rule_hits("github.com"):
+        failures.append("self-test: a GitHub address outside the public repository passed")
+    planted_key = "build-box.de"
+    printed = "\n".join(text_finds({"f": {"doc": {planted_key: "x"}}}, frozenset({_sha("doc")})))
+    if planted_key in printed or "/doc (a key in it)" not in printed:
+        failures.append("self-test: a key find printed the key, or not its parent path")
+    ledger = _all_hashes(files)
+    cases = (
+        ("a new description", lambda d: d["hook-api.json"]["specs"][0].update(doc="a new sentence nobody read"), "nobody read"),
+        ("a new enum value", lambda d: d["plugin-manifest.schema.json"]["properties"]["channel"]["enum"].append("zz-new"), "zz-new"),
+        ("a renamed key", lambda d: d["index.json"].update(zzRenamed=d["index.json"].pop("sdks")), "zzRenamed"),
+    )
+    for label, change, planted_text in cases:
+        data = json.loads(json.dumps(files))
+        change(data)
+        finds = text_finds(data, ledger)
+        if not any("not reviewed" in f for f in finds) or planted_text in "\n".join(finds):
+            failures.append(f"self-test: {label} was not refused as unreviewed, or its text was printed")
+    if text_finds(files, ledger):
+        failures.append("self-test: the real output is not clean against a ledger of itself")
+    raw = {"doc": ("zz-tuple-text",), "flags": {True: "v"}, "map": {"0": "x"}}  # a tuple, a bool key, a numeric key
+    reviewed = frozenset({_sha(s) for s in ("doc", "flags", "v", "map")})  # "x" not: its path must hide the key "0"
+    finds = "\n".join(text_finds({"f": json.loads(_json(raw))}, reviewed))  # as `render` does: serialized, then parsed
+    for label, text in (("a tuple's string", "zz-tuple-text"), ("a non-string key", "true"), ("a numeric key", "0")):
+        if f"not reviewed (sha256 {_sha(text)})" not in finds:
+            failures.append(f"self-test: {label} was not checked as published text")
+    if "/map/<sha256:" not in finds:
+        failures.append("self-test: an unreviewed numeric key was shown in a path")
+    for name in REQUIRED_LISTS:
+        data = json.loads(json.dumps(files))
+        data["hook-api.json"][name] = []
+        if not empty_lists(data):
+            failures.append(f"self-test: an empty {name!r} list was not refused")
+    return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="exit 1 when a file is stale, a text is not reviewed or a file is unknown")
+    mode.add_argument("--record-reviewed", action="store_true", help="add every current text to the ledger, after reading it")
+    args = parser.parse_args()
+    blobs, files = render()  # once: the self-test, the patterns and the ledger read `files`, the parsed `blobs` that are written
+    failures = self_test(files)
+    if failures:
+        print("\n".join(failures))
+        return 1
+    empty = empty_lists(files)
+    if empty:
+        print("\n".join(empty))
+        return 1
+    hits = text_finds(files, None)  # the patterns, in every mode: nothing that breaks one is ever written
+    if hits:
+        print("\n".join(hits))
+        print("the generated plugin docs hold text that may not be public (above: file, path and rule only); fix the text in the code")
+        return 1
+    if args.record_reviewed:
+        unseen = [name for name, blob in blobs.items() if not (OUT / name).exists() or (OUT / name).read_bytes() != blob]
+        if unseen:
+            print(f"not recorded: {', '.join(unseen)} differ from the code; run `{GEN}`, read `git diff docs/plugin-api/`, then record")
+            return 1
+        hashes = sorted(_all_hashes(files))
+        LEDGER.write_text(_json({"format": 1, "sha256": hashes}), encoding="utf-8")
+        print(f"{LEDGER.relative_to(ROOT)}: {len(hashes)} reviewed texts")
+        return 0
+    if not args.check:
+        OUT.mkdir(parents=True, exist_ok=True)
+    stale = sum(
+        emit(OUT / name, blob, check=args.check, fix=FIX, source="from the code", show_diff=False) for name, blob in blobs.items()
+    )
+    unreviewed = [f for f in text_finds(files, read_ledger()) if "not reviewed" in f]
+    if unreviewed:
+        print("\n".join(unreviewed))
+        print(f"{len(unreviewed)} published texts are not reviewed: {REVIEW}")
+    unknown = orphans() if args.check else []
+    if unknown:
+        print("\n".join(unknown))
+    return 1 if stale or unreviewed or unknown else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
