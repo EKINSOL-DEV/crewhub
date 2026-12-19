@@ -10,6 +10,7 @@ migration that touches
 a table that is not the plugin's own: the start stops with ONE plain sentence naming the plugin."""
 
 import asyncio
+import importlib.abc
 import importlib.machinery
 import importlib.util
 import json
@@ -375,6 +376,31 @@ def _refuse_routes_without_a_project(
         )
 
 
+class _PackageSourceOnly(importlib.abc.MetaPathFinder):
+    """Active only while a bundled built-in is imported: any module whose file lies inside that
+    package's folder (the entry, a sibling helper, a sub-package) is served by a source-only
+    loader, so no cached bytecode of reviewed code is run; a module there that is not plain source
+    (a bare `.pyc`, an extension) is refused. Everything outside the folder imports as ever."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder.resolve()
+
+    def find_spec(self, fullname, path=None, target=None):  # type: ignore[no-untyped-def]
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if spec is None or not spec.origin or spec.origin in ("built-in", "frozen"):
+            return None
+        try:
+            inside = Path(spec.origin).resolve().is_relative_to(self._folder)
+        except OSError:
+            return None
+        if not inside:
+            return None
+        if not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            raise ImportError(f"{fullname}: only plain source may run in a bundled built-in")
+        spec.loader = _SourceOnly(fullname, spec.origin)
+        return spec
+
+
 class _SourceOnly(importlib.machinery.SourceFileLoader):
     """Imports from the source bytes it reads, never from a cached `.pyc`: the package hash covers
     the source, so only the source may run (CL-859 R1a)."""
@@ -427,6 +453,9 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
         )
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    finder = _PackageSourceOnly(folder) if manifest.id in bundled.BUNDLED_BUILT_INS else None
+    if finder is not None:
+        sys.meta_path.insert(0, finder)
     try:
         spec.loader.exec_module(module)
     except Exception as exc:  # noqa: BLE001 - a plugin's own import error stops the start, named
@@ -436,6 +465,9 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
             reason="import_failed",
             plugin=manifest.id,
         ) from None
+    finally:
+        if finder is not None and finder in sys.meta_path:
+            sys.meta_path.remove(finder)
     if not callable(getattr(module, "register", None)):
         raise PluginError(
             f"plugin {manifest.id}: plugin.py has no register(ctx)",

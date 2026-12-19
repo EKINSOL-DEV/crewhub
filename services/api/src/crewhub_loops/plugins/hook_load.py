@@ -13,7 +13,7 @@ import inspect
 import logging
 import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -42,10 +42,11 @@ from crewhub_loops.hooks.spec import Mode, hookimpl
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.contributions import registration
-from crewhub_loops.plugins.errors import REFUSALS, PluginError, PluginOwnFailure
+from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.sdk1_adapter import undo_declarations
+from crewhub_loops.plugins.window import WindowControl
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.context import PluginContext
@@ -113,22 +114,21 @@ def collect(
     manifest (`contributions.registration`). `register` is a plain function that returns nothing:
     an `async def` or a generator would return an object and run no code, which would look like
     "registered nothing"."""
-    refusals: list[PluginError] = []
-    token = REFUSALS.set(refusals)  # every refusal core makes while the window is open
+    control = loader_state.of(ctx).control
     try:
-        try:
-            with loader_state.of(ctx).control.register():  # the loader's window
-                returned = module.register(ctx)
-        finally:
-            REFUSALS.reset(token)
-    except PluginError as exc:
-        # a refusal of the registration by core's own `ctx` code: never isolated (CL-859)
-        exc.plugin = manifest.id
+        with control.register():  # the loader's window
+            returned = module.register(ctx)
+    except CoreRefusal as exc:
+        exc.plugin = manifest.id  # core's own refusal of the registration: never isolated (CL-859)
         raise
     except Exception as exc:  # noqa: BLE001
-        if refusals:  # core refused something and the plugin's own code hid it behind its own error
-            refusals[0].plugin = manifest.id
-            raise refusals[0] from None
+        hidden = _recorded_refusal(control, manifest)
+        if hidden is not None:  # core refused something and the plugin's code hid it
+            raise hidden from None
+        if isinstance(exc, PluginError):
+            # the plugin's own `PluginError` (its own code made it; core's are `CoreRefusal`): the
+            # same sentence, reason and plugin as before, of a class that says where it happened
+            raise PluginOwnFailure(str(exc), reason=exc.reason, plugin=manifest.id) from exc
         raise PluginOwnFailure(
             f"plugin {manifest.id}: register(ctx) failed ({type(exc).__name__}: {exc})",
             reason="register_failed",
@@ -136,9 +136,9 @@ def collect(
         ) from None
     finally:
         impls = ctx.hooks.close()  # also when it raised: a kept `ctx` cannot register later
-    if refusals:  # caught and ignored by the plugin: the refusal still stops the start
-        refusals[0].plugin = manifest.id
-        raise refusals[0]
+    swallowed = _recorded_refusal(control, manifest)
+    if swallowed is not None:  # caught and ignored by the plugin: the refusal still stops the start
+        raise swallowed
     if returned is not None:
         if inspect.iscoroutine(returned) or inspect.isgenerator(returned):
             returned.close()  # nothing of the plugin ran: do not leave it un-awaited
@@ -149,6 +149,15 @@ def collect(
             plugin=manifest.id,
         )
     return registration(ctx, loader_state.of(ctx).reviewed, rank, impls=impls)
+
+
+def _recorded_refusal(control: WindowControl, manifest: PluginManifest) -> CoreRefusal | None:
+    """The first refusal core noted on this plugin's window (any thread), or None."""
+    for refusal in control.refusals:
+        if isinstance(refusal, CoreRefusal):
+            refusal.plugin = manifest.id
+            return refusal
+    return None
 
 
 _LOST: set[str] = set()  # the observation lines already logged in this process
@@ -348,12 +357,17 @@ def prepare(
             log.error("plugins: bundled built-in %s discarded: %s", manifest.id, phase)
             _discard(manifest, contexts.pop(manifest.id), ranks[manifest.id], refuse_routes)
     if unavailable:  # the discarded plugin joins nothing: not the load order, not the graph
-        ordered = [(f, m) for f, m in ordered if m.id not in unavailable]
         graph = _graph(
             [m for m in manifests if m.id not in unavailable],
             sdk2_ids - set(unavailable),
             set(absent) | set(unavailable),
         )
+        # what it required (or was required by) no longer gives depth: rank and order again
+        ordered = sorted(
+            ((f, m) for f, m in ordered if m.id not in unavailable),
+            key=lambda fm: (graph.ranks[fm[1].id], fm[1].id),
+        )
+        regs = [replace(r, rank=graph.ranks.get(r.feature_id, r.rank)) for r in regs]
     for _, manifest in ordered:  # every route check, before anything is published or migrated
         ctx = contexts[manifest.id]
         refuse_routes(loader_state.of(ctx).reviewed, ctx)

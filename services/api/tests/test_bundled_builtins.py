@@ -201,3 +201,101 @@ def test_a_discarded_builtin_is_released_and_is_not_available_to_the_graph(tmp_p
 
     assert "release-report" in available_versions({})
     assert "release-report" not in available_versions({}, {"release-report"})
+
+
+def test_a_refusal_made_in_a_worker_thread_still_stops_the_start(tmp_path, monkeypatch):
+    """The refusal is noted on the context's own window, not on the registering thread: a worker
+    that hits it, wrapped or swallowed by the plugin, cannot turn it into an isolated failure."""
+    pool = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "def register(ctx):\n"
+        "    with ThreadPoolExecutor(1) as pool:\n"
+        "        future = pool.submit(ctx.every, 1, lambda: None)\n"
+    )
+    for n, tail in enumerate(
+        (
+            "        try:\n            future.result()\n        except Exception:\n"
+            "            raise RuntimeError('wrapped')\n",
+            "        try:\n            future.result()\n        except Exception:\n            pass\n",
+        )
+    ):
+        (tmp_path / str(n)).mkdir()
+        app = _start_with(tmp_path / str(n), monkeypatch, pool + tail)
+        with pytest.raises(PluginError, match="ctx.every"), TestClient(app):
+            pass
+
+
+def test_only_a_refusal_core_recorded_is_fatal_a_builtins_own_plugin_error_is_its_own_failure(
+    tmp_path, monkeypatch
+):
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    (folder / "helper.py").write_text(
+        "from crewhub_loops.plugins.errors import PluginError\n"
+        "def fail():\n    raise PluginError('its own initialisation failed')\n"
+    )  # not plugin.py: only that file is scanned, so the test can build the plugin's own error
+    (folder / "plugin.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
+        "import helper\ndef register(ctx):\n    helper.fail()\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    monkeypatch.syspath_prepend(str(folder))
+    app = app_for(tmp_path, program)
+    with TestClient(app):
+        registry = app.state.chl.services["plugins"]
+        assert [(b.id, b.state) for b in registry.builtins] == [("release-report", "unavailable")]
+    sys.modules.pop("helper", None)
+
+
+def test_a_sibling_module_of_a_bundled_package_runs_from_source_not_a_stale_cache(
+    tmp_path, monkeypatch
+):
+    import os
+    import py_compile
+
+    program = tmp_path / "program"
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    make(program, "release-report")
+    folder = program / "release-report"
+    helper = folder / "helper.py"
+    helper.write_text("VALUE = 'old'\n")
+    py_compile.compile(str(helper), doraise=True)  # a cache of the OLD code
+    stamp = helper.stat().st_mtime_ns
+    helper.write_text("VALUE = 'new'\n")  # same size, same timestamp: the cache still "matches"
+    os.utime(helper, ns=(stamp, stamp))
+    (folder / "plugin.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\n"
+        "import helper\ndef register(ctx):\n    pass\n"
+    )
+    inventory(program, {"release-report": str(bundled.package_sha256(folder))})
+    monkeypatch.syspath_prepend(str(folder))
+    app = app_for(tmp_path, program)
+    try:
+        with TestClient(app):
+            assert sys.modules["helper"].VALUE == "new"
+    finally:
+        sys.modules.pop("helper", None)
+
+
+def test_an_absent_builtin_gives_no_depth_to_what_requires_it():
+    from crewhub_loops.contracts.plugins import PluginManifest
+    from crewhub_loops.domain.feature_enablement import Graph
+
+    needy = PluginManifest.model_validate(
+        {
+            "id": "needy",
+            "version": "0.1.0",
+            "title": "N",
+            "sdk": 2,
+            "requires": {
+                "hooks": ">=2.1.0 <3.0.0",
+                "features": {"release-report": ">=0.0.0"},
+            },
+        }
+    )
+    assert Graph({"needy": needy}).ranks["needy"] > 0
+    gone = Graph({"needy": needy}, absent={"release-report"})
+    assert gone.ranks["needy"] == 0
+    assert "release-report" not in gone.ranks and "release-report" not in gone.requires

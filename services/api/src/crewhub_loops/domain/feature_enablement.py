@@ -61,7 +61,9 @@ class Graph:
             {i: normalise(m.version) for i, m in plugins.items()}, self.absent
         )
         requires: dict[str, Mapping[str, str]] = {
-            i: MappingProxyType(dict(b.requires)) for i, b in BUILT_IN.items()
+            i: MappingProxyType(dict(b.requires))
+            for i, b in BUILT_IN.items()
+            if i not in self.absent
         }
         requires.update(
             {

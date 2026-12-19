@@ -22,6 +22,18 @@ class Window(enum.Enum):
 class WindowControl:
     def __init__(self) -> None:
         self._state = Window.BUILT
+        self._refusals: list[Exception] = []
+
+    def record(self, refusal: Exception) -> None:
+        """Core's own refusal of a registration step (a timer under the minimum, a command it did
+        not declare, a host it did not name, the database used too early), noted on THIS window the
+        moment core makes it, from whatever thread. The loader reads it after `register(ctx)`: a
+        plugin cannot hide it behind its own error (CL-859 R1a)."""
+        self._refusals.append(refusal)
+
+    @property
+    def refusals(self) -> tuple[Exception, ...]:
+        return tuple(self._refusals)
 
     @property
     def state(self) -> Window:
