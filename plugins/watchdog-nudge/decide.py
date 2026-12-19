@@ -203,15 +203,18 @@ def _minutes(now: str, since: datetime | None) -> int:
 
 
 def _attention_who(i: ComposeInput, first: NoticeMember) -> str:
-    """The lanes a notice names for one lead: its first three blocked ones (each clipped), else its
-    agent, else "lane". The lead's own names when the member carries them, else the input's."""
-    blocked = first.blocked_names or i.blocked_names
+    """The lanes a notice names, as core reads them from the first ticket of the message: its first
+    three blocked ones (each clipped), else its agent, else "lane". The input's own names and agent
+    stand in only for a ticket that carries neither."""
+    blocked, agent = first.blocked_names, first.who
+    if not blocked and agent is None:
+        blocked, agent = i.blocked_names, i.who
     if blocked:
         names = [short(n) for n in blocked]
         return ",".join(names[:MAX_NAMES]) + (
             f",+{len(names) - MAX_NAMES}" if len(names) > MAX_NAMES else ""
         )
-    return short((first.who if first.who is not None else i.who) or "lane")
+    return short(agent or "lane")
 
 
 def _count(members: Sequence[NoticeMember]) -> int:
@@ -289,7 +292,7 @@ def compose(i: ComposeInput) -> Composition:
                     ticket_keys=tuple(m.ticket_key for m in chunk),
                     text=text.attention_line(
                         tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
-                        who=_attention_who(i, part[0]),
+                        who=_attention_who(i, chunk[0]),
                         minutes=i.minutes,
                     ),
                 )

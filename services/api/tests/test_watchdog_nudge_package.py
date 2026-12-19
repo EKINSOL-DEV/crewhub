@@ -1174,7 +1174,7 @@ def cells(n_leads: int, n_projects: int, size: str) -> list[Cell]:
     for n in range(per):  # interleaved: ticket n of every lead/project before ticket n+1
         for lead_no in range(1, n_leads + 1):
             for proj_no in range(1, n_projects + 1):
-                count = 30 if (size == "many" and (lead_no, proj_no, n) == (1, 1, 2)) else 1
+                count = 70 if (size == "many" and (lead_no, proj_no, n) == (1, 1, 2)) else 1
                 for extra in range(count):  # one cell long enough to split by the keys budget
                     number = 1000 + 100 * lead_no + 10 * proj_no + n * 40 + extra
                     out.append(
@@ -1184,7 +1184,7 @@ def cells(n_leads: int, n_projects: int, size: str) -> list[Cell]:
                             project=f"p{proj_no}",
                             quiet=f"2026-12-19T{9 + n % 3:02d}:{(lead_no * 7 + proj_no * 11 + extra * 3) % 60:02d}:00Z",
                             nudges=1 + (n + extra) % 3,
-                            names=("names", "agent", "lane")[(lead_no + proj_no) % 3],
+                            names=("names", "agent", "lane")[(lead_no + proj_no + n + extra) % 3],
                         )
                     )
     return out
@@ -1226,8 +1226,8 @@ def core_stall(monkeypatch: pytest.MonkeyPatch, chunk: list[Cell], own: Cell) ->
 
 def blocked(c: Cell) -> tuple[tuple[str, ...], str]:
     if c.names == "names":
-        return (f"{c.lead}-lane", "x" * 24, "b", "c"), ""
-    return (), (c.lead + "-agent" if c.names == "agent" else "")
+        return (f"{c.key}-lane", "x" * 24, "b", "c"), ""
+    return (), (c.key + "-agent" if c.names == "agent" else "")
 
 
 def core_payload(c: Cell) -> dict[str, Any]:
@@ -1333,10 +1333,80 @@ def test_compose_nudge_agrees_with_core_over_the_grid(
         )
         assert [(g.recipient, g.text) for g in got] == [("coord", expect)], kind
 
-    # both Planned summaries over the tickets' holders
+    # both Planned summaries over the tickets' holders: the text AND who gets it
     holders = [c.lead for c in items]
     for code, kind in (
         ("planned_stale", "planned_agent"),
         ("planned_stale_late", "planned_coordinator"),
     ):
-        assert planned_plugin(pkg, kind, holders) == [planned_core(monkeypatch, code, holders)]
+        minutes = (
+            watchdog.PLANNED_AGENT_MIN
+            if kind == "planned_agent"
+            else watchdog.PLANNED_COORDINATOR_MIN
+        )
+        got = groups(
+            pkg,
+            compose_input(
+                kind,
+                tuple(mem(f"CL-{n}", None) for n in range(1, len(holders) + 1)),
+                recipient="r1",
+                threshold_min=minutes,
+                holders=tuple(holders),
+            ),
+        )
+        assert [(g.recipient, g.text) for g in got] == [
+            ("r1", planned_core(monkeypatch, code, holders))
+        ], kind
+
+
+def test_a_members_own_who_beats_the_inputs_names_and_each_chunk_names_its_own_first_ticket(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    def member(key: str, **own: Any) -> v.NoticeMember:
+        return v.NoticeMember(
+            ticket_key=key,
+            reminder=1,
+            quiet_since=None,
+            subtasks=None,
+            recipient="l",
+            project="p",
+            **own,
+        )
+
+    # the input's names stand in only for a ticket that carries neither names nor an agent
+    got = groups(
+        pkg,
+        compose_input(
+            "attention",
+            (member("CL-1", who="agent-b"), member("CL-2")),
+            recipient="coord",
+            minutes=30,
+            blocked_names=("lane-a",),
+            max_keys_chars=6,  # one ticket per message
+        ),
+    )
+    assert [g.text.split(": ")[2].split(" ")[0] for g in got] == ["agent-b", "lane-a"]
+    # chunks of one partition: each is named by ITS first ticket, as core reads it
+    keys = [f"CL-{n}" for n in range(1000, 1030)]
+    members = tuple(member(k, who="x" if n < 14 else "y") for n, k in enumerate(keys))
+    got = groups(
+        pkg,
+        compose_input(
+            "attention", members, recipient="coord", minutes=30, max_keys_chars=CORE_BUDGET
+        ),
+    )
+    assert len(got) == 2
+    want = [
+        core_text(
+            monkeypatch,
+            "_attention",
+            w2n._row(),
+            payload={"agent": a},
+            tickets=compress_keys(list(c)),
+        )
+        for a, c in (("x", keys[:27]), ("y", keys[27:]))
+    ]
+    assert [g.text for g in got] == want
+    assert (
+        " x blocked" in got[0].text and " y blocked" in got[1].text
+    )  # chunk 2 starts at ticket 27 (y)
