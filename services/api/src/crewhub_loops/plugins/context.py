@@ -320,6 +320,22 @@ def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
     return ()
 
 
+class NestedWriteError(PluginError, ApiError):
+    """CL-880: `ctx.write()` opened inside another `ctx.write()` of the same plugin on the same
+    thread. A `PluginError` (the plugin's own mistake) that a route also answers as a 409 with
+    this sentence, never a 500."""
+
+    def __init__(self, plugin_id: str) -> None:
+        message = (
+            f"plugin {plugin_id}: ctx.write() is opened inside another ctx.write():"
+            " finish the first block before the second begins (or use ctx.read inside a block)"
+        )
+        Exception.__init__(self, message)  # not the two parents' own: their signatures differ
+        self.reason, self.plugin = "nested_write", plugin_id
+        self.status, self.code, self.message = 409, "conflict", message
+        self.detail, self.headers = {"plugin": plugin_id}, None
+
+
 class ContextBase:
     """What a plugin context gives under every SDK: the router, the readers and writers, the
     helpers, the timers and the secret handle. The context DECIDES nothing by itself: the plugin
@@ -364,6 +380,7 @@ class ContextBase:
         self._bus = bus
         self.timers: list[tuple[int, Callable[[], None]]] = []  # started by the loader (CL-501 S2)
         self._warned: set[str] = set()
+        self._writing: set[int] = set()  # the threads inside one of this plugin's `ctx.write()`
 
     @property
     def _st(self) -> loader_state.State:
@@ -423,8 +440,15 @@ class ContextBase:
 
     @contextmanager
     def write(self) -> Iterator[OwnTables]:
-        with write_tx(self._db, self._bus) as tx:
-            yield OwnTables(tx, self._st.plugin_id, self._db.lock)
+        me = threading.get_ident()
+        if me in self._writing:  # CL-880: the inner commit would end the outer's transaction
+            raise NestedWriteError(self._st.plugin_id)
+        self._writing.add(me)
+        try:
+            with write_tx(self._db, self._bus) as tx:
+                yield OwnTables(tx, self._st.plugin_id, self._db.lock)
+        finally:
+            self._writing.discard(me)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""
