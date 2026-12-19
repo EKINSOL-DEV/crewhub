@@ -49,7 +49,12 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.db.connection import Database, NestedWriteBlockError, block_owner
+from crewhub_loops.db.connection import (
+    Database,
+    NestedWriteBlockError,
+    block_owner,
+    plugin_writer,
+)
 from crewhub_loops.domain import comments, feature_enablement, host_tasks
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -463,12 +468,17 @@ class ContextBase:
         self._writing[me] = block_owner()
         try:
             with ExitStack() as stack:
-                try:  # CL-885: only the ENTRY is translated (another plugin's block is open)
+                # CL-885: the ENTRY is a plugin's (refused, not observed, inside another block), and
+                # only the entry is translated
+                token = plugin_writer.set(self._st.plugin_id)
+                try:
                     tx = stack.enter_context(write_tx(self._db, self._bus))
                 except NestedWriteBlockError as error:
                     raise NestedWriteError(
                         self._st.plugin_id, other_task=error.other_task
                     ) from None
+                finally:
+                    plugin_writer.reset(token)
                 yield OwnTables(tx, self._st.plugin_id, self._db)
         finally:
             del self._writing[me]
@@ -476,13 +486,17 @@ class ContextBase:
     @contextmanager
     def _core_write(self, method: str) -> Iterator[None]:
         """CL-885: an SDK method that opens a core write of its own, called inside a write block
-        on this thread, is the plugin's mistake: the 409 naming the method, never a 500."""
+        on this thread, is the plugin's mistake: the 409 naming the method, never a 500 (its write
+        is a plugin's: refused, not only observed)."""
+        token = plugin_writer.set(self._st.plugin_id)
         try:
             yield
         except NestedWriteBlockError as error:
             raise NestedWriteError(
                 self._st.plugin_id, method, other_task=error.other_task
             ) from None
+        finally:
+            plugin_writer.reset(token)
 
     def project(self, slug: str) -> sqlite3.Row:
         """The project row of a slug (404 when there is none)."""

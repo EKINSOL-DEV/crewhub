@@ -4,7 +4,11 @@ Writes go through `Database.write()`: `BEGIN IMMEDIATE` … `COMMIT`, rolled bac
 """
 
 import asyncio
+import contextlib
+import logging
+import os
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -17,6 +21,7 @@ from crewhub_loops.db.migrate import check_opened
 from crewhub_loops.db.reading import ReadTx
 
 _LOCK_SLEEP = 0.1
+logger = logging.getLogger(__name__)
 
 # Set by the request's authenticated actor for a non-GET request (`auth.deps.bound_principal`):
 # called inside every write transaction of that request, right before COMMIT, with the connection.
@@ -60,11 +65,12 @@ class _WriteBlock:
     and the lock, so a copy of the Database (`copy.copy` shares both) shares it too: a twin can
     neither open a block the guard must refuse nor keep a stale one open."""
 
-    __slots__ = ("open", "owner")
+    __slots__ = ("open", "owner", "site")
 
     def __init__(self) -> None:
         self.open = False
         self.owner: object = None
+        self.site = ""  # where the open block was opened (`_call_site`), for the observation
 
 
 def block_owner() -> object:
@@ -73,6 +79,55 @@ def block_owner() -> object:
         return asyncio.current_task()
     except RuntimeError:
         return None
+
+
+# CL-885: set by the plugin SDK (`ctx.write()`'s entry, and around `ctx.comment()`,
+# `ctx.host_task()`, `ctx.host_task_result()`) to the plugin's id. A write block opened while one
+# of the same Database is open on this thread is REFUSED for such a caller (the plugin's 409);
+# for a core caller it is only OBSERVED for now (`nested_write_observed`, once per pair of call
+# sites per process) and goes on exactly as before. Core refuses in a later change, after prod
+# showed no observation.
+plugin_writer: ContextVar[str | None] = ContextVar("plugin_writer", default=None)
+OBSERVED_WORD = "nested_write_observed"
+_observed: set[tuple[str, str, bool]] = set()  # the (outer site, inner site, other task) logged
+_SKIP_FILES = frozenset({__file__, contextlib.__file__})
+_TX_FILE = os.path.join("domain", "tx.py")
+
+
+def _call_site() -> str:
+    """The first frame outside this module, `contextlib` and `write_tx`: `path:line`, the path
+    from the package (or the tests) on, never a home folder."""
+    frame = sys._getframe(1)  # noqa: SLF001 - a cheap walk of a few frames
+    while frame.f_back is not None and (
+        frame.f_code.co_filename in _SKIP_FILES or frame.f_code.co_filename.endswith(_TX_FILE)
+    ):
+        frame = frame.f_back
+    name = frame.f_code.co_filename.replace(os.sep, "/")
+    for marker in ("/crewhub_loops/", "/tests/"):
+        if marker in name:
+            name = marker[1:] + name.rsplit(marker, 1)[1]
+            break
+    else:
+        name = name.rsplit("/", 1)[-1]
+    return f"{name}:{frame.f_lineno}"
+
+
+def _observe(outer: str, other_task: bool) -> None:
+    """CL-885: one WARNING line per process for each pair of call sites (and kind)."""
+    inner = _call_site()
+    key = (outer, inner, other_task)
+    if key in _observed:
+        return
+    _observed.add(key)
+    kind = "another task's block held across an await" if other_task else "a nested block"
+    logger.warning(
+        "%s: a write block was opened while another of the same database is open on this thread"
+        " (%s; outer opened at %s, inner at %s); it goes on as before, not refused yet (CL-885)",
+        OBSERVED_WORD,
+        kind,
+        outer,
+        inner,
+    )
 
 
 NESTED_SENTENCE = (
@@ -86,10 +141,10 @@ AWAIT_SENTENCE = (
 
 
 class NestedWriteBlockError(RuntimeError):
-    """CL-885: `Database.write()` opened while a write block of the SAME Database is open on this
-    thread, refused before `BEGIN`. `other_task`: the open block belongs to another asyncio task
-    (it was held across an await), not to the caller. A plugin gets the 409 of `ctx`; a core
-    caller has made a programming error (a 500 with this sentence), never a silent commit."""
+    """CL-885: `Database.write()` opened by a PLUGIN caller (`plugin_writer`) while a write block
+    of the SAME Database is open on this thread, refused before `BEGIN`; the SDK turns it into the
+    plugin's 409. `other_task`: the open block belongs to another asyncio task (it was held across
+    an await), not to the caller."""
 
     def __init__(self, *, other_task: bool) -> None:
         super().__init__(AWAIT_SENTENCE if other_task else NESTED_SENTENCE)
@@ -218,12 +273,18 @@ class Database:
         `outcome`, when given, gets `dropped = True` if a read request's commit guard dropped the
         write: the caller must then run none of its after-commit effects."""
         with self.lock:
-            # CL-885: refused before BEGIN, whatever `in_transaction` says (SQLite may have rolled
-            # the open block back already: a BEGIN would then commit the inner write on its own)
+            # CL-885: a second block is refused (a plugin) or observed (core) before BEGIN, whatever
+            # `in_transaction` says (SQLite may have rolled the open block back already: a BEGIN
+            # would then commit the inner write on its own)
             block = self._write_block
-            if block.open:
-                raise NestedWriteBlockError(other_task=block.owner is not block_owner())
-            block.open, block.owner = True, block_owner()
+            nested = block.open
+            if nested:
+                other_task = block.owner is not block_owner()
+                if plugin_writer.get() is not None:  # a plugin: refused before BEGIN
+                    raise NestedWriteBlockError(other_task=other_task)
+                _observe(block.site, other_task)  # core: observed only, goes on as before
+            else:
+                block.open, block.owner, block.site = True, block_owner(), _call_site()
             try:
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
@@ -259,4 +320,5 @@ class Database:
                         ) from exc
                     raise
             finally:
-                block.open, block.owner = False, None
+                if not nested:  # only the block that opened it ends it
+                    block.open, block.owner, block.site = False, None, ""
