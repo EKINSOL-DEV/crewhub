@@ -1,6 +1,7 @@
 """The issues answer of `gh` is cut down by gh itself (`--jq`), and the reducer gives the SAME result on the cut page as on the raw one. In memory: a fake runner, no real gh, no jq.
-The fixture holds a raw page in gh's shape with rows at every bound of the filter, the page the filter makes of it, and the size of the filtered very worst page, all made with gh's
-OWN engine (gojq inside gh, not another jq); it records the filter and the engine, and the tests pin both, so a fixture made another way fails here until it is remade on purpose."""
+The fixture holds a raw page in gh's shape with rows at every edge of the filter, the page the filter makes of it, and the size of the filtered worst page within GitHub's own limits,
+all made with gh's OWN engine (gojq inside gh, not another jq); it records the filter and the engine, and the tests pin both, so a fixture made another way fails here until it is
+remade on purpose."""
 
 import importlib.util
 import json
@@ -34,14 +35,17 @@ def test_issues_argv_carries_the_jq_filter_and_the_reducer_gives_the_same_result
     assert argvs[0][argvs[0].index("--json") + 1] == crewhub.GH_ISSUE_FIELDS
     assert word == "ok" and result is not None and len(result["issues"]) == 28, "two rows have no title that is text"
     assert result == crewhub.reduce_gh_issues(json.dumps(FIXTURE["raw"]).encode(), "o", "r")
-    assert FIXTURE["filtered_bytes"] < crewhub.TWG_MAX_BYTES and FIXTURE["worst"]["bytes"] < crewhub.TWG_MAX_BYTES, "the very worst page must fit the read cap"
+    assert FIXTURE["filtered_bytes"] < crewhub.TWG_MAX_BYTES and FIXTURE["worst"]["bytes"] < crewhub.TWG_MAX_BYTES, "the worst page within GitHub's limits must fit the read cap"
 
 
-def test_the_filter_drops_a_label_of_only_c_and_z_characters_and_keeps_an_ordinary_one():
-    """As gh's engine ran it: a name of only control, format, private-use and separator characters is gone before the 10 are counted; an ordinary name, an emoji, a lone
-    combining mark and a name with spaces stay (cleaned as the reducer cleans); five valid names behind six dropped ones all stay."""
+def test_the_filter_drops_a_label_with_no_text_and_cuts_no_text():
+    """As gh's engine ran it: a label named only with control, format, private-use or separator characters is gone before the 10 are counted, five valid names behind six dropped
+    ones all stay, and every title and kept name is EXACTLY the raw one (no text is cut, so the reducer's own cleaning and cuts see what they would see without the filter)."""
     assert FIXTURE["filter"] == crewhub.GH_ISSUES_JQ and FIXTURE["engine"] == ENGINE
-    names = [[label["name"] for label in row["labels"]] for row in FIXTURE["filtered"]]
-    assert names[4] == ["ordinary", "\U0001f468\U0001f469\U0001f467", "́", "x", "tabinside", "nbsp"]
-    assert names[0] == ["a", "b", "c", "d", "e"]
-    assert names[1] == [f"l{k:02d}" for k in range(10)] and names[2] == ["n" * 60] and names[3] == ["abc"]
+    raw, cut = FIXTURE["raw"], FIXTURE["filtered"]
+    names = [[label["name"] for label in row["labels"]] for row in cut]
+    assert names[4] == ["ordinary", "\U0001f468\u200d\U0001f469\u200d\U0001f467", "\u0301", "  x  ", "tab\tinside", "nb\u00a0sp"]
+    assert names[0] == ["a", "b", "c", "d", "e"] and names[1] == [f"l{k:02d}" for k in range(10)]
+    assert all(row["title"] == source["title"] for row, source in zip(cut, raw, strict=True))
+    assert all(set(kept) <= {label.get("name") for label in source["labels"] if isinstance(label, dict)} for kept, source in zip(names, raw, strict=True) if kept)
+    assert names[2] == ["n" * 80] and names[12] == ["a" + " " * 59 + "b"] and cut[12]["title"] == "a" + " " * 599 + "b"

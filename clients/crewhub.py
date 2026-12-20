@@ -12962,15 +12962,15 @@ GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | spli
 # gh itself also cuts an issue down to what `reduce_gh_issues` reads: the number, the title, the author's login, the two dates and the label names (gh's label objects also carry an
 # id, a description and a colour, and its author object an id, a name and a flag; the reducer reads none of them, and it builds the link itself). The issues page holds no body, so
 # today one page of a large public repo is about 30 KB; but GitHub allows up to 100 labels on an issue, each with a 100-character description, and 30 such issues are about 2 MB, far
-# past the 256 KiB read cap (`too_big`). The filter CLEANS a title and a label name the way `_plain_text` does before it cuts anything: it drops every character of the Unicode
-# classes C, Zl and Zp and every space separator but the plain space (what `str.isprintable` refuses), then the spaces at both ends; a label whose cleaned name is empty is dropped
-# (the reducer would drop it too). Only then does it cut, far above the reducer: the title at 600 characters (it shows 300; GitHub allows 256), a label name at 60 (it shows 40; GitHub
-# allows 50) and the labels at 10 (it shows the first 5). Cutting before cleaning would lose text and valid labels behind characters the reducer drops. gh runs its own jq (gojq),
-# which writes `<` and `&` as 6-byte escapes: the very worst page, 30 issues whose every title and label name is made of `<`, with 100 labels each, comes out at 225,032 bytes, under
-# the 262,144 of the cap (clients/fixtures/gh_issues_jq.json records that measure, made with gh's own engine). The reducer is unchanged and still checks every field; it cleans again.
-# Left open: gojq's Unicode tables are newer than Python's, so a character assigned only in the newer Unicode counts as text here and as unprintable in the reducer; a label named
-# only with such characters takes a place among the 10. The filter takes no value of input.
-GH_ISSUES_JQ = r'def clean: if type == "string" then gsub("[\\p{C}\\p{Zl}\\p{Zp}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{202F}\\x{205F}\\x{3000}]"; "") | sub("^ +"; "") | sub(" +$"; "") else "" end; [.[] | {number, title: (.title | clean | .[0:600]), author: {login: .author.login}, createdAt, updatedAt, labels: [(if (.labels | type) == "array" then .labels[] else empty end) | select(type == "object") | .name | clean | select(. != "") | {name: .[0:60]}][0:10]}]'
+# past the 256 KiB read cap (`too_big`). The filter cuts NO text: the title and each kept name pass unchanged, so the reducer sees exactly what it would see without the filter. It
+# keeps at most 10 labels, counted only among those the reducer would keep: a label whose name is not text, or holds nothing but characters `_plain_text` drops (the Unicode classes
+# C, Zl and Zp and every space separator; the plain space too, as the reducer strips it), is dropped first; the reducer shows the first 5. The size is then bounded by GitHub's own
+# limits (a title of 256 characters, a label name of 50): the worst page within them, 30 issues of a 256-character title and 10 names of 50, all of `<` (gh's jq writes it as a 6-byte
+# escape), with a 39-character login, is 145,112 bytes, under the 262,144 of the cap (clients/fixtures/gh_issues_jq.json records that measure, made with gh's own engine). A title or
+# a name longer than GitHub allows is not cut here: a page that grows past the cap with it is `too_big`, as it was before this filter (fail closed). The reducer is unchanged and still
+# checks every field. Left open: gojq's Unicode tables are newer than Python's, so a character assigned only in the newer Unicode counts as text here and as unprintable in the
+# reducer; a label named only with such characters takes a place among the 10. The filter takes no value of input.
+GH_ISSUES_JQ = r'def valid: type == "string" and (gsub("[\\p{C}\\p{Zl}\\p{Zp}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{202F}\\x{205F}\\x{3000}]"; "") | test("[^ ]")); [.[] | {number, title, author: (if (.author | type) == "object" then {login: .author.login} else null end), createdAt, updatedAt, labels: [(if (.labels | type) == "array" then .labels[] else empty end) | select(type == "object" and (.name | valid)) | {name}][0:10]}]'
 GH_SEARCH_PR_FIELDS = "number,title,author,createdAt,updatedAt,isDraft,state,url"
 GH_EXIT_NOT_SIGNED_IN = 4
 
