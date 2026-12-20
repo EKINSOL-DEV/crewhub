@@ -8,6 +8,7 @@ install a test builds by hand), a migration directory other than the repo's, or 
 is exactly what it produces, so the copy can never drift from the files."""
 
 import collections
+import fcntl
 import os
 import sqlite3
 import sys
@@ -380,7 +381,6 @@ PROCESS_MODULES = frozenset(
         "test_desktop_jobs_route",  # a fake `crewhub-sidecar` in the test's own folder
         "test_desktop_sidecar",  # the sidecar's own script and a child Python, in tmp
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
-        "test_launcher_no_bytecode",  # CL-491: ONE child Python runs the bin launchers' import step on copies in tmp (no service, no unit)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child
         "test_merge_sh_whole_file_list",  # CL-784: a copy of merge.sh in a tmp checkout (`git init`), with a FAKE gh on PATH (no real gh, token or PR)
     }
@@ -965,8 +965,8 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
 _never_made: Path | None = None
 
 # CL-836 (review): a write under the never-made folder fails (the folder is read-only), but code that swallows the `OSError` would hide it. So every ATTEMPT is recorded by
-# an audit hook of this process, and the test that made one fails at its teardown, naming the path. Only writes (an `open` for writing, a made, moved, removed or changed
-# entry, a copy into it, a database file there); a read finds nothing, as it should. A child process is not watched: its write fails, and the test sees it only through
+# an audit hook of this process, and the test that made one fails at its teardown, naming the operation. Only writes (an `open` for writing, a made, moved, removed or changed
+# entry, a copy into it, a database file or a bound socket there). A child process is not watched: its write fails, and the test sees it only through
 # the child's own answer.
 _WRITE_EVENTS: dict[str, tuple[int, ...]] = {
     "os.mkdir": (0,),
@@ -984,6 +984,22 @@ _WRITE_EVENTS: dict[str, tuple[int, ...]] = {
     "shutil.move": (0, 1),
     "shutil.rmtree": (0,),
     "sqlite3.connect": (0,),
+    "socket.bind": (1,),
+}
+# The path argument and its directory descriptor in each CPython audit event.
+# For rename the source and destination may have different parents. The open event has no dir_fd slot.
+_WRITE_DIR_FDS = {
+    ("os.mkdir", 0): 2,
+    ("os.remove", 0): 1,
+    ("os.rmdir", 0): 1,
+    ("os.rename", 0): 2,
+    ("os.rename", 1): 3,
+    ("os.symlink", 1): 2,
+    ("os.link", 1): 3,
+    ("os.chmod", 0): 2,
+    ("os.chown", 0): 3,
+    ("os.utime", 0): 3,
+    ("shutil.rmtree", 0): 1,
 }
 _OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _stray_writes: list[str] = []
@@ -991,9 +1007,38 @@ _stray_writes: list[str] = []
 _watch_stray: list[str] = []
 
 
+def _write_path(event: str, args: tuple[Any, ...], index: int, name: str) -> str:
+    if event == "sqlite3.connect" and name.startswith("file:"):
+        name = live_paths_guard._from_uri(name)
+    if not name or name.startswith("\0"):  # unnamed database or abstract socket
+        return ""
+    try:
+        if not os.path.isabs(name):
+            slot = _WRITE_DIR_FDS.get((event, index))
+            fd = args[slot] if slot is not None and slot < len(args) else None
+            if isinstance(fd, int) and fd >= 0:
+                # Tests can simulate another platform without changing the host's descriptors.
+                getpath = getattr(fcntl, "F_GETPATH", None)
+                if getpath is not None:
+                    raw = fcntl.fcntl(fd, getpath, bytes(1024))
+                    parent = os.fsdecode(raw.partition(b"\0")[0])
+                else:
+                    parent = os.readlink(f"/proc/self/fd/{fd}")
+                name = os.path.join(parent, name)
+            else:
+                name = os.path.join(os.getcwd(), name)
+        if name.startswith("//"):
+            name = "/" + name.lstrip("/")
+        return os.path.normpath(name)
+    except OSError:
+        # A closed descriptor or a removed cwd must not replace the operation's own error.
+        return ""
+
+
 def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
     if not _watch_stray:
         return
+    root = _watch_stray[0]
     if event == "open":
         mode, flags = args[1], args[2]
         if not (
@@ -1010,9 +1055,9 @@ def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
     for index in indexes:
         value = args[index] if index < len(args) else None
         if isinstance(value, (str, bytes, os.PathLike)):
-            text = os.fsdecode(value)
+            text = _write_path(event, args, index, os.fsdecode(value))
             # also no-home itself: a chmod, rmdir or rename of it would make the place writable for the next tests
-            if text == _watch_stray[0] or text.startswith(_watch_stray[0] + os.sep):
+            if text == root or text.startswith(root + os.sep):
                 _stray_writes.append(f"{event} {text}")
 
 
@@ -1041,8 +1086,12 @@ def _no_caller_pane_environment(monkeypatch: pytest.MonkeyPatch) -> "Iterator[No
         yield
     finally:
         _watch_stray.clear()
+    _fail_stray_writes()
+
+
+def _fail_stray_writes() -> None:
     if _stray_writes:
-        tried = sorted(set(_stray_writes))
+        tried = sorted({entry.split(" ", 1)[0] for entry in _stray_writes})
         _stray_writes.clear()
         pytest.fail(
             f"CL-836: this test tried to write under the never-made folder (HOME or a safe default path; it was refused): {'; '.join(tried[:5])}. "
