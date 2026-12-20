@@ -281,6 +281,7 @@ def inventory(conn: sqlite3.Connection) -> list[str]:
         generic,
         closure,
         roads.read_lines(SCOPED_WRITERS),
+        cws.trigger_problems(conn),
     )
 
 

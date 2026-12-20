@@ -144,6 +144,8 @@ class Roads:
         tx = _first_param(unit)
         if tx is None:
             return "no parameter for the transaction"
+        if self._bindings(unit, tx):
+            return f"{tx} is assigned or bound again in the maker"
         for r in returns:
             v = r.value
             if isinstance(v, ast.Call) and self._is_authorize(v):
@@ -173,12 +175,39 @@ class Roads:
     # -- the lexical reading ----------------------------------------------------------------------
 
     @staticmethod
-    def _reassigned(unit: ws.Fn, name: str) -> bool:
+    def _bindings(unit: ws.Fn, name: str) -> list[ast.AST]:
+        """Every place the function (all its frames) binds `name` other than as its own parameter: a store,
+        a delete, a walrus, a `for` or `with ... as` or `except ... as` target, a pattern capture, an import,
+        a nested def or class of that name, `global` or `nonlocal`, and a parameter of a nested function or
+        lambda."""
+        out: list[ast.AST] = []
         for root in unit.nodes:
-            for node in ws.own(root):
-                if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
-                    return True
-        return False
+            own_args = (
+                {id(a) for a in ast.walk(root.args) if isinstance(a, ast.arg)}
+                if isinstance(root, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda)
+                else set()
+            )
+            for n in ast.walk(root):
+                hit = (
+                    (isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store | ast.Del))
+                    or (isinstance(n, ast.ExceptHandler) and n.name == name)
+                    or (isinstance(n, ast.MatchAs | ast.MatchStar) and n.name == name)
+                    or (isinstance(n, ast.MatchMapping) and n.rest == name)
+                    or (isinstance(n, ast.alias) and (n.asname or n.name.split(".")[0]) == name)
+                    or (
+                        isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                        and n.name == name
+                        and n is not root
+                    )
+                    or (isinstance(n, ast.Global | ast.Nonlocal) and name in n.names)
+                    or (isinstance(n, ast.arg) and n.arg == name and id(n) not in own_args)
+                )
+                if hit:
+                    out.append(n)
+        return out
+
+    def _reassigned(self, unit: ws.Fn, name: str) -> bool:
+        return bool(self._bindings(unit, name))
 
     @staticmethod
     def _uses(unit: ws.Fn, name: str) -> int:
@@ -274,6 +303,8 @@ class Roads:
         for module, line in self.sc.name_uses.get(("import", unit.bare), []):
             if module != home:
                 return f"imported in {module}:{line}"
+        for module, line in self.sc.name_uses.get(("localimport", unit.bare), []):
+            return f"imported inside a function at {module}:{line}"
         return ""
 
     # -- the verdict ------------------------------------------------------------------------------
@@ -319,6 +350,9 @@ class Roads:
     def _caller_form(self, unit: ws.Fn, calls: list[ast.AST], line: Scoped, tx: str | None) -> str:
         if tx is None or self._reassigned(unit, tx):
             return "the writer has no transaction parameter, or assigns it again"
+        sig = unit.nodes[0].args
+        if sig.vararg is not None or sig.kwarg is not None:
+            return "the writer takes *args or **kwargs"
         if any(self._receiver(c) != tx for c in calls):
             return "a write that is not on the writer's own transaction parameter"
         why = self._single(unit)
@@ -333,6 +367,11 @@ class Roads:
             return f"the writer must have exactly one caller and no other reference: {elsewhere}"
         if len(caller.nodes) != 1 or caller.ident in self.deferred or not isinstance(rec.node, ast.Call):
             return "the caller is defined twice, or is a generator or a coroutine"
+        for bare in {unit.bare, line.maker.rsplit("::", 1)[-1] if line.maker != NONE else ""} - {""}:
+            if self._bindings(caller, bare) or bare in ws.params_of(caller.nodes[0]):
+                return f"the caller binds the name {bare} itself (a parameter, an import, a local)"
+        if any(isinstance(a, ast.Starred) for a in rec.node.args) or any(k.arg is None for k in rec.node.keywords):
+            return "the writer is called with * or ** arguments"
         x = self._arg_name(rec.node)
         if not x or not self._one_binding(caller, x):
             return "the caller does not pass one transaction, bound once (a parameter or `with ... as`), to the writer"
@@ -357,9 +396,14 @@ class Roads:
             for n in ws.own(root)
             if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)
         ]
+        found = self._bindings(unit, name)
         if name in ws.params_of(unit.nodes[0]):
-            return not stores
-        return len(stores) == 1 and isinstance(self.sc.parent_of.get(id(stores[0])), ast.withitem)
+            return not found
+        return (
+            len(stores) == 1
+            and found == stores
+            and isinstance(self.sc.parent_of.get(id(stores[0])), ast.withitem)
+        )
 
     def _opens(self, item: ast.AST, line: Scoped) -> bool:
         if line.maker == NONE:
@@ -370,8 +414,11 @@ class Roads:
     def _lambda_form(self, unit: ws.Fn, rec: ws.Rec, caller: ws.Fn, x: str, param: str, line: Scoped) -> str:
         if line.maker == NONE:
             return "a scope handed as a callable needs the maker named in the line"
-        names = ws.params_of(unit.nodes[0])
-        shift = 1 if names[:1] in (["self"], ["cls"]) else 0
+        sig = unit.nodes[0].args
+        names = [a.arg for a in [*sig.posonlyargs, *sig.args]]
+        if param not in names:
+            return "the scope parameter is keyword-only"
+        shift = 0
         arg: ast.AST | None = next((k.value for k in rec.node.keywords if k.arg == param), None)
         index = names.index(param) - shift
         if arg is None and 0 <= index < len(rec.node.args):
@@ -651,9 +698,10 @@ def check(
     generic: frozenset[str],
     closure: dict[str, set[str]] | None = None,
     scoped_lines: list[str] | None = None,
+    triggers: list[str] | None = None,
 ) -> list[str]:
     """The problems of WRITE_INVENTORY (empty: it holds)."""
-    found: list[str] = []
+    found: list[str] = list(triggers or [])  # a trigger whose write target cannot be read is a problem
     for unit in sc.funcs.values():  # refuse, never skip
         if unit.problems and unit.ident not in generic:
             found.append(f"WRITE_INVENTORY: cannot read {unit.ident}: {unit.problems[0]}")
@@ -759,6 +807,7 @@ class Case(NamedTuple):
     pending: tuple[str, ...] = ()
     other: tuple[str, ...] = ()
     scoped: tuple[str, ...] = ()  # lines of the scoped list: `writer | table | caller | maker`
+    triggers: tuple[str, ...] = ()  # what `trigger_problems` said of the migrated schema
     generic: frozenset[str] = frozenset()
     closure: dict[str, set[str]] | None = None
     governed: frozenset[str] = GOVERNED_FX
@@ -1468,7 +1517,7 @@ CASES: list[Case] = [
     Case(
         "the call with an unpacked argument",
         _w(w=INS + "def route(tx, args):\n    with authorize(tx, (), ()):\n        ins(*args)\n"),
-        "one transaction",
+        "* or ** arguments",
         scoped=(S_CALLER,),
     ),
     Case(
@@ -1563,7 +1612,7 @@ CASES: list[Case] = [
     Case(
         "a lambda that takes the transaction as its own parameter",
         _w(w=PARAM + "def a(tx):\n    renum(tx, 1, lambda tx: scope(tx))\n"),
-        "its own parameter",
+        "bound once",
         scoped=(S_LAMBDA,),
     ),
     Case(
@@ -1803,6 +1852,92 @@ CASES: list[Case] = [
         _w(w="def host(tx):\n    def later(a=tx.execute('UPDATE tickets SET a = 1')):\n        pass\n" + ANCHOR),
         pending=("w.py::host | tickets",),
     ),
+    # -- binding stores on the names the proof leans on (one case per kind of binding) ------------
+    Case(
+        "a maker that assigns its transaction before it opens the scope",
+        _w(w=NULL + "def scope(tx, active):\n    tx = active or tx\n    return authorize(tx, (), ())\n" + INS + "def route(tx, active):\n    with scope(tx, active):\n        ins(tx, 1)\n"),
+        "bound again in the maker",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a caller whose parameter is named like the maker",
+        _w(w=NULL + MAKER + INS + "def route(tx, scope=nullcontext):\n    with scope(tx):\n        ins(tx, 1)\n"),
+        "binds the name scope itself",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a pattern capture that rebinds the authorized transaction",
+        _w(w="def lex(tx, t):\n    with authorize(tx, (), ()):\n        match t:\n            case {'tx': tx}:\n                tx.execute('UPDATE tickets SET a = 1')\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "an except target that rebinds the transaction",
+        _w(w="def lex(tx, t):\n    with authorize(tx, (), ()):\n        try:\n            pass\n        except ValueError as tx:\n            pass\n        tx.execute('UPDATE tickets SET a = 1')\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a for target and a walrus that rebind the transaction",
+        _w(w="def lex(tx, t):\n    with authorize(tx, (), ()):\n        for tx in t:\n            pass\n        tx.execute('UPDATE tickets SET a = 1')\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a nested function whose parameter is the transaction name",
+        _w(w="def lex(tx, t):\n    with authorize(tx, (), ()):\n        def inner(tx):\n            pass\n        tx.execute('UPDATE tickets SET a = 1')\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a global statement for the transaction name",
+        _w(w="def lex(tx, t):\n    global tx\n    with authorize(tx, (), ()):\n        tx.execute('UPDATE tickets SET a = 1')\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a writer with *ids takes the positional lambda in the variadic",
+        _w(w=NULL + MAKER + f"def renum(tx, first, *ids, scope_for=None):\n    with scope_for(ids) if scope_for is not None else nullcontext():\n        {WRITE}\n" + "def a(tx):\n    renum(tx, 1, lambda ids: scope(tx))\n"),
+        "takes *args or **kwargs",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a writer with **kwargs",
+        _w(w=INS.replace("def ins(tx, t):", "def ins(tx, t, **kw):") + ROUTE),
+        "takes *args or **kwargs",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a scope parameter that is keyword-only is never reached by position",
+        _w(w=NULL + MAKER + f"def renum(tx, t, *, scope_for=None):\n    with scope_for(t) if scope_for is not None else nullcontext():\n        {WRITE}\n" + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"),
+        "keyword-only",
+        scoped=(S_LAMBDA,),
+    ),
+    # -- a function-level import is a binding and a reference ---------------------------------------
+    Case(
+        "a function-level import of the writer hides a second caller in the caller's module",
+        _w(
+            w=INS,
+            r="from crewhub_loops.w import ins\ndef route(tx):\n    with authorize(tx, (), ()):\n        ins(tx, 1)\ndef wrapper(tx):\n    from crewhub_loops.w import ins\n    ins(tx, 2)\n",
+        ),
+        "exactly one caller",
+        scoped=("w.py::ins | tickets | r.py::route | -",),
+    ),
+    Case(
+        "a function-level import of the maker",
+        _w(
+            w=NULL + MAKER + INS,
+            r="from crewhub_loops.w import ins\ndef route(tx):\n    from crewhub_loops.w import scope\n    with scope(tx):\n        ins(tx, 1)\n",
+        ),
+        "binds the name scope itself",
+        scoped=("w.py::ins | tickets | r.py::route | w.py::scope",),
+    ),
+    Case(
+        "a trigger whose write target cannot be read",
+        _w(w=ANCHOR),
+        "write whose target table cannot be read",
+        triggers=("trigger mark: a write whose target table cannot be read",),
+    ),
 ]
 
 # the readers of the pinned lists: bytes, and the text the error must hold ("": they read)
@@ -1860,6 +1995,7 @@ def run_case(case: Case) -> list[str]:
         case.generic,
         case.closure,
         scoped,
+        list(case.triggers),
     )
     if case.needle:
         return (
@@ -1879,6 +2015,62 @@ def run_reader(case: tuple[str, bytes, str]) -> list[str]:
     return [] if not needle else [f"{label}: not refused"]
 
 
+# The shapes of the third review that B2b's reader missed: each plants a governed write the scanner must
+# see (a write of `tickets`) or refuse. They run against BOTH checks: this one and `check_write_sites`.
+SHAPES: list[tuple[str, dict[str, str]]] = [
+    (
+        "a CTE whose INSERT verb carries a placeholder",
+        {"w": "def edit(tx, ignore):\n    sql = 'WITH picked AS (SELECT 1) INSERT{} INTO tickets SELECT * FROM picked'\n    tx.execute(sql.format(' OR IGNORE' if ignore else ''))\n"},
+    ),
+    (
+        "a table parameter reached by an import alias and a callback",
+        {
+            "w": "def touch(tx, table):\n    tx.execute(f'UPDATE {table} SET status=1')\ndef local(tx):\n    touch(tx, 'zz_known')\n",
+            "r": "from crewhub_loops.w import touch as change\ndef edit(tx):\n    callback = change\n    callback(tx, 'tickets')\n",
+        },
+    ),
+    (
+        "a table parameter reached by a qualified call",
+        {
+            "w": "def touch(tx, table):\n    tx.execute(f'UPDATE {table} SET status=1')\ndef local(tx):\n    touch(tx, 'zz_known')\n",
+            "r": "import crewhub_loops.w\ndef edit(tx):\n    crewhub_loops.w.touch(tx, 'tickets')\n",
+        },
+    ),
+    (
+        "a module constant of the name of a parameter",
+        {"w": "table = 'zz_known'\ndef touch(tx, table):\n    tx.execute(f'UPDATE {table} SET status=1')\ndef edit(tx):\n    touch(tx, 'tickets')\n"},
+    ),
+    (
+        "an instance attribute over a class constant",
+        {"w": "class Store:\n    table = 'zz_known'\n    def __init__(self, table):\n        self.table = table\n    def touch(self, tx):\n        tx.execute(f'UPDATE {self.table} SET status=1')\ndef edit(tx):\n    Store('tickets').touch(tx)\n"},
+    ),
+    (
+        "a forwarding lambda used in a nested function, lowercase SQL",
+        {"w": "def edit(tx):\n    apply = lambda sql: tx.execute(sql)\n    apply('SELECT 1')\n    def finish():\n        apply('update tickets set status=1')\n    finish()\n"},
+    ),
+    (
+        "a function-level import that hides the module's own connection",
+        {
+            "db/connection.py": "x = 1\n",
+            "w": "import sqlite3\nconnection = sqlite3.connect(':memory:')\ndef initialize():\n    from crewhub_loops.db import connection\n    return connection\ndef edit():\n    run = connection.execute\n    run('update tickets set status=1')\n",
+        },
+    ),
+]
+
+
+def shape_bites() -> list[str]:
+    """Each shape must make this check say something about the tree (never a clean result)."""
+    out = []
+    for label, modules in SHAPES:
+        mods = {k: v for k, v in modules.items()}
+        mods["w"] = mods["w"] + ANCHOR
+        sc, sources = fixture_scan(mods)
+        scoped = ["w.py::zz_move | tickets | - | -"]
+        if not check(sc, sources, GOVERNED_FX, KNOWN_FX, [], [], frozenset(), None, scoped):
+            out.append(f"{label}: the inventory says nothing")
+    return out
+
+
 def trigger_bites() -> list[str]:
     """A comment inside a trigger body does not hide its target: the closure still holds the governed table."""
     import sqlite3
@@ -1892,6 +2084,13 @@ def trigger_bites() -> list[str]:
     )
     if cws.trigger_closure(c, frozenset({"tickets"})) != {"zz": {"tickets"}}:
         return ["a comment in a trigger body hides the governed table it writes"]
+    q = sqlite3.connect(":memory:")
+    q.executescript(
+        "CREATE TABLE tickets(id, status); CREATE TABLE zz(a);"
+        "CREATE TRIGGER t AFTER UPDATE ON zz BEGIN UPDATE 'tickets' SET status = 'x'; END;"
+    )
+    if cws.trigger_closure(q, frozenset({"tickets"})) != {"zz": {"tickets"}}:
+        return ["a single-quoted trigger target hides the governed table it writes"]
     return []
 
 
@@ -1900,4 +2099,5 @@ def bites() -> list[str]:
         [p for c in CASES for p in run_case(c)]
         + [p for r in READER_CASES for p in run_reader(r)]
         + trigger_bites()
+        + shape_bites()
     )
