@@ -16,6 +16,8 @@ import importlib.util
 import json
 import logging
 import sys
+import threading
+import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,9 +77,11 @@ class PluginRegistry:
     # list with the timers started; the second runs the registry's `on_unload` undos.
     observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
     unload_registered: Callable[[], int] | None = None
+    progress: hook_load.UnloadProgress = field(default_factory=hook_load.UnloadProgress)
     report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
     # CL-859 R1a: the health list of the bundled built-ins
     builtins: list["bundled.BuiltinState"] = field(default_factory=list)
+    abandoned_timers: list[asyncio.Future[None]] = field(default_factory=list)
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -625,7 +629,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     )
     state.services["plugins"] = registry
     registry.observe_start = hook_load.start_observer(state.services)
-    registry.unload_registered = hook_load.unloader(state.services)
+    registry.unload_registered = hook_load.unloader(state.services, registry.progress)
     registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
     assert_routes_guarded(app)  # the boot check holds for what a plugin added too
@@ -818,27 +822,60 @@ def _load_one(  # type: ignore[no-untyped-def]
     )
 
 
+def _report_observation(registry: PluginRegistry) -> None:
+    report = registry.report_observation
+    if report is not None:
+        try:
+            report()
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001
+            hook_load.observation_lost("the observation report could not run")
+
+
 def unload_plugins(registry: PluginRegistry) -> None:
     """Every registration's undo, in reverse. Run when the app stops (the lifespan, CL-273); the
     routes stay mounted until then: a switch-off is the project's, not the process's."""
+    progress = registry.progress
     try:
         for installed in registry.list():
             if isinstance(installed.context, PluginContext):
                 # SDK 1 only: an SDK 2 context has no undo list (its `on_unload` is a hook)
                 for undo in reversed(installed.context.undo):
-                    undo()
+                    if not progress.may_start():
+                        return
+                    try:
+                        undo()
+                    except BaseException:
+                        progress.finished(failed=True)
+                        raise
+                    progress.finished(failed=False)
                 installed.context.undo.clear()
     finally:  # an SDK 1 undo that raises still propagates as ever, and the registry's step runs
-        if registry.unload_registered is not None:
+        if registry.unload_registered is not None and progress.may_start():
             try:  # observation-grade: never stops a shutdown, a cancellation included
                 registry.unload_registered()
             except (Exception, asyncio.CancelledError):  # noqa: BLE001
                 hook_load.observation_lost("the registry's undos could not run")
-        if registry.report_observation is not None:
-            try:  # in memory, one line; the observation of the whole run
-                registry.report_observation()
-            except (Exception, asyncio.CancelledError):  # noqa: BLE001
-                hook_load.observation_lost("the observation report could not run")
+        _report_observation(registry)  # direct callers outside the lifespan
+
+
+def _unload_worker(registry: PluginRegistry) -> asyncio.Future[BaseException | None]:
+    """A synchronous undo cannot be interrupted. Never put it in an executor joined at exit."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[BaseException | None] = loop.create_future()
+
+    def run() -> None:
+        failure: BaseException | None = None
+        try:
+            unload_plugins(registry)
+        except BaseException as exc:
+            failure = exc  # propagate SDK 1 exceptions only to a still present waiter
+        try:
+            loop.call_soon_threadsafe(done.set_result, failure)
+        except RuntimeError:
+            pass  # the loop closed after the cutoff
+
+    threading.Thread(target=run, daemon=True).start()
+    return done
 
 
 class PluginLifecycle:
@@ -847,11 +884,8 @@ class PluginLifecycle:
 
     `open(app, state)`: load every plugin (`setup_plugins`), switch `on_unload` to execute (S8: the
     one hook that is not in observe), then start the timers they registered.
-    `close()`: stop the timers (a run in flight ends before the database closes), then run the
-    SDK 1 undos and the registry's `on_unload` (`unload_plugins`). Exactly the calls the lifespan
-    made before, in the same order, with the same errors: an exception from a step propagates and
-    the steps after it do not run. `close` runs once (a second call does nothing) and does nothing
-    when `open` did not complete.
+    `close()`: report, stop timers and run undos once. Keep completion handles even after the
+    budget expires so the lifespan can decide whether the database can be closed safely.
 
     The timer starter is injected: the app passes its own module-level `start_plugin_timers`,
     looked up at call time, so the test worlds that replace that name keep working unedited."""
@@ -859,6 +893,8 @@ class PluginLifecycle:
     def __init__(self, start_timers: Callable[[PluginRegistry], None]) -> None:
         self._start_timers = start_timers
         self._registry: PluginRegistry | None = None
+        self._closing: PluginRegistry | None = None
+        self._worker: asyncio.Future[BaseException | None] | None = None
 
     def open(self, app: FastAPI, state: AppState) -> PluginRegistry:
         registry = setup_plugins(app, state)  # a refusal here stops the start, as ever
@@ -869,16 +905,55 @@ class PluginLifecycle:
         self._registry = registry  # set only when the whole start went through
         return registry
 
-    async def close(self) -> None:
+    def workers_stopped(self) -> bool:
+        return (self._worker is None or self._worker.done()) and (
+            self._closing is None or all(f.done() for f in self._closing.abandoned_timers)
+        )
+
+    async def close(self, *, deadline: float = float("inf")) -> None:
         registry, self._registry = self._registry, None
         if registry is None:
             return
-        await stop_plugin_timers(registry)  # a run in flight ends before the db closes
-        unload_plugins(registry)  # CL-273: every `ctx.on_unload` undo runs when the app stops
+        self._closing = registry
+        _report_observation(registry)
+        registry.report_observation = None  # the worker must not print it again
+        progress = registry.progress
+        progress.deadline = min(deadline, time.monotonic() + 2.0)
+        progress.total += sum(
+            len(plugin.context.undo)
+            for plugin in registry.list()
+            if isinstance(plugin.context, PluginContext)
+        )
+        try:
+            await stop_plugin_timers(registry, deadline=progress.deadline)
+            if not progress.total:
+                unload_plugins(registry)  # no callbacks, no worker
+            elif progress.may_start():
+                self._worker = _unload_worker(registry)
+                await asyncio.wait(
+                    [self._worker], timeout=max(0.0, progress.deadline - time.monotonic())
+                )
+                if self._worker.done():
+                    failure = self._worker.result()
+                    if failure is not None:
+                        raise failure
+                else:
+                    progress.expired = True
+        finally:
+            timed_out = progress.total - progress.done if progress.expired else 0
+            if timed_out:
+                log.warning("plugin unload timed out (TimeoutError)")
+            log.info(
+                "unload: done %d of %d; timed_out %d; errors %d",
+                progress.done,
+                progress.total,
+                timed_out,
+                progress.errors,
+            )
 
 
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
-TIMER_STOP_WAIT_S = 20.0  # how long a stop waits for a callback that is running
+TIMER_STOP_WAIT_S = 1.0  # shared by all callbacks, inside the server's shutdown deadline
 
 
 @dataclass
@@ -893,13 +968,41 @@ class _Timer:
     task: "asyncio.Task[None] | None" = None
 
 
+def _timer_worker(timer: _Timer) -> asyncio.Future[None]:
+    """A stuck callback must not hold up asyncio.run's default executor shutdown."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[None] = loop.create_future()
+
+    def finish(failure: str | None) -> None:
+        # The timer task may already be gone. Keep this a completion signal only, so a late
+        # exception can never be left on a future with no waiter to retrieve it.
+        if not done.done():
+            done.set_result(None)
+        if failure is not None:
+            log.warning("plugin %s: a timer function failed (%s)", timer.plugin_id, failure)
+
+    def run() -> None:
+        failure = None
+        try:
+            if not timer.stop.is_set():  # the worker may first get scheduled during shutdown
+                timer.fn()
+        except BaseException as exc:
+            failure = type(exc).__name__
+        try:
+            loop.call_soon_threadsafe(finish, failure)
+        except RuntimeError:
+            pass  # the loop closed after the shutdown deadline
+
+    threading.Thread(target=run, daemon=True).start()
+    return done
+
+
 async def _timer_loop(timer: _Timer) -> None:
     """Wait, run `fn` in a worker thread, wait again. The wait starts when `fn` ends, so a run
     never overlaps itself and a slow `fn` cannot pile runs up. A raising `fn` is logged by plugin
     id and exception name only (the text of the error stays out) and the timer goes on. The stop
     flag ends the wait at once and is checked before every run; a run that is in flight is kept in
     `timer.inflight` so the stop can AWAIT it (cancelling the task does not join a thread)."""
-    loop = asyncio.get_running_loop()
     delay = float(min(TIMER_FIRST_DELAY_S, timer.seconds))
     while True:
         try:
@@ -910,10 +1013,9 @@ async def _timer_loop(timer: _Timer) -> None:
         delay = float(timer.seconds)
         if timer.stop.is_set():  # the wait ended at the same moment as the stop: start nothing
             return
-        # NO await between the check above and the submit below: a stop that sets its flag later
-        # finds this run in `timer.inflight` (it yields once before it collects the runs)
-        timer.inflight = loop.run_in_executor(None, timer.fn)
+        # No await between the stop check and recording the run on the loop.
         try:
+            timer.inflight = _timer_worker(timer)
             await asyncio.shield(timer.inflight)
         except asyncio.CancelledError:
             raise
@@ -943,22 +1045,25 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
             hook_load.observation_lost("the start list could not be compared")
 
 
-async def stop_plugin_timers(registry: PluginRegistry) -> None:
-    """Set every stop flag, then AWAIT each callback that is running (at most
-    `TIMER_STOP_WAIT_S` in all; a thread cannot be killed, so one that is still running after
-    that is named in ONE log line, by plugin id only), then end the tasks. Run before the plugins'
-    undos and before the database closes, so a callback never meets a closed database."""
+async def stop_plugin_timers(registry: PluginRegistry, *, deadline: float | None = None) -> bool:
+    """Stop scheduling and drain all callbacks together. False keeps their database open."""
+    end = time.monotonic() + TIMER_STOP_WAIT_S
+    if deadline is not None:
+        end = min(end, deadline)
     timers, registry.timers = registry.timers, []
     for timer in timers:
         timer.stop.set()
-    await asyncio.sleep(0)  # a timer whose wait just ended runs its check and submit before this
     running = [t.inflight for t in timers if t.inflight is not None and not t.inflight.done()]
-    if running:
-        await asyncio.wait(running, timeout=TIMER_STOP_WAIT_S)
-    for timer in timers:
-        if timer.inflight is not None and not timer.inflight.done():
-            log.warning("plugin %s: a timer function is still running at shutdown", timer.plugin_id)
+    # Publish liveness before yielding, even if shutdown itself gets cancelled during the drain.
+    registry.abandoned_timers.extend(running)
     tasks = [t.task for t in timers if t.task is not None]
     for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+        task.cancel()  # shield leaves the callback's completion signal intact
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+    remaining = end - time.monotonic()
+    if (tasks or running) and remaining > 0:
+        await asyncio.wait([*running, *tasks], timeout=remaining)
+    registry.abandoned_timers = [f for f in registry.abandoned_timers if not f.done()]
+    if any(not f.done() for f in running):
+        log.warning("plugin timer shutdown timed out (TimeoutError)")
+    return not registry.abandoned_timers

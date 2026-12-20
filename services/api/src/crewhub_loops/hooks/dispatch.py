@@ -24,6 +24,7 @@ import asyncio
 import inspect
 import logging
 import threading
+import time
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -92,6 +93,27 @@ class Targeted:
     status: Literal["ok", "missing", "failed", "malformed"]
     value: object = None
     reason: str = ""
+
+
+@dataclass
+class UnloadProgress:
+    """One sequential dispatch. Check between callbacks even if the waiter has gone away."""
+
+    total: int = 0
+    deadline: float = float("inf")
+    done: int = 0
+    errors: int = 0
+    expired: bool = False
+
+    def may_start(self) -> bool:
+        if time.monotonic() >= self.deadline:
+            self.expired = True
+        return not self.expired
+
+    def finished(self, *, failed: bool) -> None:
+        if self.may_start():
+            self.done += 1
+            self.errors += int(failed)
 
 
 class Dispatcher:
@@ -163,7 +185,7 @@ class Dispatcher:
             except Exception:  # noqa: BLE001
                 self.record_lost()
 
-    def unload(self) -> int:
+    def unload(self, progress: UnloadProgress | None = None) -> int:
         """The server is stopping: the `on_unload` hook, through the one dispatch path like every
         other hook. In `observe` mode (the default, all of step 7) it records what WOULD be called,
         dependents before what they need, and calls nothing; in `execute` mode every
@@ -173,7 +195,9 @@ class Dispatcher:
         every failure is still counted. An SDK 1 plugin's `ctx.on_unload` undos are the loader's
         own and unchanged. Never raises into a shutdown."""
         try:
-            outcome = Session(self, _InstallationUnit()).call(ON_UNLOAD.name)
+            session = Session(self, _InstallationUnit())
+            session.unloading = progress
+            outcome = session.call(ON_UNLOAD.name)
             for failure in outcome.failures:  # one line per FEATURE: the first class is kept
                 self.warn_once(
                     ON_UNLOAD.name,
@@ -370,6 +394,7 @@ class Session:
     def __init__(self, dispatcher: Dispatcher, ctx: Context) -> None:
         self._d = dispatcher
         self._ctx = ctx
+        self.unloading: UnloadProgress | None = None
         self._effective: dict[str, frozenset[str]] = {}
         self._closed = False
         self.vetoer: str | None = None
@@ -571,6 +596,8 @@ class Session:
         called: list[str] = []
         failures: list[Failure] = []
         for impl in impls:
+            if self.unloading is not None and not self.unloading.may_start():
+                break
             if spec.kind is Kind.VETO:
                 try:
                     result = self._run(spec, impl, kwargs)
@@ -579,6 +606,8 @@ class Session:
                     raise
             else:
                 result, failure = self._run_guarded(spec, impl, project_id, kwargs)
+                if self.unloading is not None:
+                    self.unloading.finished(failed=failure is not None)
                 if failure is not None:
                     failures.append(failure)
                     continue

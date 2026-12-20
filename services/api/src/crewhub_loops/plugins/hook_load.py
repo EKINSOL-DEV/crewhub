@@ -38,6 +38,7 @@ from crewhub_loops.domain.hook_commands import TxContext
 from crewhub_loops.domain.hook_events import event_declarations
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
+from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
@@ -305,12 +306,13 @@ def execute_unloads(services: Mapping[str, object]) -> None:
         dispatcher.set_mode(ON_UNLOAD.name, Mode.EXECUTE)
 
 
-def unloader(services: Mapping[str, object]) -> Callable[[], int]:
+def unloader(services: Mapping[str, object], progress: UnloadProgress) -> Callable[[], int]:
     """What the loader calls when the server stops, after the SDK 1 undos: every `on_unload` of the
     registry, one failing never stopping the others. Returns how many failed."""
     dispatcher = services.get(HOOKS_SERVICE_KEY)
     if isinstance(dispatcher, Dispatcher):
-        return dispatcher.unload
+        progress.total = len(dispatcher.registry.table.impls.get(ON_UNLOAD.name, ()))
+        return lambda: dispatcher.unload(progress)
     return lambda: 0
 
 

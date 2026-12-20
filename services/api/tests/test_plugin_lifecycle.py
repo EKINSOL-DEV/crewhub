@@ -16,7 +16,7 @@ from crewhub_loops.plugins.loader import PluginLifecycle
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, fail: str = "") -> None:
         self.steps: list[str] = []
-        self.registry: Any = object()
+        self.registry = loader.PluginRegistry()
         world = self
 
         def step(name: str) -> None:
@@ -28,8 +28,9 @@ class _World:
             step("setup")
             return world.registry
 
-        async def stop(reg: Any) -> None:
+        async def stop(reg: Any, *, deadline: float) -> None:
             assert reg is world.registry
+            assert deadline == reg.progress.deadline
             step("stop timers")
 
         def unload(reg: Any) -> None:
