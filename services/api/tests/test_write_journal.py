@@ -3,6 +3,7 @@ observes (counts and logs table + operation + rows, once per table), and a move 
 opens its scope is covered. In memory, the real domain functions."""
 
 import logging
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,10 @@ def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
         assert (
             tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0] == 7
         )
+        installed = tx.query("SELECT name, tbl_name FROM temp.sqlite_master WHERE type = 'trigger'")
+        expected = {f"wj_{table}_{op}": table for table in wj.GOVERNED for op in "iud"}
+        expected["wj_seq"] = "write_journal"
+        assert {row["name"]: row["tbl_name"] for row in installed} == expected
     assert wj.counts()[("tickets", "insert", "uncovered")] == 1  # it really ran on that write
 
 
@@ -464,12 +469,31 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
         ),
     }  # fmt: skip
     assert set(steps) == set(wj.GOVERNED), "a governed table needs its three steps here"
+    # SQLite resolves the unqualified names in a trigger body. Check its actual destinations
+    # independently of the SQL generator, including writes that would affect zero rows.
+    writes = set()
+
+    def observe(action, target, _column, schema, source):
+        if (
+            source
+            and source.startswith("wj_")
+            and action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+        ):
+            writes.add((source, action, schema, target))
+        return sqlite3.SQLITE_OK
+
     for table, ops in steps.items():
         for op, sql in ops:
             with write_tx(db, None) as tx:
-                tx.execute(sql, (tid,) if "?" in sql else ())
+                with db.authorizing(observe):
+                    tx.execute(sql, (tid,) if "?" in sql else ())
                 rows = tx.query("SELECT tbl, op FROM temp.write_journal")
                 assert [(r["tbl"], r["op"]) for r in rows] == [(table, op)], (table, op)
+    assert writes == {
+        (f"wj_{table}_{op}", sqlite3.SQLITE_INSERT, "temp", "write_journal")
+        for table in steps
+        for op in "iud"
+    }  # wj_seq validates the sequence without writing anything
 
 
 def test_a_reused_connection_id_never_inherits_the_old_count() -> None:

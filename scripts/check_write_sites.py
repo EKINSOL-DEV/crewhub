@@ -30,8 +30,9 @@ is not covered by the guard: the line goes stale until it is read again). A line
 `check_baseline_growth.py`'s list); a function on it that no longer holds such a statement is STALE.
 
 The seen file must be whole: `version` 1, `complete` true, every worker that started reported, a
-collection of more than a thousand tests, the arguments the whole test root. A missing, damaged or
-partial file fails the check.
+collection of at least a thousand tests, the arguments the whole test root. Every test function in
+the source must appear among the tests started under the default pytest discovery patterns. A
+missing, damaged or partial file fails the check.
 
 Honest limits: it reads names and calls, not a proof; a `.query*` whose text cannot be read is not judged
 (the second net of the scanner still reads every upper-case statement in a string); `a.b()` is matched by
@@ -42,6 +43,7 @@ Run from `services/api`: `.venv/bin/python ../../scripts/check_write_sites.py <s
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -114,8 +116,8 @@ def trigger_closure(conn: object, governed: frozenset[str]) -> dict[str, set[str
     direct: dict[str, set[str]] = {}
     rows = conn.execute("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
     for table, sql in rows:
-        for m in ws.WRITE_SQL.finditer(ws.strip_comments(sql or "")):  # a comment inside a statement is not text
-            direct.setdefault(str(table).lower(), set()).add(m.group(2).lower())
+        for _schema, target in ws.write_targets(sql or ""):
+            direct.setdefault(str(table).lower(), set()).add(target)
     reach = {t: set(v) for t, v in direct.items()}
     changed = True
     while changed:
@@ -138,12 +140,13 @@ def trigger_problems(conn: object) -> list[str]:
     out: list[str] = []
     rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
     for name, sql in rows:
-        body = ws.strip_comments(sql or "")
-        begin = re.search(r"\bBEGIN\b", body, re.I)
-        body = re.sub(r"\bDO\s+UPDATE\b", "DO", body[begin.end() :] if begin else body, flags=re.I)
-        found = [m for m in ws.WRITE_SQL.finditer(body) if m.group(2).lower() not in ws.NOT_TABLES and m.group(2) != "{}"]
-        if len(WRITE_VERB.findall(body)) != len(found):
-            out.append(f"trigger {name}: a write whose target table cannot be read")
+        for body in (ws.strip_comments(sql or ""), ws.sqlite_words(sql or "")):
+            begin = re.search(r"\bBEGIN\b", body, re.I)
+            body = re.sub(r"\bDO\s+UPDATE\b", "DO", body[begin.end() :] if begin else body, flags=re.I)
+            found = [m for m in ws.WRITE_SQL.finditer(body) if m.group(2).lower() not in ws.NOT_TABLES and m.group(2) != "{}"]
+            if len(WRITE_VERB.findall(body)) != len(found):
+                out.append(f"trigger {name}: a write whose target table cannot be read")
+                break
     return out
 
 
@@ -178,16 +181,30 @@ def unobserved_items(scanner: ws.Scanner, sites: dict[str, set[str]]) -> dict[st
     return out
 
 
-def test_functions_on_disk(tests_dir: Path) -> int:
-    """The `def test_...` of the test folder. A parametrised or a class test only adds to the collected
-    count, so a run that collected fewer than this left a test file out (a `-o python_files`, a `-c`)."""
-    return sum(
-        len(re.findall(r"^\s*(?:async\s+)?def test_\w*\(", path.read_text(encoding="utf-8"), re.M))
-        for path in sorted(tests_dir.rglob("*.py"))
-    )
+def _test_names(prefix: str, body: list[ast.stmt]) -> set[str]:
+    """Module functions and test methods, independent of pytest's active patterns and parameters."""
+    names = set()
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            names.add(f"{prefix}::{node.name}")
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            names.update(_test_names(f"{prefix}::{node.name}", node.body))
+    return names
 
 
-def seen_problems(doc: object, on_disk: int = 0) -> list[str]:
+def test_functions_on_disk(tests_dir: Path) -> tuple[int, set[str]]:
+    """Keep the original count floor. Many parameter cases can mask an omitted function, so
+    independently read the identities in every Python source under tests too."""
+    count = 0
+    names: set[str] = set()
+    for path in sorted(tests_dir.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        count += len(re.findall(r"^\s*(?:async\s+)?def test_\w*\(", source, re.M))
+        names.update(_test_names(path.relative_to(tests_dir.parent).as_posix(), ast.parse(source).body))
+    return count, names
+
+
+def seen_problems(doc: object, on_disk: int = 0, expected: set[str] | None = None) -> list[str]:
     if not isinstance(doc, dict):
         return ["the seen file is not a JSON object"]
     out: list[str] = []
@@ -212,6 +229,16 @@ def seen_problems(doc: object, on_disk: int = 0) -> list[str]:
         out.append("the seen file is from a run of something other than the whole test root")
     if doc.get("python_files") != PYTHON_FILES:
         out.append("the seen file is from a run that collected test files by another pattern")
+    for setting, default in (("python_functions", ["test"]), ("python_classes", ["Test"])):
+        if doc.get(setting) != default:
+            out.append(f"the seen file lacks the default pytest discovery pattern for {setting}")
+    functions = doc.get("test_functions")
+    if not isinstance(functions, list) or not functions or not all(isinstance(x, str) for x in functions):
+        out.append("the seen file holds no inventory of tests started")
+    elif expected and isinstance(collected, int) and collected >= on_disk:
+        missing = sorted(expected.difference(functions))
+        if missing:
+            out.append(f"{len(missing)} test function(s) left out of the run, including {missing[0]}")
     issuers = doc.get("issuers")
     if not isinstance(issuers, list) or not all(isinstance(x, str) for x in issuers):
         out.append("the seen file holds no list of functions")
@@ -241,7 +268,8 @@ def judge(
     tests_root: Path,
     fail_on_new: bool = FAIL_ON_NEW_SITES,
 ) -> tuple[list[str], str]:
-    problems = seen_problems(doc, test_functions_on_disk(tests_root / "tests") if tests_root else 0)
+    count, expected = test_functions_on_disk(tests_root / "tests") if tests_root else (0, set())
+    problems = seen_problems(doc, count, expected)
     issuers = (
         doc.get("issuers", [])
         if isinstance(doc, dict) and isinstance(doc.get("issuers"), list)
