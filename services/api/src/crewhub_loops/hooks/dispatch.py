@@ -119,8 +119,8 @@ class Dispatcher:
         self._warned: set[tuple[str, str]] = set()
         # CL-859 W3e-2: the loader's enablement graph (what a reader unit of work needs to read the
         # effective features), and the shadow's end-of-run state for the shutdown line:
-        # (`off` | `stopped` | `hung` | `failed`, items skipped, tainted 0 or 1). Set by their
-        # owners.
+        # (`off` | `stopped` | `hung` | `failed`, items skipped, tainted 0 or 1); `failed` is ON
+        # asked and nothing ran. Set by their owners.
         self.enablement_graph: object | None = None
         self.shadow_report: tuple[str, int, int] = ("off", 0, 0)
 

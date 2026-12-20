@@ -72,13 +72,16 @@ class Watchdog:
         self._thread.start()
         self._fast_thread.start()
 
-    def close(self) -> None:
+    def close(self, deadline: float | None = None) -> bool:
+        """Stop both threads. `deadline` (a `time.monotonic()` value): wait no longer than that in
+        all, instead of 5 s for each; True when both have ended (the shadow's shutdown needs it)."""
         self._stop.set()
         scheduled_tasks.FAST_WANTED.set()  # release the fast loop so it can see the stop
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        if self._fast_thread.is_alive():
-            self._fast_thread.join(timeout=5)
+        for thread in (self._thread, self._fast_thread):
+            if thread.is_alive():
+                left = 5.0 if deadline is None else max(0.0, deadline - time.monotonic())
+                thread.join(timeout=left)
+        return not (self._thread.is_alive() or self._fast_thread.is_alive())
 
     def run_once(self, *, now: datetime | None = None) -> None:
         """One tick; the first after a start is a `clock_reset` or a short restart. Never raises."""

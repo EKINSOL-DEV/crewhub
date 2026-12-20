@@ -62,6 +62,8 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
     graph = getattr(dispatcher, "enablement_graph", None)
     if not isinstance(dispatcher, Dispatcher) or graph is None:
         log.warning("watchdog shadow: off, the hooks are not loaded")
+        if isinstance(dispatcher, Dispatcher):  # ON was asked: the line never says `off`
+            dispatcher.shadow_report = ("failed", 0, 1)
         return None
     held: dict[str, Any] = {"session": None, "at": 0.0}
 
@@ -82,15 +84,36 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
     return shadow
 
 
-def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
-    """Stop it (a bounded join) and put its end state where the shutdown line reads it. Never
-    raises."""
+SHUTDOWN_BUDGET_S = 2.0  # the WHOLE of an ON shutdown, producers and shadow: the server's own stop
+# allowance is short (3 s for requests, 5 s for the whole exit), so nothing here may spend more
+
+
+def end_shadow(
+    shadow: Shadow | None,
+    state: Any,
+    stop_producers: Callable[[float], bool] | None = None,
+) -> StopReport | None:
+    """Stop the producers, then the shadow, inside ONE deadline, and put the end state where the
+    shutdown line reads it. Never raises.
+
+    `stop_producers(deadline)` stops whatever makes what the shadow compares (the watchdog) and says
+    whether it did within the deadline; one that did not leaves the boot tainted (fail closed): a
+    tick may still be running, so what the shadow saw is not known to be everything. With no
+    shadow nothing here runs at all (the lifespan's own order is then the old one)."""
     if shadow is None:
         return None
+    deadline = time.monotonic() + SHUTDOWN_BUDGET_S
+    if stop_producers is not None:
+        try:
+            stopped = stop_producers(deadline)
+        except Exception:  # noqa: BLE001 - the shutdown goes on
+            stopped = False
+        if not stopped:
+            shadow.taint("stopped_early")
     # the tap stays armed through the stop: an offer that comes after it began is counted
     # (`stopped_early`), and it is cleared only when the stop is over
     try:
-        report = shadow.stop()
+        report = shadow.stop(max(0.05, deadline - time.monotonic()))
     except Exception:  # noqa: BLE001 - the shutdown goes on
         log.warning("watchdog shadow: the stop failed")
         report = None

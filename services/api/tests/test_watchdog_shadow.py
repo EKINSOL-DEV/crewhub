@@ -950,11 +950,11 @@ def test_the_shutdown_line_of_a_shadow_that_was_on_is_never_off_or_clean_by_defa
     state, dispatcher = app_state(db)
 
     class Raises:
-        def stop(self) -> ws.StopReport:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
             raise RuntimeError("no")
 
     class NeverRan:
-        def stop(self) -> ws.StopReport:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
             return ws.StopReport()
 
     assert shadow_setup.end_shadow(Raises(), state) is None  # type: ignore[arg-type]
@@ -1172,7 +1172,21 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 # -- A6: the producers stop before the shadow, and a late offer is counted --------------------------
 
 
-def test_the_shutdown_stops_the_watchdog_then_the_shadow_then_the_line_that_carries_it():
+DEVELOP_SHUTDOWN = [  # `git show origin/develop:services/api/src/crewhub_loops/api/main.py`
+    "sweeper.cancel()",
+    "if provisioner is not None:\n    provisioner.cancel()",
+    "if sharing is not None:\n    await sharing.shutdown()",
+    "recorder.stop()",
+    "observer.stop()",
+    "reader_log.flush(state.db, force=True)",
+    "await lifecycle.close()",
+    "watchdog.close()",
+    "uploads.close()",
+    "state.db.close()",
+]
+
+
+def lifespan_finally() -> list[Any]:
     import ast
 
     import crewhub_loops.api.main as main
@@ -1182,13 +1196,62 @@ def test_the_shutdown_stops_the_watchdog_then_the_shadow_then_the_line_that_carr
         n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
     ]
     (final,) = [t.finalbody for t in ast.walk(lifespan) if isinstance(t, ast.Try) and t.finalbody]
-    calls = [
-        ast.unparse(n.value.value if isinstance(n.value, ast.Await) else n.value).split("(")[0]
-        for n in final
-        if isinstance(n, ast.Expr)
+    return list(final)
+
+
+def test_with_the_shadow_off_the_shutdown_is_develops_own_order_statement_for_statement():
+    import ast
+
+    plain = [
+        n
+        for n in lifespan_finally()
+        if not isinstance(n, ast.If) or "shadow" not in ast.unparse(n.test)
     ]
-    order = [c for c in calls if c in ("watchdog.close", "end_shadow", "lifecycle.close")]
-    assert order == ["watchdog.close", "end_shadow", "lifecycle.close"]
+    assert [ast.unparse(n) for n in plain] == DEVELOP_SHUTDOWN
+    (switched,) = [
+        n
+        for n in lifespan_finally()
+        if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
+    ]
+    # the ON path is ONE call, before the line that carries its end state
+    assert [ast.unparse(n) for n in switched.body] == ["end_shadow(shadow, state, watchdog.close)"]
+    order = [ast.unparse(n) for n in lifespan_finally()]
+    assert order.index(ast.unparse(switched)) < order.index("await lifecycle.close()")
+
+
+def test_the_whole_on_shutdown_is_one_deadline_and_a_producer_that_did_not_stop_taints(
+    db: Database,
+):
+    state, dispatcher = app_state(db)
+    seen: list[float] = []
+    shadow = started(db, lambda i: ok(i.core))
+
+    def stuck(deadline: float) -> bool:
+        seen.append(deadline - time.monotonic())
+        return False  # the watchdog's thread did not end
+
+    shadow_setup.end_shadow(shadow, state, stuck)
+    assert 0 < seen[0] <= shadow_setup.SHUTDOWN_BUDGET_S  # ONE budget, shared with the stop
+    assert dispatcher.shadow_report == ("stopped", 0, 1)  # the boot is tainted: fail closed
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+    clean = started(db, lambda i: ok(i.core))
+    shadow_setup.end_shadow(clean, state, lambda deadline: True)
+    assert dispatcher.shadow_report == ("stopped", 0, 0)
+
+
+def test_the_watchdog_close_with_a_deadline_waits_no_longer_than_it_and_says_if_it_ended():
+    import crewhub_loops.watchdog.runner as runner
+
+    release = threading.Event()
+    thread = threading.Thread(target=lambda: release.wait(5))
+    thread.start()
+    stub = SimpleNamespace(_stop=threading.Event(), _thread=thread, _fast_thread=thread)
+    began = time.monotonic()
+    assert runner.Watchdog.close(stub, time.monotonic() + 0.02) is False  # type: ignore[arg-type]
+    assert time.monotonic() - began < 1.0
+    release.set()
+    thread.join(2)
+    assert runner.Watchdog.close(stub, time.monotonic() + 1.0) is True  # type: ignore[arg-type]
 
 
 def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_through_the_stop(
@@ -1222,7 +1285,7 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
     seen: list[bool] = []
 
     class Spy:
-        def stop(self) -> ws.StopReport:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
             seen.append(shadow_tap.armed())  # still armed while the stop runs
             return ws.StopReport(ran=True)
 
@@ -1345,3 +1408,13 @@ def test_a_producer_that_did_not_stop_taints_the_boot(db: Database):
     assert shadow.stop(1.0).tainted
     assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
     assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+
+
+def test_on_without_a_dependency_graph_says_failed_and_off_says_off(db: Database):
+    state, dispatcher = app_state(db)
+    dispatcher.enablement_graph = None  # the hooks are loaded but their graph is not
+    assert shadow_setup.make_shadow(state, Settings(watchdog_shadow="on")) is None
+    assert dispatcher.shadow_report == ("failed", 0, 1)  # ON was asked: never `off`
+    dispatcher.shadow_report = ("off", 0, 0)
+    assert shadow_setup.make_shadow(state, Settings(watchdog_shadow="off")) is None
+    assert dispatcher.shadow_report == ("off", 0, 0)

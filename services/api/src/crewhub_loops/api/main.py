@@ -331,13 +331,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recorder.stop()
             observer.stop()
             reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
-            # CL-859 W3e-2: the producers of what the shadow compares stop first (the watchdog's
-            # ticks and its drains), then the shadow ends (a bounded join, and the tap is cleared
-            # only then: a late offer is counted, not lost), and only then the line that carries
-            # its end state (`lifecycle.close` prints it)
-            watchdog.close()
-            end_shadow(shadow, state)
+            if shadow is not None:
+                # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
+                # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
+                # `lifecycle.close` prints carries its end state. With it off these lines do not
+                # exist and the order below is develop's own.
+                end_shadow(shadow, state, watchdog.close)
             await lifecycle.close()  # the timers stop, then the plugins' undos (CL-273)
+            watchdog.close()
             uploads.close()  # stops the janitor and kills the decode worker
             state.db.close()
 
