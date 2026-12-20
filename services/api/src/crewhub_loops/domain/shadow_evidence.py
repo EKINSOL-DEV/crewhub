@@ -221,7 +221,7 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
     # `resume`, `onset_attention` and `none` are left out: the built-in answers a bare no to them
     # whatever the facts, and core's side is the same constant, so they can never differ
     "on_observation": ("onset_stalled", "nudge", "escalate"),
-    "on_planned_scan": ("planned",),
+    "on_planned_scan": ("planned", "planned_idle"),
     "delivery_check": (
         "stalled",
         "attention",
@@ -242,12 +242,14 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
-# THE honest limit of this window, in the words the owner's window card prints (W4). It is also the
-# reason the full population is its own slice (W3g): until then the window proves the built-in's
-# ANSWER on the cases core offers, not the rules that decide which cases there are.
+# THE honest limit of this window, in the words the owner's window card prints (W4). It shrinks as
+# the pieces of W3g land: the Planned thresholds and the idle Planned pass are compared now (2b);
+# the grouping of the lines (2c) and the stall decisions core never offers as a case (2a) are not.
 WINDOW_LIMIT: Final = (
-    "the window compares the built-in's answer on the cases core offers; the thresholds themselves"
-    " (the 30 and 120 minutes, the grouping) are not proven in this window."
+    "the window compares the built-in's answer on the cases core offers, and the Planned pass"
+    " (its 30 and 120 minute thresholds, also for tickets not yet due and for a pass with nothing"
+    " due); the grouping of the notice lines and the stall decisions core does not offer as a"
+    " case (resume, onset on sight, idle) are not proven in this window."
 )
 
 

@@ -1097,7 +1097,7 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     tx = SimpleNamespace()
     watchdog._shadow_planned(  # type: ignore[arg-type]
         tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
-        late=[{"key": "CL-1", "since": "s"}], lead="", windows={},
+        late=[{"key": "CL-1", "since": "s"}], lead="", windows={}, early_late=[], nudging=set(),
     )  # fmt: skip
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
 
@@ -1335,8 +1335,10 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
 
 def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
     assert ev.WINDOW_LIMIT == (
-        "the window compares the built-in's answer on the cases core offers; the thresholds"
-        " themselves (the 30 and 120 minutes, the grouping) are not proven in this window."
+        "the window compares the built-in's answer on the cases core offers, and the Planned pass"
+        " (its 30 and 120 minute thresholds, also for tickets not yet due and for a pass with"
+        " nothing due); the grouping of the notice lines and the stall decisions core does not"
+        " offer as a case (resume, onset on sight, idle) are not proven in this window."
     )
 
 

@@ -1675,6 +1675,64 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
     assert planned(item.facts["batch"]) == item.core
 
 
+def test_tickets_not_yet_due_and_an_empty_pass_are_asked_of_the_built_in_too(pkg: SimpleNamespace):
+    """W3g-2b: the threshold test is the built-in's, so it is asked about tickets BELOW it; an
+    active pass with nothing due is a case too (nothing to say, said by both)."""
+    from crewhub_loops.domain import watchdog
+
+    planned = pkg.hooks["on_planned_scan"]
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    db = Database(":memory:")
+    migrated(db)
+    # an active pass, nothing in Planned: one idle item with no candidate
+    sink: list[Any] = []
+    with write_tx(db, None) as tx:
+        watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    (empty,) = sink
+    item = shadow_setup.planned_item(empty)
+    assert item.kind == "planned_idle" and item.facts["batch"].candidates == ()
+    assert planned(item.facts["batch"]) == item.core and item.core.items == ()
+    # CL-1: 20 min in Planned (below both thresholds); CL-2: 60 min (agent due, coordinator not)
+    planned_world(db, ("CL-1", "2026-12-19T11:40:00.000Z"), ("CL-2", "2026-12-19T11:00:00.000Z"))
+    sink.clear()
+    with write_tx(db, None) as tx:
+        made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    assert made == (1, 0)
+    item = shadow_setup.planned_item(sink[0])
+    seen = {
+        (c.ticket_key, c.level, c.waiting_min, c.threshold_min)
+        for c in item.facts["batch"].candidates
+    }
+    assert seen == {
+        ("CL-1", "agent", 20, 30),
+        ("CL-1", "coordinator", 20, 120),
+        ("CL-2", "agent", 60, 30),
+        ("CL-2", "coordinator", 60, 120),
+    }
+    assert [(i.ticket_key, i.level) for i in item.core.items] == [("CL-2", "agent")]
+    assert item.kind == "planned" and planned(item.facts["batch"]) == item.core
+    # only tickets below their threshold: an idle pass that still has candidates to refuse
+    other = Database(":memory:")
+    migrated(other)
+    planned_world(other, ("CL-1", "2026-12-19T11:40:00.000Z"))
+    sink.clear()
+    with write_tx(other, None) as tx:
+        assert watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink) == (0, 0)
+    item = shadow_setup.planned_item(sink[0])
+    assert item.kind == "planned_idle" and len(item.facts["batch"].candidates) == 2
+    assert planned(item.facts["batch"]) == item.core and item.core.items == ()
+    # a ticket already told does not come back as a candidate below its threshold
+    sink.clear()
+    with write_tx(db, None) as tx:  # CL-2's agent notice was said; CL-1 is still young
+        tx.execute("UPDATE notifications SET claimed_at = created_at, sent_at = created_at")
+        again = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    assert again == (0, 0)
+    assert {
+        (c.ticket_key, c.level)
+        for c in shadow_setup.planned_item(sink[0]).facts["batch"].candidates
+    } == {("CL-1", "agent"), ("CL-1", "coordinator"), ("CL-2", "coordinator")}
+
+
 PLANNED_STAMP = "2026-12-19T08:00:00Z"
 
 

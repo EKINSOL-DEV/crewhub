@@ -1458,6 +1458,25 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 )
 
 
+# CL-859 W3g-2b: the Planned tickets younger than the COORDINATOR threshold (so each is below one
+# threshold at least), read only for a collecting shadow so the built-in's threshold test is asked
+# about them too; python keeps for each level the ones below that level's threshold. The same
+# filters as `_PLANNED_DUE`, no cut on the told records (python reads those); oldest first, so the
+# ones nearest to their threshold are the ones asked when more than `MAX_EARLY` wait.
+MAX_EARLY = 200
+_PLANNED_EARLY = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
+           {TELLABLE} AS tellable
+    FROM tickets t JOIN projects p ON p.id = t.project_id
+    WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
+      AND p.archived_at IS NULL AND t.assignee_id IS NOT NULL AND t.status_changed_at > :late_cut
+      AND t.project_id IN (SELECT value FROM json_each(:nudging))
+      AND EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
+      AND {EXCLUSION} IS NULL
+    ORDER BY t.status_changed_at, t.id LIMIT :most""".replace("{TELLABLE}", _TELLABLE).replace(
+    "{EXCLUSION}", _PLANNED_EXCLUSION
+)
+
+
 def planned_pass(
     tx: Tx,
     *,
@@ -1516,13 +1535,19 @@ def planned_pass(
     )
     by_agent: dict[str, list[sqlite3.Row]] = {}
     late: list[sqlite3.Row] = []
+    early_late: list[
+        sqlite3.Row
+    ] = []  # due as agent notice, not yet old enough for the coordinator
     told = _planned_told(tx, [str(r["id"]) for r in due])
     for r in due:
         tid, since, who = str(r["id"]), str(r["since"]), str(r["assignee_id"])
         if r["tellable"] and (tid, since, "agent", who) not in told:
             by_agent.setdefault(who, []).append(r)
-        if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
-            late.append(r)
+        if lead and who != lead and (tid, since, "coordinator", lead) not in told:
+            if since <= cut:
+                late.append(r)
+            elif sink is not None:
+                early_late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     # read BEFORE this pass writes its own notices; nothing at all without a shadow
     windows = None if sink is None else _shadow_windows(tx, sink)
@@ -1547,7 +1572,7 @@ def planned_pass(
     if sink is not None and windows is not None and made_parts is not None:
         _shadow_planned(
             tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
-            lead=lead, windows=windows,
+            lead=lead, windows=windows, early_late=early_late, nudging=nudging,
         )  # fmt: skip
     return made_agent, made_late
 
@@ -1567,6 +1592,9 @@ class ShadowPlanned:
     coordinator: tuple[tuple[str, str, str], ...]
     windows: dict[str, tuple[str | None, bool]]  # recipient -> (last tried at, one still waits)
     made: frozenset[tuple[str, str]]  # (ticket key, level) of every ticket core made a notice for
+    # W3g-2b: the candidates BEFORE their threshold, same shape; the built-in must pass them over
+    early_agent: tuple[tuple[str, str, str], ...] = ()
+    early_coordinator: tuple[tuple[str, str, str], ...] = ()
 
 
 def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
@@ -1597,6 +1625,8 @@ def _shadow_planned(
     late: list[sqlite3.Row],
     lead: str,
     windows: dict[str, tuple[str | None, bool]],
+    early_late: list[sqlite3.Row],
+    nudging: set[str],
 ) -> None:
     try:
         agent = tuple(
@@ -1604,9 +1634,41 @@ def _shadow_planned(
             for who, items in sorted(by_agent.items())
             for r in items
         )
-        if not agent and not late:
-            return
         coordinator = _resolved(tx, lead) if lead else ""
+        # not yet due: younger than the agent threshold, plus the due-for-agent ones that are not
+        # yet old enough for the coordinator; an EMPTY pass is offered too (nothing to say, said)
+        young = tx.query(
+            _PLANNED_EARLY,
+            {
+                "late_cut": to_iso(now - timedelta(minutes=cfg.planned_coordinator_min)),
+                "nudging": _ids_json(nudging),
+                "park_now": to_iso(now),
+                "most": MAX_EARLY,
+            },
+        )
+        told = _planned_told(tx, [str(r["id"]) for r in young])
+        early_agent = tuple(
+            (str(r["key"]), str(r["since"]), _resolved(tx, str(r["assignee_id"])))
+            for r in young
+            if str(r["since"]) > to_iso(now - timedelta(minutes=cfg.planned_agent_min))
+            and r["tellable"]
+            and (str(r["id"]), str(r["since"]), "agent", str(r["assignee_id"])) not in told
+        )
+        seen_late = {str(e["id"]) for e in early_late}
+        early_coordinator = tuple(  # (early_late rows were already checked against `told`)
+            (str(r["key"]), str(r["since"]), coordinator)
+            for r in [
+                *early_late,
+                *(
+                    r
+                    for r in young
+                    if lead
+                    and str(r["id"]) not in seen_late
+                    and str(r["assignee_id"]) != lead
+                    and (str(r["id"]), str(r["since"]), "coordinator", lead) not in told
+                ),
+            ]
+        )
         sink.append(
             ShadowPlanned(
                 now=now,
@@ -1617,6 +1679,8 @@ def _shadow_planned(
                 coordinator=tuple((str(r["key"]), str(r["since"]), coordinator) for r in late),
                 windows=windows,
                 made=frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows),
+                early_agent=early_agent,
+                early_coordinator=early_coordinator,
             )
         )
     except Exception:  # noqa: BLE001 - counted, never raised
