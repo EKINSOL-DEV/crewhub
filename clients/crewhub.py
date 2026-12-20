@@ -12939,7 +12939,7 @@ def run_twg_prs(values: Any, run: Callable[..., tuple[str, bytes]] = run_bounded
 
 
 # -- CL-501: the GitHub tasks (`git.gh.*`), read by `gh` on THIS machine with the person's own login. READ-ONLY: every argv below is one fixed list (no shell; a checked value is one argument), `gh api` gets ONE path and no
-# option (GET by gh's default; CL-888: the two commits argvs also carry one fixed `--jq` filter, `GH_COMMITS_JQ`, no value of input), and nothing here can write, comment, close, label, push or fetch. gh is found ONLY at its fixed places and only when it passes the same ownership rule as twg; its child gets the minimal environment plus
+# option (GET by gh's default; CL-888: the two commits argvs also carry one fixed `--jq` filter, `GH_COMMITS_JQ`, and the issues argv `GH_ISSUES_JQ`, no value of input), and nothing here can write, comment, close, label, push or fetch. gh is found ONLY at its fixed places and only when it passes the same ownership rule as twg; its child gets the minimal environment plus
 # two gh switches and NEVER a token (no GH_TOKEN, GITHUB_TOKEN or GH_HOST: gh reads its own login from its config or the Keychain through HOME). Its raw JSON never leaves the machine: it is reduced here to the wire shape, and the LINKS are built
 # here from the checked owner/repo and the number or sha (never taken from gh's text), so a link cannot point anywhere else. stderr is never read. The exit code 4 of gh ("not signed in") is the word `not_signed_in`; gh missing is `ok` with {"status": "no_gh"}.
 
@@ -12959,6 +12959,14 @@ GH_SEARCH_COMMIT_FIELDS = "sha,commit,author,url"
 # one page of the crewhub develop branch was 263,127 bytes against the 256 KiB read cap, `too_big`. The reducer is unchanged and still checks every field. The first line and the name are also cut here at 1000 and 500 characters, far above the reducer's 300 and 200,
 # so what it shows is unchanged, but 30 rows stay under about 180 KB (4 bytes a character at the very worst) whatever the messages are.
 GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | split("\n")[0] | .[0:1000]), author: {name: .commit.author.name[0:500], date: .commit.author.date}}, author: {login: .author.login}}]'
+# gh itself also cuts an issue down to what `reduce_gh_issues` reads: the number, the title, the author's login, the two dates and the label names (gh's label objects also carry an
+# id, a description and a colour, and its author object an id, a name and a flag; the reducer reads none of them, and it builds the link itself). The issues page holds no body, so
+# today one page of a large public repo is about 30 KB; but GitHub allows up to 100 labels on an issue, each with a 100-character description, and 30 such issues are about 2 MB, far
+# past the 256 KiB read cap (`too_big`). The bounds are above the reducer's and above GitHub's own: the title is cut at 600 characters (the reducer shows 300; GitHub allows 256), a label
+# name at 60 (it shows 40; GitHub allows 50) and the labels at 10 (it shows the first 5 that are valid text). The very worst page, 30 issues whose every title and label name is made
+# of control characters (6 bytes each, written as \uXXXX) with 100 labels each, comes out of the filter at 225,032 bytes compact (gh's output when it is not a terminal) and 234,033
+# indented, both under the 262,144 of the cap. The reducer is unchanged and still checks every field. The filter takes no value of input.
+GH_ISSUES_JQ = r'[.[] | {number, title: ((.title // "") | .[0:600]), author: {login: .author.login}, createdAt, updatedAt, labels: [(.labels // [])[] | {name: ((.name // "") | .[0:60])}][0:10]}]'
 GH_SEARCH_PR_FIELDS = "number,title,author,createdAt,updatedAt,isDraft,state,url"
 GH_EXIT_NOT_SIGNED_IN = 4
 
@@ -13701,7 +13709,7 @@ def run_gh_prs(values: Any, run: Callable[..., tuple[str, bytes, int | None]] = 
 
 def run_gh_issues(values: Any, run: Callable[..., tuple[str, bytes, int | None]] = run_bounded_code) -> tuple[str, dict[str, Any] | None]:
     """`git.gh.issues`: the open issues, at most 30."""
-    return _run_gh(values, {"owner", "repo"}, lambda v: ["issue", "list", "--repo", f"{v['owner']}/{v['repo']}", "--state", "open", "--limit", str(GH_ROWS), "--json", GH_ISSUE_FIELDS], reduce_gh_issues, run)
+    return _run_gh(values, {"owner", "repo"}, lambda v: ["issue", "list", "--repo", f"{v['owner']}/{v['repo']}", "--state", "open", "--limit", str(GH_ROWS), "--json", GH_ISSUE_FIELDS, "--jq", GH_ISSUES_JQ], reduce_gh_issues, run)
 
 
 def run_gh_rate(values: Any, run: Callable[..., tuple[str, bytes, int | None]] = run_bounded_code) -> tuple[str, dict[str, Any] | None]:
