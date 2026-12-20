@@ -207,6 +207,26 @@ class Database:
         with self.lock:
             self._shared_conn.close()
 
+    def close_if_idle(self, *, workers_stopped: bool) -> bool:
+        """Only the shutdown coordinator knows whether every worker has stopped.
+        A surviving worker may own the lock now or need this connection later."""
+        if not workers_stopped:
+            logger.error("Database left open at shutdown because a worker may still be using it")
+            return False
+        self.close()
+        return True
+
+    def checkpoint_on_start(self) -> bool:
+        """After schema checks and before workers start, reclaim any WAL left by an earlier exit."""
+        if self.path == ":memory:":
+            return True
+        row = self.query_one("PRAGMA wal_checkpoint(TRUNCATE)")
+        # A successful TRUNCATE reports no busy flag and both frame counts zero.
+        if row is not None and tuple(row) == (0, 0, 0):
+            return True
+        logger.warning("Startup WAL checkpoint did not complete")
+        return False
+
     def pragma(self, name: str) -> object:
         with self.lock:
             row = self._shared_conn.execute(f"PRAGMA {name}").fetchone()
