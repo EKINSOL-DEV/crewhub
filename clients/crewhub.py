@@ -12962,11 +12962,15 @@ GH_COMMITS_JQ = r'[.[] | {sha, commit: {message: ((.commit.message // "") | spli
 # gh itself also cuts an issue down to what `reduce_gh_issues` reads: the number, the title, the author's login, the two dates and the label names (gh's label objects also carry an
 # id, a description and a colour, and its author object an id, a name and a flag; the reducer reads none of them, and it builds the link itself). The issues page holds no body, so
 # today one page of a large public repo is about 30 KB; but GitHub allows up to 100 labels on an issue, each with a 100-character description, and 30 such issues are about 2 MB, far
-# past the 256 KiB read cap (`too_big`). The bounds are above the reducer's and above GitHub's own: the title is cut at 600 characters (the reducer shows 300; GitHub allows 256), a label
-# name at 60 (it shows 40; GitHub allows 50) and the labels at 10 (it shows the first 5 that are valid text). The very worst page, 30 issues whose every title and label name is made
-# of control characters (6 bytes each, written as \uXXXX) with 100 labels each, comes out of the filter at 225,032 bytes compact (gh's output when it is not a terminal) and 234,033
-# indented, both under the 262,144 of the cap. The reducer is unchanged and still checks every field. The filter takes no value of input.
-GH_ISSUES_JQ = r'[.[] | {number, title: ((.title // "") | .[0:600]), author: {login: .author.login}, createdAt, updatedAt, labels: [(.labels // [])[] | {name: ((.name // "") | .[0:60])}][0:10]}]'
+# past the 256 KiB read cap (`too_big`). The filter CLEANS a title and a label name the way `_plain_text` does before it cuts anything: it drops every character of the Unicode
+# classes C, Zl and Zp and every space separator but the plain space (what `str.isprintable` refuses), then the spaces at both ends; a label whose cleaned name is empty is dropped
+# (the reducer would drop it too). Only then does it cut, far above the reducer: the title at 600 characters (it shows 300; GitHub allows 256), a label name at 60 (it shows 40; GitHub
+# allows 50) and the labels at 10 (it shows the first 5). Cutting before cleaning would lose text and valid labels behind characters the reducer drops. gh runs its own jq (gojq),
+# which writes `<` and `&` as 6-byte escapes: the very worst page, 30 issues whose every title and label name is made of `<`, with 100 labels each, comes out at 225,032 bytes, under
+# the 262,144 of the cap (clients/fixtures/gh_issues_jq.json records that measure, made with gh's own engine). The reducer is unchanged and still checks every field; it cleans again.
+# Left open: gojq's Unicode tables are newer than Python's, so a character assigned only in the newer Unicode counts as text here and as unprintable in the reducer; a label named
+# only with such characters takes a place among the 10. The filter takes no value of input.
+GH_ISSUES_JQ = r'def clean: if type == "string" then gsub("[\\p{C}\\p{Zl}\\p{Zp}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}\\x{202F}\\x{205F}\\x{3000}]"; "") | sub("^ +"; "") | sub(" +$"; "") else "" end; [.[] | {number, title: (.title | clean | .[0:600]), author: {login: .author.login}, createdAt, updatedAt, labels: [(if (.labels | type) == "array" then .labels[] else empty end) | select(type == "object") | .name | clean | select(. != "") | {name: .[0:60]}][0:10]}]'
 GH_SEARCH_PR_FIELDS = "number,title,author,createdAt,updatedAt,isDraft,state,url"
 GH_EXIT_NOT_SIGNED_IN = 4
 
