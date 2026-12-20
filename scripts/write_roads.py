@@ -1,36 +1,33 @@
 """CL-853 B3a: WRITE_INVENTORY, the roads of the governed writers (the reading half of the check).
 
 A GOVERNED WRITER is a function that writes a governed table, directly or through a trigger of the
-migrated schema (`write_scan` finds the writes). The unit judged is a PAIR: (writer, governed table), so
-a writer pinned for one table cannot pass for another. A pair is SCOPED when every governed write of the
-function for that table is in the body of a `with` that opens a write scope, or when every road that
-reaches the function passes such a `with`; it is PENDING when SOME road reaches it without one.
+migrated schema (`write_scan` finds the writes). The unit judged is a PAIR: (writer, governed table).
 
-Nothing is certain by inference. These are a road start (PENDING): a function nobody calls; a decorated
-function; a name used without a call (a callback, `partial`, a variable, a dispatch table, `getattr`); a
-call by name that the scanner cannot tie to its callee; a cycle with no caller from outside. These are
-never covered by a `with`: a generator or `async def` callee, a generator expression, a closure. A
-scope opener is `authorize` of `domain/write_journal.py`, or a function that returns one on EVERY path
-(the one bare return allowed is `if not tx.write_journal_on: return nullcontext()`); a parameter or local
-named like an opener is not one; a scope passed as a callable parameter counts only when the test is
-`param is not None`, the parameter is never reassigned or used without a call, and EVERY call passes a
-lambda that opens one. A write whose place in its function cannot be told (a forwarded text, a table only
-the scanner's second net read) is UNRESOLVABLE and refused. A governed table with no writer found is a
-problem. A function whose SQL cannot be read fails unless it is on the generic list
-(`write-generic-executors.txt`; `db/migrate.py::_apply` is on it and has no runtime refusal, so it is
-judged by nobody here: its line says why).
+SCOPED is never inferred. A pair is SCOPED only when it has a line in `scripts/write-scoped-writers.txt`
+(`writer | table | caller | maker`, `-` for none) and the line HOLDS: with `-` as the caller, every write of
+the pair stands lexically in a `with authorize(tx, ...)` on the SAME transaction name in the SAME function
+(`authorize` tied to `domain/write_journal.py::authorize`). With a caller, the writer is an undecorated
+module-level function with exactly ONE tied call (in the named caller) and NO other reference of its name
+anywhere in the package (a callback, a table, `getattr`, an import under another name, an import in another
+module, a call tied to nothing); the caller passes one transaction, a parameter never assigned or bound once
+by `with ... as`, to a `with` that opens the scope (`authorize`, or the named maker) and to the writer. The
+writer may take its scope as a callable parameter (`with scope_for(ids) if scope_for is not None else
+nullcontext()`, the parameter with no other use): then the caller passes a lambda that only calls the named
+maker on that transaction. A maker is an undecorated module-level function whose every return is
+`authorize(<its transaction parameter>, ...)` (one bare return allowed: `if not tx.write_journal_on: return
+nullcontext()`), with exactly one reference. Every other governed pair is PENDING, listed in
+`scripts/write-pending-writers.txt` (`module::function | table`); the road analysis decides only who is a
+writer. A write text that no execution call of its function runs, or whose place cannot be told, is refused
+(one named text of the journal is the exception). A governed table with no writer found is a problem.
 
-`scripts/write-pending-writers.txt` (`module::function | table`, one pair per line) is the pinned list of
-the PENDING pairs: the check fails when it differs from what the scanner finds, naming the pair (a new
-one, a stale one, a duplicate). Its line count is the ceiling: it can only shrink
-(`check_baseline_growth.py` guards both files, and the readers here refuse what that check would count
-differently: a comment, a BOM, a line with leading or trailing space, a line of Unicode space only).
-`scripts/write-other-databases.txt` (`table | database file | module`) names the tables a function writes
-that are in no catalogue list because they live in another SQLite file of the program. Each is proven: the
-module holds the file name as a string constant, opens its own `sqlite3.connect`, makes the table with a
-`CREATE TABLE` in a string constant, and writes it nowhere as `main.<table>`. A TEMP table made in the
-same module is the journal's own and needs no line, unless it is also written as `main.<table>`. The 312
-writers of PENDING tables are not judged here: they join when their table becomes governed.
+Both lists equal what the scanner finds (a new, a stale or a duplicate line is named); their line counts
+are ceilings the growth check guards, and the readers here refuse what that check would count differently.
+`scripts/write-other-databases.txt` (`module::function | table | database file`) names, per FUNCTION, the
+tables written that are in no catalogue list because they live in another SQLite file of the program. Each
+is proven: the module holds the file name as a string constant, opens its own `sqlite3.connect`, makes the
+table with a `CREATE TABLE` in a string constant, writes it nowhere as `main.<table>`, and the connection
+the function writes on is traced inside the module (a parameter whose every caller is in the module, or a
+module attribute that is set only to None or to the module's own connection).
 
 Honest limits: names and calls, not types. Checks against honest mistakes, not against someone who
 writes the files themselves.
