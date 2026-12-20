@@ -10,7 +10,9 @@ import asyncio
 import copy
 import logging
 import sqlite3
+import types
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -31,7 +33,7 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.context import NestedWriteError, PluginContext
 from world_db import migrated
 
-HERE = "tests/test_nested_write_block.py::"
+HERE = "test_nested_write_block::"
 
 
 @pytest.fixture
@@ -394,3 +396,84 @@ def test_one_line_per_pair_of_sites_whatever_the_kind(refused: Callable[[], list
     for other_task in (False, True, False):
         connection._log_refused("domain/x.py::f", other_task)  # noqa: SLF001 - the same outer site each time
     assert len(refused()) == 1
+
+
+PAIR = (
+    "def outer_{k}():\n    with db.write():\n        inner_{k}()\n"
+    "def inner_{k}():\n    with db.write():\n        pass\n"
+)
+
+
+def run_pair(db: object, module: str | None, key: str, times: int = 1) -> None:
+    """Compile `outer_<key>` -> `inner_<key>` under a PACKAGE-RELATIVE file name (as a frozen build gives) in a module
+    named `module` (or with no `__name__` at all) and run it `times` times; each run is refused."""
+    names: dict[str, object] = {} if module is None else {"__name__": module}
+    names["db"] = db
+    exec(compile(PAIR.format(k=key), "crewhub_loops/domain/x.py", "exec"), names)  # noqa: S102 - a fixture
+    for _ in range(times):
+        with pytest.raises(NestedWriteBlockError):
+            names[f"outer_{key}"]()  # type: ignore[operator]
+
+
+def test_two_distinct_pairs_are_two_lines_each_logged_once(
+    db: Database, refused: Callable[[], list[str]]
+) -> None:
+    run_pair(db, "crewhub_loops.domain.a", "a", times=3)
+    run_pair(db, "crewhub_loops.domain.b", "b", times=3)
+    run_pair(db, "crewhub_loops.domain.a", "a", times=2)  # the first pair again: still no new line
+    assert [line.split("(", 1)[1] for line in refused()] == [
+        "a nested block; outer crewhub_loops.domain.a::outer_a, inner crewhub_loops.domain.a::inner_a);"
+        " refused (CL-885)",
+        "a nested block; outer crewhub_loops.domain.b::outer_b, inner crewhub_loops.domain.b::inner_b);"
+        " refused (CL-885)",
+    ]
+
+
+def test_a_frame_without_a_module_name_reads_unknown_and_is_never_skipped(
+    db: Database, refused: Callable[[], list[str]]
+) -> None:
+    run_pair(db, None, "c")  # exec without `__name__`: neither skipped nor a crash
+    (line,) = refused()
+    assert "outer ?::outer_c, inner ?::inner_c)" in line
+
+
+def test_a_frozen_builds_file_names_do_not_hide_the_callers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """PyInstaller gives `co_filename` package-relative and `__file__` absolute: a skip by file name never matches.
+    The module is compiled that way here; the pair named is still the caller's, never `connection::...`."""
+    path = Path(connection.__file__)
+    frozen = types.ModuleType("crewhub_loops.db.connection_frozen")
+    frozen.__file__ = str(path)
+    exec(compile(path.read_text(), "crewhub_loops/db/connection.py", "exec"), frozen.__dict__)  # noqa: S102
+    caplog.set_level(logging.ERROR)
+    database = frozen.Database(":memory:")
+    try:
+        names: dict[str, object] = {"__name__": "crewhub_loops.domain.x", "db": database}
+        exec(compile(PAIR.format(k="f"), "crewhub_loops/domain/x.py", "exec"), names)  # noqa: S102
+        with pytest.raises(frozen.NestedWriteBlockError):
+            names["outer_f"]()  # type: ignore[operator]
+    finally:
+        database.close()
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(REFUSED_WORD)]
+    assert "outer crewhub_loops.domain.x::outer_f, inner crewhub_loops.domain.x::inner_f)" in line
+    assert "connection" not in line and "/" not in line
+
+
+def test_a_nest_through_write_tx_names_the_caller_not_the_transaction_module(
+    refused: Callable[[], list[str]],
+) -> None:
+    world = Database(":memory:")
+    migrated(world)
+
+    def outer_tx() -> None:
+        with write_tx(world), pytest.raises(NestedWriteBlockError), write_tx(world):
+            pass
+
+    try:
+        outer_tx()
+    finally:
+        world.close()
+    (line,) = refused()
+    here = f"{HERE}test_a_nest_through_write_tx_names_the_caller_not_the_transaction_module.<locals>.outer_tx"
+    assert f"outer {here}, inner {here})" in line

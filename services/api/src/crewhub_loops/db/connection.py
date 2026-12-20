@@ -4,9 +4,7 @@ Writes go through `Database.write()`: `BEGIN IMMEDIATE` … `COMMIT`, rolled bac
 """
 
 import asyncio
-import contextlib
 import logging
-import os
 import sqlite3
 import sys
 import threading
@@ -100,26 +98,18 @@ plugin_writer: ContextVar[str | None] = ContextVar("plugin_writer", default=None
 REFUSED_WORD = "nested_write_refused"
 _observed: set[tuple[str, str]] = set()  # the (outer site, inner site) pairs already logged
 _observed_lock = threading.Lock()  # one process-wide check-and-add (each Database has its own lock)
-_SKIP_FILES = frozenset({__file__, contextlib.__file__})
-_TX_FILE = os.path.join("domain", "tx.py")
+_SKIP_MODULES = frozenset({__name__, "contextlib", "crewhub_loops.domain.tx"})
 
 
 def _call_site() -> str:
-    """The first frame outside this module, `contextlib` and `write_tx`: `path::function`, the path
-    from the package (or the tests) on, never a home folder."""
+    """The first frame outside this module, `contextlib` and `write_tx`, found by MODULE name, never
+    by file name (a frozen build gives `co_filename` and `__file__` different forms):
+    `module::function`. A frame without a `__name__` (exec, a callback from C) is never skipped and
+    reads `?`."""
     frame = sys._getframe(1)  # noqa: SLF001 - a cheap walk of a few frames
-    while frame.f_back is not None and (
-        frame.f_code.co_filename in _SKIP_FILES or frame.f_code.co_filename.endswith(_TX_FILE)
-    ):
+    while frame.f_back is not None and frame.f_globals.get("__name__") in _SKIP_MODULES:
         frame = frame.f_back
-    name = frame.f_code.co_filename.replace(os.sep, "/")
-    for marker in ("/crewhub_loops/", "/tests/"):
-        if marker in name:
-            name = marker[1:] + name.rsplit(marker, 1)[1]
-            break
-    else:
-        name = name.rsplit("/", 1)[-1]
-    return f"{name}::{frame.f_code.co_qualname}"
+    return f"{frame.f_globals.get('__name__') or '?'}::{frame.f_code.co_qualname}"
 
 
 def _safe_site() -> str:
