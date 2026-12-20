@@ -30,7 +30,7 @@ from crewhub_loops.domain.common import (
     load_party,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.routing import Route
+from crewhub_loops.domain.routing import MENTION_RE, Route
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.sanitize import sanitize_doc
@@ -41,9 +41,10 @@ from crewhub_loops.timeutil import now_iso
 SUMMARY_TITLES = ("Answers to the grill: ", "Answers to the questions: ")
 
 
-# every `@handle` that could be read as a mention in ANY context (the lookbehind of
-# `routing.MENTION_RE` is left out on purpose: once a handle is set apart, its neighbour changes)
-_HANDLE = re.compile(r"@[a-z0-9][a-z0-9-]{1,31}")
+# every `@handle` that could be read as a mention in ANY context: the router's own pattern without
+# its lookbehind (once a handle is set apart, its neighbour changes, so the lookbehind must not
+# decide what is set apart). Derived, never written again here: the handle shape has one home.
+_HANDLE = re.compile(MENTION_RE.pattern.replace(r"(?<![\w@/.-])", ""))
 
 
 def _runs(line: str, inert: bool) -> list[dict[str, Any]]:
