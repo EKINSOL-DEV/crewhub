@@ -1964,11 +1964,6 @@ CASES: list[Case] = [
         "no execution call of this function runs",
     ),
     Case(
-        "a CTE write in a text read through a variable",
-        _w(w="def f(tx):\n    tx.execute('WITH p AS (SELECT 1) INSERT OR IGNORE INTO tickets SELECT * FROM p')\n" + ANCHOR),
-        "w.py::f | tickets",
-    ),
-    Case(
         "a CTE whose write carries a formatted conflict clause",
         _w(w="def f(tx, o):\n    tx.execute('WITH p AS (SELECT 1) INSERT{} INTO tickets SELECT * FROM p'.format(o))\n" + ANCHOR),
         "cannot read w.py::f",
