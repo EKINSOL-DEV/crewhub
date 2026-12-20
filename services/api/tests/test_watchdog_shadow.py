@@ -867,6 +867,15 @@ def test_an_unfinished_boot_that_is_not_ours_is_unclean_and_its_evidence_is_neve
     assert ev.window(db).start_boot is None
 
 
+def test_a_window_needs_the_idle_planned_pass_as_well_as_a_planned_notice(db: Database):
+    only_notices = [p for p in EVERY if p != ("on_planned_scan", "planned_idle")]
+    good_boot(db, only_notices)  # every other case compared, the pass with nothing due never
+    got = ev.window(db)
+    assert not got.ready and got.missing == (("on_planned_scan", "planned_idle"),)
+    good_boot(db)
+    assert ev.window(db).ready
+
+
 def test_the_window_carries_the_owners_limit_as_a_field(db: Database):
     assert ev.window(db).limit == ev.WINDOW_LIMIT
 
