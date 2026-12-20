@@ -1606,15 +1606,13 @@ def planned_world(db: Database, *tickets: tuple[str, ...]) -> None:
             )
 
 
-def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_shadow(
-    tmp_path: Path,
-):
+def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_shadow():
     from crewhub_loops.domain import watchdog
 
     cfg = watchdog.WatchdogConfig(mode="nudge")
     results, notes = [], []
-    for name, sink in (("a", []), ("b", None)):  # a shadow collecting, and none
-        db = Database(tmp_path / f"{name}.db")
+    for sink in ([], None):  # a shadow collecting, and none
+        db = Database(":memory:")
         migrated(db)
         planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
         with write_tx(db, None) as tx:
@@ -1626,15 +1624,12 @@ def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_
     assert notes[0] == notes[1] != []
 
 
-def test_the_planned_pass_and_the_built_in_make_the_same_notices(
-    tmp_path: Path,
-    pkg: SimpleNamespace,
-):
+def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleNamespace):
     from crewhub_loops.domain import watchdog
 
     planned = pkg.hooks["on_planned_scan"]
     cfg = watchdog.WatchdogConfig(mode="nudge")
-    db = Database(tmp_path / "p.db")
+    db = Database(":memory:")
     migrated(db)
     sink: list[Any] = []
     # CL-1 has waited 3 h (both notices), CL-2 only 40 min (the agent's, later)
@@ -1772,8 +1767,8 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     shadow_tap.offer(lambda: pytest.fail("built with no shadow"), "compose_nudge", "stall")
 
 
-def delivery_world(tmp_path: Path) -> tuple[Database, dict[str, str]]:
-    db = Database(tmp_path / "d.db")
+def delivery_world() -> tuple[Database, dict[str, str]]:
+    db = Database(":memory:")
     migrated(db)
     planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
     with write_tx(db, None) as tx:  # CL-1's project has switched the nudge on
@@ -1785,12 +1780,10 @@ def delivery_world(tmp_path: Path) -> tuple[Database, dict[str, str]]:
     return db, {"id": "n1", "recipient_id": "lead", "ticket_id": "t_CL-1", "code": "planned_stale"}
 
 
-def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shadow(
-    tmp_path: Path,
-):
+def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shadow():
     from crewhub_loops.domain import deliveries, shadow_tap
 
-    db, row = delivery_world(tmp_path)
+    db, row = delivery_world()
     for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
         cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
 
@@ -1812,13 +1805,11 @@ def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shad
         assert plain[0] is want and plain[1] is want
 
 
-def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(
-    tmp_path: Path, pkg: SimpleNamespace
-):
+def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(pkg: SimpleNamespace):
     from crewhub_loops.domain import deliveries, shadow_tap
 
     check = pkg.hooks["delivery_check"]
-    db, row = delivery_world(tmp_path)
+    db, row = delivery_world()
 
     def asked(mode: str | None) -> tuple[list[Any], list[bool]]:
         cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
@@ -1867,7 +1858,7 @@ class Unit:
 
 
 def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_with(
-    pkg: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
     """The road the worker takes, whole: `to_item` / `planned_item` / `compose_item` /
     `delivery_item` -> `Shadow.submit` (the snapshot) -> the worker -> the evaluator -> a REAL
@@ -1884,9 +1875,9 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
     cfg = WatchdogConfig(mode="nudge")
     built: list[Any] = []
     obs: list[Any] = []  # 2a: a real tick's stalled episode
-    watchdog.tick(seeded(tmp_path, "r"), None, now=OBS_NOW, cfg=cfg, first_tick=False, sink=obs)
+    watchdog.tick(seeded(), None, now=OBS_NOW, cfg=cfg, first_tick=False, sink=obs)
     built += shadow_setup.items_of(obs, cfg)
-    pdb = Database(tmp_path / "road-p.db")  # 2b: a Planned pass
+    pdb = Database(":memory:")  # 2b: a Planned pass
     migrated(pdb)
     planned_world(pdb, ("CL-1", "2026-12-19T09:00:00.000Z"))
     praws: list[Any] = []
@@ -1900,7 +1891,7 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
     finally:
         shadow_tap.disarm()
     built.append(shadow_setup.compose_item(raws[0]))
-    ddb, row = delivery_world(tmp_path)  # 2d: a mode revalidation
+    ddb, row = delivery_world()  # 2d: a mode revalidation
     draws: list[Any] = []
     shadow_tap.arm(draws.append)
     try:
@@ -1939,3 +1930,44 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
             assert getattr(got, f.name) == getattr(sent, f.name), (sent.hook, f.name)
     got_outcomes = {tuple(r) for r in db.query("SELECT hook, outcome FROM builtin_shadow")}
     assert got_outcomes == {(i.hook, "equal") for i in built}
+
+
+def test_with_no_shadow_the_render_sites_prepare_nothing_for_one(monkeypatch: pytest.MonkeyPatch):
+    from crewhub_loops.domain import notification_lines as nl
+    from crewhub_loops.domain import shadow_tap
+
+    built: list[str] = []
+    real_compose = nl._compose_of  # noqa: SLF001
+
+    def compose(*a: Any, **k: Any) -> Any:
+        built.append("compose")
+        return real_compose(*a, **k)
+
+    monkeypatch.setattr(nl, "_compose_of", compose)
+    notes: list[Any] = []  # the capture dict each line function was handed
+    for name in ("_attention_text", "_unanswered_text", "_nudge_alert_text", "_planned_text"):
+        real = getattr(nl, name)
+
+        def spy(*a: Any, _real: Any = real, **k: Any) -> Any:
+            notes.append(a[-1])
+            return _real(*a, **k)
+
+        monkeypatch.setattr(nl, name, spy)
+    off = render_core_lines(monkeypatch)
+    assert built == []  # no tap: no record is built for a line
+    assert notes and all(n is None for n in notes)  # and nothing is captured on the way
+    notes.clear()
+    shadow_tap.arm(lambda raw: None)
+    try:
+        on = render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    assert notes and all(isinstance(n, dict) for n in notes)
+    assert built and on == off  # the spy does see a shadow's preparation, and the lines agree
+    monkeypatch.undo()  # the render helper's fakes off: the real `_tickets`
+    # the key list: a plain string for core, the key-carrying subclass only when asked for
+    reader = SimpleNamespace(query=lambda sql, args=(): [{"key": "CL-1"}, {"key": "CL-2"}])
+    row = {"id": "n", "delivery_id": "d", "ticket_key": "CL-1"}
+    assert type(nl._tickets(reader, row, "stalled")) is str  # type: ignore[arg-type]  # noqa: SLF001
+    tracked = nl._tickets(reader, row, "stalled", track=True)  # type: ignore[arg-type]  # noqa: SLF001
+    assert isinstance(tracked, nl._Keys) and tracked.keys == ("CL-1", "CL-2")  # noqa: SLF001

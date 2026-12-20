@@ -39,7 +39,7 @@ def _fake(
     quiet: tuple[object, object] = ("2026-12-19T10:29:00Z", 2),
 ) -> None:
     mp.setattr(nl, "_payload", lambda reader, sql, args: payload or {})
-    mp.setattr(nl, "_tickets", lambda reader, row, state, by_delivery=False: tickets)
+    mp.setattr(nl, "_tickets", lambda reader, row, state, by_delivery=False, track=False: tickets)
     mp.setattr(nl, "_quiet", lambda reader, row, payload, by_delivery=False: quiet)
 
 

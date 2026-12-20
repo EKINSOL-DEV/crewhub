@@ -709,9 +709,9 @@ NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 STAMP = "2026-12-19T11:00:00Z"
 
 
-def seeded(tmp_path: Path, name: str) -> Database:
+def seeded() -> Database:
     """A migrated database with one In-progress ticket and an open stalled episode on it."""
-    db = Database(tmp_path / f"{name}.db")
+    db = Database(":memory:")
     migrated(db)
     with write_tx(db, None) as tx:
         tx.execute(
@@ -754,14 +754,12 @@ def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
     return out
 
 
-def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow(
-    tmp_path: Path,
-):
+def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow():
     from crewhub_loops.domain import watchdog
 
     cfg = watchdog.WatchdogConfig(mode="nudge")
     sink: list[Any] = []
-    plain, shadowed = seeded(tmp_path, "a"), seeded(tmp_path, "b")
+    plain, shadowed = seeded(), seeded()
     for db, into in ((plain, None), (shadowed, sink)):
         watchdog.tick(db, None, now=NOW, cfg=cfg, first_tick=False, sink=into)
     assert sink, "the stalled episode was asked about"

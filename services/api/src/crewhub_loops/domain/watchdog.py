@@ -1506,7 +1506,7 @@ def planned_pass(
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     windows = _shadow_windows(tx, sink)  # read BEFORE this pass writes its own notices
     made_agent = 0
-    made_who: set[str] = set()
+    made_who: set[str] = set()  # only filled for a shadow; nothing else reads it
     for who, items in sorted(by_agent.items()):
         stored = _resolved(tx, who)
         if stored not in recent:
@@ -1514,7 +1514,8 @@ def planned_pass(
             made_agent += made
             if made:
                 recent.add(stored)
-                made_who.add(who)
+                if sink is not None:
+                    made_who.add(who)
     made_late = 0
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
