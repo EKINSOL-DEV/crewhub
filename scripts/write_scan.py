@@ -89,10 +89,44 @@ NAMED_REFERENCES = frozenset(
         ("domain/tx.py::Tx._sql", "execute"),
     }
 )
+# The ONE place a write text may be built and not run in the function that builds it (a test pins that
+# there is exactly one): the body of a generated TEMP trigger of the journal, returned to its installer,
+# which `_temp_only` checks before it runs.
+NAMED_TEXTS = frozenset({"domain/write_journal.py::_trigger_sql.<locals>.row"})
+RUNNER = "_run"  # the journal's own statement runner: an execution call whose text is its SECOND argument
+RUNNER_UNIT = "domain/write_journal.py::_run"
 MUTATORS = frozenset(
     {"append", "extend", "insert", "add", "update", "remove", "pop", "popitem", "clear", "setdefault", "sort", "reverse", "discard", "__setitem__"}
 )
-COMMENTS = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
+def strip_comments(text: str) -> str:
+    """SQL comments out of a text, quote-aware: a `--` or `/*` inside a string literal is not a comment."""
+    out: list[str] = []
+    i = 0
+    quote = ""
+    while i < len(text):
+        c = text[i]
+        if quote:
+            out.append(c)
+            if c == quote:
+                quote = ""
+            i += 1
+        elif c in "'\"`":
+            quote = c
+            out.append(c)
+            i += 1
+        elif text.startswith("--", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = len(text) if end < 0 else end + 2
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 OWN_STOP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 Entry = tuple[str, ast.AST, bool]
 
@@ -144,7 +178,10 @@ class Rec:
 
 def own(root: ast.AST) -> Iterator[ast.AST]:
     """The nodes of a unit's own frame: a nested function, lambda or class is yielded but not entered."""
-    stack = list(ast.iter_child_nodes(root))
+    skip: list[ast.AST] = []
+    if isinstance(root, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+        skip = [root.args, *getattr(root, "decorator_list", [])]  # run where the def runs, not inside it
+    stack = [n for n in ast.iter_child_nodes(root) if not any(n is k for k in skip)]
     stack.reverse()
     while stack:
         node = stack.pop()
@@ -153,6 +190,12 @@ def own(root: ast.AST) -> Iterator[ast.AST]:
             children = list(ast.iter_child_nodes(node))
             children.reverse()
             stack.extend(children)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            # a default or a decorator runs where the def runs, in this frame
+            more = [*node.args.defaults, *[d for d in node.args.kw_defaults if d is not None]]
+            more += list(getattr(node, "decorator_list", []))
+            more.reverse()
+            stack.extend(more)
 
 
 def params_of(node: ast.AST) -> list[str]:
@@ -754,6 +797,9 @@ class Scanner:
                     ):
                         unit.takes_tx = True
             for node in own(root):
+                if self._runner_reference(unit, node):
+                    unit.executions += 1
+                    self._fail(unit, node, "the journal's statement runner that is not a direct call")
                 if isinstance(node, ast.Attribute) and node.attr in CALL_NAMES:
                     above = self.parent_of.get(id(node))
                     held = isinstance(node.value, ast.Name) and (
@@ -784,13 +830,44 @@ class Scanner:
                     unit.calls.add(name)
                     unit.holds = unit.holds or name in HOLDERS
                     unit.builds_tx = unit.builds_tx or name == "Tx"
-                if name not in CALL_NAMES:
+                runner = False
+                if name == RUNNER:
+                    rec = self.rec_of.get(id(node))
+                    runner = rec is not None and rec.target == RUNNER_UNIT
+                if name not in CALL_NAMES and not runner:
                     continue
                 if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
                     if self._module_alias(unit.module, f.value.id, unit) is not None:
                         continue  # a function of an imported module, not a database handle
                 unit.executions += 1
-                self._statement(unit, root, node)
+                if runner:  # `_run(conn, sql, params)`: the text is the second argument
+                    arg = node.args[1] if len(node.args) > 1 else None
+                    self._statement(unit, root, node, arg if arg is not None else False, True)
+                else:
+                    self._statement(unit, root, node)
+
+    def _runner_reference(self, unit: Fn, node: ast.AST) -> bool:
+        """`_run` named and not called, and not a function of that name made here (`self._run` of the
+        class's own method, a local `def _run`): it could be the journal's runner, or unread."""
+        above = self.parent_of.get(id(node))
+        if isinstance(above, ast.Call) and above.func is node:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr == RUNNER:
+            own = (
+                isinstance(node.value, ast.Name)
+                and node.value.id in ("self", "cls")
+                and unit.cls
+                and f"{unit.module}::{unit.cls}.{RUNNER}" in self.funcs
+            )
+            return not own
+        if isinstance(node, ast.Name) and node.id == RUNNER and isinstance(node.ctx, ast.Load):
+            parent: Fn | None = unit
+            while parent is not None:
+                if f"{unit.module}::{parent.name}.<locals>.{RUNNER}" in self.funcs:
+                    return False
+                parent = parent.parent
+            return f"{unit.module}::{RUNNER}" not in self.funcs or unit.module == RUNNER_UNIT.split("::")[0]
+        return False
 
     def _url_query(self, unit: Fn, node: ast.Attribute) -> bool:
         """`parts.query` where `parts` is bound in this function to `urlsplit(...)`, `urlparse(...)` or `parse_https(...)` (the package's own wrapper that returns a split URL):
@@ -819,8 +896,10 @@ class Scanner:
                 return k.value
         return None
 
-    def _statement(self, unit: Fn, root: ast.AST, call: ast.Call) -> None:
-        arg = self._sql_arg(call)
+    def _statement(
+        self, unit: Fn, root: ast.AST, call: ast.Call, given: Any = None, runner: bool = False
+    ) -> None:
+        arg = self._sql_arg(call) if given is None else (given or None)
         if arg is None:
             self._fail(unit, call, "no statement argument it can read")
             return
@@ -833,7 +912,8 @@ class Scanner:
             return
         texts = self._text(unit, arg)
         if texts is None:
-            self._fail(unit, call, "its text cannot be read")
+            if not runner:  # the runner's own line (guard `_temp_only`, pinned) refuses what is not temp
+                self._fail(unit, call, "its text cannot be read")
             return
         self._classify(unit, call, texts)
 
@@ -857,7 +937,7 @@ class Scanner:
 
     def _classify(self, unit: Fn, call: ast.AST, texts: list[str]) -> None:
         for raw in texts:
-            for text in self._statements(COMMENTS.sub(" ", raw)):
+            for text in self._statements(strip_comments(raw)):
                 self._classify_one(unit, call, text)
 
     def _classify_one(self, unit: Fn, call: ast.AST, text: str) -> None:
@@ -1028,6 +1108,39 @@ class Scanner:
             return None  # the callable is also used in a nested scope: not followed
         return out or None
 
+    def _is_execution(self, call: ast.AST) -> bool:
+        if not isinstance(call, ast.Call):
+            return False
+        if _name_of(call.func) in CALL_NAMES:
+            return True
+        rec = self.rec_of.get(id(call))
+        return _name_of(call.func) == RUNNER and rec is not None and rec.target == RUNNER_UNIT
+
+    def _placed(self, unit: Fn, node: ast.AST) -> bool:
+        """The text is run by an execution call of this function: it is an argument of one (positional or
+        by keyword), or it is put in a name that one of them takes (an assignment, a literal loop)."""
+        above = self.parent_of.get(id(node))
+        while isinstance(above, ast.BinOp | ast.JoinedStr | ast.FormattedValue | ast.Tuple | ast.List):
+            above = self.parent_of.get(id(above))
+        if isinstance(above, ast.keyword):
+            above = self.parent_of.get(id(above))
+        if self._is_execution(above):
+            return True
+        names: set[str] = set()
+        for root in unit.nodes:
+            for n in own(root):
+                if self._is_execution(n):
+                    assert isinstance(n, ast.Call)
+                    for a in [*n.args, *[k.value for k in n.keywords]]:
+                        names |= {x.id for x in ast.walk(a) if isinstance(x, ast.Name)}
+        if isinstance(above, ast.Assign):
+            return any(isinstance(t, ast.Name) and t.id in names for t in above.targets)
+        if isinstance(above, ast.AnnAssign | ast.NamedExpr):
+            return isinstance(above.target, ast.Name) and above.target.id in names
+        if isinstance(above, ast.For):
+            return isinstance(above.target, ast.Name) and above.target.id in names
+        return False
+
     def _second_net(self, unit: Fn) -> None:
         for root in unit.nodes:
             if isinstance(root, ast.Module | ast.ClassDef):
@@ -1050,13 +1163,10 @@ class Scanner:
                     schema, table = (m.group(1) or "").lower(), m.group(2).lower()
                     if table != "{}" and table not in NOT_TABLES and schema != "temp":
                         unit.writes.add(table)
-                        above = self.parent_of.get(id(node))
-                        if (
-                            isinstance(above, ast.Call)
-                            and node in above.args
-                            and _name_of(above.func) not in CALL_NAMES
-                        ):  # the text is handed to something that is not an execution call
+                        if not self._placed(unit, node):
                             unit.unplaced.add(table)
+                            if unit.ident not in NAMED_TEXTS:
+                                self._fail(unit, node, "a write text that no execution call of this function runs")
 
 
 def package_sources(src: Path) -> dict[str, str]:
