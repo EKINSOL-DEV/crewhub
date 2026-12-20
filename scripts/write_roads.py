@@ -91,7 +91,11 @@ class Roads:
     and holds only when the write stands lexically in a `with authorize(tx, ...)` on the SAME tx in the SAME
     function, or (the named caller form) the writer has exactly ONE caller and no other reference anywhere,
     and that caller passes one tx to a `with` that opens the scope (`authorize`, or the named maker) and to
-    the writer. Everything else that writes a governed table is PENDING; the road analysis decides only who
+    the writer. A name the proof leans on (the transaction in the maker, the caller and the writer; the maker's and the
+writer's own name in the caller) is never bound again in those functions, by any kind of binding (a store,
+`for`, `with ... as`, `except ... as`, a pattern capture, a walrus, `del`, `global`, an import, a nested def or a
+parameter of that name), and a writer in the caller form takes no `*args` or `**kwargs`. A function-level
+import of the writer or the maker is a reference. Everything else that writes a governed table is PENDING; the road analysis decides only who
     is a writer."""
 
     def __init__(
