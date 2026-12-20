@@ -388,28 +388,59 @@ def test_a_summary_with_several_askers_tells_each_of_them_once_and_the_wait_goes
     assert _waiting_on(client, other) == "loop-lead"
 
 
+def _standing(client: TestClient, key: str, handle: str) -> tuple[bool, str]:
+    """What the write boundary's JUDGE says about an agent with no other standing on the ticket,
+    for a comment (the judge reads the stored text of the ticket's comments, not deliveries)."""
+    from crewhub_loops.auth import write_boundary
+    from crewhub_loops.domain.tickets import get_ticket
+
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = get_ticket(db, key)
+    who = Principal(id=handle, kind="agent", display_name=handle, via="key", agent_role="lead")
+    got = write_boundary.judge(db, who, str(ticket["project_id"]), ticket, comment_only=True)
+    return got.allowed, got.leg
+
+
+RICH = "`@outsider-a` thanks, @outsider-b may look"  # a handle INSIDE code, one OUTSIDE it
+
+
+def _rich_answer(client: TestClient, key: str, position: int) -> None:
+    as_(client, PERSON)
+    saved = client.post(f"/api/tickets/{key}/grill/{position}/answer", json={"bodyMarkdown": RICH})
+    assert saved.status_code == 200, saved.text
+
+
 def test_a_handle_in_an_answer_wakes_nobody_through_the_summary_and_the_assignee_is_unchanged(
     client: TestClient,
 ) -> None:
-    """The summary copies the person's words and drops their code formatting: a handle written in
-    code must not become a live mention (a delivery and comment standing for an unrelated lead). The
-    assignee keeps its delivery, the same recipient and reason as ever, on the reply path and on the
-    path a withdraw sends."""
-    code = "`@press-lead @wiki-lead`"
+    """The summary copies the person's words. The handle the person set in CODE is inert in the
+    original and must stay inert in the stored summary: no delivery and no comment standing (the
+    judge reads the stored text of every comment) for its agent, on the reply path and on the path
+    a withdraw sends. The handle OUTSIDE code is a mention of the person's own original comment:
+    its agent has standing from THAT comment, as before; the summary adds nothing. The assignee's
+    delivery is the same recipient and reason as ever."""
     key = _press_ticket(client, assignee="catalog-lead")
     _ask(client, key, PRESS_LEAD, ["Who?"])
-    _answer(client, key, 1, code)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    _rich_answer(client, key, 1)
     told, text = _summary_told(client, key)
-    assert "@wiki-lead" in text  # the handle IS in the summary's text, and inert
-    assert told == [("catalog-lead", "comment"), ("press-lead", "comment")]  # no mention, no wiki
+    assert "@outsider-a" in text  # the words are in the summary, set apart as code
+    assert told == [
+        ("catalog-lead", "comment"),
+        ("press-lead", "comment"),
+    ]  # no mention, no outsider
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _standing(client, key, "outsider-b") == (True, "mention")  # the original, outside code
     other = _press_ticket(client, assignee="catalog-lead")
     _ask(client, other, PRESS_LEAD, ["Who?"])
     gone = _ask(client, other, NEWS, ["Later?"])
-    _answer(client, other, 1, code)
+    _rich_answer(client, other, 1)
     as_(client, PERSON)
     assert client.post(f"/api/tickets/{other}/grill/rounds/{gone}/withdraw").status_code == 200
     told, _ = _summary_told(client, other)
     assert told == [("catalog-lead", "comment"), ("press-lead", "comment")]
+    assert _standing(client, other, "outsider-a") == (False, "no_standing")
+    assert _standing(client, other, "outsider-b") == (True, "mention")
 
 
 def test_a_withdrawn_round_and_an_earlier_sent_round_are_not_told_by_a_later_summary(

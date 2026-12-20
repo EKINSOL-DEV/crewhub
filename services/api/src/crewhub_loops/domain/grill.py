@@ -12,6 +12,7 @@ not sent yet are marked, lose their buttons, refuse an answer and are never sent
 stay."""
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -40,7 +41,31 @@ from crewhub_loops.timeutil import now_iso
 SUMMARY_TITLES = ("Answers to the grill: ", "Answers to the questions: ")
 
 
-def _text(text: str, *, bold: str = "") -> list[dict[str, Any]]:
+# every `@handle` that could be read as a mention in ANY context (the lookbehind of
+# `routing.MENTION_RE` is left out on purpose: once a handle is set apart, its neighbour changes)
+_HANDLE = re.compile(r"@[a-z0-9][a-z0-9-]{1,31}")
+
+
+def _runs(line: str, inert: bool) -> list[dict[str, Any]]:
+    """The text runs of one line. `inert` (CL-886): every `@handle` is set in a `code` mark, which
+    `routing.extract_mention_handles` (the router and the write boundary's judge) never reads, so
+    the stored summary of copied words can never give a handle's agent a delivery or standing; the
+    words themselves stay in the text."""
+    if not inert:
+        return [{"type": "text", "text": line}]
+    runs: list[dict[str, Any]] = []
+    at = 0
+    for found in _HANDLE.finditer(line):
+        if found.start() > at:
+            runs.append({"type": "text", "text": line[at : found.start()]})
+        runs.append({"type": "text", "text": found.group(), "marks": [{"type": "code"}]})
+        at = found.end()
+    if at < len(line):
+        runs.append({"type": "text", "text": line[at:]})
+    return runs
+
+
+def _text(text: str, *, bold: str = "", inert: bool = False) -> list[dict[str, Any]]:
     """The paragraphs of a plain text (one per non-empty line); `bold` leads the first one."""
     lines = [line.strip() for line in text.splitlines() if line.strip()] or [""]
     paragraphs: list[dict[str, Any]] = []
@@ -49,7 +74,7 @@ def _text(text: str, *, bold: str = "") -> list[dict[str, Any]]:
         if i == 0 and bold:
             runs.append({"type": "text", "text": bold, "marks": [{"type": "bold"}]})
         if line:
-            runs.append({"type": "text", "text": line})
+            runs.extend(_runs(line, inert))
         paragraphs.append({"type": "paragraph", "content": runs})
     return paragraphs
 
@@ -551,8 +576,10 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
     # looks like a key can never stop the round from being sent
     for r in rows:
         # (`redact_copied` never makes a text longer: the summary is never longer than before)
-        paragraphs += _text(redact_copied(str(r["question"])), bold=f"{r['position']}. ")
-        paragraphs += _text(redact_copied(str(r["answer"])))
+        paragraphs += _text(
+            redact_copied(str(r["question"])), bold=f"{r['position']}. ", inert=True
+        )
+        paragraphs += _text(redact_copied(str(r["answer"])), inert=True)
     body, text = _envelope(paragraphs)
     summary = comments.create_comment_in_tx(
         tx,
