@@ -803,28 +803,95 @@ def test_the_shutdown_line_ends_with_the_three_shadow_fields_and_the_old_seven_d
     assert d.report_line() == seven + "; shadow: hung; shadow_skipped: 4; shadow_tainted: 1"
 
 
-def test_the_window_counts_only_from_the_boot_where_every_hook_is_live_and_names_what_is_missing(
-    db: Database,
-):
-    def seen(boot: int, hook: str, kind: str, outcome: Any = "equal") -> None:
-        with write_tx(db) as tx:
+def finished(db: Database, boot: int) -> None:
+    with write_tx(db) as tx:
+        ev.stop_boot(tx, boot)
+
+
+def tick_seen(db: Database, boot: int, pairs: Any, outcome: Any = "equal") -> None:
+    with write_tx(db) as tx:
+        for hook, kind in pairs:
             ev.raise_counter(tx, boot, "watchdog-nudge", hook, kind, outcome)
 
-    every = [(h, k) for h, kinds in ev.REQUIRED_COVERAGE.items() for k in kinds]
-    assert ev.window(db).start_boot is None and list(ev.window(db).missing) == every
-    first = ev.start_boot(db)
-    for hook in ("on_observation", "on_planned_scan", "delivery_check"):  # 2a, 2b, 2d live
-        seen(first, hook, ev.REQUIRED_COVERAGE[hook][0])
-    seen(first, "compose_nudge", "stall", "skipped")  # a skipped answer is no comparison
+
+EVERY = [(h, k) for h, kinds in ev.REQUIRED_COVERAGE.items() for k in kinds]
+ONE_EACH = [(h, ev.REQUIRED_COVERAGE[h][0]) for h in ev.REQUIRED_COVERAGE]
+
+
+def good_boot(db: Database, pairs: Any = EVERY) -> int:
+    boot = ev.start_boot(db)
+    tick_seen(db, boot, pairs)
+    finished(db, boot)
+    return boot
+
+
+def test_the_window_is_a_run_of_clean_boots_that_each_compared_all_four_hooks(db: Database):
+    assert ev.window(db).start_boot is None and list(ev.window(db).missing) == EVERY
+    one = good_boot(db)
+    assert ev.window(db).ready and ev.window(db).start_boot == one
+    running = ev.start_boot(db)  # a boot still running is not judged: the run stays
+    tick_seen(db, running, [("on_observation", "nudge")], "missing")
+    assert ev.window(db).ready and ev.window(db).start_boot == one
+    finished(db, running)  # it ends having compared nothing: not eligible, the window restarts
     assert ev.window(db).start_boot is None and not ev.window(db).ready
-    second = ev.start_boot(db)  # 2c goes live in the next boot: the window starts there
-    seen(second, "compose_nudge", "stall")
+    two = good_boot(db)
+    assert ev.window(db).start_boot == two and ev.window(db).ready
+
+
+def test_the_window_counts_only_a_comparison_and_lists_what_failed(db: Database):
+    for outcome in ("missing", "error", "skipped"):  # none of these is a comparison
+        boot = ev.start_boot(db)
+        tick_seen(db, boot, EVERY, outcome)
+        finished(db, boot)
+        assert ev.window(db).start_boot is None and not ev.window(db).ready
+    boot = ev.start_boot(db)  # two project hooks only ever `missing`, the others equal
+    tick_seen(db, boot, [p for p in EVERY if p[0] in ("compose_nudge", "on_planned_scan")])
+    tick_seen(
+        db, boot, [p for p in EVERY if p[0] in ("on_observation", "delivery_check")], "missing"
+    )
+    finished(db, boot)
+    assert not ev.window(db).ready  # no boot compared all four hooks
+    good = good_boot(db)
     now = ev.window(db)
-    assert now.start_boot == second and not now.ready
-    assert ("on_observation", "nudge") in now.missing  # the first boot's counters do not count
-    for hook, kind in every:  # everything seen in or after the start boot
-        seen(second, hook, kind)
-    assert ev.window(db).ready and ev.window(db).missing == ()
+    assert now.start_boot == good and now.ready and now.failed == ()
+    boot = ev.start_boot(db)  # a later clean boot with one `differ`: covered, but not ready
+    tick_seen(db, boot, EVERY)
+    tick_seen(db, boot, [("compose_nudge", "stall")], "differ")
+    finished(db, boot)
+    got = ev.window(db)
+    assert got.missing == () and got.failed == (("compose_nudge", "stall", "differ"),)
+    assert not got.ready
+
+
+def test_hooks_that_were_never_live_together_never_make_a_window(db: Database):
+    a = ev.start_boot(db)  # boot 1: three hooks, boot 2: the fourth, boot 3: the first three again
+    tick_seen(db, a, [p for p in EVERY if p[0] != "compose_nudge"])
+    finished(db, a)
+    b = ev.start_boot(db)
+    tick_seen(db, b, [p for p in EVERY if p[0] == "compose_nudge"])
+    finished(db, b)
+    c = ev.start_boot(db)
+    tick_seen(db, c, [p for p in EVERY if p[0] != "compose_nudge"])
+    finished(db, c)
+    assert ev.window(db).start_boot is None and not ev.window(db).ready
+
+
+def test_a_crashed_or_tainted_boot_restarts_the_window(db: Database):
+    first = good_boot(db)
+    assert ev.window(db).start_boot == first
+    crashed = ev.start_boot(db)  # no clean stop mark
+    tick_seen(db, crashed, EVERY)
+    last = good_boot(db)
+    assert ev.window(db).start_boot == last  # the crashed boot ended the run before it
+    tainted = ev.start_boot(db)
+    tick_seen(db, tainted, EVERY)
+    with write_tx(db) as tx:
+        ev.add_taint(tx, tainted, "watchdog-nudge", "budget")
+        ev.stop_boot(tx, tainted)
+    assert not ev.window(db).ready and ev.window(db).start_boot is None
+    after = good_boot(db)
+    assert ev.window(db).start_boot == after
+    del crashed
 
 
 def test_the_required_coverage_names_every_kind_the_views_can_carry():
@@ -835,4 +902,6 @@ def test_the_required_coverage_names_every_kind_the_views_can_carry():
     hints = typing.get_type_hints(v.ComposeInput)
     assert set(ev.REQUIRED_COVERAGE["compose_nudge"]) == set(typing.get_args(hints["kind"]))
     observed = set(typing.get_args(typing.get_type_hints(v.ObservationFacts)["observed"]))
-    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - {"none"}
+    # what the built-in decides from the facts: the other kinds answer a constant, on both sides
+    constant = {"none", "resume", "onset_attention"}
+    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - constant
