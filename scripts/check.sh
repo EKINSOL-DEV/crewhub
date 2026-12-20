@@ -9,7 +9,8 @@
 #   The old flags (--fast, --light, --with-e2e, --scope <x>, --print-scope) are accepted and ignored, so existing
 #   callers (the nightly timer, builders' habits) keep working: every call runs the same steps.
 # Steps: web install (only when node_modules is stale), web lint (oxlint), web typecheck (tsc), web build (vite), web unit tests (vitest);
-#   the plugin import guard (CL-261); the npm install-script list (CL-597); api sync, lint (ruff, plugins/ too), typecheck (mypy strict, plugins/*/plugin.py too); clients py_compile; shell syntax and desktop sidecar markers; the guards (secrets,
+#   the plugin import guard (CL-261); the npm install-script list (CL-597); api sync, lint (ruff, plugins/ too), typecheck (mypy strict, plugins/*/plugin.py too); clients py_compile; bash -n on scripts/*.sh and scripts/lead/*.sh;
+#   /bin/bash syntax and sidecar kind markers of the desktop scripts; the guards (secrets,
 #   hex colours, pinned base images, the design-files mirror).
 # Env: UV, CHL_API_TEST_WORKERS (optional: the API test workers, a positive integer). Temp files go to .tmp/ of this checkout (never /tmp), wiped at the start and after a green run.
 set -euo pipefail
@@ -164,25 +165,30 @@ for f in scripts/*.sh scripts/lead/*.sh; do
 done
 
 # CL-894: use the system /bin/bash on both macOS (3.2) and Linux, independent of PATH.
-# Keep diagnostics private because the refusal messages contain the probe paths.
+# Only case labels reach descriptor 3. Tool diagnostics and refusal messages contain probe paths.
 desktop_script_check() (
   local probe
-  probe=$(mktemp -d "$TMPDIR/desktop-scripts.XXXXXXXX") || return 1
+  probe=$(mktemp -d "$TMPDIR/desktop-scripts.XXXXXXXX") || { echo "desktop probe: setup" >&3; return 1; }
   export TMPDIR=$probe
   env -i PATH=/usr/bin:/bin TMPDIR="$probe" /bin/bash --noprofile --norc -s <<'DESKTOP_CHECK'
 set -euo pipefail
 shopt -s dotglob
+label="desktop probe: setup"
+trap 'if [ "$?" -ne 0 ]; then printf "%s\n" "$label" >&3; fi' EXIT
 for script in apps/desktop/scripts/*.sh; do
+  label="bash -n: ${script##*/}"
   /bin/bash -n "$script"
 done
 
 # CL-447: exercise the real app build guard alone on disposable sidecar folders.
+label="marker: setup"
 mkdir "$TMPDIR/lab" "$TMPDIR/missing" "$TMPDIR/release" "$TMPDIR/link"
 printf '%s\n' lab >"$TMPDIR/lab/sidecar-kind"
 printf '%s\n' release >"$TMPDIR/release/sidecar-kind"
 ln -s "$TMPDIR/release/sidecar-kind" "$TMPDIR/link/sidecar-kind"
 check_marker() {
   local status=0 message
+  label="marker: $1/$2"
   message=$(. apps/desktop/scripts/sidecar-kind.sh && sidecar_kind_refusal "$TMPDIR/$1" "$2") || status=$?
   [ "$status" -eq "$3" ] || return 1
   if [ "$#" -eq 4 ]; then
@@ -199,7 +205,7 @@ check_marker release release 0 ""
 check_marker lab lab 0
 check_marker missing lab 0
 DESKTOP_CHECK
-) >/dev/null 2>&1
+) 3>&2 >/dev/null 2>&1
 run "desktop scripts: /bin/bash syntax and sidecar kind markers" desktop_script_check
 
 run "source install: configuration, recovery and resumable install" python3 -m unittest discover -s scripts -p 'test_source_*.py'
