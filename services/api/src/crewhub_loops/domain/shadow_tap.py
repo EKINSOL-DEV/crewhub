@@ -73,8 +73,22 @@ def _deliver(raw: object, hook: str, kind: str) -> None:
             pass
 
 
+def _lose(hook: str, kind: str) -> None:
+    taken = _armed
+    if taken is not None:
+        try:
+            taken[1](hook, kind)
+        except Exception:  # noqa: BLE001, S110 - the loss of a loss: nothing left to do
+            pass
+
+
 def offer(make: Callable[[], object | None], hook: str, kind: str, *, in_tx: bool = False) -> None:
     if _armed is None:
+        return
+    if in_tx and getattr(_local, "held", None) is None:
+        # a write transaction that did not open a hold: never handed over before its commit, and
+        # never silently dropped: a counted loss (the caller must `hold()` first)
+        _lose(hook, kind)
         return
     try:
         raw = make()
@@ -99,17 +113,28 @@ class Held:
     block drops whatever it did not hand over. With no shadow armed `hold()` is a shared object
     that does nothing and `after_commit` is None, so the call is `write_tx`'s own."""
 
-    __slots__ = ("after_commit", "box", "_outer")
+    __slots__ = ("after_commit", "box", "tap", "_outer")
 
     def __init__(self, live: bool) -> None:
+        self.tap = _armed  # the shadow this hold belongs to, whatever happens to the tap meanwhile
         self.box: list[tuple[object, str, str]] = []
         self.after_commit: Callable[[], None] | None = self._release if live else None
         self._outer: object | None = None
 
     def _release(self) -> None:
         box, self.box = self.box, []
+        mine = self.tap
         for raw, hook, kind in box:
-            _deliver(raw, hook, kind)
+            now = _armed
+            if mine is not None and (now is None or now[2] is not mine[2]):
+                # the tap was disarmed (or replaced) between the offer and the commit: the record
+                # is a counted loss on the shadow that held it, never a silent one
+                try:
+                    mine[1](hook, kind)
+                except Exception:  # noqa: BLE001, S110 - the loss of a loss
+                    pass
+            else:
+                _deliver(raw, hook, kind)
 
     def __enter__(self) -> Held:
         if self.after_commit is not None:

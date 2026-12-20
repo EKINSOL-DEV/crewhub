@@ -1136,8 +1136,13 @@ def test_an_offer_inside_a_transaction_waits_for_the_commit_and_dies_with_anythi
         finally:
             commit_guard.reset(token)
         assert handed == ["now", "kept"]  # nothing committed, nothing compared
-        shadow_tap.offer(lambda: "later", "delivery_check", "stalled", in_tx=True)  # no hold open
-        assert handed[-1] == "later"
+        # NO hold open: never handed over before a commit; it is a counted loss
+        told: list[tuple[str, str]] = []
+        shadow_tap.arm(handed.append, lambda hook, kind: told.append((hook, kind)))
+        with write_tx(db, None):
+            shadow_tap.offer(lambda: "early", "delivery_check", "stalled", in_tx=True)
+            assert "early" not in handed
+        assert told == [("delivery_check", "stalled")] and "early" not in handed
     finally:
         shadow_tap.disarm()
 
@@ -1183,22 +1188,25 @@ def test_the_taps_owner_alone_can_disarm_it():
 def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after_its_commit():
     import ast
 
+    for name in ("deliveries.py", "delivery_kinds.py", "notification_lines.py"):
+        tree = ast.parse((Path(ws.__file__).parent / name).read_text(encoding="utf-8"))
+        for w in (n for n in ast.walk(tree) if isinstance(n, ast.With)):
+            order = [ast.unparse(i.context_expr) for i in w.items]
+            if "held" in order:  # every block that opens a hold: the hold comes FIRST and its
+                at = next(  # callback is the transaction's own
+                    n
+                    for n, i in enumerate(w.items)
+                    if ast.unparse(i.context_expr).startswith("write_tx")
+                )
+                assert order.index("held") < at, (name, w.lineno)
+                assert "after_commit=held.after_commit" in order[at], (name, w.lineno)
     tree = ast.parse((Path(ws.__file__).parent / "deliveries.py").read_text(encoding="utf-8"))
     opened = {
         fn.name
         for fn in ast.walk(tree)
         if isinstance(fn, ast.FunctionDef)
         for w in ast.walk(fn)
-        if isinstance(w, ast.With)
-        and any(
-            isinstance(i.context_expr, ast.Call)
-            and ast.unparse(i.context_expr.func) == "write_tx"
-            and any(
-                k.arg == "after_commit" and ast.unparse(k.value) == "held.after_commit"
-                for k in i.context_expr.keywords
-            )
-            for i in w.items
-        )
+        if isinstance(w, ast.With) and any(ast.unparse(i.context_expr) == "held" for i in w.items)
     }
     assert {"claim", "started", "claim_notification"} <= opened
 
@@ -1236,20 +1244,16 @@ def lifespan_finally() -> list[Any]:
 def test_with_the_shadow_off_the_shutdown_is_develops_own_order_statement_for_statement():
     import ast
 
-    plain = [
-        n
-        for n in lifespan_finally()
-        if not isinstance(n, ast.If) or "shadow" not in ast.unparse(n.test)
-    ]
-    assert [ast.unparse(n) for n in plain] == DEVELOP_SHUTDOWN
+    final = lifespan_finally()
     (switched,) = [
-        n
-        for n in lifespan_finally()
-        if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
+        n for n in final if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
     ]
+    assert not switched.orelse  # nothing runs on the OFF path but develop's own statements
+    plain = [n for n in final if n is not switched]  # EVERY other node is compared
+    assert [ast.unparse(n) for n in plain] == DEVELOP_SHUTDOWN
     # the ON path is ONE call, before the line that carries its end state
     assert [ast.unparse(n) for n in switched.body] == ["end_shadow(shadow, state, watchdog.close)"]
-    order = [ast.unparse(n) for n in lifespan_finally()]
+    order = [ast.unparse(n) for n in final]
     assert order.index(ast.unparse(switched)) < order.index("await lifecycle.close()")
 
 
@@ -1565,3 +1569,17 @@ def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_p
             tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=None
         )
     assert built == []  # the pass with no sink never reads the shadow's history
+
+
+def test_a_record_whose_tap_was_disarmed_before_the_commit_is_a_counted_loss(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    told: list[tuple[str, str]] = []
+    handed: list[object] = []
+    owner = object()
+    shadow_tap.arm(handed.append, lambda hook, kind: told.append((hook, kind)), owner)
+    held = shadow_tap.hold()
+    with held, write_tx(db, None, after_commit=held.after_commit):
+        shadow_tap.offer(lambda: "x", "delivery_check", "stalled", in_tx=True)
+        shadow_tap.disarm(owner)  # the shutdown cleared the tap while the request was open
+    assert handed == [] and told == [("delivery_check", "stalled")]

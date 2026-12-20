@@ -13,6 +13,7 @@ import logging
 import shutil
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import ModuleType, SimpleNamespace
@@ -1750,7 +1751,11 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     raws: list[Any] = []
     shadow_tap.arm(raws.append)
     try:
-        render_core_lines(monkeypatch)
+        held = shadow_tap.hold()  # the stall lines are rendered inside a claim's transaction
+        with held:
+            render_core_lines(monkeypatch)
+            assert held.after_commit is not None
+            held.after_commit()  # the commit
     finally:
         shadow_tap.disarm()
     assert len(raws) == 17
@@ -1762,9 +1767,20 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
         if got != item.core:
             differing.append((raw.kind, raw.core_text, got))
     assert differing == []
-    assert [r.core_text for r in raws] == plain  # what the shadow compared is what was said
+    # what the shadow compared is what was said (the stall lines wait for the commit: any order)
+    assert sorted(str(r.core_text) for r in raws) == sorted(str(x) for x in plain)
     # nothing is handed over while no shadow is armed
     shadow_tap.offer(lambda: pytest.fail("built with no shadow"), "compose_nudge", "stall")
+
+
+@contextmanager
+def held_tx(db: Database) -> Iterator[Any]:
+    """A write transaction the way the three delivery entry points open one: the hold first."""
+    from crewhub_loops.domain import shadow_tap
+
+    held = shadow_tap.hold()
+    with held, write_tx(db, None, after_commit=held.after_commit) as tx:
+        yield tx
 
 
 def delivery_world() -> tuple[Database, dict[str, str]]:
@@ -1788,7 +1804,7 @@ def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shad
         cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
 
         def answers(cfg: Any = cfg) -> list[bool]:
-            with write_tx(db, None) as tx:
+            with held_tx(db) as tx:
                 return [
                     deliveries.nudging_allowed(tx, "t_CL-1", cfg),
                     deliveries.nudging_allowed(tx, "t_CL-1", cfg, "attention"),
@@ -1816,7 +1832,7 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(pkg: SimpleNa
         raws: list[Any] = []
         shadow_tap.arm(raws.append)
         try:
-            with write_tx(db, None) as tx:
+            with held_tx(db) as tx:
                 said = [
                     deliveries.nudging_allowed(tx, "t_CL-1", cfg),
                     deliveries._planned_still_due(tx, row, cfg),  # type: ignore[arg-type]
@@ -1864,7 +1880,7 @@ def test_the_planned_mode_check_asks_about_a_still_named_ticket_in_its_own_proje
     raws: list[Any] = []
     shadow_tap.arm(raws.append)
     try:
-        with write_tx(db, None) as tx:
+        with held_tx(db) as tx:
             assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="nudge")) is True  # type: ignore[arg-type]
             assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="observe")) is False  # type: ignore[arg-type]
     finally:
@@ -1941,7 +1957,7 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
     draws: list[Any] = []
     shadow_tap.arm(draws.append)
     try:
-        with write_tx(ddb, None) as tx:
+        with held_tx(ddb) as tx:
             deliveries.nudging_allowed(tx, "t_CL-1", cfg)
     finally:
         shadow_tap.disarm()
