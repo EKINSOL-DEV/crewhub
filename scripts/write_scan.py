@@ -108,6 +108,8 @@ class Fn:
     parent: Fn | None = None
     writes: set[str] = field(default_factory=set)  # tables (a `temp.` table is not one)
     write_calls: list[tuple[ast.AST, str]] = field(default_factory=list)  # (call, table) of each write
+    main_writes: set[str] = field(default_factory=set)  # tables a statement names as `main.<table>`
+    unplaced: set[str] = field(default_factory=set)  # tables only the second net saw: no call to place them
     problems: list[str] = field(default_factory=list)  # why it is UNRESOLVED
     executions: int = 0  # execution calls in its body: a generic entry pins the number
     received: set[str] = field(default_factory=set)  # texts a forwarding helper or lambda is given
@@ -887,6 +889,8 @@ class Scanner:
                 else:
                     unit.writes.add(table)
                     unit.write_calls.append((call, table))
+                    if schema == "main":
+                        unit.main_writes.add(table)
         elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
             return
         elif verb in DDL_VERBS:
@@ -1046,6 +1050,13 @@ class Scanner:
                     schema, table = (m.group(1) or "").lower(), m.group(2).lower()
                     if table != "{}" and table not in NOT_TABLES and schema != "temp":
                         unit.writes.add(table)
+                        above = self.parent_of.get(id(node))
+                        if (
+                            isinstance(above, ast.Call)
+                            and node in above.args
+                            and _name_of(above.func) not in CALL_NAMES
+                        ):  # the text is handed to something that is not an execution call
+                            unit.unplaced.add(table)
 
 
 def package_sources(src: Path) -> dict[str, str]:

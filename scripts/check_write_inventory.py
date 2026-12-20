@@ -11,7 +11,10 @@ column groups are non-empty, uniquely named and partition the columns. Every kin
 planted in a bite and must be seen, with its own diagnostic.
 
 Run from `services/api`: `.venv/bin/python ../../scripts/check_write_inventory.py`.
-(WRITE_INVENTORY and SYSTEM_ACTIONS, the two checks that read the code, are a later PR.)
+WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) runs here too: the governed writers with a road that no
+write scope covers, as pairs (writer, table), and the tables of other database files, each equal to its
+pinned list (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS, the check of the
+automation actions, is a later PR (B3b).
 """
 
 from __future__ import annotations
@@ -258,7 +261,7 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
     return fails
 
 
-def inventory() -> list[str]:
+def inventory(conn: sqlite3.Connection) -> list[str]:
     """WRITE_INVENTORY on the real package (`write_roads.py`): the pending writers and the other-database
     tables equal their pinned lists; nothing unreadable, nothing unlisted."""
     scanner = ws.scan(SRC)
@@ -266,6 +269,7 @@ def inventory() -> list[str]:
     known = (
         frozenset(cat.GOVERNED) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
     )
+    closure = cws.trigger_closure(conn, frozenset(cat.GOVERNED))
     return roads.check(
         scanner,
         ws.package_sources(SRC),
@@ -274,6 +278,7 @@ def inventory() -> list[str]:
         roads.read_lines(PENDING_WRITERS),
         roads.read_lines(OTHER_DATABASES),
         generic,
+        closure,
     )
 
 
@@ -281,7 +286,7 @@ def main() -> int:
     conn, core, owner = build_schema()
     runs = {
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
-        "WRITE_INVENTORY": inventory(),
+        "WRITE_INVENTORY": inventory(conn),
         "BITES": _bites(conn, core, owner) + roads.bites(),
     }
     bad = 0
