@@ -241,13 +241,20 @@ def compose_item(raw: ShadowCompose) -> Item:
     )
 
 
+class UnknownPlannedKindError(ValueError):
+    """The pass cannot be compared under a known set of coverage levels."""
+
+
 def planned_kind(raw: ShadowPlanned) -> str:
     """Keep the pass's own coverage and any observable early levels in one counter."""
     due = raw.agent or raw.coordinator
-    if not due and not (raw.early_agent or raw.early_coordinator):
-        return "planned_idle"
     base = "planned" if due else "planned_held"
-    return PLANNED_KINDS[(base, *raw.early_kinds)] if raw.early_kinds else base
+    if not raw.early_kinds:
+        return base if due or raw.early_agent or raw.early_coordinator else "planned_idle"
+    try:
+        return PLANNED_KINDS[(base, *raw.early_kinds)]
+    except KeyError:
+        raise UnknownPlannedKindError from None
 
 
 def planned_item(raw: ShadowPlanned) -> Item:
@@ -355,7 +362,10 @@ def to_item(
 def _what_of(raw: object) -> tuple[str, str]:
     """(hook, kind) of a raw record, for counting one that could not be built."""
     if isinstance(raw, ShadowPlanned):
-        return "on_planned_scan", planned_kind(raw)
+        try:
+            return "on_planned_scan", planned_kind(raw)
+        except UnknownPlannedKindError:
+            return "on_planned_scan", "planned_unknown"
     if isinstance(raw, ShadowCompose):
         return "compose_nudge", str(raw.kind)
     if isinstance(raw, ShadowDelivery):
