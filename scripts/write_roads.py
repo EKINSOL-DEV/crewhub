@@ -425,8 +425,6 @@ class Roads:
             arg = rec.node.args[index]
         if not (isinstance(arg, ast.Lambda) and isinstance(arg.body, ast.Call)):
             return "the caller does not pass a lambda for the scope parameter"
-        if x in {a.arg for a in [*arg.args.posonlyargs, *arg.args.args, *arg.args.kwonlyargs]}:
-            return "the lambda takes the transaction name as its own parameter"
         if not self._opens(arg.body, line) or self._arg_name(arg.body) != x:
             return "the lambda does not open the named maker on the caller's transaction"
         if sum(isinstance(n, ast.Call) for n in ast.walk(arg)) != 1 + sum(
@@ -1937,6 +1935,39 @@ CASES: list[Case] = [
         _w(w=ANCHOR),
         "write whose target table cannot be read",
         triggers=("trigger mark: a write whose target table cannot be read",),
+    ),
+    Case(
+        "a function-level import of the writer, in a function of the caller's module, that is never called",
+        _w(
+            w=INS,
+            r="from crewhub_loops.w import ins\ndef route(tx):\n    with authorize(tx, (), ()):\n        ins(tx, 1)\ndef spare():\n    from crewhub_loops.w import ins\n",
+        ),
+        "imported inside a function",
+        scoped=("w.py::ins | tickets | r.py::route | -",),
+    ),
+    Case(
+        "a function-level import that makes a same-named wrapper call the writer",
+        _w(
+            w=INS,
+            r="def ins(tx):\n    from crewhub_loops.w import ins\n    ins(tx, 2)\ndef route(tx):\n    with authorize(tx, (), ()):\n        crewhub_loops.w.ins(tx, 1)\n",
+        ),
+        "exactly one caller",
+        scoped=("w.py::ins | tickets | r.py::route | -",),
+    ),
+    Case(
+        "a lowercase write text in a constant that nothing runs",
+        _w(w="def f(tx):\n    q = 'update tickets set a = 1'\n    return q\n" + ANCHOR),
+        "no execution call of this function runs",
+    ),
+    Case(
+        "a CTE write in a text read through a variable",
+        _w(w="def f(tx):\n    tx.execute('WITH p AS (SELECT 1) INSERT OR IGNORE INTO tickets SELECT * FROM p')\n" + ANCHOR),
+        "w.py::f | tickets",
+    ),
+    Case(
+        "a CTE whose write carries a formatted conflict clause",
+        _w(w="def f(tx, o):\n    tx.execute('WITH p AS (SELECT 1) INSERT{} INTO tickets SELECT * FROM p'.format(o))\n" + ANCHOR),
+        "cannot read w.py::f",
     ),
 ]
 

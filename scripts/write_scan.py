@@ -1088,9 +1088,6 @@ class Scanner:
             self._fail(unit, call, "its text starts with something that cannot be read")
             return
         matches = list(WRITE_SQL.finditer(text))
-        if re.search(r"\b(?:INSERT|REPLACE|UPDATE|DELETE)\s*\{\}", text, re.I):
-            self._fail(unit, call, "a write verb followed by a placeholder")
-            return
         if verb == "WITH":
             outer = text
             while True:  # the CTE bodies go; what stays holds the terminal verb

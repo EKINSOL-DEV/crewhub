@@ -86,3 +86,11 @@ def test_a_dash_dash_inside_a_string_is_no_comment_and_an_unreadable_target_is_a
         "CREATE TRIGGER t AFTER UPDATE ON zz BEGIN UPDATE zz SET a = (SELECT 1 FROM tickets) WHERE a = 'x update'; END;"
     )
     assert cws.trigger_problems(c)
+
+
+def test_the_inventory_of_the_program_reports_the_trigger_problems_of_the_schema() -> None:
+    import inspect  # noqa: PLC0415
+
+    import check_write_inventory as cwi  # noqa: PLC0415
+
+    assert "cws.trigger_problems(conn)" in inspect.getsource(cwi.inventory)
