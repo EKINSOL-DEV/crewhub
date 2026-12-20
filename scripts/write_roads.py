@@ -1785,6 +1785,27 @@ CASES: list[Case] = [
         "outside the module or unread",
         other=("rec.py::R.put | capped | write-boundary.db",),
     ),
+    Case(
+        "the guard tests `is None`, not `is not None`",
+        _w(
+            w=NULL
+            + MAKER
+            + f"def renum(tx, t, scope_for=None):\n    with scope_for(t) if scope_for is None else nullcontext():\n        {WRITE}\n"
+            + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"
+        ),
+        "does not stand in a `with`",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a governed write after a string that holds two dashes",
+        _w(w="def f(tx):\n    tx.executescript(\"INSERT INTO zz_known VALUES ('--'); UPDATE tickets SET a = 1\")\n" + ANCHOR),
+        "w.py::f | tickets",
+    ),
+    Case(
+        "a write in the default of a nested def runs in the enclosing function",
+        _w(w="def host(tx):\n    def later(a=tx.execute('UPDATE tickets SET a = 1')):\n        pass\n" + ANCHOR),
+        "w.py::host | tickets",
+    ),
 ]
 
 # the readers of the pinned lists: bytes, and the text the error must hold ("": they read)
@@ -1861,7 +1882,25 @@ def run_reader(case: tuple[str, bytes, str]) -> list[str]:
     return [] if not needle else [f"{label}: not refused"]
 
 
+def trigger_bites() -> list[str]:
+    """A comment inside a trigger body does not hide its target: the closure still holds the governed table."""
+    import sqlite3
+
+    import check_write_sites as cws
+
+    c = sqlite3.connect(":memory:")
+    c.executescript(
+        "CREATE TABLE tickets(id, status); CREATE TABLE zz(a);"
+        "CREATE TRIGGER t AFTER UPDATE ON zz BEGIN UPDATE /* hidden */ tickets SET status = 'x'; END;"
+    )
+    if cws.trigger_closure(c, frozenset({"tickets"})) != {"zz": {"tickets"}}:
+        return ["a comment in a trigger body hides the governed table it writes"]
+    return []
+
+
 def bites() -> list[str]:
-    return [p for c in CASES for p in run_case(c)] + [
-        p for r in READER_CASES for p in run_reader(r)
-    ]
+    return (
+        [p for c in CASES for p in run_case(c)]
+        + [p for r in READER_CASES for p in run_reader(r)]
+        + trigger_bites()
+    )
