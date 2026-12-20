@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
 from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
@@ -241,14 +242,12 @@ def compose_item(raw: ShadowCompose) -> Item:
 
 
 def planned_kind(raw: ShadowPlanned) -> str:
-    """`planned`: a candidate is due. `planned_idle`: the pass is truly empty (no candidate of any
-    kind). `planned_held`: only tickets below their threshold, none with a free recipient. The
-    kinds `planned_early_agent` / `planned_early_coord` are set by the producer, one per level."""
-    if raw.kind:
-        return raw.kind
-    if raw.agent or raw.coordinator:
-        return "planned"
-    return "planned_held" if raw.early_agent or raw.early_coordinator else "planned_idle"
+    """Keep the pass's own coverage and any observable early levels in one counter."""
+    due = raw.agent or raw.coordinator
+    if not due and not (raw.early_agent or raw.early_coordinator):
+        return "planned_idle"
+    base = "planned" if due else "planned_held"
+    return PLANNED_KINDS[(base, *raw.early_kinds)] if raw.early_kinds else base
 
 
 def planned_item(raw: ShadowPlanned) -> Item:

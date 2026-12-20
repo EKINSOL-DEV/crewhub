@@ -213,6 +213,18 @@ def record_batch(
 
 # ---- the window: when the comparison counts ------------------------------------------------------
 
+# One counter per Planned question. Only the coverage check expands its kind. Earlier
+# single-level rows retain their original meaning, including on mixed-version windows.
+PLANNED_KINDS: Final[dict[tuple[str, ...], str]] = {
+    ("planned", "planned_early_agent"): "planned_due_agent",
+    ("planned", "planned_early_coord"): "planned_due_coord",
+    ("planned", "planned_early_agent", "planned_early_coord"): "planned_due_both",
+    ("planned_held", "planned_early_agent"): "planned_held_agent",
+    ("planned_held", "planned_early_coord"): "planned_held_coord",
+    ("planned_held", "planned_early_agent", "planned_early_coord"): "planned_held_both",
+}
+_PLANNED_COVERAGE: Final = {kind: covers for covers, kind in PLANNED_KINDS.items()}
+
 # What the shadow must have SEEN before a comparison window means anything (CL-859 W3e-2): every
 # hook, and for each every decision type and reason the built-in decides. A piece of W3e-2 may be
 # deployed alone; the window counts only from the moment all four hooks are live. This table is
@@ -328,7 +340,11 @@ def window(reader: Reader, running: int | None = None) -> Window:
         ):
             pair = (str(r["hook"]), str(r["kind"]))
             if r["outcome"] in COMPARED and int(r["boot_id"]) != running:
-                seen.add(pair)
+                hook, kind = pair
+                if hook == "on_planned_scan":
+                    seen.update((hook, k) for k in _PLANNED_COVERAGE.get(kind, (kind,)))
+                else:
+                    seen.add(pair)
             if r["outcome"] != "equal" and (*pair, str(r["outcome"])) not in failed:
                 failed.append((*pair, str(r["outcome"])))
     if running is not None:

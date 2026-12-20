@@ -1721,7 +1721,7 @@ def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_
     made, sink = planned_pass_items(db, {"CL-1": 20, "CL-2": 60})
     assert made == (1, 0)
     got = answers(pkg, sink)
-    assert got == [("planned", True), ("planned_early_agent", True), ("planned_early_coord", True)]
+    assert got == [("planned_due_both", True)]
     batch = shadow_setup.planned_item(sink[0]).facts["batch"]
     assert {(c.ticket_key, c.level, c.waiting_min, c.threshold_min) for c in batch.candidates} == {
         ("CL-1", "agent", 20, 30),
@@ -1734,11 +1734,7 @@ def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_
     migrated(db)
     made, sink = planned_pass_items(db, {"CL-1": 20})
     assert made == (0, 0)
-    assert [k for k, _ in answers(pkg, sink)] == [
-        "planned_held",
-        "planned_early_agent",
-        "planned_early_coord",
-    ]
+    assert answers(pkg, sink) == [("planned_held_both", True)]
     # a ticket whose agent notice was said does not come back at agent level, only at coordinator's
     db = Database(":memory:")
     migrated(db)
@@ -1765,7 +1761,7 @@ def test_a_recipient_the_pass_already_tells_hides_the_coordinator_threshold_so_i
         db, {"CL-1": 60, "CL-2": 20}, who={"CL-1": "coord", "CL-2": "other"}
     )
     assert made == (1, 0)
-    assert answers(pkg, sink) == [("planned", True), ("planned_early_agent", True)]
+    assert answers(pkg, sink) == [("planned_due_agent", True)]
 
 
 def test_the_edges_29_30_and_119_120_minutes_are_real_comparisons(pkg: SimpleNamespace):
