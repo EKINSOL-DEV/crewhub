@@ -26,12 +26,11 @@ FORMS = (
 
 
 def finds(text: str) -> list[int]:
-    """The 1-based line numbers of `text` that hold an honest form."""
-    return [
-        number
-        for number, line in enumerate(text.splitlines(), 1)
-        if any(form.search(line) for form in FORMS)
-    ]
+    """The 1-based line numbers where an honest form starts in `text`. The forms run over the whole text, so a call
+    the formatter splits over lines (`\\s*` spans newlines) is found too, at the line of its opening name."""
+    return sorted(
+        {text.count("\n", 0, match.start()) + 1 for form in FORMS for match in form.finditer(text)}
+    )
 
 
 def test_no_test_patches_the_decode_workers_subprocess_module() -> None:
@@ -61,9 +60,14 @@ def test_the_guard_refuses_each_honest_form_and_passes_the_seam() -> None:
         'with patch("crewhub_loops.uploads.decode_worker.subprocess") as fake:',
         'patch.object(decode_worker, "subprocess", fake)',
         'mock.patch.object(decode_worker, "subprocess")',
+        # split over lines, as ruff format writes a long call
+        'monkeypatch.setattr(\n    decode_worker, "subprocess", SimpleNamespace(Popen=spawn, PIPE=-1)\n)',
+        'mock.patch.object(\n    decode_worker,\n    "subprocess",\n)',
+        'monkeypatch.setattr(\n    "crewhub_loops.uploads.decode_worker.subprocess.Popen", spawn\n)',
     ]
     for line in refused:
         assert finds(line) == [1], line
+    assert finds('x = 1\n\nmonkeypatch.setattr(\n    decode_worker, "subprocess", fake\n)\n') == [3]
     passed = [
         'worker = decode_worker.DecodeWorker(command=["unused"], spawn=spawn)',
         'monkeypatch.setattr(decode_worker, "threading", SimpleNamespace())',
