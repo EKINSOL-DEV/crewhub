@@ -32,6 +32,9 @@ def doc(issuers: list[str], **over: Any) -> dict[str, Any]:
         "collected": 5000,
         "args": ["tests"],
         "python_files": ["test_*.py", "*_test.py"],
+        "python_functions": ["test"],
+        "python_classes": ["Test"],
+        "test_functions": ["tests/test_x.py::test_it"],
         "issuers": issuers,
     }
     return {**base, **over}
@@ -605,3 +608,79 @@ def test_the_shapes_the_third_review_planted_are_seen_or_refused_by_the_site_che
             scan(**{k.removesuffix(".py"): v for k, v in modules.items()}), doc([]), tmp_path
         )
         assert found, label
+
+
+_TABLE_WRITER = (
+    "def clear(tx, table):\n    tx.execute(f'DELETE FROM {table}')\n"
+    "def known(tx):\n    clear(tx, 'notes')\n"
+)
+
+
+def test_assigning_the_writer_to_another_name_cannot_hide_a_caller() -> None:
+    s = scan(store=_TABLE_WRITER + "def edit(tx):\n    purge = clear\n    purge(tx, 'tickets')\n")
+    assert _bad(s, "store.py::clear")
+
+
+def test_a_reexported_writer_keeps_known_writes_and_refuses_incomplete_inference() -> None:
+    s = scan(
+        store=_TABLE_WRITER,
+        relay="from .store import clear\n",
+        route="def edit(tx):\n    from .relay import clear as purge\n    purge(tx, 'tickets')\n",
+    )
+    assert s.funcs["store.py::clear"].writes == {"notes"}
+    assert _bad(s, "store.py::clear")
+
+
+def test_a_qualified_call_to_a_renamed_reexport_cannot_hide_a_caller() -> None:
+    s = scan(
+        store=_TABLE_WRITER,
+        relay="from .store import clear as purge\n",
+        route="from . import relay\ndef edit(tx):\n    relay.purge(tx, 'tickets')\n",
+    )
+    assert s.funcs["store.py::clear"].writes == {"notes"}
+    assert _bad(s, "store.py::clear")
+
+
+def test_source_and_migration_writes_survive_comments_quotes_and_spaced_schema_dots() -> None:
+    for sql in (
+        "UPDATE main . tickets SET id = 1",
+        "INSERT INTO main. [tickets] VALUES (1)",
+        "DELETE FROM 'tickets' WHERE id = 1",
+        "UPDATE/*comment*/[main] /* next */ . /* next */ [tickets] SET id = 2",
+        "REPLACE INTO main . tickets VALUES(3)",
+        'UPDATE"tickets" SET id = 4',
+    ):
+        scanner = scan(a=f"def edit(tx):\n    tx.execute({sql!r})\n")
+        fn = scanner.funcs["a.py::edit"]
+        assert "tickets" in fn.writes and any(table == "tickets" for _, table in fn.write_calls)
+        assert any(table == "tickets" for _, table in ws.write_targets(sql))
+
+
+def test_a_trigger_comment_cannot_hide_a_governed_target() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(
+            "CREATE TABLE tickets(id); CREATE TABLE notes(id);"
+            "CREATE TRIGGER mirror AFTER INSERT ON notes BEGIN "
+            "SELECT '/* this is a string */' AS [note--header]; /* ignore this text */ "
+            "UPDATE /* keep this target */ [tickets] SET id = NEW.id; END;"
+        )
+        assert cws.trigger_closure(conn, GOV) == {"notes": {"tickets"}}
+        assert not cws.trigger_problems(conn)
+        # A previous refusal remains a refusal even if we now recover the target too.
+        conn.execute("CREATE TRIGGER old AFTER UPDATE ON notes BEGIN UPDATE[tickets] SET id=2; END")
+        assert cws.trigger_problems(conn) == [
+            "trigger old: a write whose target table cannot be read"
+        ]
+
+
+def test_sql_findings_include_the_previous_reading_even_for_ambiguous_names() -> None:
+    sql = "UPDATE main . tickets SET id=2; DELETE FROM notes; UPDATE main.tickets SET id=1"
+    old = {
+        ((m[1] or "").lower(), m[2].lower()) for m in ws.WRITE_SQL.finditer(ws.strip_comments(sql))
+    }
+    assert ("", "main") in old and old <= ws.write_targets(sql)
+    s = scan(a=f"def move(tx):\n    tx.executescript({sql!r})\n")
+    assert {name for _, name in old} <= s.funcs["a.py::move"].writes

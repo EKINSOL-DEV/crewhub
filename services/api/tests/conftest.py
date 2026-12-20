@@ -2032,13 +2032,30 @@ class _WjPublisher:
     """The outermost wrapper of the session end: the seen file is written after everything else
     has had its say on the exit status."""
 
+    def __init__(self) -> None:
+        self.test_functions: set[str] = set()
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        # Both serial pytest and xdist report starts to the controller, including skipped
+        # tests. A function counts once, and no parameter values belong in the inventory.
+        self.test_functions.add(nodeid.partition("[")[0])
+
+    def discovery(self, config: Any) -> dict[str, list[str]]:
+        # A collection override can leave the total high even though tests disappeared.
+        return {
+            "test_functions": sorted(self.test_functions),
+            "python_files": list(config.getini("python_files")),
+            "python_functions": list(config.getini("python_functions")),
+            "python_classes": list(config.getini("python_classes")),
+        }
+
     @pytest.hookimpl(tryfirst=True, wrapper=True)
     def pytest_sessionfinish(self, session: Any, exitstatus: Any) -> "_Iterator[None]":
         yield
-        _wj_publish(session)
+        _wj_publish(session, self.discovery(session.config))
 
 
-def _wj_publish(session: Any) -> None:
+def _wj_publish(session: Any, discovery: dict[str, list[str]]) -> None:
     """CL-853 B2a: write the seen file as the very last step of the controller's session end:
     `complete` only when the run's own exit status is still 0 AND the journal checks found
     nothing. A path that cannot be written fails the run."""
@@ -2049,7 +2066,11 @@ def _wj_publish(session: Any) -> None:
     _wj_pending.clear()
     complete = int(session.exitstatus) == 0 and not failures
     problems = _wj_write_seen_file(
-        session.config, own, complete=complete, collected=int(getattr(session, "testscollected", 0))
+        session.config,
+        own,
+        complete=complete,
+        collected=int(getattr(session, "testscollected", 0)),
+        discovery=discovery,
     )
     if problems:
         sys.stderr.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *problems]) + "\n")
@@ -2057,7 +2078,7 @@ def _wj_publish(session: Any) -> None:
 
 
 def _wj_write_seen_file(
-    config: Any, own: list[str], *, complete: bool, collected: int = 0
+    config: Any, own: list[str], *, complete: bool, collected: int, discovery: dict[str, list[str]]
 ) -> list[str]:
     """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
     functions the run saw issue a journalled write to a governed table (covered by a scope or
@@ -2084,8 +2105,7 @@ def _wj_write_seen_file(
         "workers_reported": _wj_workers["reported"],
         "collected": collected,
         "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
-        # `-o python_files=...` narrows the collection and nothing else says so:
-        "python_files": [str(p) for p in config.getini("python_files")],
+        **discovery,
         "issuers": issuers,
     }
     try:
