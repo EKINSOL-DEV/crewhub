@@ -1949,7 +1949,7 @@ CASES: list[Case] = [
         "a function-level import that makes a same-named wrapper call the writer",
         _w(
             w=INS,
-            r="def ins(tx):\n    from crewhub_loops.w import ins\n    ins(tx, 2)\ndef route(tx):\n    with authorize(tx, (), ()):\n        crewhub_loops.w.ins(tx, 1)\n",
+            r="from crewhub_loops import w\ndef ins(tx):\n    from crewhub_loops.w import ins\n    ins(tx, 2)\ndef route(tx):\n    with authorize(tx, (), ()):\n        w.ins(tx, 1)\n",
         ),
         "exactly one caller",
         scoped=("w.py::ins | tickets | r.py::route | -",),
