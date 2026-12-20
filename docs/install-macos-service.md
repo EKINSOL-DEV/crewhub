@@ -51,8 +51,22 @@ It cannot be combined with `--no-start` or `--ref`, and a new checkout needs
 `--commit` with a full SHA: a service never builds a moving branch. A rerun
 of an existing checkout builds that checkout. The installer downloads and
 verifies the commit, including a clean status, in a private folder before it
-publishes `source/`. An interrupted download leaves no partial checkout; rerun
-the same command.
+publishes `source/`. If a download stops early, rerun the same command.
+
+The safeguards below describe the current source tree. A pinned installer
+uses the implementation at its own commit. For a fresh checkout the current
+installer uses the Command Line Tools Python at `/usr/bin/python3` to call
+`renamex_np` with `RENAME_EXCL`. An occupied destination, missing helper,
+unavailable function or unsupported file system stops publication. The
+installer never retries that operation with a replacing move.
+
+Before a service rebuild, `service check-stopped --check-ownership` checks
+the smoke lock and claim, hard links to the log and the loaded job. It runs
+before dependency installation, asset builds or launcher replacement, even
+if the virtual environment is missing. A checkout too old to recognize the
+option refuses the rebuild. Stop and back up the installation before updating
+its source. The check leaves stale claims in place for the next lifecycle
+command and never starts or stops a job.
 
 ## Lifecycle
 
@@ -132,12 +146,15 @@ service before issuing a setup code or mutating the installation. Its service
 commands carry a random claim (`CREWHUB_SERVICE_CLAIM`). Its install only
 creates: an existing or newly appearing plist or job is refused, never adopted,
 replaced or stopped. The install records the claim in `<install>/.service-claim`.
-The smoke stops, without removing anything, when its install did not record its
-claim (a launcher without claim support), and its cleanup uninstalls only a
-service that holds its own claim. For its whole run it holds a `flock(2)` lock
-on `<install>/.service-claim.lock`; while its claim exists and that lock is
-held, ordinary service commands for the installation are refused. Once the process is gone, even
-killed, the lock is released, and the next ordinary command removes the
-leftover claim, even an empty or malformed one; the service it left behaves as
-an ordinary one. The claim guards against honest races between commands, not
-against hostile code. Remove only the allocated temporary parent after the check.
+The smoke check passes `--require-claim` on install. Older launchers reject
+that option before changing a service. Setup and cleanup also verify the
+recorded claim. Cleanup removes only the service with this run's claim.
+
+While the smoke check holds its `flock(2)` on `<install>/.service-claim.lock`,
+ordinary lifecycle commands are refused even before the claim file appears
+or if it disappears. Read-only status and log inspection remain available.
+When the process exits, the lock is released. The next ordinary lifecycle
+command removes any leftover claim, including an empty or malformed one.
+These checks coordinate cooperating commands. They cannot protect an
+installation against hostile code. Remove only the allocated temporary
+parent after the check.

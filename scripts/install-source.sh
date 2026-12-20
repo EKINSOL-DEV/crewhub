@@ -190,6 +190,13 @@ if [ ! -d "$install_dir/source/.git" ]; then
   fi
   # We hold .install-lock; still never move into or over an existing path.
   [ ! -e "$install_dir/source" ] && [ ! -L "$install_dir/source" ] || fail 'source directory appeared during download; nothing was replaced'
+  # Darwin publication: no fallback. Only execute the helper in this staged checkout.
+  if [ "$os" = darwin ]; then
+    publisher=$staged/scripts/publish_source_macos.py
+    [ -x /usr/bin/python3 ] || fail 'macOS needs Python 3 from Command Line Tools to publish source safely'
+    [ -f "$publisher" ] && [ ! -L "$publisher" ] && [ ! -L "$staged/scripts" ] || fail 'this checkout lacks the macOS exclusive publication helper'
+    /usr/bin/python3 -I -B "$publisher" "$staged" "$install_dir/source" || fail 'exclusive source publication failed'
+  else
   mv "$staged" "$install_dir/source"
   # mv moves INTO a directory that appeared after the check instead of failing;
   # rename(2) cannot replace a non-empty one. Refuse anything but our checkout.
@@ -200,6 +207,7 @@ if [ ! -d "$install_dir/source/.git" ]; then
     fi
     fail "source directory appeared during download; the checkout was not published, nothing was replaced"
   fi
+  fi # Darwin publication
 else
   [ "$(git -C "$install_dir/source" remote get-url origin)" = "$origin" ] || fail 'source checkout has an unexpected origin'
   # An older installer fetched in place; an interrupted fetch left no commit.
@@ -217,9 +225,29 @@ if [ "$service" = yes ] && [ ! -f "$install_dir/source/clients/source_service.py
   fail 'this checkout predates service support; stop CrewHub, update its source checkout, then rerun (see docs/install-macos-service.md)'
 fi
 python_bin=$install_dir/source/services/api/.venv/bin/python
+# Darwin ownership: require a capable parser before rebuilding a service. A
+# damaged or missing virtual environment must not skip the preflight.
+if [ "$os" = darwin ]; then
+  verify_service=$service
+  for path in .service-claim.lock .service-claim .service-command.lock logs/service.log; do
+    if [ -e "$install_dir/$path" ] || [ -L "$install_dir/$path" ]; then verify_service=yes; fi
+  done
+  if [ -f "$install_dir/source/clients/source_service.py" ] &&
+     { [ ! -x "$python_bin" ] || [ -f "$install_dir/source/scripts/publish_source_macos.py" ]; }; then
+    verify_service=yes
+  fi
+fi
+if [ "$os" = darwin ] && [ "$verify_service" = yes ]; then
+  [ -f "$install_dir/source/clients/source_service.py" ] || fail 'cannot verify service ownership with this checkout'
+  preflight=$python_bin
+  if [ ! -x "$preflight" ]; then preflight=/usr/bin/python3; fi
+  "$preflight" -E -s -B "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped --check-ownership
+else
+# Retain the preflight for an older foreground checkout with no service state.
 if [ "$os" = darwin ] && [ -x "$python_bin" ] && [ -f "$install_dir/source/clients/source_service.py" ]; then
   "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped
 fi
+fi # Darwin ownership
 if [ -x "$python_bin" ]; then
   "$python_bin" -I -c '
 import errno, socket, sys

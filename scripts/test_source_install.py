@@ -309,6 +309,9 @@ if tool == 'git':
             (dest / path).mkdir(parents=True, exist_ok=True)
         (dest / 'services/api/.venv/bin/python').symlink_to(sys.executable)
         shutil.copyfile(os.environ['TEST_RUNTIME'], dest / 'clients/source_runtime.py')
+        (dest / 'scripts').mkdir(exist_ok=True)
+        helper = pathlib.Path(os.environ['TEST_RUNTIME']).parents[1] / 'scripts/publish_source_macos.py'
+        shutil.copyfile(helper, dest / 'scripts/publish_source_macos.py')
         shared = pathlib.Path(os.environ['TEST_RUNTIME']).with_name('source_errors.py')
         if shared.exists():
             shutil.copyfile(shared, dest / 'clients/source_errors.py')
@@ -827,6 +830,32 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 downloaded = any(call[0] == "curl" for call in self.calls())
                 self.assertEqual(downloaded, not accepted)
+
+
+class PublicationTests(unittest.TestCase):
+    def test_only_darwin_selects_the_exclusive_helper_and_early_service_check(self):
+        script = (REPO / "scripts/install-source.sh").read_bytes()
+        before, publication = script.split(b"  # Darwin publication: ", 1)
+        darwin, linux = publication.split(b"\n  else\n", 1)
+        self.assertIn(b'if [ "$os" = darwin ]; then', darwin)
+        self.assertIn(b'publish_source_macos.py', darwin)
+        self.assertIn(b'"$publisher" "$staged" "$install_dir/source" || fail', darwin)
+        self.assertNotIn(b"mv ", darwin)
+        move, after = linux.split(b"  fi # Darwin publication\n", 1)
+        common, ownership = after.split(b"# Darwin ownership: ", 1)
+        checks, rest = ownership.split(b"\nelse\n# Retain the preflight", 1)
+        self.assertIn(b'if [ "$os" = darwin ]', checks)
+        self.assertIn(b"service check-stopped --check-ownership", checks)
+        self.assertIn(b"preflight=/usr/bin/python3", checks)
+        self.assertNotIn(b"npm ci", before + common)
+        legacy, build = rest.split(b"fi # Darwin ownership\n", 1)
+        self.assertIn(b"npm ci", build)
+        # Reconstruct the Linux path with the two Mac-only branches removed.
+        original = before + move + common + legacy.split(b"\n", 1)[1] + build
+        self.assertEqual(
+            hashlib.sha256(original).hexdigest(),
+            "c13ef6846588e8f8c03b7dd08df0cd0bb789d6ca82b20914f34dc386e3405d8e",
+        )
 
 
 class SourceFetchTests(unittest.TestCase):
