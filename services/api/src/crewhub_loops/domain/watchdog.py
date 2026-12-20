@@ -12,7 +12,6 @@ Everything here reads or is pure; nothing writes and nothing calls herdr. W2b ad
 - `decide`: the decision table (§2.3) as one pure function.
 """
 
-import dataclasses
 import json
 import re
 import sqlite3
@@ -1604,7 +1603,7 @@ class ShadowPlanned:
     # W3g-2b: the candidates BEFORE their threshold, same shape; the built-in must pass them over
     early_agent: tuple[tuple[str, str, str], ...] = ()
     early_coordinator: tuple[tuple[str, str, str], ...] = ()
-    kind: str = ""  # "": the pass's own kind (`planned`, `planned_idle`, `planned_held`)
+    early_kinds: tuple[str, ...] = ()  # evidence from this pass, never additional comparisons
 
 
 def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
@@ -1674,6 +1673,16 @@ def _shadow_planned(
         )
         coordinator_due = tuple((str(r["key"]), str(r["since"]), coordinator) for r in late)
         made = frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows)
+        # A blocked recipient hides the threshold from the built-in. Keep the eligible
+        # levels on the same question so each pass asks the built-in exactly once.
+        early_kinds = tuple(
+            kind
+            for kind, rows, reserved in (
+                ("planned_early_agent", early_agent, set()),
+                ("planned_early_coord", early_coordinator, {r for _, _, r in agent}),
+            )
+            if any(_free(r, windows, cfg.planned_window_min, now, reserved) for _, _, r in rows)
+        )
         base = ShadowPlanned(
             now=now,
             agent_min=cfg.planned_agent_min,
@@ -1685,16 +1694,9 @@ def _shadow_planned(
             made=made,
             early_agent=early_agent,
             early_coordinator=early_coordinator,
+            early_kinds=early_kinds,
         )
-        # the same question under one more kind for each LEVEL that holds an early candidate whose
-        # recipient is free to be told (a blocked recipient hides the threshold from the built-in)
         sink.append(base)
-        for kind, rows, reserved in (
-            ("planned_early_agent", early_agent, set()),
-            ("planned_early_coord", early_coordinator, {r for _, _, r in agent}),
-        ):
-            if any(_free(r, windows, cfg.planned_window_min, now, reserved) for _, _, r in rows):
-                sink.append(dataclasses.replace(base, kind=kind))
         if over:  # more than the cap: the comparison is incomplete, so the boot is not clean
             sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
     except Exception:  # noqa: BLE001 - counted, never raised
