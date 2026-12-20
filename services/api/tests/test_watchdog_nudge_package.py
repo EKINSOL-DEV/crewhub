@@ -1753,6 +1753,21 @@ def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_
     assert sink[0].early_agent == () and [k for k, _, _ in sink[0].early_coordinator] == ["CL-2"]
 
 
+def test_a_recipient_the_pass_already_tells_hides_the_coordinator_threshold_so_it_is_no_evidence(
+    pkg: SimpleNamespace,
+):
+    """The coordinator was just given an agent notice (CL-1 is its own ticket, 60 min): its
+    coordinator notice for CL-2 (20 min) waits for the next window whatever the threshold says, so
+    the pass must not count as a comparison of the coordinator's threshold."""
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(
+        db, {"CL-1": 60, "CL-2": 20}, who={"CL-1": "coord", "CL-2": "other"}
+    )
+    assert made == (1, 0)
+    assert answers(pkg, sink) == [("planned", True), ("planned_early_agent", True)]
+
+
 def test_the_edges_29_30_and_119_120_minutes_are_real_comparisons(pkg: SimpleNamespace):
     """A `<` that became `<=` in the built-in (or a threshold off by one) is a difference here: core
     selects by its own SQL cut, the built-in by `waiting_min < threshold_min`."""
