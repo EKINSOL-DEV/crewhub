@@ -1230,15 +1230,16 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 BOUNDED_SHUTDOWN = [
     "deadline = clock.begin()",
     "sweeper.cancel()",
-    "provisioner_stopped = provisioner is None or not provisioner.cancel()",
+    "provision_work.stop()",
+    "if provisioner is not None:\n    provisioner.cancel()",
     "if sharing is not None:\n    await close_sharing(clock, sharing.shutdown)",
     "recorder.stop(timeout=min(2.0, clock.remaining()))",
     "observer.stop(timeout=min(2.0, clock.remaining()))",
-    "shadow_stopped = shadow is None",
     "try:\n    await lifecycle.close(deadline=deadline)\nfinally:\n"
     "    watchdog_stopped = watchdog.close(deadline)\n"
     "    uploads_stopped = uploads.close(deadline)\n"
-    "    safe = watchdog_stopped and shadow_stopped and provisioner_stopped and uploads_stopped"
+    "    safe = watchdog_stopped and (shadow is None or not shadow.worker_alive())"
+    " and provision_work.idle() and uploads_stopped"
     " and lifecycle.workers_stopped() and (not clock.sharing_timed_out)"
     " and all((t.done() for t in state.services.get('sharing_changes', ())))\n"
     "    _finish_database(state.db, clock, safe=safe)",
@@ -1270,11 +1271,21 @@ def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_
     assert [ast.unparse(n) for n in plain] == BOUNDED_SHUTDOWN
     # the ON path is ONE call, before the line that carries its end state
     assert [ast.unparse(n) for n in switched.body] == [
-        "report = end_shadow(shadow, state, watchdog.close, cutoff=deadline)",
-        "shadow_stopped = report is not None and (not report.worker_alive)",
+        "end_shadow(shadow, state, watchdog.close, cutoff=deadline)",
     ]
     order = [ast.unparse(n) for n in final]
     assert order.index(ast.unparse(switched)) < order.index(BOUNDED_SHUTDOWN[-1])
+
+
+def test_a_shadow_worker_can_finish_between_the_stop_report_and_database_close():
+    from types import SimpleNamespace
+
+    live = True
+    shadow = object.__new__(ws.Shadow)
+    shadow._thread = SimpleNamespace(is_alive=lambda: live)
+    assert shadow.worker_alive()
+    live = False
+    assert not shadow.worker_alive()
 
 
 def test_the_whole_on_shutdown_is_one_deadline_and_a_producer_that_did_not_stop_taints(

@@ -99,7 +99,7 @@ def build_state(settings: Settings) -> AppState:
     return AppState(settings=settings, db=db, bus=Bus())
 
 
-async def _provision(state: AppState) -> None:
+async def _provision(state: AppState, work: service_provision.ProvisionWork | None = None) -> None:
     """The key task of a service install (`service_provision.run`): it never stops the API, whatever
     happens to it."""
     secrets_dir = state.settings.service_config_dir / "secrets"
@@ -127,6 +127,7 @@ async def _provision(state: AppState) -> None:
             lambda: service_keys.DirKeystore(secrets_dir),
             label,
             on_tick=on_tick,
+            work=work,
             install_id=state.settings.install_id,  # CL-762: the record of the files it makes
         )
     except asyncio.CancelledError:
@@ -222,6 +223,7 @@ def assert_route_checks(app: FastAPI) -> None:
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
     # A cancelled request can still own the lock. Never block on it for the final flush.
     if not safe or not db.lock.acquire(blocking=False):
+        reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=False)
         return
     try:
@@ -230,6 +232,8 @@ def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
         if clock.remaining() > 0.45:
             db.pragma("busy_timeout = 0")
             reader_log.flush(db, force=True)
+        else:
+            reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=True)
     finally:
         db.lock.release()
@@ -288,6 +292,7 @@ def create_app(
                 logger.warning("the trust-file sweep failed: %s", type(exc).__name__)
         setup_auth(state)  # projects, users, agents from config; the features need their projects
         provisioner = None
+        provision_work = service_provision.ProvisionWork()
         if settings.service_profile:
             # CL-536 slice 6: a setup code shown earlier (a terminal, a scrollback) is worthless
             # from here on, before the first request is served; the install command asks for the
@@ -302,7 +307,7 @@ def create_app(
             await asyncio.to_thread(
                 service_provision.clear_attention_at_start, settings.socket_path.parent
             )
-            provisioner = asyncio.create_task(_provision(state))
+            provisioner = asyncio.create_task(_provision(state, provision_work))
         setup_links(state)  # after the seeds: the registry reads the project keys
         # CL-259: the plugin folders: their own tables, their routes (one sentence stops the start)
         # CL-858 S7: the lifecycle port; its timer starter is THIS module's `start_plugin_timers`,
@@ -348,18 +353,18 @@ def create_app(
             deadline = clock.begin()
             sweeper.cancel()
             # Cancelling the coroutine does not join a running provisioning tick.
-            provisioner_stopped = provisioner is None or not provisioner.cancel()
+            provision_work.stop()
+            if provisioner is not None:
+                provisioner.cancel()
             if sharing is not None:
                 await close_sharing(clock, sharing.shutdown)
             recorder.stop(timeout=min(2.0, clock.remaining()))
             observer.stop(timeout=min(2.0, clock.remaining()))
-            shadow_stopped = shadow is None
             if shadow is not None:
                 # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
                 # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
                 # `lifecycle.close` prints carries its end state.
-                report = end_shadow(shadow, state, watchdog.close, cutoff=deadline)
-                shadow_stopped = report is not None and not report.worker_alive
+                end_shadow(shadow, state, watchdog.close, cutoff=deadline)
             try:
                 await lifecycle.close(deadline=deadline)
             finally:
@@ -367,8 +372,8 @@ def create_app(
                 uploads_stopped = uploads.close(deadline)
                 safe = (
                     watchdog_stopped
-                    and shadow_stopped
-                    and provisioner_stopped
+                    and (shadow is None or not shadow.worker_alive())
+                    and provision_work.idle()
                     and uploads_stopped
                     and lifecycle.workers_stopped()
                     and not clock.sharing_timed_out

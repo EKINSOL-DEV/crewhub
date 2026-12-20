@@ -26,6 +26,8 @@ from crewhub_loops.shutdown import ShutdownClock
 )
 def test_final_flush_never_waits_for_a_database_worker(monkeypatch, safe, idle, seconds, flushed):
     db, flush = Mock(), Mock()
+    warn = Mock()
+    monkeypatch.setattr(main.reader_log, "warn_unflushed", warn)
     db.lock.acquire.return_value = idle
     monkeypatch.setattr(main.reader_log, "flush", flush)
     main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=seconds), safe=safe)
@@ -36,6 +38,7 @@ def test_final_flush_never_waits_for_a_database_worker(monkeypatch, safe, idle, 
     db.close_if_idle.assert_called_once_with(workers_stopped=safe and idle)
     assert db.lock.release.called == (safe and idle)
     assert flush.called == db.pragma.called == flushed
+    assert warn.call_count == int(not flushed)
     if flushed:
         db.pragma.assert_called_once_with("busy_timeout = 0")
         flush.assert_called_once_with(db, force=True)

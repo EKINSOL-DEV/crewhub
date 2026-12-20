@@ -40,6 +40,19 @@ def test_an_in_memory_database_needs_no_startup_checkpoint() -> None:
         query.assert_not_called()
 
 
+def test_busy_wal_warns_and_allows_startup(caplog: pytest.LogCaptureFixture) -> None:
+    with (
+        closing(Database(":memory:")) as db,
+        patch.object(db, "path", "probe.db"),
+        patch.object(db, "query_one", side_effect=sqlite3.OperationalError("locked detail")),
+    ):
+        assert db.checkpoint_on_start() is False
+        assert db.pragma("foreign_keys") == 1
+    assert caplog.record_tuples == [
+        (Database.__module__, logging.WARNING, "Startup WAL checkpoint did not complete")
+    ]
+
+
 @pytest.mark.parametrize(
     ("row", "complete"),
     [((0, 0, 0), True), ((1, 8, 3), False), ((0, -1, -1), False), (None, False)],

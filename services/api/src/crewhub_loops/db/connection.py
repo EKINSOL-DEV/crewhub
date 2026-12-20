@@ -220,7 +220,10 @@ class Database:
         """After schema checks and before workers start, reclaim any WAL left by an earlier exit."""
         if self.path == ":memory:":
             return True
-        row = self.query_one("PRAGMA wal_checkpoint(TRUNCATE)")
+        try:
+            row = self.query_one("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            row = None  # a failed checkpoint need not prevent a safe start
         # A successful TRUNCATE reports no busy flag and both frame counts zero.
         if row is not None and tuple(row) == (0, 0, 0):
             return True

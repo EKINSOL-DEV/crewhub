@@ -102,6 +102,7 @@ class UnloadProgress:
     total: int = 0
     deadline: float = float("inf")
     done: int = 0
+    skipped: int = 0
     errors: int = 0
     expired: bool = False
 

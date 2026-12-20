@@ -213,11 +213,25 @@ This section describes what exists in the code today and the skill (`skills/crew
 
 **Plugin startup and shutdown.** The app calls `PluginLifecycle.open` to load the plugins, switch `on_unload` to execute and start the timers. A failed start leaves nothing to unload. On shutdown, `close` prints the observation line once, before waiting for any plugin. It stops timers, runs SDK 1 undos in reverse order, then dispatches SDK 2 hooks with dependents first. An SDK 2 exception counts as an error. The first exception class per feature is logged and the next implementation still runs if time remains. An SDK 1 exception skips further SDK 1 undos and propagates after the registry step. Watchdog and upload cleanup also run on this path.
 
-**Shutdown budget.** Return promptly from a timer or an unload hook. Avoid external waits. The server has four seconds from the first stop signal, including draining requests and stopping the watchdog shadow. Plugin shutdown gets at most two of those seconds, including up to one second for all running timers together. No new callback starts once its budget is exhausted. The outer stop limits are five seconds for Compose and twenty for systemd and launchd.
+**Shutdown budget.** Return promptly from a timer or an unload hook. Avoid external waits. The server has four seconds from the first stop signal, including draining requests and stopping the watchdog shadow. Plugin shutdown gets at most two of those seconds, including up to one second for all running timers together. The server snapshots SDK 1 registrations after draining timers. Later registrations are outside this batch. No new callback starts once its budget is exhausted. The outer stop limits are five seconds for Compose and twenty for systemd and launchd.
 
 A synchronous callback runs in a daemon thread. Timing out ends the wait. It cannot interrupt Python code that is already running. A timeout is logged by class only. If a worker could still use the database, the server logs an error and skips the final flush and close. A normal last close checkpoints SQLite's write-ahead log. At the next safe startup the server requests a truncating checkpoint before workers start and warns if SQLite reports a busy database. A nonempty log may prevent service purge until recovery.
 
-The second INFO line is `unload: done N of M; timed_out K; errors E`. It counts SDK 1 and SDK 2 callbacks. N includes callbacks that returned or raised within budget, M is the number registered, K counts those left unfinished at timeout and E counts failures among the N. The earlier observation line excludes unload errors. A missing second line is an alarm for an incomplete shutdown report and does not establish a plugin failure.
+The second INFO line is `unload: done N of M; timed_out K; errors E`. It counts SDK 1 and SDK 2 callbacks. N includes callbacks that returned or raised within budget, M is the batch size and K counts unfinished callbacks at timeout. E includes failures and malformed SDK 1 registration lists. An invalid list contributes no callbacks. An exception skips the remaining undos for that plugin only.
+
+**Deployment reader contract**
+
+Line 1 keeps its format. From now on its failures field does NOT count unload failures; those are in line 2 (errors E).
+
+The deployer's reader judges CLEAN = line 1 clean AND line 2 with timed_out 0 and errors 0.
+
+A missing line 2 is an ALARM.
+
+N + K not equal to M (without an explicit rule for skipped callbacks) is a FAIL.
+
+N + K = M, except when E > 0: then N + K may be smaller than M, because SDK 1 callbacks after a failure in the same plugin are skipped. N + K > M is always FAIL; N + K < M with E = 0 is FAIL. CLEAN = line 1 clean AND timed_out 0 AND errors 0.
+
+A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
