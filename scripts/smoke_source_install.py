@@ -13,6 +13,7 @@ No agent program is started. Passwords and setup codes stay in process memory.
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import http.cookiejar
@@ -20,7 +21,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import signal
 import stat
 import subprocess
@@ -42,7 +42,7 @@ def require(condition: bool, message: str) -> None:
         raise SmokeFailure(message)
 
 
-def require_fresh(root: Path) -> None:
+def require_fresh(root: Path, *, service=False) -> None:
     """All checks are read-only; a normal installation is never a smoke target."""
     parent = root.parent
     require(
@@ -67,6 +67,12 @@ def require_fresh(root: Path) -> None:
         not claim.exists() and not claim.is_symlink(),
         "another smoke check claimed this installation's service; nothing changed",
     )
+    if service:
+        orphan = root / ".service-orphan.plist"
+        require(
+            not orphan.exists() and not orphan.is_symlink(),
+            "use a fresh disposable installation without a leftover service registration",
+        )
     # Include setup tokens, WAL files, uploads, sockets and previous logs, not just
     # the main database. Even an unfinished first-account setup is real state.
     for name in ("data", "run", "logs"):
@@ -204,6 +210,35 @@ class Server:
             )
 
 
+@contextlib.contextmanager
+def service_lock(path: Path, busy: str):
+    """Match the CLI lock protocol without importing code from the tested checkout."""
+    fd = None
+    try:
+        try:
+            flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(path, flags, 0o600)
+            info = os.fstat(fd)
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and not info.st_mode & 0o022
+                and info.st_nlink == 1,
+                "use a fresh disposable installation with safe service locks",
+            )
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SmokeFailure(busy) from None
+        except OSError:
+            raise SmokeFailure(
+                "cannot lock the service safely, retry with a fresh disposable installation"
+            ) from None
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 class ServiceServer:
     """The real launchd service; commands return while the server keeps running."""
 
@@ -214,22 +249,26 @@ class ServiceServer:
         # Every service command carries this claim. The CLI creates the service
         # exclusively for it and refuses it any service it did not create.
         self.claim = secrets.token_hex(16)
-        # flock(2) held for this whole run: while it is held, ordinary commands
-        # leave the claimed service alone; once this process is gone (even
-        # killed), the lock is released and they treat the claim as stale.
-        self.lock_fd = os.open(
-            root / ".service-claim.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-        )
-        try:
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(self.lock_fd)
-            raise SmokeFailure(
-                "another smoke check holds this installation; nothing changed"
-            ) from None
+        # An ordinary install may have passed its last claim probe. Take its command
+        # lock first, claim the run and recheck what that install could have created.
+        with contextlib.ExitStack() as held:
+            with service_lock(
+                root / ".service-command.lock",
+                "wait for the running service command to finish before retrying",
+            ):
+                held.enter_context(
+                    service_lock(
+                        root / ".service-claim.lock",
+                        "wait for the other smoke check to finish before retrying",
+                    )
+                )
+                require_fresh(root, service=True)
+            # Every lifecycle command needs the command lock itself. Keep only the
+            # claim lock through cleanup, including a failed install or setup.
+            self.locks = held.pop_all()
 
     def release(self):
-        os.close(self.lock_fd)
+        self.locks.close()
 
     def start(self):
         if self.install_attempted:
@@ -238,12 +277,11 @@ class ServiceServer:
             # Set before the subprocess: install can create a plist and then fail.
             self.install_attempted = True
             self.command("install")
-            # A launcher that predates claims installs (or adopts) without
-            # recording one: stop here, never stop or remove that service.
+            # Even a successful install must prove ownership before setup.
             require(
                 self.owns_service(),
-                "service install did not record this smoke check's claim (a launcher "
-                "without claim support?); nothing is stopped or removed. Check "
+                "service install did not record this smoke check's claim; "
+                "nothing is stopped or removed. Check "
                 "crewhub service status and uninstall it yourself if it is the test's",
             )
         code = subprocess.run(
@@ -275,17 +313,21 @@ class ServiceServer:
         elif self.install_attempted:
             # Unknown ownership (for example the ownership probe itself failed):
             # never stop what this run cannot prove is its own; say what may remain.
-            crewhub = shlex.quote(str(self.root / "crewhub"))
             print(
-                "smoke: the service holds no claim of this run, so nothing is stopped or "
-                "removed. A service job may still be running; if it is this run's, "
-                f"remove it with: {crewhub} service uninstall",
+                "smoke: A service job may still be running without a verified claim, "
+                "so run ./crewhub service uninstall from the installation directory "
+                "only after confirming it belongs to this run.",
                 file=sys.stderr,
             )
 
     def command(self, action, *, check=True):
+        args = [str(self.root / "crewhub"), "service", action]
+        if action == "install":
+            # Older launchers ignore the claim environment variable but reject
+            # an unknown option before they can install or adopt a service.
+            args.append("--require-claim")
         result = subprocess.run(
-            [str(self.root / "crewhub"), "service", action],
+            args,
             capture_output=True,
             text=True,
             timeout=100,
@@ -295,7 +337,8 @@ class ServiceServer:
         if check:
             require(
                 result.returncode == 0,
-                f"service {action} failed (exit {result.returncode}): {result.stderr}",
+                f"service {action} failed (exit {result.returncode}), "
+                "so check the service status and retry with a fresh disposable installation.",
             )
         return result
 
@@ -312,40 +355,43 @@ class ServiceServer:
 
 def exercise(root: Path, *, service=False):
     root = root.resolve()
-    require_fresh(root)
+    require_fresh(root, service=service)
     lock = root / ".smoke-lock"
     lock.mkdir(mode=0o700)  # another smoke run may have claimed this fresh root
     service_server = None
     try:
         original_config = (root / "config.json").read_bytes()
-        require_fresh(root)  # recheck after acquiring the exclusive test lock
-        service_server = ServiceServer(root) if service else None
-        exercise_fresh(root, service_server=service_server)
+        if service:
+            service_server = ServiceServer(root)  # rechecks under both locks
+        else:
+            require_fresh(root)  # recheck after acquiring the exclusive test lock
+        try:
+            exercise_fresh(root, service_server=service_server)
+        finally:
+            # Encloses install AND setup-code, including either failing midway.
+            if service_server is not None:
+                service_server.cleanup()
+        if service_server is not None:
+            # Keep the claim through the final read. Exit 1 alone can also mean
+            # stopped, unhealthy or an unknown manager state.
+            status = service_server.command("status", check=False)
+            require(
+                status.returncode == 1
+                and status.stdout.strip() == "Service not installed.",
+                "the service is still installed or its state is unknown after uninstall",
+            )
+            require(
+                (root / "config.json").read_bytes() == original_config
+                and (root / "data/state/crewhub.db").is_file(),
+                "uninstall removed config or database",
+            )
+            print("PASS: service uninstall retains configuration and database")
     finally:
-        # Encloses install AND setup-code, including either failing midway.
         try:
             if service_server is not None:
-                try:
-                    service_server.cleanup()
-                finally:
-                    service_server.release()
+                service_server.release()
         finally:
             lock.rmdir()
-    if service_server is not None:
-        # Exit 1 also means stopped, unhealthy or an unknown manager state: only
-        # the explicit answer proves the uninstall.
-        status = service_server.command("status", check=False)
-        require(
-            status.returncode == 1
-            and status.stdout.strip() == "Service not installed.",
-            "the service is still installed or its state is unknown after uninstall",
-        )
-        require(
-            (root / "config.json").read_bytes() == original_config
-            and (root / "data/state/crewhub.db").is_file(),
-            "uninstall removed config or database",
-        )
-        print("PASS: service uninstall retains configuration and database")
 
 
 def exercise_fresh(root: Path, *, service_server=None):

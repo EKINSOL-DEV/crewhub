@@ -4,6 +4,13 @@ Choose the macOS login service at a fixed revision or run the current
 **develop** branch in your terminal on macOS or Linux. Both install the
 browser app and API. Install Git and `curl` first.
 
+On macOS, the current source installer also uses `/usr/bin/python3` from
+Apple's Command Line Tools before it provisions the application runtime.
+It publishes a new checkout with an exclusive rename. If another directory
+appears at `source/`, or the system or file system lacks this operation,
+the installer stops and leaves the destination alone. Linux keeps the
+existing move and post-move checks.
+
 The installer reuses suitable versions of Node.js/npm and uv on your PATH.
 If needed, it downloads uv 0.12.16 and Node.js 24.21.0
 into its own directory. uv supplies Python 3.13 if needed. No sudo,
@@ -131,6 +138,15 @@ If the port is occupied by another application, stop CrewHub, change `port` in
 A failed download or build exits with an error. Re-run the installer with the
 same `--dir` to retry; it reuses the checkout and keeps configuration and data.
 An incomplete Git clone must be moved aside at `<directory>/source` first.
+On macOS the current checkout checks for a loaded service, an active smoke
+lock and a multiply linked service log before replacing dependencies, web
+assets or the launcher. Older checkouts run their original stopped check.
+After `crewhub service stop`, you can retry with `--service` even if the
+service log, command lock or orphan record remains. If a smoke claim or
+its lock is present, let the smoke check finish and verify the claim is
+cleared before retrying. If the virtual environment is missing, see
+[stopping the service with system Python](install-macos-service.md#stop-without-a-virtual-environment)
+before retrying. Keep the installer and source revision together.
 An installation interrupted by a power failure may leave `.install-lock`:
 remove that **empty directory only after checking no installer is running**.
 

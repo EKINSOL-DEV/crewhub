@@ -1,5 +1,7 @@
 """macOS LaunchAgent for the local source installation (not the signed service)."""
 
+from __future__ import annotations
+
 import argparse
 import contextlib
 import fcntl
@@ -29,6 +31,7 @@ CLAIM_ENV = "CREWHUB_SERVICE_CLAIM"
 CLAIM_FORMAT = re.compile(r"[0-9a-f]{32}")
 INSTANCE_ENV = "CREWHUB_SERVICE_INSTANCE"
 LIFECYCLE = ("install", "start", "stop", "restart", "uninstall")
+LINKED_LOG = "move the service log aside before retrying because it has other hard links"
 
 
 def checked(path: Path, *, directory: bool = False) -> None:
@@ -38,7 +41,9 @@ def checked(path: Path, *, directory: bool = False) -> None:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if not kind(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise Refused(f"unsafe service path (link, owner, permissions or type): {path}")
+        raise Refused(
+            "repair the unsafe service path by checking links, ownership, permissions and file type"
+        )
 
 
 def folder(path: Path, anchor: Path) -> None:
@@ -63,25 +68,53 @@ def process_running(pid: int | None) -> bool:
 
 
 @contextlib.contextmanager
+def _service_lock(path: Path, *, create: bool):
+    """A missing claim lock means no smoke owner. A command lock is mandatory."""
+    checked(path)
+    flags = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as exc:
+        if not create and isinstance(exc, FileNotFoundError):
+            yield True
+            return
+        raise Refused(
+            "check service lock permissions in the installation directory before retrying"
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o022
+            or info.st_nlink != 1
+        ):
+            raise Refused(
+                "check the service lock's ownership, permissions and links before retrying"
+            )
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def command_lock(root: Path):
     """One lifecycle command at a time, held with flock(2) on a lock FILE.
 
     The kernel releases the lock when the holding process dies, even by
     SIGKILL, so an interrupted command never blocks later ones.
     """
-    path = root / ".service-command.lock"
-    checked(path)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with _service_lock(root / ".service-command.lock", create=True) as acquired:
+        if not acquired:
             raise Refused(
-                "another service command is running; wait for it to finish"
-            ) from None
+                "wait for another service command to finish before retrying"
+            )
         yield
-    finally:
-        os.close(fd)  # releases the lock
 
 
 def login_uid() -> int:
@@ -175,7 +208,7 @@ class Service:
         result = self.call(*args)
         if result.returncode:
             raise Refused(
-                f"launchctl {args[0]} failed (exit {result.returncode}): {result.stderr.strip()}"
+                f"launchctl {args[0]} failed (exit {result.returncode}), check the service state before retrying"
             )
 
     def validate_plist(self, *, required: bool = True) -> bool:
@@ -246,7 +279,7 @@ class Service:
             return None
         if result.returncode:
             raise Refused(
-                f"cannot determine service state (launchctl exit {result.returncode})"
+                f"cannot determine service state (launchctl exit {result.returncode}), retry from your macOS login session"
             )
         # The plist, or the record of a job whose plist a failed start removed.
         if not self.validate_plist(required=False) and not self.orphaned():
@@ -268,26 +301,9 @@ class Service:
         with os.fdopen(fd, "rb") as source:
             return source.read(64).strip()
 
-    @contextlib.contextmanager
     def claim_released(self):
-        """Yield True, holding the claim lock, when no smoke check holds it."""
-        checked(self.claim_lock)
-        try:
-            fd = os.open(self.claim_lock, os.O_RDONLY | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            yield True
-            return
-        try:
-            try:
-                # flock(2): an exclusive lock any other open file holds makes
-                # LOCK_NB fail with EWOULDBLOCK. A dead process holds none.
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-            yield True
-        finally:
-            os.close(fd)  # closing releases a lock taken here
+        """Under the command lock, probe the smoke lock without creating it."""
+        return _service_lock(self.claim_lock, create=False)
 
     def publish_claim(self, token: str) -> None:
         # Written whole under a private name, then linked: never an empty claim.
@@ -299,6 +315,23 @@ class Service:
         finally:
             Path(tmp).unlink(missing_ok=True)
 
+    def require_idle_claim(self, *, discard_stale: bool = False) -> None:
+        """The smoke lock covers the gap before the claim is published too."""
+        with self.claim_released() as released:
+            if not released:
+                raise Refused(
+                    "a running smoke check owns this service, so wait for it to finish before retrying"
+                )
+            # Only an ordinary lifecycle command under command_lock clears stale
+            # claims, including malformed ones. The installer's probe never does.
+            if self.read_claim() is not None and discard_stale:
+                self.claim.unlink()
+
+    def require_smoke_lock(self) -> None:
+        with self.claim_released() as released:
+            if released:
+                raise Refused("restart the smoke check to acquire a live smoke check lock")
+
     def authorize(self, token: str | None, *, create: bool) -> None:
         """Let a lifecycle command act only on a service its caller may own.
 
@@ -306,26 +339,16 @@ class Service:
         touches only that one; an ordinary command (no token) never touches a
         service a running smoke check created. Called under command_lock.
         """
-        held = self.read_claim()
         if token is None:
-            if held is None:
-                return
-            with self.claim_released() as released:
-                if not released:
-                    raise Refused(
-                        "a running smoke check owns this service; nothing changed"
-                    )
-                # No smoke check holds the lock: the claim is stale, even when
-                # empty or malformed. What the smoke left is an ordinary
-                # service of this installation now.
-                self.claim.unlink()
+            self.require_idle_claim(discard_stale=True)
             return
         if not CLAIM_FORMAT.fullmatch(token):
-            raise Refused(f"{CLAIM_ENV} is not a valid smoke check claim")
+            raise Refused(f"restart the smoke check to provide a valid {CLAIM_ENV}")
+        held = self.read_claim()
         if not create:
             if held != token.encode():
                 raise Refused(
-                    "this service was not created by this smoke check; nothing changed"
+                    "use a fresh installation because this service was not created by this smoke check"
                 )
             return
         if (
@@ -335,7 +358,7 @@ class Service:
             or self.loaded() is not None
         ):
             raise Refused(
-                "a smoke check only creates a new service; this installation already has one"
+                "use a fresh installation because a smoke check only creates a new service"
             )
         self.publish_claim(token)
 
@@ -363,14 +386,19 @@ class Service:
                 return
             time.sleep(0.25)
         raise Refused(
-            f"service did not become healthy; inspect {self.log} and run crewhub service status"
+            "inspect the service log because the service did not become healthy"
         )
 
-    def check_stopped(self) -> None:
+    def check_stopped(self, token: str | None = None) -> None:
+        self.check_log_links()
+        self.require_idle_claim()
+        if token is not None:
+            self.authorize(token, create=False)
         self.validate_plist(required=False)
         if self.loaded() is not None:
             raise Refused(
-                "stop this service with crewhub service stop before rebuilding"
+                "from the installation directory, stop this service before rebuilding by running "
+                "/usr/bin/python3 -E -s -B source/clients/source_runtime.py --root . service stop"
             )
 
     def check_log_links(self) -> None:
@@ -380,7 +408,7 @@ class Service:
         except FileNotFoundError:
             return
         if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
-            raise Refused(f"refusing a service log with other hard links: {self.log}")
+            raise Refused(LINKED_LOG)
 
     def prepare_logs(self) -> None:
         folder(self.logs, self.root)
@@ -405,9 +433,7 @@ class Service:
             # A second name for the same file would get its mode changed and
             # launchd's output appended; refuse before fchmod touches it.
             if info.st_nlink != 1:
-                raise Refused(
-                    f"refusing a service log with other hard links: {self.log}"
-                )
+                raise Refused(LINKED_LOG)
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
@@ -422,11 +448,11 @@ class Service:
         self.refuse_orphan()
         existed = self.validate_plist(required=False)
         if exclusive and existed:
-            raise Refused("a smoke check only creates a new service; a plist exists")
+            raise Refused("use a fresh smoke installation because a plist exists")
         if self.loaded() is not None:
             if exclusive:
                 raise Refused(
-                    "a smoke check only creates a new service; a job is loaded"
+                    "use a fresh smoke installation because a job is loaded"
                 )
             self.prepare_logs()
             self.wait_ready()
@@ -565,7 +591,7 @@ class Service:
                 raise
             self.bootstrapped = True
         elif exclusive:
-            raise Refused("a smoke check only creates a new service; a job appeared")
+            raise Refused("use a fresh smoke installation because a job appeared")
         else:
             self.prepare_logs()
         try:
@@ -650,9 +676,33 @@ def main(root: Path, argv: list[str]) -> int:
     parser.add_argument(
         "--follow", "-f", action="store_true", help="follow service logs"
     )
+    # Older launchers reject these options instead of silently doing less.
+    parser.add_argument("--require-claim", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--check-ownership",
+        action="store_true",
+        help="confirm ownership checks on a successful check-stopped",
+    )
     args = parser.parse_args(argv)
     token = os.environ.get(CLAIM_ENV) or None
-    service = Service(root, config_required=args.action != "check-stopped")
+    if args.require_claim and (
+        args.action != "install" or not CLAIM_FORMAT.fullmatch(token or "")
+    ):
+        raise Refused(f"use --require-claim only for service install with a valid {CLAIM_ENV}")
+    if args.check_ownership and args.action != "check-stopped":
+        raise Refused("use --check-ownership only with service check-stopped")
+    service = Service(root, config_required=args.action not in ("check-stopped", "stop"))
+    if args.action == "check-stopped":
+        try:
+            with command_lock(root):
+                service.check_stopped(token)
+        except (OSError, subprocess.SubprocessError):
+            raise Refused(
+                "check installation permissions and retry from your macOS login session"
+            ) from None
+        if args.check_ownership:
+            print("crewhub-ownership-ok")
+        return 0
     if (
         args.action in ("install", "start", "restart")
         and (root / ".install-lock").exists()
@@ -676,6 +726,7 @@ def main(root: Path, argv: list[str]) -> int:
                 str(service.log),
             ]
         )
+    # As in the smoke script, take the command lock before probing the claim lock.
     with command_lock(root):
         # Recheck after taking the service lock: the installer may have acquired
         # its build lock between the first check and this one.
@@ -687,6 +738,8 @@ def main(root: Path, argv: list[str]) -> int:
                 "installation is being rebuilt; wait for the installer to finish"
             )
         if args.action in LIFECYCLE:
+            if args.require_claim:
+                service.require_smoke_lock()
             service.authorize(token, create=args.action == "install")
         if args.action == "install":
             try:
@@ -718,8 +771,6 @@ def main(root: Path, argv: list[str]) -> int:
             print(
                 "Service removed. Configuration, accounts, uploads and source are retained."
             )
-        elif args.action == "check-stopped":
-            service.check_stopped()
     if args.action == "install":
         if sys.stdout.isatty():
             # Only the interactive caller receives a code, never launchd's logs.

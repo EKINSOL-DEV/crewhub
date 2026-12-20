@@ -51,8 +51,42 @@ It cannot be combined with `--no-start` or `--ref`, and a new checkout needs
 `--commit` with a full SHA: a service never builds a moving branch. A rerun
 of an existing checkout builds that checkout. The installer downloads and
 verifies the commit, including a clean status, in a private folder before it
-publishes `source/`. An interrupted download leaves no partial checkout; rerun
-the same command.
+publishes `source/`. If a download stops early, rerun the same command.
+
+The safeguards below describe the current source tree. A pinned installer
+uses the implementation at its own commit. For a fresh checkout the current
+installer uses the Command Line Tools Python at `/usr/bin/python3` to call
+`renamex_np` with `RENAME_EXCL`. An occupied destination, missing helper,
+unavailable function or unsupported file system stops publication. The
+installer never retries that operation with a replacing move.
+If Python cannot run, use `xcode-select --install`, finish installing Command
+Line Tools and retry. A missing helper requires a newer reviewed revision.
+For a filesystem without exclusive rename, choose `--dir` on one that supports it.
+
+Before a service rebuild, `service check-stopped --check-ownership` checks
+the smoke lock and claim, hard links to the log and the loaded job. It runs
+before dependency installation, asset builds or launcher replacement, even
+if the virtual environment is missing. The installer checks the installed
+parser's help and requires positive confirmation from the socket probe and
+the ownership check. This check leaves stale claims for the next lifecycle
+command and never starts or stops a job.
+
+If the installed parser predates `--check-ownership`, the installer probes
+the socket and runs the original `service check-stopped`. It validates the
+plist and refuses a loaded job. After `crewhub service stop`, you can retry
+with `--service` even if the log, command lock or orphan record remains.
+An older parser cannot verify `.service-claim` or `.service-claim.lock`.
+If either is present, let the smoke check finish and verify that both
+markers are gone before retrying.
+
+### Stop without a virtual environment
+
+If the virtual environment is missing and a service is loaded, open the
+installation directory in Terminal and run
+`/usr/bin/python3 -E -s -B source/clients/source_runtime.py --root . service stop`.
+Then rerun the installer. System Python checks the socket during repair.
+A missing socket or a refused connection allows repair. A responding socket
+or an indeterminate error stops the rebuild. Do not remove the socket by hand.
 
 ## Lifecycle
 
@@ -73,6 +107,8 @@ No logout or machine reboot is needed to install or start it.
 One service command runs at a time per installation. Its lock on
 `<install>/.service-command.lock` is released when the command ends, even when
 it is killed, so an interrupted command never blocks the next one.
+The stopped check creates this lock file if needed and takes the lock before
+checking smoke ownership. A lock file by itself does not indicate a service.
 
 Each installation has its own `dev.crewhub.source.<id>` label derived from its
 absolute directory, and a plist in `~/Library/LaunchAgents`. Commands verify both
@@ -132,12 +168,18 @@ service before issuing a setup code or mutating the installation. Its service
 commands carry a random claim (`CREWHUB_SERVICE_CLAIM`). Its install only
 creates: an existing or newly appearing plist or job is refused, never adopted,
 replaced or stopped. The install records the claim in `<install>/.service-claim`.
-The smoke stops, without removing anything, when its install did not record its
-claim (a launcher without claim support), and its cleanup uninstalls only a
-service that holds its own claim. For its whole run it holds a `flock(2)` lock
-on `<install>/.service-claim.lock`; while its claim exists and that lock is
-held, ordinary service commands for the installation are refused. Once the process is gone, even
-killed, the lock is released, and the next ordinary command removes the
-leftover claim, even an empty or malformed one; the service it left behaves as
-an ordinary one. The claim guards against honest races between commands, not
-against hostile code. Remove only the allocated temporary parent after the check.
+The smoke check passes `--require-claim` on install. Older launchers reject
+that option before changing a service. Setup and cleanup also verify the
+recorded claim. Cleanup removes only the service with this run's claim.
+
+The smoke check takes the command lock first, acquires the claim lock and
+rechecks freshness while holding both. It releases the command lock before
+its own install command and retains the claim lock through verification.
+While the smoke check holds its `flock(2)` on `<install>/.service-claim.lock`,
+ordinary lifecycle commands are refused even before the claim file appears
+or if it disappears. Read-only status and log inspection remain available.
+When the process exits, the lock is released. The next ordinary lifecycle
+command removes any leftover claim, including an empty or malformed one.
+These checks coordinate cooperating commands. They cannot protect an
+installation against hostile code. Remove only the allocated temporary
+parent after the check.

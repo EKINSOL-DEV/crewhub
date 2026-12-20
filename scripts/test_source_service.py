@@ -16,11 +16,224 @@ import urllib.request
 import urllib.response
 from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
 import source_runtime as runtime
 import source_service as service
+
+
+class OwnershipTests(unittest.TestCase):
+    """Run the real command dispatch and ownership checks against in-memory state."""
+
+    def setUp(self):
+        self.root = MagicMock()
+        (self.root / ".install-lock").exists.return_value = False
+        self.s = service.Service.__new__(service.Service)
+        self.make = Mock(return_value=self.s)
+        self.events = []
+        self.lock = Mock(side_effect=self.command_lock)
+        self.released = True
+        self.s.claim_released = self.probe_claim
+        self.s.claim = Mock()
+        self.s.read_claim = Mock(return_value=None)
+        self.s.publish_claim = Mock()
+        self.s.log = Mock()
+        self.s.log.lstat.return_value = SimpleNamespace(st_mode=0o100600, st_nlink=1)
+        self.s.validate_plist = Mock(return_value=False)
+        self.s.orphaned = Mock(return_value=False)
+        self.s.loaded = Mock(return_value=None)
+        self.s.install, self.s.start, self.s.stop = Mock(), Mock(), Mock()
+
+    @contextlib.contextmanager
+    def command_lock(self, root):
+        self.events.append("command")
+        try:
+            yield
+        finally:
+            self.events.append("unlock")
+
+    def probe_claim(self):
+        self.assertEqual(self.events[-1:], ["command"])
+        self.events.append("claim")
+        return contextlib.nullcontext(self.released)
+
+    def run_cli(self, action, *options, token=None):
+        env = {} if token is None else {service.CLAIM_ENV: token}
+        self.output = io.StringIO()
+        with (
+            patch.object(runtime, "os", SimpleNamespace(umask=Mock())),
+            patch.object(runtime.Path, "resolve", return_value=self.root),
+            patch.object(service, "os", SimpleNamespace(environ=env)),
+            patch.object(service, "Service", self.make),
+            patch.object(service, "command_lock", self.lock),
+            contextlib.redirect_stdout(self.output),
+        ):
+            return runtime.main(["--root", ".", "service", action, *options])
+
+    def test_live_lock_alone_blocks_ordinary_commands_under_the_command_lock(self):
+        self.released = False
+        for action in ("install", "start", "restart", "stop", "uninstall", "check-stopped"):
+            self.events.clear()
+            with self.subTest(action=action), self.assertRaisesRegex(runtime.Refused, "running smoke"):
+                self.run_cli(action)
+            self.assertEqual(self.events, ["command", "claim", "unlock"])
+        self.s.stop.assert_not_called()
+
+    def test_plain_stopped_check_permits_an_upgrade_only_after_stop(self):
+        self.s.plist = Path("job.plist")
+        self.s.validate_plist.return_value = True
+        self.s.loaded = service.Service.loaded.__get__(self.s)
+        self.s.target = "test-job"
+        result = subprocess.CompletedProcess([], 0, "path = job.plist\n", "")
+        self.s.call = Mock(return_value=result)
+        with self.assertRaisesRegex(runtime.Refused, "stop this service"):
+            self.run_cli("check-stopped")
+        self.assertEqual(self.output.getvalue(), "")
+        result.returncode = 5
+        with self.assertRaisesRegex(runtime.Refused, "cannot determine service state"):
+            self.run_cli("check-stopped")
+        result.returncode = 113
+        self.assertEqual(self.run_cli("check-stopped"), 0)
+        self.assertEqual(self.output.getvalue(), "")
+        self.s.stop.assert_not_called()
+
+    def test_plain_stopped_check_rejects_an_invalid_plist_before_asking_launchd(self):
+        self.s.validate_plist = service.Service.validate_plist.__get__(self.s)
+        self.s.home = Path("home")
+        self.s.plist = MagicMock()
+        self.s.plist.exists.return_value = True
+        self.s.plist.read_bytes.return_value = b"invalid"
+        with patch.object(service, "checked"), self.assertRaisesRegex(runtime.Refused, "invalid service plist"):
+            self.run_cli("check-stopped")
+        self.s.loaded.assert_not_called()
+
+    def test_only_a_successful_ownership_check_emits_the_proof(self):
+        with self.assertRaises(SystemExit) as help_exit:
+            self.run_cli("check-stopped", "--help")
+        self.assertEqual(help_exit.exception.code, 0)
+        self.assertIn("--check-ownership", self.output.getvalue())
+        self.assertNotIn("crewhub-ownership-ok", self.output.getvalue())
+        self.make.assert_not_called()
+        self.assertEqual(self.run_cli("check-stopped"), 0)
+        self.assertEqual(self.output.getvalue(), "")
+        self.assertEqual(self.run_cli("check-stopped", "--check-ownership"), 0)
+        self.assertEqual(self.output.getvalue(), "crewhub-ownership-ok\n")
+        with self.assertRaisesRegex(runtime.Refused, "check-stopped"):
+            self.run_cli("install", "--check-ownership")
+        self.assertEqual(self.output.getvalue(), "")
+        self.s.install.assert_not_called()
+        self.s.loaded.side_effect = PermissionError("local detail")
+        with self.assertRaisesRegex(runtime.Refused, "retry") as failure:
+            self.run_cli("check-stopped", "--check-ownership")
+        self.assertNotIn("local detail", str(failure.exception))
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_loaded_service_can_be_stopped_from_the_install_directory_without_the_venv(self):
+        self.s.python = Mock()
+        self.s.python.is_file.return_value = False
+        self.s.loaded.return_value = "loaded"
+        with self.assertRaisesRegex(runtime.Refused, "stop this service") as refused:
+            self.run_cli("check-stopped", "--check-ownership")
+        self.assertEqual(self.output.getvalue(), "")
+        command = shlex.split(str(refused.exception).split(" by running ")[1])
+        self.assertEqual(
+            command,
+            [
+                "/usr/bin/python3", "-E", "-s", "-B", "source/clients/source_runtime.py",
+                "--root", ".", "service", "stop",
+            ],
+        )
+        self.s.stop = service.Service.stop.__get__(self.s)
+        self.s.loaded.side_effect = ["loaded", None]
+        self.s.target = "test-job"
+        self.s.require_success = Mock()
+        self.s.clear_orphan_record = Mock()
+        self.assertEqual(self.run_cli(*command[8:]), 0)
+        self.make.assert_called_with(self.root, config_required=False)
+        self.s.require_success.assert_called_once_with("bootout", "test-job")
+
+    def test_preflight_refuses_live_or_foreign_claim_and_hard_link_before_launchctl(self):
+        self.released = False
+        with self.assertRaisesRegex(runtime.Refused, "running smoke"):
+            self.run_cli("check-stopped", "--check-ownership")
+        self.make.assert_called_with(self.root, config_required=False)
+        self.lock.assert_called_with(self.root)
+        self.assertEqual(self.output.getvalue(), "")
+        self.released = True
+        self.s.read_claim.return_value = b"a" * 32
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            self.run_cli("check-stopped", "--check-ownership", token="b" * 32)
+        self.s.read_claim.return_value = None
+        self.s.log.lstat.return_value.st_nlink = 2
+        with self.assertRaisesRegex(runtime.Refused, "hard links") as linked:
+            self.run_cli("check-stopped", "--check-ownership")
+        self.assertNotIn(str(self.s.log), str(linked.exception))
+        self.assertEqual(self.output.getvalue(), "")
+        self.s.loaded.assert_not_called()
+        self.s.claim.unlink.assert_not_called()
+
+    def test_preflight_leaves_a_stale_claim_for_the_next_lifecycle_command(self):
+        self.s.read_claim.return_value = b"old"
+        self.assertEqual(self.run_cli("check-stopped", "--check-ownership"), 0)
+        self.s.claim.unlink.assert_not_called()
+        self.assertEqual(self.run_cli("stop"), 0)
+        self.s.claim.unlink.assert_called_once_with()
+        self.s.stop.assert_called_once_with()
+
+    def test_smoke_install_requires_both_the_claim_environment_and_the_held_lock(self):
+        mine = "a" * 32
+        for token in (None, "", "bad", "g" * 32):
+            with self.assertRaisesRegex(runtime.Refused, service.CLAIM_ENV):
+                self.run_cli("install", "--require-claim", token=token)
+        self.lock.assert_not_called()
+        with self.assertRaisesRegex(runtime.Refused, "live smoke"):
+            self.run_cli("install", "--require-claim", token=mine)
+        self.assertEqual(self.events, ["command", "claim", "unlock"])
+        self.s.publish_claim.assert_not_called()
+        self.s.install.assert_not_called()
+        self.released = False
+        self.assertEqual(self.run_cli("install", "--require-claim", token=mine), 0)
+        self.s.publish_claim.assert_called_once_with(mine)
+        self.s.install.assert_called_once_with(exclusive=True)
+
+    def test_a_missing_command_lock_must_be_created_and_locked_or_preflight_fails(self):
+        info = SimpleNamespace(st_mode=0o100600, st_uid=os.getuid(), st_nlink=1)
+        with (
+            patch.object(service, "checked"),
+            patch.object(service.os, "open", return_value=7) as opened,
+            patch.object(service.os, "fstat", return_value=info),
+            patch.object(service.os, "close") as closed,
+            patch.object(service.fcntl, "flock") as flock,
+        ):
+            with service.command_lock(self.root):
+                self.assertEqual(
+                    opened.call_args.args[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+                )
+                flock.assert_called_once_with(7, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                closed.assert_not_called()
+            closed.assert_called_once_with(7)
+            flock.side_effect = BlockingIOError
+            with (
+                self.assertRaisesRegex(runtime.Refused, "another service command"),
+                service.command_lock(self.root),
+            ):
+                self.fail("continued without the command lock")
+            info.st_nlink = 2
+            self.s.claim_lock = self.root / ".service-claim.lock"
+            for lock in (service.command_lock(self.root), service.Service.claim_released(self.s)):
+                with self.assertRaisesRegex(runtime.Refused, "links"), lock:
+                    self.fail("accepted a hard-linked lock")
+            opened.side_effect = FileNotFoundError("local detail")
+            with (
+                self.assertRaisesRegex(runtime.Refused, "lock permissions") as failure,
+                service.command_lock(self.root),
+            ):
+                self.fail("continued without creating the command lock")
+            self.assertNotIn("local detail", str(failure.exception))
+            with service.Service.claim_released(self.s) as released:
+                self.assertTrue(released)
 
 
 class ServiceTests(unittest.TestCase):
