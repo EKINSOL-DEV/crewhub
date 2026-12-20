@@ -1,0 +1,126 @@
+"""CL-887: signal handling, request drain and app shutdown use one server's deadline."""
+
+import signal
+import socket
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import Mock
+
+import pytest
+import uvicorn
+
+from crewhub_loops import serve, sharing_port
+from crewhub_loops.api import main
+from crewhub_loops.settings import Settings
+from crewhub_loops.shutdown import ShutdownClock
+
+
+@pytest.mark.parametrize(
+    ("safe", "idle", "seconds", "flushed"),
+    [
+        (False, True, 2, False),
+        (True, False, 2, False),
+        (True, True, 0, False),
+        (True, True, 2, True),
+    ],
+)
+def test_final_flush_never_waits_for_a_database_worker(monkeypatch, safe, idle, seconds, flushed):
+    db, flush = Mock(), Mock()
+    db.lock.acquire.return_value = idle
+    monkeypatch.setattr(main.reader_log, "flush", flush)
+    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=seconds), safe=safe)
+    if safe:
+        db.lock.acquire.assert_called_once_with(blocking=False)
+    else:
+        db.lock.acquire.assert_not_called()
+    db.close_if_idle.assert_called_once_with(workers_stopped=safe and idle)
+    assert db.lock.release.called == (safe and idle)
+    assert flush.called == db.pragma.called == flushed
+    if flushed:
+        db.pragma.assert_called_once_with("busy_timeout = 0")
+        flush.assert_called_once_with(db, force=True)
+
+
+def _server(monkeypatch: pytest.MonkeyPatch) -> serve.Server:
+    monkeypatch.setattr(uvicorn.Config, "configure_logging", lambda self: None)
+    settings = cast(Settings, SimpleNamespace(host="127.0.0.1", port=8000))
+    return serve.Server(serve.make_config(settings))
+
+
+def test_repeated_sigterm_keeps_the_first_deadline_for_only_that_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_app = Mock()
+    monkeypatch.setattr(main, "create_app", create_app)
+    cleared: list[bool] = []
+    monkeypatch.setattr(serve.desktop_proof, "clear_material", lambda: cleared.append(True))
+    server, other = _server(monkeypatch), _server(monkeypatch)
+    factory = server.config.app
+    assert server.config.factory and isinstance(factory, serve.AppFactory)
+    factory()
+    clock = create_app.call_args.kwargs["shutdown"]
+    assert clock is server.shutdown_clock and clock.deadline is None
+
+    server.handle_exit(signal.SIGTERM, None)
+    first = clock.deadline
+    assert first is not None and server.should_exit and cleared == [True]
+    server.handle_exit(signal.SIGTERM, None)
+    assert clock.deadline == first and not server.force_exit
+    assert other.shutdown_clock.deadline is None and not other.should_exit
+
+
+@pytest.mark.parametrize(("left", "drain"), [(4.0, 3), (2.25, 1), (0.0, 0)])
+async def test_exit_without_a_signal_charges_sharing_and_streams_before_the_request_drain(
+    monkeypatch: pytest.MonkeyPatch, left: float, drain: int
+) -> None:
+    server = _server(monkeypatch)
+    order: list[str] = []
+    remaining = 4.0
+    listeners: list[socket.socket] = []
+
+    async def close_sharing() -> None:
+        assert server.shutdown_clock.deadline is not None
+        order.append("sharing")
+
+    def close_streams() -> None:
+        nonlocal remaining
+        order.append("streams")
+        remaining = left
+
+    async def drain_requests(self: uvicorn.Server, sockets: list[socket.socket]) -> None:
+        assert sockets is listeners
+        assert self.config.timeout_graceful_shutdown == drain
+        order.append("requests")
+
+    monkeypatch.setattr(serve.desktop_proof, "clear_material", lambda: order.append("proof"))
+    monkeypatch.setattr(type(server.shutdown_clock), "remaining", lambda self: remaining)
+    monkeypatch.setattr(sharing_port, "close_all", close_sharing)
+    monkeypatch.setattr(serve, "close_all", close_streams)
+    monkeypatch.setattr(uvicorn.Server, "shutdown", drain_requests)
+    await server.shutdown(listeners)
+    assert order == ["proof", "sharing", "streams", "requests"]
+
+
+async def test_timed_out_sharing_marks_the_database_busy_without_another_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _server(monkeypatch).shutdown_clock
+    clock.begin()
+    monkeypatch.setattr(type(clock), "remaining", lambda self: 0.75)
+    cleanup = Mock()
+    cleanup.done.return_value = False
+
+    async def elapsed(
+        tasks: tuple[object, ...], *, timeout: float
+    ) -> tuple[set[object], set[object]]:
+        assert tasks == (cleanup,) and timeout == 0.25
+        return set(), set(tasks)
+
+    close = Mock()
+    loop = SimpleNamespace(create_task=Mock(return_value=cleanup), wait=elapsed)
+    monkeypatch.setattr(serve, "asyncio", loop)
+    await serve.close_sharing(clock, close)
+    assert clock.sharing_timed_out
+    cleanup.cancel.assert_called_once_with()
+    await serve.close_sharing(clock, close)  # lifespan must not re-enter the same blocked lock
+    close.assert_called_once_with()

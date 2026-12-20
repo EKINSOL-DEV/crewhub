@@ -6,16 +6,20 @@ database connection. (`--uds` plus `--port` would not give both: with `uds` set,
 host and port; uvicorn's own `--uds` path also creates the socket 0666.)
 """
 
+import asyncio
 import logging
 import os
 import socket
 import sqlite3
 import stat
 import sys
+from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 import uvicorn
+from fastapi import FastAPI
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
 from crewhub_loops import backup_gate, desktop_proof, owner_lock
@@ -31,6 +35,7 @@ from crewhub_loops.db.migrate import (
 )
 from crewhub_loops.domain import schedule
 from crewhub_loops.settings import Settings
+from crewhub_loops.shutdown import ShutdownClock
 
 # Windows only (CL-457): Windows has no fcntl (no flock). Only the Unix socket's lock
 # (`_take_lock`) uses it, and the sidecar binds no Unix socket on Windows (it serves TCP only).
@@ -193,6 +198,9 @@ def bind_tcp(host: str, port: int) -> socket.socket:
 # for the api is 5 s, above this (CL-274).
 LIMIT_CONCURRENCY = 256
 GRACEFUL_SHUTDOWN_S = 3
+# Uvicorn pauses for 0.1 s before its timed drain. Leave room for that pause
+# and for lifespan cleanup inside the shared deadline (Compose allows 5 s).
+HANDOFF_S = 0.5
 
 
 class AbortingHttpProtocol(HttpToolsProtocol):
@@ -207,6 +215,39 @@ class AbortingHttpProtocol(HttpToolsProtocol):
         self.scope[ABORT_KEY] = self.transport.abort  # type: ignore[literal-required]
 
 
+class AppFactory:
+    """Keep the deadline local to the server and the app it starts."""
+
+    def __init__(self) -> None:
+        self.shutdown = ShutdownClock()
+
+    def __call__(self) -> FastAPI:
+        from crewhub_loops.api.main import create_app
+
+        return create_app(shutdown=self.shutdown)
+
+
+async def close_sharing(
+    shutdown: ShutdownClock, close: Callable[[], Coroutine[Any, Any, None]]
+) -> None:
+    """Bound the sharing drain, including a port waiting for an in-flight database read."""
+    if shutdown.sharing_timed_out:
+        return
+    cleanup = asyncio.create_task(close())
+    try:
+        # wait_for waits for cancellation too. A sharing server can absorb that
+        # cancellation, and a read already running in a worker may still use the DB.
+        done, _ = await asyncio.wait((cleanup,), timeout=max(0.0, shutdown.remaining() - HANDOFF_S))
+        if done:
+            cleanup.result()
+        else:
+            shutdown.sharing_timed_out = True
+            log.warning("Sharing shutdown timed out. Its database may still be in use.")
+    finally:
+        if not cleanup.done():
+            cleanup.cancel()
+
+
 class Server(uvicorn.Server):
     """uvicorn's server, plus: when it starts to shut down, every open event stream is ended first.
 
@@ -216,10 +257,17 @@ class Server(uvicorn.Server):
     `handle_exit` is a signal handler (it could land while the loop thread holds the bus lock),
     so the hook is `shutdown`, which runs in the loop."""
 
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.shutdown_clock = (
+            config.app.shutdown if isinstance(config.app, AppFactory) else ShutdownClock()
+        )
+
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         # CL-321: the engine stops signing the moment it is told to stop
         # (a signal handler: synchronous, before anything else)
         desktop_proof.clear_material()
+        self.shutdown_clock.begin()
         super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
@@ -227,10 +275,17 @@ class Server(uvicorn.Server):
         # still open (its body withheld) can no longer be signed, so a program that takes
         # the freed port cannot relay a fresh challenge to it.
         desktop_proof.clear_material()
+        self.shutdown_clock.begin()  # also covers exits without a signal, e.g. the parent watcher
         from crewhub_loops import sharing_port  # CL-347: the sharing port is closed first, at once
 
-        await sharing_port.close_all()
+        await close_sharing(self.shutdown_clock, sharing_port.close_all)
         close_all()
+        # Charge earlier work, including sharing, before giving uvicorn its whole seconds.
+        configured = self.config.timeout_graceful_shutdown
+        limit = GRACEFUL_SHUTDOWN_S if configured is None else configured
+        self.config.timeout_graceful_shutdown = max(
+            0, min(limit, int(self.shutdown_clock.remaining() - HANDOFF_S))
+        )
         await super().shutdown(sockets)
 
 
@@ -238,7 +293,7 @@ def make_config(settings: Settings) -> uvicorn.Config:
     """`proxy_headers=False`: nginx is the only TCP client and forwarded headers are never
     trusted; the socket has no proxy at all."""
     return uvicorn.Config(
-        "crewhub_loops.api.main:create_app",
+        AppFactory(),
         factory=True,
         http=AbortingHttpProtocol,
         host=settings.host,
