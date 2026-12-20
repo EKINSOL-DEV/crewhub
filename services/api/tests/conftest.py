@@ -380,7 +380,6 @@ PROCESS_MODULES = frozenset(
         "test_desktop_jobs_route",  # a fake `crewhub-sidecar` in the test's own folder
         "test_desktop_sidecar",  # the sidecar's own script and a child Python, in tmp
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
-        "test_launcher_no_bytecode",  # CL-491: ONE child Python runs the bin launchers' import step on copies in tmp (no service, no unit)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child
         "test_merge_sh_whole_file_list",  # CL-784: a copy of merge.sh in a tmp checkout (`git init`), with a FAKE gh on PATH (no real gh, token or PR)
     }
