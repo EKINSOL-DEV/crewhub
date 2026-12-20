@@ -1,10 +1,10 @@
 """CL-885: a write block opened while another write block of the SAME Database is open on the same thread.
 
-A PLUGIN caller (`ctx.write()`, and the SDK methods with a core write of their own) is refused at `Database.write()`,
-before `BEGIN`, whatever `conn.in_transaction` says: the plugin's 409. A CORE caller is only OBSERVED for now: one
-`nested_write_observed` WARNING per pair of call sites per process, and it goes on exactly as before (core refuses in a
-later change, once prod has shown no observation). A block of another asyncio task held across an await is told apart.
-A second Database, a savepoint and the next block after a block keep working, unobserved."""
+It is refused at `Database.write()`, before `BEGIN`, whatever `conn.in_transaction` says: for a PLUGIN caller
+(`ctx.write()`, and the SDK methods with a core write of their own) the plugin's 409; for a CORE caller the same
+`NestedWriteBlockError` (a 500) after ONE ERROR line per pair of functions per process (`nested_write_refused`). A block
+of another asyncio task held across an await is told apart. A second Database, a savepoint and the next block after a
+block keep working. The refusal is per database, never global."""
 
 import asyncio
 import copy
@@ -20,12 +20,18 @@ from crewhub_loops.api.errors import install_error_handlers
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db import connection
-from crewhub_loops.db.connection import OBSERVED_WORD, Database, NestedWriteBlockError
+from crewhub_loops.db.connection import (
+    AWAIT_SENTENCE,
+    NESTED_SENTENCE,
+    REFUSED_WORD,
+    Database,
+    NestedWriteBlockError,
+)
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.context import NestedWriteError, PluginContext
 from world_db import migrated
 
-HERE = "tests/test_nested_write_block.py:"
+HERE = "tests/test_nested_write_block.py::"
 
 
 @pytest.fixture
@@ -38,14 +44,14 @@ def db() -> Iterator[Database]:
 
 
 @pytest.fixture
-def observed(
+def refused(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[], list[str]]:
-    """The `nested_write_observed` lines logged during the test (the once-per-process memory starts empty)."""
+    """The `nested_write_refused` lines logged during the test (the once-per-process memory starts empty)."""
     monkeypatch.setattr(connection, "_observed", set())
-    caplog.set_level(logging.WARNING, logger=connection.__name__)
+    caplog.set_level(logging.ERROR, logger=connection.__name__)
     return lambda: [
-        r.getMessage() for r in caplog.records if r.getMessage().startswith(OBSERVED_WORD)
+        r.getMessage() for r in caplog.records if r.getMessage().startswith(REFUSED_WORD)
     ]
 
 
@@ -53,63 +59,57 @@ def rows(db: Database) -> list[tuple[int, str]]:
     return [(r[0], r[1]) for r in db.query("SELECT id, text FROM notes ORDER BY id")]
 
 
-def test_a_core_nested_write_is_observed_once_per_site_and_goes_on_as_before(
-    db: Database, observed: Callable[[], list[str]]
+def test_a_core_nested_write_is_refused_with_one_error_line_per_pair(
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
-    for round_ in (1, 2):  # the same two call sites twice: one line
+    for round_ in (1, 2):  # the same two functions twice: one line, refused both times
         with db.write() as conn:
             conn.execute("INSERT INTO notes VALUES (?, 'outer')", (round_,))
-            # as before CL-885: SQLite refuses the second BEGIN (before that write's own rollback handling, so the
-            # outer transaction stays as it was and commits)
-            with pytest.raises(sqlite3.OperationalError, match="within a transaction"), db.write():
-                pass
-            token = connection.plugin_writer.set(
-                "mine"
-            )  # the inner block did not end the outer's state:
-            try:  # a plugin's write here is still refused
-                with pytest.raises(NestedWriteBlockError), db.write():
-                    pass
-            finally:
-                connection.plugin_writer.reset(token)
-    (line,) = observed()
-    assert "(a nested block; outer opened at " + HERE in line and ", inner at " + HERE in line
-    assert line.endswith("it goes on as before, not refused yet (CL-885)")
-    with db.write() as conn:  # the flag was cleared by the block that opened it
-        conn.execute("INSERT INTO notes VALUES (3, 'next')")
-    assert rows(db) == [(1, "outer"), (2, "outer"), (3, "next")] and len(observed()) == 1
-
-
-def test_after_sqlite_rolled_the_block_back_a_core_inner_write_goes_on_as_before(
-    db: Database, observed: Callable[[], list[str]]
-) -> None:
-    # The gap the later core refusal closes: the inner block begins a NEW transaction and commits on its own.
+            with pytest.raises(NestedWriteBlockError) as error, db.write() as inner:
+                inner.execute("INSERT INTO notes VALUES (9, 'inner')")
+            assert str(error.value) == NESTED_SENTENCE and error.value.other_task is False
+    (line,) = refused()
+    name = "test_a_core_nested_write_is_refused_with_one_error_line_per_pair"
+    assert f"(a nested block; outer {HERE}{name}, inner {HERE}{name}); refused" in line
+    assert (
+        "INSERT" not in line and "notes" not in line
+    )  # the two functions only: no statement, no value
     with (
-        pytest.raises(sqlite3.OperationalError, match="no transaction is active"),
-        db.write() as conn,
-    ):
+        db.write() as conn
+    ):  # the outer's entry ended with it; the refused one never opened an entry
+        conn.execute("INSERT INTO notes VALUES (3, 'next')")
+    assert rows(db) == [(1, "outer"), (2, "outer"), (3, "next")] and len(refused()) == 1
+
+
+def test_after_sqlite_rolled_the_block_back_a_core_inner_write_is_refused_not_committed(
+    db: Database, refused: Callable[[], list[str]]
+) -> None:
+    # The gap this closes: the inner block used to begin a NEW transaction and commit on its own.
+    with pytest.raises(NestedWriteBlockError), db.write() as conn:
         conn.execute("INSERT INTO notes VALUES (1, 'first')")
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT OR ROLLBACK INTO notes VALUES (1, 'dup')")
         with db.write() as inner:
             inner.execute("INSERT INTO notes VALUES (2, 'inner')")
-    assert rows(db) == [(2, "inner")] and len(observed()) == 1
+    assert rows(db) == [] and len(refused()) == 1
 
 
 def test_a_block_whose_body_raised_leaves_the_next_block_free(
-    db: Database, observed: Callable[[], list[str]]
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
     with pytest.raises(ValueError), db.write() as conn:
         conn.execute("INSERT INTO notes VALUES (1, 'gone')")
         raise ValueError("body")
     with db.write() as conn:
         conn.execute("INSERT INTO notes VALUES (2, 'kept')")
-    assert rows(db) == [(2, "kept")] and observed() == []
+    assert rows(db) == [(2, "kept")] and refused() == []
 
 
-def test_a_write_on_another_database_inside_a_block_works(
-    db: Database, observed: Callable[[], list[str]]
+def test_a_write_on_another_database_inside_a_block_is_not_refused(
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
-    # the cutover pattern (`export.read_texts`): a scratch Database written inside the real one's block
+    # the cutover pattern (`export.read_texts`): a scratch Database written inside the real one's block. Other
+    # database, other block state, other lock: the refusal is per database, never global.
     scratch = Database(":memory:")
     try:
         with scratch.exclusive("a second private in-memory database") as conn:
@@ -118,14 +118,19 @@ def test_a_write_on_another_database_inside_a_block_works(
             conn.execute("INSERT INTO notes VALUES (1, 'real')")
             with scratch.write() as other:
                 other.execute("INSERT INTO notes VALUES (1, 'scratch')")
+                with (
+                    pytest.raises(NestedWriteBlockError),
+                    scratch.write(),
+                ):  # its own nesting is refused
+                    pass
         assert rows(db) == [(1, "real")] and rows(scratch) == [(1, "scratch")]
     finally:
         scratch.close()
-    assert observed() == []
+    assert len(refused()) == 1  # only the scratch database's own nesting
 
 
 def test_a_savepoint_inside_a_write_keeps_working(
-    db: Database, observed: Callable[[], list[str]]
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
     with write_tx(db) as tx:
         tx.execute("INSERT INTO notes VALUES (1, 'outer')")
@@ -134,14 +139,14 @@ def test_a_savepoint_inside_a_write_keeps_working(
             raise ValueError("unit")
         with tx.savepoint():
             tx.execute("INSERT INTO notes VALUES (3, 'kept')")
-    assert rows(db) == [(1, "outer"), (3, "kept")] and observed() == []
+    assert rows(db) == [(1, "outer"), (3, "kept")] and refused() == []
 
 
-def test_a_core_block_held_across_an_await_is_observed_as_another_tasks(
-    db: Database, observed: Callable[[], list[str]]
+def test_a_core_block_held_across_an_await_is_refused_as_another_tasks(
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
-    # The lock is re-entrant per THREAD: a second task on the loop's thread gets past it. Core: observed with its own
-    # kind, and it goes on as before (SQLite refuses its BEGIN).
+    # The lock is re-entrant per THREAD: a second task on the loop's thread gets past it. Core: refused with its own
+    # sentence; the owner's block commits.
     async def main() -> str:
         holding, done = asyncio.Event(), asyncio.Event()
 
@@ -156,7 +161,8 @@ def test_a_core_block_held_across_an_await_is_observed_as_another_tasks(
             try:
                 with db.write():
                     pass
-            except sqlite3.OperationalError as error:
+            except NestedWriteBlockError as error:
+                assert error.other_task is True
                 return str(error)
             finally:
                 done.set()
@@ -165,32 +171,31 @@ def test_a_core_block_held_across_an_await_is_observed_as_another_tasks(
         _, said = await asyncio.gather(owner(), other())
         return said
 
-    assert "within a transaction" in asyncio.run(main())
+    assert asyncio.run(main()) == AWAIT_SENTENCE
     assert rows(db) == [(1, "owner")]  # the owner's block committed
-    (line,) = observed()
-    assert "(another task's block held across an await; outer opened at " + HERE in line
+    (line,) = refused()
+    assert f"(another task's block held across an await; outer {HERE}" in line
 
 
 def test_a_copy_of_the_database_shares_the_block(
-    db: Database, observed: Callable[[], list[str]]
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
     """`copy.copy(db)` shares the connection and the lock (a test does it: test_plugin_write_returning), so it shares
-    the block too: copied before a block, the twin's block inside it is seen; copied during one, the twin does not keep
-    it open after it ended."""
+    the block too: copied before a block, the twin's block inside it is refused; copied during one, the twin does not
+    keep it open after it ended."""
     twin = copy.copy(db)
-    with db.write():
-        with pytest.raises(sqlite3.OperationalError, match="within a transaction"), twin.write():
-            pass
-    assert len(observed()) == 1
+    with db.write(), pytest.raises(NestedWriteBlockError), twin.write():
+        pass
+    assert len(refused()) == 1
     with db.write():
         during = copy.copy(db)
-    with during.write() as conn:  # the block ended: the twin opens one, unobserved
+    with during.write() as conn:  # the block ended: the twin opens one
         conn.execute("INSERT INTO notes VALUES (3, 'after')")
-    assert rows(db) == [(3, "after")] and len(observed()) == 1
+    assert rows(db) == [(3, "after")] and len(refused()) == 1
 
 
 def test_a_failed_begin_and_a_closed_block_leave_the_next_block_free(
-    db: Database, observed: Callable[[], list[str]]
+    db: Database, refused: Callable[[], list[str]]
 ) -> None:
     with db.exclusive("a raw transaction left open, so the next BEGIN fails") as raw:
         raw.execute("BEGIN")
@@ -203,7 +208,7 @@ def test_a_failed_begin_and_a_closed_block_leave_the_next_block_free(
     block.gen.close()  # the generator is closed at its yield (GeneratorExit): rolled back, the block ended
     with db.write() as conn:
         conn.execute("INSERT INTO notes VALUES (2, 'next')")
-    assert rows(db) == [(2, "next")] and observed() == []
+    assert rows(db) == [(2, "next")] and refused() == []
 
 
 # --- The plugin SDK (CL-885): the three methods that open a core write of their own, inside a plugin's write block.
@@ -337,10 +342,10 @@ def test_the_same_plugin_in_another_task_gets_the_await_sentence() -> None:
     "raised", [RuntimeError, asyncio.CancelledError], ids=["an Exception", "CancelledError"]
 )
 def test_a_failing_logger_never_changes_the_write_it_observes(
-    db: Database, observed: Callable[[], list[str]], raised: type[BaseException]
+    db: Database, refused: Callable[[], list[str]], raised: type[BaseException]
 ) -> None:
-    """The observation never raises: a logging filter that raises does not turn the observed core block into an
-    error; the outer block commits and its after-commit callback runs."""
+    """The log line never raises: a logging filter that raises changes nothing about the refusal (the same error
+    comes out) and the outer block commits with its after-commit callback."""
 
     class Broken(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
@@ -353,58 +358,39 @@ def test_a_failing_logger_never_changes_the_write_it_observes(
     try:
         with write_tx(db, after_commit=lambda: ran.append("after commit")) as tx:
             tx.execute("INSERT INTO notes VALUES (1, 'outer')")
-            with pytest.raises(sqlite3.OperationalError, match="within a transaction"), db.write():
-                pass  # as before: SQLite refuses the second BEGIN
+            with pytest.raises(NestedWriteBlockError), db.write():
+                pass
     finally:
         log.removeFilter(broken)
     assert rows(db) == [(1, "outer")] and ran == ["after commit"]
 
 
-def test_a_block_that_ends_first_does_not_end_another_tasks_open_block(db: Database) -> None:
-    """Task A's block is rolled back by SQLite; core task B then opens a block (observed: another task's) and waits;
-    A's block ends while B's is still open. A plugin's write then is still refused: the state keeps B's block."""
+def test_a_core_refusal_is_a_500_and_the_outer_write_is_not_touched() -> None:
+    """A core route that nests answers 500 (a programming error), and what its outer block wrote before is rolled
+    back with the error, as for any other exception."""
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        with db.write() as w:
+            w.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+        app = FastAPI()
+        install_error_handlers(app)
 
-    async def main() -> str:
-        a_rolled_back, b_open, a_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-        async def a() -> str:
-            # (as before CL-885: A's COMMIT commits the transaction B began on the shared connection)
+        @app.post("/nested")
+        def nested() -> None:
             with db.write() as conn:
-                conn.execute("INSERT INTO notes VALUES (1, 'a')")
-                with pytest.raises(sqlite3.IntegrityError):
-                    conn.execute("INSERT OR ROLLBACK INTO notes VALUES (1, 'dup')")
-                a_rolled_back.set()
-                await b_open.wait()
-            token = connection.plugin_writer.set("mine")  # A's block ended; B's is still open
-            try:
-                with db.write() as conn:
-                    conn.execute("INSERT INTO notes VALUES (9, 'plugin')")
-            except NestedWriteBlockError as error:
-                return f"refused other_task={error.other_task}"
-            finally:
-                connection.plugin_writer.reset(token)
-                a_done.set()
-            return "committed"
+                conn.execute("INSERT INTO notes VALUES (1, 'outer')")
+                with db.write():
+                    pass
 
-        async def b() -> None:
-            await a_rolled_back.wait()
-            with (
-                pytest.raises(sqlite3.OperationalError),
-                db.write(),
-            ):  # A's COMMIT ended B's transaction (as before)
-                b_open.set()
-                await a_done.wait()
-
-        said, _ = await asyncio.gather(a(), b())
-        return said
-
-    assert asyncio.run(main()) == "refused other_task=True"
-    assert 9 not in [r[0] for r in rows(db)]
-    with db.write() as conn:  # both blocks ended: the state is empty again
-        conn.execute("INSERT INTO notes VALUES (10, 'next')")
+        answer = TestClient(app, raise_server_exceptions=False).post("/nested")
+        assert answer.status_code == 500
+        assert db.query_one("SELECT count(*) FROM notes")[0] == 0  # type: ignore[index]
+    finally:
+        db.close()
 
 
-def test_one_line_per_pair_of_sites_whatever_the_kind(observed: Callable[[], list[str]]) -> None:
+def test_one_line_per_pair_of_sites_whatever_the_kind(refused: Callable[[], list[str]]) -> None:
     for other_task in (False, True, False):
-        connection._observe("domain/x.py:1", other_task)  # noqa: SLF001 - the same pair of sites each time
-    assert len(observed()) == 1
+        connection._log_refused("domain/x.py::f", other_task)  # noqa: SLF001 - the same outer site each time
+    assert len(refused()) == 1
