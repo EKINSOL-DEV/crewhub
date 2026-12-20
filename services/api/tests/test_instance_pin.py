@@ -73,6 +73,20 @@ def clone_lock_folder(monkeypatch: pytest.MonkeyPatch) -> Path:
         return disk.paths[cli.open_lock_folder()]
 
 
+def memo_path(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Resolve the default memo in a home with no symlinks or existing memo directory."""
+
+    class MemoPath(Path):
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return False
+
+    paths = SimpleNamespace(abspath=os.path.abspath, realpath=os.fspath)
+    with monkeypatch.context() as patch:
+        patch.setattr(DONE, "os", SimpleNamespace(path=paths))
+        patch.setattr(DONE, "Path", MemoPath)
+        return DONE.memo_path(None)
+
+
 @pytest.fixture(autouse=True)
 def environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
@@ -140,7 +154,7 @@ def test_installation(monkeypatch: pytest.MonkeyPatch, pin: str | None) -> None:
     assert Path(args.state_dir) == STATE / name / "verify-export-watch"
     assert clone_lock_folder(monkeypatch) == STATE / "crewhub/locks"
     assert crewhub_input.key_path() == STATE / "crewhub/probe-input.key"
-    assert DONE.memo_path(None) == STATE / "crewhub/done-lanes.json"
+    assert memo_path(monkeypatch) == STATE / "crewhub/done-lanes.json"
     assert PROBE.session_names(Mock(herdr_session_rows=Mock(return_value=[])), lambda: 1) == [
         "default"
     ]
