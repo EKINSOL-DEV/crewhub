@@ -1705,6 +1705,136 @@ def answers(pkg: SimpleNamespace, sink: list[Any]) -> list[Any]:
     return out
 
 
+@pytest.mark.parametrize(
+    ("candidates", "kind", "old_kinds"),
+    [
+        # The coordinator gets an agent notice first, blocking its early coordinator level.
+        (
+            (
+                cand("CL-1", "agent", "coord", 60),
+                cand("CL-2", "agent", "other", 20),
+                cand("CL-2", "coordinator", "coord", 20),
+            ),
+            "planned_due_agent",
+            ("planned", "planned_early_agent"),
+        ),
+        (
+            (cand("CL-1", waiting=60), cand("CL-1", "coordinator", "coord", 60)),
+            "planned_due_coord",
+            ("planned", "planned_early_coord"),
+        ),
+        (
+            (
+                cand("CL-1", waiting=60),
+                cand("CL-2", "agent", "other", 20),
+                cand("CL-1", "coordinator", "coord", 60),
+                cand("CL-2", "coordinator", "coord", 20),
+            ),
+            "planned_due_both",
+            ("planned", "planned_early_agent", "planned_early_coord"),
+        ),
+        (
+            (cand("CL-1", waiting=20), cand("CL-1", "coordinator", "coord", 20, last=10)),
+            "planned_held_agent",
+            ("planned_held", "planned_early_agent"),
+        ),
+        (
+            (cand("CL-1", waiting=20, last=10), cand("CL-1", "coordinator", "coord", 20)),
+            "planned_held_coord",
+            ("planned_held", "planned_early_coord"),
+        ),
+        (
+            (cand("CL-1", waiting=20), cand("CL-1", "coordinator", "coord", 20)),
+            "planned_held_both",
+            ("planned_held", "planned_early_agent", "planned_early_coord"),
+        ),
+        # No observable early level. A blocked recipient cannot grant coverage.
+        (
+            (cand("CL-1", waiting=20, last=10), cand("CL-1", "coordinator", "coord", 20, last=10)),
+            "planned_held",
+            ("planned_held",),
+        ),
+        (
+            (cand("CL-1", waiting=60), cand("CL-1", "coordinator", "coord", 60, last=10)),
+            "planned",
+            ("planned",),
+        ),
+    ],
+)
+def test_one_planned_question_keeps_the_old_answers_and_exact_coverage(
+    pkg: SimpleNamespace,
+    candidates: tuple[v.PlannedCandidate, ...],
+    kind: str,
+    old_kinds: tuple[str, ...],
+) -> None:
+    from crewhub_loops.domain import shadow_evidence as ev
+    from crewhub_loops.domain import watchdog_shadow as ws
+    from test_watchdog_shadow import Clock, counts, finished, ok, tick_seen
+
+    db = Database(":memory:")
+    migrated(db)
+    planned_world(db)
+    with write_tx(db, None) as tx:
+        for c in candidates:
+            if c.last_notice_at:
+                note = watchdog.notify(
+                    tx,
+                    recipient_id=c.recipient,
+                    code=watchdog.PLANNED_AGENT_CODE,
+                    dedupe_key=c.recipient,
+                    subject="previous notice",
+                )
+                assert note
+                tx.execute(
+                    "UPDATE notifications SET created_at = ?, claimed_at = ?, sent_at = ? WHERE id = ?",
+                    (c.last_notice_at, c.last_notice_at, c.last_notice_at, note),
+                )
+    tickets = [c for c in candidates if c.level == "agent"]
+    _, sink = planned_pass_items(
+        db,
+        {c.ticket_key: c.waiting_min for c in tickets},
+        who={c.ticket_key: c.recipient for c in tickets},
+    )
+    assert len(sink) == 1
+    items = shadow_setup.items_of(sink, WatchdogConfig(mode="nudge"))
+    assert [i.kind for i in items] == [kind]
+
+    # The old producer repeated the same complete batch once per kind.
+    # Build that batch independently of the current producer and coverage map.
+    planned = pkg.hooks["on_planned_scan"]
+    old = v.PlannedBatch(now=to_iso(NOW), candidates=candidates)
+    previous = [planned(old) for _ in old_kinds]
+    questions: list[tuple[str, v.PlannedBatch, v.Eligibility]] = []
+
+    def ask(item: ws.Item) -> SimpleNamespace:
+        answer = planned(item.facts["batch"])
+        questions.append((item.hook, item.facts["batch"], answer))
+        return ok(answer)
+
+    boot = ev.start_boot(db)
+    shadow = ws.Shadow(db, ask, clock=Clock())
+    ev.record_batch(db, boot, shadow._ask(items))
+    assert questions == [("on_planned_scan", old, items[0].core)]
+    assert previous == [questions[0][2]] * len(old_kinds)
+    assert counts(db) == {(kind, "equal"): 1}
+    tick_seen(
+        db,
+        boot,
+        [(h, kinds[0]) for h, kinds in ev.REQUIRED_COVERAGE.items() if h != "on_planned_scan"],
+    )
+    finished(db, boot)
+    window = ev.window(db)
+    assert window.start_boot == boot
+    missing = {k for h, k in window.missing if h == "on_planned_scan"}
+    assert missing == {
+        "planned",
+        "planned_idle",
+        "planned_early_agent",
+        "planned_early_coord",
+    } - set(old_kinds)
+    db.close()
+
+
 def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_in(
     pkg: SimpleNamespace,
 ):
