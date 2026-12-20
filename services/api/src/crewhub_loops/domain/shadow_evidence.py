@@ -242,11 +242,11 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
 
 @dataclass(frozen=True)
 class Window:
-    """`start_boot`: the first boot of the run of finished, clean boots that ends the evidence (None:
-    there is none). `missing`: the (hook, kind) pairs of `REQUIRED_COVERAGE` with no COMPARED answer
-    (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything in the run that is
-    not an `equal`: a `differ`, a `missing`, an `error`, a `skipped`. `ready`: a run exists, nothing
-    is missing and nothing failed."""
+    """`start_boot`: the first boot of the run of finished, clean boots that ends the evidence
+    (None: there is none). `missing`: the (hook, kind) pairs of `REQUIRED_COVERAGE` with no
+    COMPARED answer (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything in
+    the run that is not an `equal`: a `differ`, a `missing`, an `error`, a `skipped`. `ready`: a
+    run exists, nothing is missing and nothing failed."""
 
     start_boot: int | None
     missing: tuple[tuple[str, str], ...]
@@ -282,9 +282,11 @@ def window(reader: Reader) -> Window:
         )
     }
     hooks_of: dict[int, set[str]] = {}
+    marks_ok = ",".join("?" for _ in COMPARED)
     for r in reader.query(
-        "SELECT DISTINCT boot_id, hook FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"
-        " AND outcome IN ('equal', 'differ')"
+        "SELECT DISTINCT boot_id, hook FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"  # noqa: S608
+        f" AND outcome IN ({marks_ok})",
+        COMPARED,
     ):
         hooks_of.setdefault(int(r["boot_id"]), set()).add(str(r["hook"]))
     run: list[int] = []
