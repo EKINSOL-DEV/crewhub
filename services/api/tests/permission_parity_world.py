@@ -12,14 +12,17 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import functools
 import io
 import ipaddress
 import os
 import socket
 import sqlite3
+import stat as file_stat
 import sys
 import sysconfig
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -136,8 +139,15 @@ _STDLIB = sysconfig.get_paths()["stdlib"]
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
 
-def _stdlib(filename: str) -> bool:
-    return filename.startswith(_STDLIB) and "site-packages" not in filename
+@functools.cache
+def _stdlib(
+    filename: str, root: str = _STDLIB, resolve: Callable[[str], str] = os.path.realpath
+) -> bool:
+    """A framework symlink can give sysconfig and a frame different names for the same library."""
+    if "site-packages" in filename or filename.startswith("<"):
+        return False
+    actual = resolve(filename)
+    return actual.startswith(resolve(root) + os.sep) and "site-packages" not in actual
 
 
 @dataclass
@@ -415,28 +425,64 @@ def app_tasks(client: TestClient) -> list[str]:
     return list(client.portal.call(scheduled))  # type: ignore[union-attr]
 
 
+class _ExportStream(io.BytesIO):
+    """Without memfd, keep the ZIP available after the writer closes its handle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.created = time.time()
+
+    def info(self) -> os.stat_result:
+        return os.stat_result(
+            (file_stat.S_IFREG | 0o600, 0, 0, 1, 0, 0, len(self.getvalue()), 0, self.created, 0)
+        )
+
+
+class _ExportOS:
+    """Adapt only the export writer's fdopen. Attachment descriptors still go through os."""
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(os, attr)
+
+    def fdopen(self, fd: int | _ExportStream, mode: str, **kw: Any) -> Any:
+        if isinstance(fd, _ExportStream):
+            assert mode == "w+b" and not kw
+            return contextlib.nullcontext(fd)
+        return os.fdopen(fd, mode, **kw)
+
+
 class MemoryExports:
-    """The reports export's folder in memory: each zip is an anonymous memory file (Linux `memfd`), the
+    """The reports export's folder in memory: each zip is a memfd or a seekable memory stream, the
     response is made from its bytes and its removal closes it. Only the file, its response and its
     clean-up are replaced: the route's membership check and the second one in `build_to_file` run."""
 
     def __init__(self, root: Path) -> None:
         self.path = root / ".tmp" / "exports"  # a name only: nothing is made there
         self.fd: int | None = None
-        self.files: dict[str, int] = {}
+        self.files: dict[str, int | _ExportStream] = {}
 
     def names(self) -> list[str]:
         return list(self.files)
 
     def lstat(self, name: str) -> os.stat_result:
-        return os.fstat(self.files[name])
+        fd = self.files[name]
+        return fd.info() if isinstance(fd, _ExportStream) else os.fstat(fd)
 
     def unlink(self, name: str) -> None:
-        os.close(self.files.pop(name))
+        fd = self.files.pop(name)
+        if isinstance(fd, _ExportStream):
+            fd.close()
+        else:
+            os.close(fd)
 
-    def create(self, name: str) -> int:
-        self.files[name] = os.memfd_create(name)
-        return os.dup(self.files[name])  # the builder closes its copy; the file stays until removed
+    def create(self, name: str) -> int | _ExportStream:
+        if not hasattr(os, "memfd_create"):
+            stream = _ExportStream()
+            self.files[name] = stream
+            return stream
+        fd = os.memfd_create(name)
+        self.files[name] = fd
+        return os.dup(fd)  # the builder closes its copy; the file stays until removed
 
     def close(self) -> None:
         return None
@@ -447,6 +493,8 @@ class MemoryExports:
 
     def response(self, path: Path, **kw: Any) -> Response:
         fd = self.files[path.name]
+        if isinstance(fd, _ExportStream):
+            return Response(fd.getvalue(), **kw)
         os.lseek(fd, 0, os.SEEK_SET)
         chunks = []
         while chunk := os.read(fd, 1 << 16):
@@ -496,7 +544,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
             if folder.files and str(path).startswith(str(folder.path)):
                 name = os.path.basename(str(path))
                 if name in folder.files:
-                    return os.fstat(folder.files[name])
+                    return folder.lstat(name)
         return real_stat(path, *a, **k)
 
     def file_response(path: Path, **kw: Any) -> Response:
@@ -519,6 +567,8 @@ def in_memory(watch: Watch) -> Iterator[None]:
         mp.setattr(store, "ensure_root", lambda root: None)
         mp.setattr(store, "remove", lambda root, key: None)
         mp.setattr(report_export, "_open_exports_dir", exports_dir)
+        if not hasattr(os, "memfd_create"):
+            mp.setattr(report_export, "os", _ExportOS())
         mp.setattr(report_export, "discard", discard)
         mp.setattr(reports, "FileResponse", file_response)
         mp.setattr(os, "stat", stat)
