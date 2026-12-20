@@ -6,6 +6,7 @@ Run with: python3 -m unittest discover -s scripts -p test_source_install.py
 import contextlib
 import errno
 import hashlib
+import importlib.abc
 import importlib.util
 import io
 import json
@@ -622,9 +623,10 @@ elif tool == 'curl':
             + """
 import errno, os, socket, sys
 from unittest.mock import patch
-if sys.argv[1:3] == ['-I', '-c']:
-    code = sys.argv[3]
-    sys.argv = ['-c', *sys.argv[4:]]
+inline = sys.argv[1:3] == ['-I', '-c']
+if inline or sys.argv[1:4] == ['-I', '-B', '-']:
+    code = sys.argv[3] if inline else sys.stdin.read()
+    sys.argv = ['-c' if inline else '-', *sys.argv[4:]]
     with patch('socket.socket') as probe:
         answer = os.environ['TEST_SOCKET_RESULT']
         if answer == 'stale':
@@ -832,6 +834,98 @@ else:
                 self.assertEqual(downloaded, not accepted)
 
 
+class DarwinProbeTests(unittest.TestCase):
+    """Run the installer's embedded Python against fake sockets and parsers."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = (REPO / "scripts/install-source.sh").read_text()
+        body = cls.script.split("<<'MAC_PROBE'\n", 1)[1].split("\nMAC_PROBE\n", 1)[0]
+
+        class EmbeddedProbe(importlib.abc.SourceLoader):
+            def get_filename(self, fullname):
+                return "installer_probe.py"
+
+            def get_data(self, path):
+                return body.encode()
+
+        spec = importlib.util.spec_from_loader("installer_probe", EmbeddedProbe())
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cls.probe = staticmethod(module.probe)
+
+    def setUp(self):
+        self.root = Path("install")
+        def fake(target, **options):
+            active = patch(target, **options)
+            self.addCleanup(active.stop)
+            return active.start()
+
+        self.client = fake("socket.socket").return_value.__enter__.return_value
+        self.client.connect.side_effect = ConnectionRefusedError(errno.ECONNREFUSED, "")
+        self.help = fake("subprocess.run")
+        self.help.return_value.returncode = 0
+        self.help.return_value.stdout = b"check-stopped\n  --check-ownership   inspect"
+        self.present = fake("pathlib.Path.is_file", return_value=True)
+        self.markers = {".service-command.lock"}
+        fake("os.path.lexists", side_effect=lambda path: path.name in self.markers)
+
+    def test_only_the_installed_parser_selects_the_option_even_after_a_reinstall(self):
+        self.assertEqual(self.probe(self.root, False, False), "crewhub-socket-ok ownership")
+        self.assertEqual(self.help.call_args.args[0][-3:], ["service", "check-stopped", "--help"])
+        self.help.return_value.stdout = b"check-stopped"
+        self.assertEqual(self.probe(self.root, False, True), "crewhub-socket-ok legacy")
+        with self.assertRaisesRegex(SystemExit, "newer reviewed revision"):
+            self.probe(self.root, True, True)
+        self.help.return_value.stdout = b""
+        with self.assertRaisesRegex(SystemExit, "newer reviewed revision"):
+            self.probe(self.root, False, True)
+
+    def test_orphan_is_a_service_trace_even_without_a_parser(self):
+        self.markers.add(".service-orphan.plist")
+        self.help.return_value.stdout = b"check-stopped"
+        with self.assertRaisesRegex(SystemExit, "back up"):
+            self.probe(self.root, False, True)
+        self.present.return_value = False
+        with self.assertRaisesRegex(SystemExit, "back up"):
+            self.probe(self.root, False, True)
+        self.assertIn('if [ -e "$install_dir/.service-orphan.plist" ] || '
+                      '[ -L "$install_dir/.service-orphan.plist" ]; then\n    verify_service=yes', self.script)
+
+    def test_socket_proof_is_positive_only_for_missing_or_refused_sockets(self):
+        for number in (errno.ENOENT, errno.ECONNREFUSED):
+            self.client.connect.side_effect = OSError(number, "")
+            self.assertEqual(self.probe(self.root, True, True), "crewhub-socket-ok ownership")
+        self.client.connect.assert_called_with(str(self.root / "run/api"))
+        self.client.connect.side_effect = PermissionError(errno.EACCES, "detail")
+        with self.assertRaisesRegex(SystemExit, "Check access"):
+            self.probe(self.root, True, True)
+        self.client.connect.side_effect = None
+        with self.assertRaisesRegex(SystemExit, "/usr/bin/python3 .* --root . service stop"):
+            self.probe(self.root, True, True)
+
+    def test_an_empty_executable_cannot_pass_by_exiting_zero(self):
+        proof = self.script.split('case "$mac_probe" in\n', 1)[1].split("  esac", 1)[0]
+        self.assertEqual([row.strip().split(")")[0] for row in proof.splitlines()],
+                         ["'crewhub-socket-ok ownership'",
+                          "'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground'", "*"])
+        self.assertIn("*) fail 'Repair the installed Python", proof)
+        self.assertIn('mac_probe=$("$python_bin" -I -B - "$install_dir"', self.script)
+        self.assertIn('ownership_proof=$(\n  "$preflight" -E -s -B', self.script)
+        self.assertIn('[ "$ownership_proof" = crewhub-ownership-ok ] || fail', self.script)
+        self.assertLess(self.script.index("case \"$mac_probe\""), self.script.index("npm ci"))
+
+    def test_both_missing_and_stub_interpreters_get_recovery_instructions(self):
+        self.assertIn('proof=$(/usr/bin/python3 -I -B -c \'print("crewhub-python-ok")\' '
+                      '2>/dev/null) || proof=', self.script)
+        self.assertIn('[ "$proof" = crewhub-python-ok ] || fail \'Run xcode-select --install, '
+                      'finish installing Command Line Tools and retry.', self.script)
+        self.assertIn('if [ ! -x "$python_bin" ]; then\n    require_macos_python\n'
+                      '    python_bin=/usr/bin/python3', self.script)
+        self.assertIn('publisher=$staged/scripts/publish_source_macos.py\n    require_macos_python', self.script)
+        self.assertIn("remedy='use a newer reviewed revision and retry'\n    [ -f \"$publisher\" ]", self.script)
+
+
 class PublicationTests(unittest.TestCase):
     def test_only_darwin_selects_the_exclusive_helper_and_early_service_check(self):
         script = (REPO / "scripts/install-source.sh").read_bytes()
@@ -850,7 +944,18 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn(b"npm ci", before + common)
         legacy, build = rest.split(b"fi # Darwin ownership\n", 1)
         self.assertIn(b"npm ci", build)
-        # Reconstruct the Linux path with the two Mac-only branches removed.
+        # Strip only the Darwin-specific blocks, including the guard around
+        # the unchanged Linux socket probe. Pin every byte on that path.
+        start, tools = before.split(b"# Darwin tools: ", 1)
+        helper, before_git = tools.split(b"# End Darwin tools\n", 1)
+        self.assertIn(b'\nif [ "$os" = darwin ]; then\nrequire_macos_python()', helper)
+        self.assertTrue(helper.endswith(b"}\nfi\n"))
+        before = start + before_git
+        guard = (b"# Darwin already probed this socket with the selected interpreter.\n"
+                 b'if [ "$os" != darwin ]; then\n')
+        self.assertTrue(build.startswith(guard))
+        socket_check, rest = build[len(guard):].split(b"fi # End socket selection\n", 1)
+        build = socket_check + rest
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),

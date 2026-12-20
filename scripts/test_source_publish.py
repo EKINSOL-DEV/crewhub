@@ -29,6 +29,8 @@ class PublishSourceTests(unittest.TestCase):
         with redirect_stderr(errors):
             status = publish.main(args)
         message = errors.getvalue()
+        if status:
+            self.assertRegex(message, r"^crewhub: [^.\r\n]+\.\n\Z")
         for path in args:
             self.assertNotIn(path, message)
         return status, message
@@ -42,13 +44,27 @@ class PublishSourceTests(unittest.TestCase):
         self.assertIs(self.rename.restype, ctypes.c_int)
         self.rename.assert_called_once_with(*names, 0x00000004)
 
+    def test_unsupported_filesystem_directs_the_user_to_a_compatible_location(self):
+        self.rename.return_value = -1
+        for code in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+            with self.subTest(code=code), patch.object(ctypes, "get_errno", return_value=code):
+                self.rename.reset_mock()
+                status, message = self.call("staging-dir", "target-dir")
+                self.assertEqual(status, 1)
+                self.assertIn(errno.errorcode[code], message)
+                self.assertIn(
+                    "choose --dir on a filesystem that supports exclusive rename", message
+                )
+                self.rename.assert_called_once_with(b"staging-dir", b"target-dir", 0x00000004)
+
     def test_a_failed_rename_is_reported_once_and_never_retried(self):
         self.rename.return_value = -1
-        for code, reason in (
-            (errno.EEXIST, "Nothing was replaced"),
-            (errno.ENOTSUP, "does not support exclusive rename"),
-            (errno.EACCES, "EACCES"),
-            (errno.EXDEV, "EXDEV"),
+        for code, reason, action in (
+            (errno.EEXIST, "Nothing was replaced", "inspect the checkout"),
+            (errno.ENOTEMPTY, "Nothing was replaced", "inspect the checkout"),
+            (errno.EACCES, "EACCES", "permissions"),
+            (errno.EXDEV, "EXDEV", "choose --dir on a single volume"),
+            (99999, "errno 99999", "permissions"),
         ):
             get_errno = patch.object(ctypes, "get_errno", return_value=code)
             with self.subTest(code=code), get_errno as error:
@@ -56,6 +72,7 @@ class PublishSourceTests(unittest.TestCase):
                 status, message = self.call("staging-dir", "target-dir")
                 self.assertNotEqual(status, 0)
                 self.assertIn(reason, message)
+                self.assertIn(action, message)
                 error.assert_called_once_with()
                 self.rename.assert_called_once_with(b"staging-dir", b"target-dir", 0x00000004)
 
@@ -66,18 +83,25 @@ class PublishSourceTests(unittest.TestCase):
                 status, message = self.call("staging-dir", "target-dir")
                 self.assertNotEqual(status, 0)
                 self.assertIn("renamex_np", message)
+                self.assertIn("update macOS", message)
                 self.rename.assert_not_called()
 
     def test_a_call_error_does_not_expose_a_path(self):
-        self.rename.side_effect = OSError("target-dir")
-        status, message = self.call("staging-dir", "target-dir")
-        self.assertNotEqual(status, 0)
-        self.assertIn("exclusive rename call failed", message)
+        for failure, action in (
+            (OSError("target-dir"), "permissions"),
+            (OSError(errno.ENOTSUP, "target-dir"), "choose --dir"),
+            (ctypes.ArgumentError("staging-dir"), "permissions"),
+        ):
+            with self.subTest(failure=type(failure)):
+                self.rename.side_effect = failure
+                status, message = self.call("staging-dir", "target-dir")
+                self.assertNotEqual(status, 0)
+                self.assertIn(action, message)
 
     def test_wrong_argument_count_never_loads_the_library(self):
         for args in ((), ("staging-dir",), ("staging-dir", "target-dir", "extra-dir")):
             with self.subTest(args=args):
                 status, message = self.call(*args)
                 self.assertNotEqual(status, 0)
-                self.assertIn("source and a destination", message)
+                self.assertIn("Pass a source and a destination", message)
                 self.load.assert_not_called()

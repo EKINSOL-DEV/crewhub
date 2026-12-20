@@ -59,14 +59,29 @@ installer uses the Command Line Tools Python at `/usr/bin/python3` to call
 `renamex_np` with `RENAME_EXCL`. An occupied destination, missing helper,
 unavailable function or unsupported file system stops publication. The
 installer never retries that operation with a replacing move.
+If Python cannot run, use `xcode-select --install`, finish installing Command
+Line Tools and retry. A missing helper requires a newer reviewed revision.
+For a filesystem without exclusive rename, choose `--dir` on one that supports it.
 
 Before a service rebuild, `service check-stopped --check-ownership` checks
 the smoke lock and claim, hard links to the log and the loaded job. It runs
 before dependency installation, asset builds or launcher replacement, even
-if the virtual environment is missing. A checkout too old to recognize the
-option refuses the rebuild. Stop and back up the installation before updating
-its source. The check leaves stale claims in place for the next lifecycle
-command and never starts or stops a job.
+if the virtual environment is missing. The installer checks the installed
+parser's help and requires positive confirmation from the socket probe and
+the ownership check. An older foreground checkout with only a command lock
+can still run its original stopped check. A service request or traces such as
+an orphan registration require a checkout that supports ownership checks.
+Stop and back up the installation before updating its source. The check
+leaves stale claims for the next lifecycle command and never starts or stops a job.
+
+### Stop without a virtual environment
+
+If the virtual environment is missing and a service is loaded, open the
+installation directory in Terminal and run
+`/usr/bin/python3 -E -s -B source/clients/source_runtime.py --root . service stop`.
+Then rerun the installer. System Python checks the socket during repair.
+A missing socket or a refused connection allows repair. A responding socket
+or an indeterminate error stops the rebuild. Do not remove the socket by hand.
 
 ## Lifecycle
 
@@ -87,6 +102,8 @@ No logout or machine reboot is needed to install or start it.
 One service command runs at a time per installation. Its lock on
 `<install>/.service-command.lock` is released when the command ends, even when
 it is killed, so an interrupted command never blocks the next one.
+The stopped check creates this lock file if needed and takes the lock before
+checking smoke ownership. A lock file by itself does not indicate a service.
 
 Each installation has its own `dev.crewhub.source.<id>` label derived from its
 absolute directory, and a plist in `~/Library/LaunchAgents`. Commands verify both
@@ -150,6 +167,9 @@ The smoke check passes `--require-claim` on install. Older launchers reject
 that option before changing a service. Setup and cleanup also verify the
 recorded claim. Cleanup removes only the service with this run's claim.
 
+The smoke check takes the command lock first, acquires the claim lock and
+rechecks freshness while holding both. It releases the command lock before
+its own install command and retains the claim lock through verification.
 While the smoke check holds its `flock(2)` on `<install>/.service-claim.lock`,
 ordinary lifecycle commands are refused even before the claim file appears
 or if it disappears. Read-only status and log inspection remain available.

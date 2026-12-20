@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import smoke_source_install as smoke
@@ -28,8 +29,10 @@ class SmokeClaimTests(unittest.TestCase):
 
         with (
             patch.object(smoke.os, "environ", {}),
-            patch.object(smoke.os, "open", return_value=7),
-            patch.object(smoke.fcntl, "flock"),
+            patch.object(
+                smoke, "service_lock", side_effect=lambda *_: contextlib.nullcontext()
+            ),
+            patch.object(smoke, "require_fresh"),
             patch.object(smoke.secrets, "token_hex", return_value="smoke-claim"),
             patch.object(smoke.ServiceServer, "owns_service", return_value=False),
             patch.object(smoke.subprocess, "run", side_effect=legacy) as run,
@@ -41,7 +44,173 @@ class SmokeClaimTests(unittest.TestCase):
             ):
                 server.start()
             server.cleanup()
+            server.release()
             run.assert_called_once()
+
+
+class ServiceLockTests(unittest.TestCase):
+    """Model the two kernel locks and commands in memory, including the competing install."""
+
+    command = ".service-command.lock"
+    claim = ".service-claim.lock"
+
+    def setUp(self):
+        self.root = Path("/tmp/chl-ci.sample/install")
+        self.events = []
+        self.held = set()
+        self.busy = None
+        self.info = SimpleNamespace(st_mode=0o100600, st_uid=os.getuid(), st_nlink=1)
+        patches = contextlib.ExitStack()
+        self.addCleanup(patches.close)
+        for module, name, fake in (
+            (smoke.os, "open", self.open_lock),
+            (smoke.os, "fstat", lambda fd: self.info),
+            (smoke.os, "close", self.close_lock),
+            (smoke.os, "environ", {}),
+            (smoke.fcntl, "flock", self.flock),
+            (smoke.secrets, "token_hex", lambda _: "fake-claim"),
+        ):
+            patches.enter_context(patch.object(module, name, fake))
+        self.run = patches.enter_context(patch.object(smoke.subprocess, "run"))
+
+    def open_lock(self, path, flags, mode):
+        self.assertIn(path.name, (self.command, self.claim))
+        self.assertEqual(flags, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        self.assertEqual(mode, 0o600)
+        self.events.append(("open", path.name))
+        return path.name
+
+    def flock(self, fd, operation):
+        self.assertEqual(operation, smoke.fcntl.LOCK_EX | smoke.fcntl.LOCK_NB)
+        if self.busy == fd or fd in self.held:
+            raise BlockingIOError
+        self.held.add(fd)
+        self.events.append(("lock", fd))
+
+    def close_lock(self, fd):
+        self.held.discard(fd)
+        self.events.append(("close", fd))
+
+    def test_claim_is_acquired_under_the_command_lock_then_the_cli_can_take_it(self):
+        def recheck(root, *, service):
+            self.assertTrue(service)
+            if self.events:  # the first check is read-only, before any lock
+                self.assertEqual(self.held, {self.command, self.claim})
+                self.events.append("fresh")
+
+        def launcher(args, **kwargs):
+            self.assertEqual(self.held, {self.claim})
+            if args[1:] == INSTALL:
+                # The real CLI needs the command lock during its own install.
+                with smoke.service_lock(self.root / self.command, "busy"):
+                    self.assertEqual(
+                        kwargs["env"]["CREWHUB_SERVICE_CLAIM"], "fake-claim"
+                    )
+            if args[1:] == ["service", "status"]:
+                return subprocess.CompletedProcess(
+                    args, 1, "Service not installed.", ""
+                )
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        self.run.side_effect = launcher
+        with (
+            patch.object(smoke, "require_fresh", recheck),
+            patch.object(Path, "resolve", lambda path: path),
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "rmdir"),
+            patch.object(Path, "read_bytes", return_value=b"same config"),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(smoke.ServiceServer, "owns_service", return_value=True),
+            patch.object(
+                smoke,
+                "exercise_fresh",
+                side_effect=lambda root, service_server: service_server.start(),
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            smoke.exercise(self.root, service=True)
+        self.assertEqual(
+            self.events[:6],
+            [
+                ("open", self.command),
+                ("lock", self.command),
+                ("open", self.claim),
+                ("lock", self.claim),
+                "fresh",
+                ("close", self.command),
+            ],
+        )
+        self.assertEqual(
+            [call.args[0][1:] for call in self.run.call_args_list],
+            [INSTALL, ["setup-code"], ["service", "uninstall"], ["service", "status"]],
+        )
+        self.assertEqual(self.events[-1], ("close", self.claim))
+        self.assertFalse(self.held)
+
+    def test_a_busy_command_or_claim_never_reaches_a_service_action(self):
+        for busy in (self.command, self.claim):
+            self.busy = busy
+            with (
+                self.subTest(busy=busy),
+                self.assertRaisesRegex(smoke.SmokeFailure, "wait for"),
+            ):
+                smoke.ServiceServer(self.root)
+            self.assertFalse(self.held)
+            self.assertIn(("close", busy), self.events)
+            if busy == self.command:
+                self.assertNotIn(("open", self.claim), self.events)
+        self.run.assert_not_called()
+
+    def test_a_service_that_appears_before_the_locks_are_taken_blocks_the_smoke(self):
+        # The first preflight already passed. Now the ordinary install has left an
+        # orphan record, a plist, or a service log, even if its job isn't loaded.
+        for name in (".service-orphan.plist", "logs", "LaunchAgents"):
+
+            def appeared(path, name=name):
+                self.assertEqual(self.held, {self.command, self.claim})
+                if name == "LaunchAgents":
+                    return path.parent.name == name and path.suffix == ".plist"
+                return path.name == name
+
+            folder = SimpleNamespace(st_mode=0o40700, st_uid=os.getuid())
+            with (
+                self.subTest(name=name),
+                patch.object(smoke.sys, "platform", "darwin"),
+                patch.object(Path, "resolve", lambda path: path),
+                patch.object(Path, "home", return_value=Path("home")),
+                patch.object(Path, "lstat", return_value=folder),
+                patch.object(Path, "is_file", return_value=True),
+                patch.object(Path, "is_symlink", return_value=False),
+                patch.object(Path, "exists", appeared),
+                patch.object(Path, "is_dir", return_value=True),
+                patch.object(Path, "iterdir", return_value=iter(["service.log"])),
+                self.assertRaises(smoke.SmokeFailure),
+            ):
+                smoke.ServiceServer(self.root)
+            self.assertFalse(self.held)
+        self.run.assert_not_called()
+
+    def test_unsafe_or_unopenable_lock_is_refused_without_a_path(self):
+        for key, value in (
+            ("st_mode", 0o010600),
+            ("st_mode", 0o100622),
+            ("st_uid", -1),
+            ("st_nlink", 2),
+        ):
+            with (
+                self.subTest(key=key, value=value),
+                patch.object(self.info, key, value),
+                self.assertRaisesRegex(smoke.SmokeFailure, "safe service locks"),
+            ):
+                smoke.ServiceServer(self.root)
+            self.assertFalse(self.held)
+        with (
+            patch.object(smoke.os, "open", side_effect=OSError("internal path")),
+            self.assertRaisesRegex(smoke.SmokeFailure, "fresh disposable") as failure,
+        ):
+            smoke.ServiceServer(self.root)
+        self.assertNotIn("internal path", str(failure.exception))
+        self.run.assert_not_called()
 
 
 class SmokeSafetyTests(unittest.TestCase):
@@ -265,7 +434,8 @@ class SmokeSafetyTests(unittest.TestCase):
         ):
             smoke.exercise(self.root, service=True)
         self.assertIn("A service job may still be running", said.getvalue())
-        self.assertIn(f"{self.root / 'crewhub'} service uninstall", said.getvalue())
+        self.assertIn("./crewhub service uninstall", said.getvalue())
+        self.assertNotIn(str(self.root), said.getvalue())
         self.assertEqual(self.launcher_commands(), [INSTALL])
 
     def test_final_check_needs_an_explicit_not_installed_answer(self):

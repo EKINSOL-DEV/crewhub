@@ -161,6 +161,15 @@ verify_archive() {
   if command -v sha256sum >/dev/null; then sha256sum -c selected.sha256; else shasum -a 256 -c selected.sha256; fi
 }
 
+# Darwin tools: an executable may only be the Command Line Tools installer stub.
+if [ "$os" = darwin ]; then
+require_macos_python() {
+  local proof
+  proof=$(/usr/bin/python3 -I -B -c 'print("crewhub-python-ok")' 2>/dev/null) || proof=
+  [ "$proof" = crewhub-python-ok ] || fail 'Run xcode-select --install, finish installing Command Line Tools and retry.'
+}
+fi
+# End Darwin tools
 github_base=https://github.com
 origin=$github_base/EKINSOL-DEV/crewhub.git
 if [ ! -d "$install_dir/source/.git" ]; then
@@ -193,9 +202,21 @@ if [ ! -d "$install_dir/source/.git" ]; then
   # Darwin publication: no fallback. Only execute the helper in this staged checkout.
   if [ "$os" = darwin ]; then
     publisher=$staged/scripts/publish_source_macos.py
+    require_macos_python
+    (
+    # Keep recovery advice local to publication. The helper supplies its own
+    # specific refusal when the OS rejects the rename.
+    fail() {
+      if [ -n "$remedy" ]; then printf 'crewhub: %s, so %s.\n' "$1" "$remedy" >&2; fi
+      exit 1
+    }
+    remedy='run xcode-select --install, finish installing Command Line Tools and retry'
     [ -x /usr/bin/python3 ] || fail 'macOS needs Python 3 from Command Line Tools to publish source safely'
+    remedy='use a newer reviewed revision and retry'
     [ -f "$publisher" ] && [ ! -L "$publisher" ] && [ ! -L "$staged/scripts" ] || fail 'this checkout lacks the macOS exclusive publication helper'
+    remedy=
     /usr/bin/python3 -I -B "$publisher" "$staged" "$install_dir/source" || fail 'exclusive source publication failed'
+    )
   else
   mv "$staged" "$install_dir/source"
   # mv moves INTO a directory that appeared after the check instead of failing;
@@ -229,6 +250,9 @@ python_bin=$install_dir/source/services/api/.venv/bin/python
 # damaged or missing virtual environment must not skip the preflight.
 if [ "$os" = darwin ]; then
   verify_service=$service
+  if [ -e "$install_dir/.service-orphan.plist" ] || [ -L "$install_dir/.service-orphan.plist" ]; then
+    verify_service=yes
+  fi
   for path in .service-claim.lock .service-claim .service-command.lock logs/service.log; do
     if [ -e "$install_dir/$path" ] || [ -L "$install_dir/$path" ]; then verify_service=yes; fi
   done
@@ -236,18 +260,76 @@ if [ "$os" = darwin ]; then
      { [ ! -x "$python_bin" ] || [ -f "$install_dir/source/scripts/publish_source_macos.py" ]; }; then
     verify_service=yes
   fi
+  if [ ! -x "$python_bin" ]; then
+    require_macos_python
+    python_bin=/usr/bin/python3
+  fi
+  # A zero-byte executable can return success under Bash. Require a positive
+  # result from the actual socket probe and inspect the installed parser.
+  mac_probe=$("$python_bin" -I -B - "$install_dir" "$service" "$verify_service" <<'MAC_PROBE'
+import errno, os, socket, subprocess, sys
+from pathlib import Path
+
+def probe(root, requested, trace):
+    repair = "crewhub: Stop CrewHub, back up the installation and use a newer reviewed revision."
+    mode = "foreground"
+    if (root / "source/clients/source_service.py").is_file():
+        result = subprocess.run(
+            [sys.executable, "-E", "-s", "-B", str(root / "source/clients/source_runtime.py"),
+             "--root", str(root), "service", "check-stopped", "--help"],
+            capture_output=True,
+        )
+        if result.returncode or b"check-stopped" not in result.stdout:
+            sys.exit(repair)
+        if b"--check-ownership" in result.stdout.split():
+            mode = "ownership"
+        else:
+            # Older foreground runs can leave a command lock on their own.
+            markers = (".service-claim.lock", ".service-claim", ".service-orphan.plist", "logs/service.log")
+            if requested or any(os.path.lexists(root / name) for name in markers):
+                sys.exit(repair)
+            mode = "legacy"
+    elif trace:
+        sys.exit(repair)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(1)
+        try:
+            client.connect(str(root / "run/api"))
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ECONNREFUSED):
+                sys.exit("crewhub: Check access to the local socket and stop CrewHub before retrying.")
+        else:
+            sys.exit("crewhub: Before retrying, stop the foreground server with Ctrl+C or run "
+                     "/usr/bin/python3 -E -s -B source/clients/source_runtime.py --root . service stop "
+                     "from the installation directory.")
+    return "crewhub-socket-ok " + mode
+
+if __name__ == "__main__":
+    print(probe(Path(sys.argv[1]), sys.argv[2] == "yes", sys.argv[3] == "yes"))
+MAC_PROBE
+  )
+  case "$mac_probe" in
+    'crewhub-socket-ok ownership') verify_service=yes ;;
+    'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground') verify_service=no ;;
+    *) fail 'Repair the installed Python interpreter and retry the installation.' ;;
+  esac
 fi
 if [ "$os" = darwin ] && [ "$verify_service" = yes ]; then
   [ -f "$install_dir/source/clients/source_service.py" ] || fail 'cannot verify service ownership with this checkout'
   preflight=$python_bin
   if [ ! -x "$preflight" ]; then preflight=/usr/bin/python3; fi
+  ownership_proof=$(
   "$preflight" -E -s -B "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped --check-ownership
+  )
+  [ "$ownership_proof" = crewhub-ownership-ok ] || fail 'Repair the installed Python interpreter and retry the ownership check.'
 else
 # Retain the preflight for an older foreground checkout with no service state.
 if [ "$os" = darwin ] && [ -x "$python_bin" ] && [ -f "$install_dir/source/clients/source_service.py" ]; then
   "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped
 fi
 fi # Darwin ownership
+# Darwin already probed this socket with the selected interpreter.
+if [ "$os" != darwin ]; then
 if [ -x "$python_bin" ]; then
   "$python_bin" -I -c '
 import errno, socket, sys
@@ -264,6 +346,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
 elif [ -e "$install_dir/run/api" ]; then
   fail 'cannot check the existing socket without the installed Python; stop the server before repairing this install'
 fi
+fi # End socket selection
 
 # Ignore settings from an unrelated uv project, including user-level config files.
 while IFS= read -r uv_setting; do unset "$uv_setting"; done < <(compgen -v UV_)
