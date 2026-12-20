@@ -200,6 +200,7 @@ def compare(
 class StopReport:
     """What `stop` found: fixed numbers, the shutdown's own line."""
 
+    ran: bool = False  # the shadow was running when the stop came (False: it never started)
     worker_alive: bool = False  # the worker did not end within the deadline
     skipped: int = 0  # items never asked: still queued, or the rest of the batch in hand
     tainted: bool = False  # anything was lost or failed on this boot, the final write included
@@ -248,10 +249,11 @@ class Shadow:
         self.written = 0
 
     # lifecycle: whoever creates the shadow (the app's lifespan, in W3e-2) --------------------
-    def start(self) -> None:
-        """A boot row, then the worker. A database that refuses the boot row, or a thread that
-        cannot start, leaves the shadow OFF (nothing is queued). Single-use: a second start raises.
-        A `stop` that comes while this runs wins: nothing is published, admission stays closed."""
+    def start(self) -> bool:
+        """A boot row, then the worker; True when it is running. A database that refuses the boot
+        row, or a thread that cannot start, leaves the shadow OFF (nothing is queued) and says
+        False: the caller must not arm anything. Single-use: a second start raises. A `stop` that
+        comes while this runs wins: nothing is published, admission stays closed (False)."""
         with self._cond:
             if self._state != "new":
                 raise RuntimeError("a shadow is single-use: make a new one")
@@ -261,10 +263,10 @@ class Shadow:
             thread = threading.Thread(target=self._run, name="watchdog-shadow", daemon=True)
         except Exception as exc:  # noqa: BLE001 - the shadow is optional: off, one line
             self._give_up(exc)
-            return
+            return False
         with self._cond:
             if self._state != "starting":
-                return  # stopped meanwhile: the boot row stays, unclean, and nothing runs
+                return False  # stopped meanwhile: the boot row stays, unclean, and nothing runs
             self._boot, self._thread = boot, thread
             try:
                 thread.start()
@@ -272,8 +274,17 @@ class Shadow:
                 self._thread = None
                 self._state = "closed"
                 log.warning("watchdog shadow: off, it did not start (%s)", type(exc).__name__)
-                return
+                self._mark_unstarted(boot)
+                return False
             self._state = "running"
+        return True
+
+    def _mark_unstarted(self, boot: int) -> None:
+        """Best effort: the boot row of a worker that never ran is tainted, not left idle."""
+        try:
+            ev.record_batch(self._db, boot, [], [(FEATURE, "worker_failed", self._today())])
+        except Exception:  # noqa: BLE001, S110 - the row stays unclean, which is the safe side
+            pass
 
     def _give_up(self, exc: Exception) -> None:
         with self._cond:
@@ -294,6 +305,7 @@ class Shadow:
             if self._state in ("new", "starting"):
                 self._state = "closed"
                 return report
+            report.ran = self._state in ("running", "closing")
             if self._state == "running":
                 self._state = "closing"
             self._cond.notify_all()

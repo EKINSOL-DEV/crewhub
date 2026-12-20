@@ -69,7 +69,9 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
         return held["session"]  # type: ignore[no-any-return]
 
     shadow = Shadow(state.db, evaluator(session))
-    shadow.start()
+    if not shadow.start():  # nothing runs: say so on the shutdown line, arm nothing
+        dispatcher.shadow_report = ("failed", 0, 1)
+        return None
     cfg = WatchdogConfig.from_settings(settings)
     # the render sites (a stall's line, the notices) hand over what they rendered
     shadow_tap.arm(lambda raw: shadow.submit([to_item(raw, cfg)]))  # type: ignore[arg-type]
@@ -86,14 +88,19 @@ def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
         report = shadow.stop()
     except Exception:  # noqa: BLE001 - the shutdown goes on
         log.warning("watchdog shadow: the stop failed")
-        return None
+        report = None
     dispatcher = state.services.get(SERVICE_KEY)
     if isinstance(dispatcher, Dispatcher):
-        dispatcher.shadow_report = (
-            "hung" if report.worker_alive else "stopped",
-            report.skipped,
-            1 if report.tainted else 0,
-        )
+        if report is None:  # it was on, and its end is unknown: never "off", never "stopped"
+            dispatcher.shadow_report = ("hung", 0, 1)
+        elif not report.ran:
+            dispatcher.shadow_report = ("failed", 0, 1)
+        else:
+            dispatcher.shadow_report = (
+                "hung" if report.worker_alive else "stopped",
+                report.skipped,
+                1 if report.tainted else 0,
+            )
     return report
 
 

@@ -255,7 +255,7 @@ def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Databas
     shadow = started(db, lambda i: script[i.kind](i))
     assert shadow.submit([item(k) for k in ("same", "same", "diff", "gone", "boom")])
     report = shadow.stop(1.0)
-    assert report == ws.StopReport(worker_alive=False, skipped=0, tainted=False)
+    assert report == ws.StopReport(ran=True, worker_alive=False, skipped=0, tainted=False)
     assert counts(db) == {
         ("same", "equal"): 2,
         ("diff", "differ"): 1,
@@ -905,3 +905,59 @@ def test_the_required_coverage_names_every_kind_the_views_can_carry():
     # what the built-in decides from the facts: the other kinds answer a constant, on both sides
     constant = {"none", "resume", "onset_attention"}
     assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - constant
+
+
+# -- A5: a shadow that did not start is said so ----------------------------------------------------
+
+
+def app_state(db: Database) -> tuple[Any, Any]:
+    from crewhub_loops.hooks import Dispatcher, Registry
+    from crewhub_loops.hooks.specs import SPECS
+
+    dispatcher = Dispatcher(Registry(SPECS))
+    dispatcher.enablement_graph = object()
+    return SimpleNamespace(db=db, services={"hooks": dispatcher}, feature_states=None), dispatcher
+
+
+def test_a_start_that_fails_says_false_and_the_tap_is_never_armed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    from crewhub_loops.domain import shadow_tap
+
+    state, dispatcher = app_state(db)
+    on = Settings(watchdog_shadow="on")
+    real = ev.start_boot
+    monkeypatch.setattr(ev, "start_boot", lambda database: (_ for _ in ()).throw(OSError("full")))
+    assert shadow_setup.make_shadow(state, on) is None  # the boot row could not be written
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow_tap.offer(lambda: pytest.fail("the tap was armed for a shadow that did not start"))
+    monkeypatch.setattr(ev, "start_boot", real)  # and a thread that cannot start
+    monkeypatch.setattr(
+        threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no thread"))
+    )
+    dispatcher.shadow_report = ("off", 0, 0)
+    assert shadow_setup.make_shadow(state, on) is None
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow_tap.offer(lambda: pytest.fail("the tap was armed for a shadow that did not start"))
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+
+
+def test_the_shutdown_line_of_a_shadow_that_was_on_is_never_off_or_clean_by_default(db: Database):
+    state, dispatcher = app_state(db)
+
+    class Raises:
+        def stop(self) -> ws.StopReport:
+            raise RuntimeError("no")
+
+    class NeverRan:
+        def stop(self) -> ws.StopReport:
+            return ws.StopReport()
+
+    assert shadow_setup.end_shadow(Raises(), state) is None  # type: ignore[arg-type]
+    assert dispatcher.shadow_report == ("hung", 0, 1)
+    shadow_setup.end_shadow(NeverRan(), state)  # type: ignore[arg-type]
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow = started(db, lambda i: ok(i.core))
+    shadow_setup.end_shadow(shadow, state)
+    assert dispatcher.shadow_report == ("stopped", 0, 0)
