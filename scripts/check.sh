@@ -387,6 +387,8 @@ esac
 run "write road: GOVERNED_TABLES, WRITE_INVENTORY and their bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
 run "write sites: every governed write site is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
 run "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
+run "migration review: inventory and classifier cases" python3 -m unittest discover -s scripts -p test_check_migrations.py
+run "migration review: new core and plugin SQL against origin/develop (CL-893)" python3 scripts/check_migrations.py
 
 step "skills: each skill's served text is the reviewed text (scripts/check_skills.py)"
 python3 scripts/check_skills.py . || mark "skills: a skill text and its REVIEWED record disagree"
