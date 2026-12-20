@@ -1505,3 +1505,48 @@ def test_the_send_gate_is_the_same_with_and_without_a_collecting_shadow_and_off_
     assert off_gate and off_gate == asked  # the very same arguments, whichever path built them
     assert off_built == []  # no shadow: no capture function ran at all
     assert "_shadow_observation" in built and sink
+
+
+def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_pass_reads_nothing_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import ast
+
+    from crewhub_loops.domain import watchdog
+    from test_watchdog_nudge_package import planned_world
+
+    tree = ast.parse(Path(watchdog.__file__).read_text(encoding="utf-8"))
+    (tick,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_tick"]
+    guarded = [
+        branch
+        for node in ast.walk(tick)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None"
+        for branch in node.orelse
+    ]
+    copies = [
+        c
+        for c in ast.walk(tick)
+        if isinstance(c, ast.Call)
+        and ast.unparse(c.func) == "dict"
+        and any(k.arg == "open_delivery" for k in c.keywords)
+    ]
+    inside = [c for c in copies if any(c in list(ast.walk(b)) for b in guarded)]
+    assert copies and inside == copies  # every gate copy sits in the `else` of `sink is None`
+
+    built: list[str] = []
+    for name in ("_shadow_windows", "_shadow_planned"):
+        original = getattr(watchdog, name)
+
+        def watch(*a: Any, _n: str = name, _o: Any = original, **k: Any) -> Any:
+            built.append(_n)
+            return _o(*a, **k)
+
+        monkeypatch.setattr(watchdog, name, watch)
+    db = Database(":memory:")
+    migrated(db)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:
+        watchdog.planned_pass(
+            tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=None
+        )
+    assert built == []  # the pass with no sink never reads the shadow's history
