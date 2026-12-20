@@ -110,6 +110,30 @@ def test_swallowed_writes_under_no_home_fail_the_test(form: str) -> None:
         conftest._fail_stray_writes()
 
 
+def test_dir_fd_without_getpath_still_records_writes_when_simulating_darwin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conftest
+
+    home = Path.home()
+
+    def readlink(path: str) -> str:
+        assert path == "/proc/self/fd/42"
+        return str(home.parent)
+
+    def unsupported(*args: object) -> typing.NoReturn:
+        pytest.fail("the host has no F_GETPATH")
+
+    with monkeypatch.context() as fake:
+        fake.setattr(sys, "platform", "darwin")
+        fake.setattr(conftest, "fcntl", types.SimpleNamespace(fcntl=unsupported))
+        fake.setattr(os, "readlink", readlink)
+        conftest._record_stray_write("os.mkdir", (home.name, 0o700, 42))
+    assert conftest._stray_writes == [f"os.mkdir {home}"]
+    with pytest.raises(pytest.fail.Exception, match="tried to write under"):
+        conftest._fail_stray_writes()
+
+
 def test_the_write_recorder_ignores_reads_and_non_file_addresses() -> None:
     import conftest
 

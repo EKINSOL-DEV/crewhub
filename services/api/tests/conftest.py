@@ -1017,8 +1017,10 @@ def _write_path(event: str, args: tuple[Any, ...], index: int, name: str) -> str
             slot = _WRITE_DIR_FDS.get((event, index))
             fd = args[slot] if slot is not None and slot < len(args) else None
             if isinstance(fd, int) and fd >= 0:
-                if sys.platform == "darwin":
-                    raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+                # Tests can simulate another platform without changing the host's descriptors.
+                getpath = getattr(fcntl, "F_GETPATH", None)
+                if getpath is not None:
+                    raw = fcntl.fcntl(fd, getpath, bytes(1024))
                     parent = os.fsdecode(raw.partition(b"\0")[0])
                 else:
                     parent = os.readlink(f"/proc/self/fd/{fd}")
