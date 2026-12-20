@@ -377,9 +377,6 @@ PROCESS_MODULES = frozenset(
         "test_build_env",  # the repo's own build script run in tmp (`bash`)
         "test_build_tmp",  # the same
         "test_child_env",  # CL-639: ONE child Python reports the variables it inherits
-        "test_decode_worker_limit",  # a child Python proves the worker limit
-        "test_desktop_jobs_route",  # a fake `crewhub-sidecar` in the test's own folder
-        "test_desktop_sidecar",  # the sidecar's own script and a child Python, in tmp
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child
         "test_merge_sh_whole_file_list",  # CL-784: a copy of merge.sh in a tmp checkout (`git init`), with a FAKE gh on PATH (no real gh, token or PR)

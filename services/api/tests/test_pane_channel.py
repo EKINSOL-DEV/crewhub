@@ -718,33 +718,55 @@ def test_the_age_counts_from_the_poll_request_and_is_checked_before_every_post()
 
 
 def test_two_opens_at_once_cannot_both_win(monkeypatch: pytest.MonkeyPatch) -> None:
-    import time as _time
-
+    from crewhub_loops.api.errors import ApiError
     from crewhub_loops.domain import pane_channel as module
 
-    class Slow:  # the token is made AFTER the check and BEFORE the insert: the window of the race
-        @staticmethod
-        def token_urlsafe(n: int) -> str:
-            _time.sleep(0.01)
+    queued = []
+    results = []
+
+    class Gate:
+        """A reentrant lock that runs pending contenders at the first unlock."""
+
+        depth = 0
+
+        def __enter__(self) -> None:
+            self.depth += 1
+
+        def __exit__(self, *exc: object) -> None:
+            self.depth -= 1
+            if self.depth == 0 and queued:
+                pending = queued.copy()
+                queued.clear()
+                for contender in pending:
+                    contender()
+
+    chan = PaneChannel(clock=lambda: 1000.0, lock=Gate())
+
+    def attempt() -> None:
+        try:
+            chan.open(OWNER_ID, "s1", "sample", "hs_a", "s", "w1:p1", 1)
+        except ApiError as exc:
+            assert exc.code == "open_elsewhere"
+            results.append("refused")
+        else:
+            results.append("won")
+
+    class Contention:
+        """Queue two contenders between the duplicate check and the insert."""
+
+        scheduled = False
+
+        def token_urlsafe(self, n: int) -> str:
+            # A different caller must be excluded until the lease is visible.
+            assert chan.lock.depth > 0
+            if not self.scheduled:
+                self.scheduled = True
+                queued.extend([attempt, attempt])
             return "t" * n
 
-    monkeypatch.setattr(module, "secrets", Slow)
-    chan = PaneChannel(clock=lambda: 1000.0)
-    results: list[str] = []
-
-    def go() -> None:
-        try:
-            chan.open(OWNER_ID, "s1", "press-lead", "hs_a", "s", "w1:p1", 1)
-            results.append("won")
-        except Exception:  # noqa: BLE001
-            results.append("refused")
-
-    threads = [threading.Thread(target=go) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(results) == ["refused", "refused", "won"] and len(chan.leases) == 1
+    monkeypatch.setattr(module, "secrets", Contention())
+    attempt()
+    assert results == ["refused", "refused", "won"] and len(chan.leases) == 1
 
 
 def test_the_hosts_pane_thread_is_kept_restarted_when_it_dies_and_joined_on_shutdown(

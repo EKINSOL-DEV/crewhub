@@ -216,7 +216,9 @@ class DecodeWorker:
         rss_reader: Callable[[int], int | None] | None = None,
         rss_growth: int = DECODE_RLIMIT_AS,
         poll: float = WATCHDOG_POLL,
+        spawn: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     ) -> None:
+        self._spawn_child = spawn
         self.timeout = timeout
         self.max_pixels = max_pixels
         self.max_frames = max_frames
@@ -346,7 +348,7 @@ class DecodeWorker:
         self.generation += 1
         self._buf = b""
         self._ready = False
-        self._proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+        self._proc = self._spawn_child(
             self._command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -442,47 +442,51 @@ def claimed_data(tmp: Path) -> Path:
 # ---- S9c, the copier stops with its parent (item 3 of TASK 3) ------------------------------------------------------------------------------------------
 
 
-def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(tmp_path, monkeypatch) -> None:
-    """The shell holds the write end of the pipe that is the copier's fd 0; when it goes away (a Dock Quit, a logout, a kill) the read end sees EOF, SIGTERM
-    reaches the main thread, SystemExit(7) unwinds through the `finally` blocks and the copier leaves nothing. (In process: a real pipe, a real signal.)"""
+def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(monkeypatch) -> None:
+    """Deliver EOF during the copy. The real SIGTERM handler unwinds its cleanup."""
     import signal
-    import threading
-    import time
-    import types
+    from types import SimpleNamespace
 
-    data = claimed_data(tmp_path)
-    read_end, write_end = os.pipe()
-    events: list[str] = []
+    events = []
+    handlers = {}
+    pending = []
 
-    def blocked_copy(_data, version=""):  # noqa: ANN001, ANN202
+    def watch(*, target, daemon, name):
+        assert daemon and name == "parent-pipe"
+        return SimpleNamespace(start=lambda: pending.append(target))
+
+    def eof(fd, size):
+        assert fd == 0 and size > 0
+        events.append("eof")
+        return b""
+
+    def blocked_copy(_data, version=""):
         events.append("started")
         try:
-            for _ in range(400):  # at most 2 s: the pipe is closed after 10 ms
-                time.sleep(0.005)
-            raise AssertionError("the copy was never stopped")
+            pending.pop()()
+            pytest.fail("the copy was never stopped")
         finally:
             events.append("cleaned")
 
-    fake = types.SimpleNamespace(
+    fake = SimpleNamespace(
         copy_data=blocked_copy, Failure=copydata.Failure, NoRoom=copydata.NoRoom, KEEP=5
     )
-    monkeypatch.setattr(entry, "sibling", lambda _name: fake)
-    original = entry.stop_with_parent
-    monkeypatch.setattr(
-        entry, "stop_with_parent", lambda pid, pipe: original(pid, pipe, fd=read_end)
+    signals = SimpleNamespace(
+        SIGTERM=signal.SIGTERM,
+        SIG_IGN=signal.SIG_IGN,
+        signal=handlers.__setitem__,
+        raise_signal=lambda sig: handlers[sig](sig, None),
     )
-    before = signal.getsignal(signal.SIGTERM)
-    threading.Timer(0.01, os.close, [write_end]).start()
-    try:
-        with pytest.raises(SystemExit) as stopped:
-            entry.mode_copy_data(
-                types.SimpleNamespace(data_dir=str(data), parent_pipe=True, parent_pid=0)
-            )
-    finally:
-        signal.signal(signal.SIGTERM, before)
-        os.close(read_end)
+    monkeypatch.setattr(entry, "signal", signals)
+    monkeypatch.setattr(entry, "threading", SimpleNamespace(Thread=watch))
+    monkeypatch.setattr(entry, "os", SimpleNamespace(read=eof))
+    monkeypatch.setattr(entry, "require_own_folder", lambda *a, **kw: True)
+    monkeypatch.setattr(entry, "sibling", lambda _name: fake)
+    with pytest.raises(SystemExit) as stopped:
+        entry.mode_copy_data(SimpleNamespace(data_dir="/data", parent_pipe=True, parent_pid=0))
     assert stopped.value.code == entry.EXIT_STOPPED == 7
-    assert events == ["started", "cleaned"]
+    assert events == ["started", "eof", "cleaned"]
+    assert handlers[signal.SIGTERM] == signal.SIG_IGN
 
 
 def test_without_a_pipe_or_a_parent_pid_nothing_is_read_and_no_handler_is_installed() -> None:

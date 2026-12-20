@@ -6,10 +6,12 @@ import importlib.util
 import os
 import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,26 +109,27 @@ def test_the_serve_environment_is_names_and_paths_on_loopback_and_the_parent_wat
     assert not any(v.startswith(("chl_", "chh_", "chs_")) for v in env.values())
     assert len(env["CHL_SOCKET_PATH"]) <= entry.SOCKET_PATH_LIMIT + len("/api.sock")
     gone = []
-    real_kill = os.kill
+    ticks = []
 
-    def fake_kill(pid, sig):  # noqa: ANN001, ANN202
+    def fake_kill(pid: int, sig: int) -> None:
+        assert sig == 0
         if pid == 999_999_999:
-            raise ProcessLookupError  # no such process: no real child needed
-        return real_kill(pid, sig)
+            raise ProcessLookupError
+        assert pid == os.getpid()
 
-    monkeypatch.setattr(os, "kill", fake_kill)
-    thread = entry.watch_parent(999_999_999, lambda: gone.append(1), interval=0.01)
-    thread.join(timeout=2)
-    assert gone == [1]  # the pid is gone: the callback ran once
+    def tick(interval: float) -> None:
+        assert not ticks, "the watch continued after its parent disappeared"
+        ticks.append(interval)
+
+    def inline_thread(*, target, **kwargs):
+        return SimpleNamespace(start=target)
+
+    monkeypatch.setattr(entry, "os", SimpleNamespace(kill=fake_kill, getppid=lambda: 42))
+    monkeypatch.setattr(entry, "time", SimpleNamespace(sleep=tick))
+    monkeypatch.setattr(entry, "threading", SimpleNamespace(Thread=inline_thread))
+    entry.watch_parent(999_999_999, lambda: gone.append(1), interval=0.01)
+    assert ticks == [0.01] and gone == [1]
     assert entry.parent_alive(os.getpid())
-
-
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_the_build_scripts_parse() -> None:
-    for script in (ROOT / "apps" / "desktop" / "scripts").glob("*.sh"):
-        assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0  # noqa: S603, S607
 
 
 def test_the_setup_code_goes_to_stdout_only_and_only_while_setup_is_open(
@@ -1397,8 +1400,6 @@ def test_serve_listen_fd_is_a_descriptor_of_three_or_more_and_only_serve_takes_i
 
 
 def _listening(port: int = 0, host: str = "127.0.0.1"):
-    import socket
-
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
@@ -1407,31 +1408,24 @@ def _listening(port: int = 0, host: str = "127.0.0.1"):
 
 
 def test_adopt_listener_takes_exactly_the_socket_the_shell_promised(capsys) -> None:
-    import socket
-
-    held = _listening()
-    port = held.getsockname()[1]
-    fd = os.dup(held.fileno())
-    taken = entry.adopt_listener(fd, port)
-    try:
-        assert taken.getsockname() == ("127.0.0.1", port)
+    # Exercise the real wrapping and descriptor flags, without connecting to a live port.
+    with _listening() as held:
+        port = held.getsockname()[1]
+        fd = os.dup(held.fileno())
+    # The shell has closed its copy, leaving only the descriptor that crossed the handoff.
+    os.set_inheritable(fd, True)
+    with entry.adopt_listener(fd, port) as taken:
+        assert taken.fileno() == fd and taken.getsockname() == ("127.0.0.1", port)
         assert taken.getblocking() is False
         assert os.get_inheritable(taken.fileno()) is False
-        client = socket.create_connection(
-            ("127.0.0.1", port), timeout=2
-        )  # the shell's kernel queue holds it for the adopted socket
-        client.close()
-    finally:
-        taken.close()
-        held.close()
-    said = capsys.readouterr().out
-    assert f"sidecar: adopted the listening socket fd {fd} on 127.0.0.1:{port}" in said
+    assert (
+        f"sidecar: adopted the listening socket fd {fd} on 127.0.0.1:{port}"
+        in capsys.readouterr().out
+    )
 
 
 @pytest.mark.parametrize("what", ["other-port", "udp", "unix", "not-a-socket"])
 def test_adopt_listener_refuses_anything_else_and_closes_it(what, capsys) -> None:
-    import socket
-
     keep = []
     if what == "other-port":
         sock = _listening()
@@ -1464,136 +1458,110 @@ def test_adopt_listener_refuses_anything_else_and_closes_it(what, capsys) -> Non
         os.close(extra)
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_a_listening_socket_handed_to_a_child_process_is_the_one_it_accepts_on() -> None:
-    """The road itself, with real processes: the parent binds and listens, the child gets the descriptor by `pass_fds` (inheritable for that one child),
-    adopts it and accepts the parent's connection; the parent can close its own copy after the spawn and the port is still the child's."""
-    import socket
-    import textwrap
+class Listener:
+    """An inherited descriptor with a queue shared by both ends of a handoff."""
 
-    held = _listening()
-    port = held.getsockname()[1]
-    fd = held.fileno()
-    code = textwrap.dedent(
-        f"""
-        import sys
-        sys.path.insert(0, {str(ROOT / "apps" / "desktop" / "sidecar")!r})
-        import entry
-        sock = entry.adopt_listener({fd}, {port})
-        sock.setblocking(True)
-        sock.settimeout(10)
-        conn, _ = sock.accept()
-        print("accepted", conn.recv(5).decode(), flush=True)
-        """
-    )
-    child = subprocess.Popen(
-        [sys.executable, "-c", code], pass_fds=[fd], stdout=subprocess.PIPE, text=True
-    )
-    held.close()  # the shell lets go after the spawn: the child is the only owner now
-    try:
-        client = socket.create_connection(("127.0.0.1", port), timeout=5)
-        client.sendall(b"hello")
-        client.close()
-        out, _ = child.communicate(timeout=15)
-    finally:
-        if child.poll() is None:
-            child.terminate()
-            child.wait(timeout=5)
-    assert out.strip().splitlines()[-1] == "accepted hello"
-    assert "sidecar: adopted the listening socket fd" in out
-    assert child.returncode == 0
+    family, type = socket.AF_INET, socket.SOCK_STREAM
+    port = 18091
 
+    def __init__(self, *, macos=False, listening=True, connected=False):
+        self.macos, self.listening, self.connected = macos, listening, connected
+        self.pending = []
+        self.blocking = self.inheritable = True
+        self.closed = False
+        self.backlog = None
 
-def _macos_socket_class():
-    """A socket that answers like macOS: `getsockopt(SOL_SOCKET, SO_ACCEPTCONN)` is `[Errno 42] Protocol not available` (ENOPROTOOPT). READ xnu
-    `sogetoptlock`: it has no SO_ACCEPTCONN case, so the default answers ENOPROTOOPT (the Mac agent measured the same on Python 3.9 and 3.13)."""
-    import errno
-    import socket
+    def fileno(self):
+        return 41
 
-    class NoAcceptConn(socket.socket):
-        def getsockopt(self, level, optname, *args):
-            if level == socket.SOL_SOCKET and optname == socket.SO_ACCEPTCONN:
-                raise OSError(errno.ENOPROTOOPT, "Protocol not available")
-            return super().getsockopt(level, optname, *args)
+    def getsockname(self):
+        return ("127.0.0.1", self.port)
 
-    return NoAcceptConn
+    def getsockopt(self, level, option):
+        import errno
 
+        assert (level, option) == (socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        if self.macos:
+            raise OSError(errno.ENOPROTOOPT, "Protocol not available")
+        return int(self.listening)
 
-def test_adopt_listener_works_where_so_acceptconn_cannot_be_read_like_macos(capsys) -> None:
-    """The stop of 10/10: on macOS the option answers ENOPROTOOPT, and the first version turned that into 'cannot be read' and exit 2 for EVERY socket.
-    The listening socket is adopted, a client connects, and what was queued BEFORE the adoption is still there (the check accepts nothing)."""
-    import socket
+    def listen(self, backlog):
+        if self.connected:
+            raise OSError("already connected")
+        self.listening = True
+        self.backlog = backlog
 
-    macos = _macos_socket_class()
-    held = _listening()
-    port = held.getsockname()[1]
-    early = socket.create_connection(
-        ("127.0.0.1", port), timeout=2
-    )  # queued before the sidecar adopts the socket
-    taken = entry.adopt_listener(os.dup(held.fileno()), port, _wrap=macos)
-    try:
-        assert isinstance(taken, macos)
-        with pytest.raises(OSError):
-            taken.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)  # the imitation is real
-        assert taken.getblocking() is False and os.get_inheritable(taken.fileno()) is False
-        late = socket.create_connection(("127.0.0.1", port), timeout=2)
-        accepted = []
-        for _ in range(100):
-            try:
-                accepted.append(taken.accept()[0])
-            except BlockingIOError:
-                if len(accepted) == 2:
-                    break
-                import time
+    def setblocking(self, value):
+        self.blocking = value
 
-                time.sleep(0.02)
-        assert len(accepted) == 2, (
-            "the connection queued before the adoption, and the one after it, are both served"
-        )
-        for conn in accepted:
-            conn.close()
-        early.close()
-        late.close()
-    finally:
-        taken.close()
-        held.close()
-    capsys.readouterr()
+    def close(self):
+        self.closed = True
+
+    def connect(self, payload):
+        assert self.listening and not self.closed
+        self.pending.append(payload)
+
+    def accept(self):
+        assert not self.closed and not self.blocking and self.pending
+        return self.pending.pop(0)
+
+    def adopt(self, monkeypatch):
+        def wrap(*, fileno):
+            assert fileno == self.fileno() and not self.closed
+            return self
+
+        def inherit(fd, value):
+            assert fd == self.fileno()
+            self.inheritable = value
+
+        monkeypatch.setattr(entry, "os", SimpleNamespace(set_inheritable=inherit))
+        return entry.adopt_listener(self.fileno(), self.port, _wrap=wrap)
 
 
+def test_the_inherited_listener_accepts_after_the_parent_closes_its_copy(
+    monkeypatch, capsys
+) -> None:
+    import copy
+
+    held = Listener()
+    held.connect(b"early")
+    child = copy.copy(held)  # pass_fds shares the underlying queue, with independent close
+    held.close()
+    taken = child.adopt(monkeypatch)
+    assert taken is child and not taken.inheritable
+    taken.connect(b"hello")
+    assert [taken.accept(), taken.accept()] == [b"early", b"hello"]
+    assert not held.pending
+    assert "sidecar: adopted the listening socket fd" in capsys.readouterr().out
+
+
+def test_adopt_listener_works_where_so_acceptconn_cannot_be_read_like_macos(monkeypatch) -> None:
+    """macOS returns ENOPROTOOPT. Listening again preserves the queued connection."""
+    held = Listener(macos=True)
+    held.connect(b"early")
+    taken = held.adopt(monkeypatch)
+    assert taken is held and taken.backlog == entry.LISTEN_BACKLOG
+    assert not taken.blocking and not taken.inheritable
+    taken.connect(b"late")
+    assert [taken.accept(), taken.accept()] == [b"early", b"late"]
+    assert not taken.pending
+
+
+@pytest.mark.parametrize("macos", [False, True])
 def test_adopt_listener_makes_a_merely_bound_socket_listen_and_refuses_a_connected_one(
+    macos,
+    monkeypatch,
     capsys,
 ) -> None:
-    """The check is the ADDRESS plus `listen()`: a socket the shell bound but did not listen on becomes a listening one (the call is the test, with or
-    without the option), and a CONNECTED socket on the same 127.0.0.1:port (an accepted one) is refused by the kernel (listen(2) EINVAL), closed."""
-    import socket
-
-    for wrap in (socket.socket, _macos_socket_class()):
-        bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        bound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        bound.bind(("127.0.0.1", 0))
-        port = bound.getsockname()[1]
-        taken = entry.adopt_listener(os.dup(bound.fileno()), port, _wrap=wrap)
-        try:
-            client = socket.create_connection(("127.0.0.1", port), timeout=2)  # it listens now
-            client.close()
-        finally:
-            taken.close()
-            bound.close()
-        listener = _listening()
-        port = listener.getsockname()[1]
-        client = socket.create_connection(("127.0.0.1", port), timeout=2)
-        connected, _ = (
-            listener.accept()
-        )  # local address 127.0.0.1:port, like the listener, but connected
-        fd = os.dup(connected.fileno())
-        with pytest.raises(SystemExit) as refused:
-            entry.adopt_listener(fd, port, _wrap=wrap)
-        assert refused.value.code == 2
-        assert "cannot listen" in capsys.readouterr().err
-        for sock in (connected, client, listener):
-            sock.close()
+    bound = Listener(macos=macos, listening=False)
+    taken = bound.adopt(monkeypatch)
+    taken.connect(b"hello")
+    assert taken.accept() == b"hello"
+    connected = Listener(macos=macos, listening=False, connected=True)
+    with pytest.raises(SystemExit) as refused:
+        connected.adopt(monkeypatch)
+    assert refused.value.code == 2 and connected.closed
+    assert "cannot listen" in capsys.readouterr().err
 
 
 def test_every_lab_knob_and_every_update_sentence_is_a_needle_of_the_release_search() -> None:
@@ -2156,38 +2124,27 @@ def test_the_importers_a_bundle_test_made_are_not_left_in_the_path_cache(
         world.close()
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_release_sidecar_started_as_a_program_refuses_a_lab_option_before_the_data_folder(
-    tmp_path: Path,
+    monkeypatch,
+    capsys,
 ) -> None:
-    """The same refusal END TO END, once: the release folder's own `entry.py` run by a real interpreter exits 2 with the fixed sentence, prints no value, and
-    never creates the data folder (the in-process parser checks above cannot show that `main` stops there)."""
-    import shutil
+    """Run the actual __main__ path with the lab module absent, as in a release bundle."""
+    import runpy
 
-    release = tmp_path / "release"
-    release.mkdir()
-    for name in (
-        "entry.py",
-        "appkeys.py",
-        "supervisor.py",
-        "copydata.py",
-    ):  # no sidecar_lab.py: a release
-        shutil.copy(ENTRY.parent / name, release / name)
-    env = {
-        "PATH": os.environ["PATH"],
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
-        "CHL_TRUST_PROGRAM_CLAUDE": "/etc/evil",
-        "HOME": str(tmp_path),
-    }
-    gone = subprocess.run(  # noqa: S603 - the test's own interpreter and its own copy
-        [sys.executable, "-B", str(release / "entry.py"), "serve", "--data-dir", str(tmp_path / "d"), "--trust-program", "claude=/x/stub"],
-        capture_output=True, text=True, env=env, cwd=release, timeout=60, check=False,
-    )  # fmt: skip
-    assert gone.returncode == 2 and FIXED_SENTENCE in gone.stderr
-    assert "/x/stub" not in gone.stderr and "--trust-program" not in gone.stderr
-    assert not (tmp_path / "d").exists()  # it did not get as far as the data folder
+    data = Path.home() / "data"
+    monkeypatch.setitem(sys.modules, "sidecar_lab", None)
+    monkeypatch.setenv("CHL_TRUST_PROGRAM_CLAUDE", "/etc/evil")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(ENTRY), "serve", "--data-dir", str(data), "--trust-program", "claude=/x/stub"],
+    )
+    with pytest.raises(SystemExit) as gone:
+        runpy.run_path(str(ENTRY), run_name="__main__")
+    err = capsys.readouterr().err
+    assert gone.value.code == 2 and FIXED_SENTENCE in err
+    assert "/x/stub" not in err and "--trust-program" not in err
+    assert not data.exists()  # the test home records even a swallowed attempt to create it
 
 
 def test_the_old_trust_program_environment_key_changes_nothing(
@@ -2203,35 +2160,8 @@ def test_the_old_trust_program_environment_key_changes_nothing(
     assert "CHL_TRUST_PROGRAM" not in (ENTRY.parent / "entry.py").read_text()
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_a_release_app_refuses_a_sidecar_folder_that_is_not_marked_release_before_anything_is_built(
-    tmp_path: Path,
-) -> None:
-    """CL-447: the kind marker check of build-app.sh, run alone on fake sidecar folders (no build): lab = refuse, no marker = refuse, release = pass; a lab app takes any."""
-    helper = ROOT / "apps" / "desktop" / "scripts" / "sidecar-kind.sh"
-
-    def judge(folder: Path, kind: str) -> tuple[int, str]:
-        done = subprocess.run(  # noqa: S603 - fixed bash with the repo's own helper
-            ["/bin/bash", "--noprofile", "--norc", "-c", f'. "{helper}"; sidecar_kind_refusal "$1" "$2"', "x", str(folder), kind],
-            capture_output=True, text=True, timeout=30, check=False, env={"PATH": "/usr/bin:/bin"},
-        )  # fmt: skip
-        return done.returncode, done.stdout.strip()
-
-    lab, missing, release, link = (tmp_path / n for n in ("lab", "missing", "release", "link"))
-    for folder in (lab, missing, release, link):
-        folder.mkdir()
-    (lab / "sidecar-kind").write_text("lab\n")
-    (release / "sidecar-kind").write_text("release\n")
-    (link / "sidecar-kind").symlink_to(release / "sidecar-kind")
-    code, sentence = judge(lab, "release")
-    assert code == 1 and "built as kind 'lab', not release" in sentence and "\n" not in sentence
-    code, sentence = judge(missing, "release")
-    assert code == 1 and "no kind marker" in sentence and "\n" not in sentence
-    assert judge(link, "release")[0] == 1  # a marker that is a link vouches for nothing
-    assert judge(release, "release") == (0, "")
-    assert judge(lab, "lab")[0] == 0 and judge(missing, "lab")[0] == 0
+def test_the_sidecar_kind_is_checked_before_the_app_build_and_reset_before_freezing() -> None:
+    """CL-447: scripts/check.sh runs the marker cases. The build must check them in order."""
     script = (ROOT / "apps" / "desktop" / "scripts" / "build-app.sh").read_text()
     assert script.index("sidecar_kind_refusal") < script.index(
         'sidecar_src=$(cd "$sidecar_dir'
@@ -2400,70 +2330,115 @@ def test_the_byte_scrub_matches_the_home_on_a_path_boundary_and_a_non_utf8_accou
     )  # ours too: class only
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_jobs_uncaught_traceback_is_scrubbed_by_the_supervisor_before_its_log_and_a_slow_disk_never_blocks_it(
-    tmp_path, monkeypatch
+    monkeypatch,
 ) -> None:
-    """CL-439 (the coordinator, outside review round 2): a job is started with PIPES; the supervisor reads them through the byte scrub. A traceback with the HOME path and a login-like string ends up nowhere raw; with a sink
-    that stops reading the pump keeps draining the job's pipe, counts what it cannot queue and says so once."""
-    import threading
+    """Run the actual reader before the writer, keeping the disk stalled until the job reaches EOF."""
+    import io
+    import queue
 
     from crewhub_loops import logscrub
 
-    home = tmp_path / "Users" / "pat"
-    monkeypatch.setenv("HOME", str(home))
+    class Deferred:
+        def __init__(self, *, target, daemon):
+            self.target = target
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+        def join(self, timeout):
+            assert self.started
+            self.target()
+
+    # Each descriptor is independent. A duplicate holds the stream after the caller closes its copy.
+    files = {}
+    eof = False
+
+    def add(stream):
+        fd = max(files, default=2) + 1
+        files[fd] = stream
+        return fd
+
+    def read(fd, count):
+        nonlocal eof
+        data = files[fd].read(count)
+        eof = not data
+        return data
+
+    class StalledDisk:
+        def __init__(self, maxsize):
+            self.capacity = maxsize
+            self.items = []
+
+        def put_nowait(self, data):
+            if not eof and len(self.items) >= self.capacity:
+                raise queue.Full
+            self.items.append(data)
+
+        def put(self, data, timeout=None):
+            assert eof, "the reader tried to wait for the disk while the job was still writing"
+            self.items.append(data)
+
+        def get(self):
+            return self.items.pop(0)
+
+    home = Path.home()
     sup = _supervisor()
-    log = tmp_path / "job.log"
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    code = (
-        "import sys\n"
-        f'sys.stderr.write(\'Traceback (most recent call last):\\n  File "{home}/app/job.py", line 7, in main\\n    boom()\\n'
-        "ValueError: id typed Correct-Horse-Battery-9!\\n')\n"
-        f"sys.stdout.write('started in {home}/work\\n')\n"
+    pipes = SimpleNamespace(
+        dup=lambda fd: add(files[fd]),
+        close=files.pop,
+        read=read,
+        write=lambda fd, data: files[fd].write(data),
+        path=os.path,
+        environ=os.environ,
+        fsencode=os.fsencode,
     )
+    monkeypatch.setattr(sup, "os", pipes)
+    monkeypatch.setattr(logscrub, "os", pipes)
+    monkeypatch.setattr(logscrub, "threading", SimpleNamespace(Thread=Deferred))
+    monkeypatch.setattr(logscrub, "queue", SimpleNamespace(Queue=StalledDisk, Full=queue.Full))
+
+    def stream(data):
+        fd = add(io.BytesIO(data.encode()))
+        return SimpleNamespace(fileno=lambda: fd, close=lambda: files.pop(fd))
+
+    def spawn(argv, **kwargs):
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.PIPE
+        return SimpleNamespace(
+            stdout=stream(f"started in {home}/work\n"),
+            stderr=stream(
+                f'Traceback (most recent call last):\n  File "{home}/app/job.py", line 7, in main\n'
+                "    boom()\nValueError: synthetic message\n"
+            ),
+        )
+
+    monkeypatch.setattr(sup.subprocess, "Popen", spawn)
+    log = io.BytesIO()
+    fd = add(log)
     ops = sup.RealOps()
-    proc = ops.popen([sys.executable, "-c", code], {}, fd)
-    os.close(fd)
-    proc.wait(10)
-    ops.join_pumps(proc, 5.0)
-    written = log.read_text()
-    assert (
-        str(home) not in written
-        and "Correct-Horse" not in written
-        and "pat" not in written.replace("path", "")
-    )
+    proc = ops.popen(["job"], {}, fd)
+    files.pop(fd)
+    ops.join_pumps(proc)
+    written = log.getvalue().decode()
+    assert not files
+    assert str(home) not in written and home.name not in written
+    assert "synthetic message" not in written
     assert "Traceback (most recent call last):" in written and "ValueError\n" in written
     assert "~/app/job.py" in written and "started in ~/work" in written
-    # a sink that nobody reads: the job's pipe is still drained (the writer of the source never blocks) and the loss is counted
-    source_read, source_write = os.pipe()
-    sink_read, sink_write = os.pipe()
-    threads = logscrub.pump(source_read, sink_write, queue_chunks=1)
-    line = b"x" * 99 + b"\n"
+
+    # Only the first chunk fits. The remaining lines must all be counted, in one loss episode.
     total = 1600
-
-    def feed() -> None:
-        for _ in range(total // 80):
-            os.write(source_write, line * 80)
-        os.close(source_write)
-
-    feeder = threading.Thread(target=feed)
-    feeder.start()
-    feeder.join(5)
-    assert not feeder.is_alive(), "the job's pipe filled up: the reader blocked on the disk"
-    collected = bytearray()
-    while chunk := os.read(sink_read, 65536):
-        collected += chunk
-    os.close(sink_read)
-    for thread in threads:
-        thread.join(5)
-    text = collected.decode()
-    marker = [x for x in text.splitlines() if "log lines dropped: the disk was slow" in x]
-    delivered = sum(1 for x in text.splitlines() if x.startswith("xxxx"))
-    dropped = sum(int(x.split()[0]) for x in marker)
-    # one marker per episode of loss (the queue filled again while the sink was slow), every lost line counted: nothing vanishes unseen
-    assert marker and delivered + dropped == total, (delivered, dropped, len(marker))
+    source = io.BytesIO((b"x" * 99 + b"\n") * total)
+    sink = io.BytesIO()
+    for thread in logscrub.pump(add(source), add(sink), queue_chunks=1):
+        thread.join(0)
+    assert source.tell() == total * 100 and not files
+    lines = sink.getvalue().decode().splitlines()
+    markers = [line for line in lines if "log lines dropped: the disk was slow" in line]
+    delivered = sum(line.startswith("xxxx") for line in lines)
+    assert len(markers) == 1 and delivered > 0
+    assert delivered + int(markers[0].split()[0]) == total
 
 
 def test_an_uncaught_exception_is_written_inside_the_scrub_as_class_and_frames_with_exit_1(

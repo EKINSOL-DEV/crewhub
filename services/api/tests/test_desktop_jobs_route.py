@@ -3,7 +3,7 @@
 import json
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -301,21 +301,13 @@ ORIGIN = {"origin": "http://127.0.0.1:8000"}
 TEXT = (
     "/Users/x/.ssh " + SECRET
 )  # what the program may say in its free text: it must never come out
-# the fake `<data>/bin/crewhub-sidecar`: waits for `go` when asked to hold, then prints `said.json` (what `setup --json` prints)
-FAKE = 'd=$(dirname "$0")\necho "$@" > "$d/argv"\nwhile [ -e "$d/hold" ] && [ ! -e "$d/go" ]; do sleep 0.005; done\ncat "$d/said.json"\n'
 
 
 def make_app(tmp: Path, desktop: bool):  # noqa: ANN202
-    import stat as _stat
-
     from crewhub_loops.api.main import create_app
     from crewhub_loops.settings import Settings
 
     tool = tmp / "bin" / "crewhub-sidecar"
-    if desktop:
-        tool.parent.mkdir()
-        tool.write_text("#!/bin/sh\n" + FAKE)
-        tool.chmod(tool.stat().st_mode | _stat.S_IXUSR)
     settings = Settings(
         state_dir=tmp, db_path=Path(":memory:"), uploads_dir=tmp / "uploads", config_dir=GENERIC, watchdog_mode="off", owner_user_id=OWNER_ID,
         allowed_hosts=["127.0.0.1"], allowed_origins=["http://127.0.0.1:8000"], command_tool=tool if desktop else Path(),
@@ -333,7 +325,7 @@ def _this_computer(c: TestClient) -> None:
 
 @pytest.fixture
 def desktop(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
-    """A desktop app of its own for each test (own database, data folder and fake program): no test leaves a row or a file for the next."""
+    """A desktop app of its own for each test (own database and data folder): no test leaves a row or a file for the next."""
     mp = pytest.MonkeyPatch()
     tmp = tmp_path_factory.mktemp("assistant")
     mp.setenv("CHL_AGENT_HOME", str(tmp))
@@ -360,21 +352,43 @@ def as_(c: TestClient, who: Principal) -> None:
     c.app.dependency_overrides[current_principal] = lambda: who  # type: ignore[attr-defined]
 
 
-def finished(c: TestClient) -> dict:
-    import time
+class SetupProgram:
+    """Keep the real setup lock until the test runs the queued job. No thread or child to poll."""
 
-    deadline = time.monotonic() + 30  # only a hang guard: the test waits for the end state
-    while True:
-        run = c.get("/api/desktop/assistant").json()["run"]
-        # CL-418: `idle` right after an accepted start is "the status file is not readable yet"
-        # (twice seen under check.sh load): wait for the end state, not for "not running"
-        if run["state"] not in ("running", "idle") or time.monotonic() > deadline:
-            return run
-        time.sleep(0.005)
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, answer: str, steps: list[dict]) -> None:
+        import subprocess
+        from functools import partial
+        from types import SimpleNamespace
 
+        from crewhub_loops.domain import desktop_assistant as da
 
-def said(c: TestClient, answer: str, steps: list[dict]) -> None:
-    (c.tmp / "bin" / "said.json").write_text(json.dumps({"answer": answer, "steps": steps}))  # type: ignore[attr-defined]
+        self.pending: list[Callable[[], None]] = []
+        self.command: list[str] = []
+
+        def thread(*, target: Callable, args: tuple, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(start=lambda: self.pending.append(partial(target, *args)))
+
+        def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            self.command.extend(command)
+            stdout = json.dumps({"answer": answer, "steps": steps}).encode()
+            return subprocess.CompletedProcess(command, 0, stdout, b"")
+
+        # Replace only the setup module's references. The HTTP client uses threading too.
+        monkeypatch.setattr(
+            da, "threading", SimpleNamespace(Thread=thread, get_ident=da.threading.get_ident)
+        )
+        monkeypatch.setattr(
+            da,
+            "subprocess",
+            SimpleNamespace(
+                run=run, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
+            ),
+        )
+
+    def finish(self, c: TestClient) -> dict:
+        assert len(self.pending) == 1
+        self.pending.pop()()
+        return c.get("/api/desktop/assistant").json()["run"]
 
 
 def the_owner_and_boing_exist(c: TestClient) -> None:
@@ -395,17 +409,14 @@ def the_owner_and_boing_exist(c: TestClient) -> None:
         )
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
-    desktop: TestClient,
+    desktop: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from crewhub_loops.timeutil import now_iso
 
     c = desktop
-    said(
-        c,
+    program = SetupProgram(
+        monkeypatch,
         "ok",
         [
             {"step": "doctor", "answer": "ok", "detail": TEXT},
@@ -460,8 +471,9 @@ def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
         ).status_code in (400, 422), bad
     started = c.post("/api/desktop/assistant/setup", json=body, headers=ORIGIN)
     assert started.status_code == 202 and started.json()["run"]["state"] == "running"
-    run = finished(c)
-    assert (c.tmp / "bin" / "argv").read_text().split() == [  # type: ignore[attr-defined]
+    run = program.finish(c)
+    assert program.command == [
+        str(c.tmp / "bin" / "crewhub-sidecar"),  # type: ignore[attr-defined]
         *["cli", "setup", "--json", "--kind", "claude", "--model", "opus", "--effort", "medium"],
         *["--expect-lead", "boing", "--expect-session", "work"],
         *[
@@ -493,11 +505,8 @@ def test_the_owner_starts_the_assistant_and_the_page_gets_fixed_words_only(
     ] and "/Users" not in json.dumps([dict(a) for a in audited])
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_one_run_at_a_time_across_processes_and_time_alone_frees_nothing(
-    desktop: TestClient, tmp_path: Path
+    desktop: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import fcntl
     import os
@@ -506,9 +515,7 @@ def test_one_run_at_a_time_across_processes_and_time_alone_frees_nothing(
 
     c = desktop
     the_owner_and_boing_exist(c)  # this test's own plan to run: an owner and a named assistant
-    said(c, "no_herdr", [])
-    (c.tmp / "bin" / "hold").write_text("")  # type: ignore[attr-defined]
-    (c.tmp / "bin" / "go").unlink(missing_ok=True)  # type: ignore[attr-defined]
+    program = SetupProgram(monkeypatch, "no_herdr", [])
     as_(c, ADMIN)
     body = {
         "kind": "claude",
@@ -518,14 +525,13 @@ def test_one_run_at_a_time_across_processes_and_time_alone_frees_nothing(
     assert c.post("/api/desktop/assistant/setup", json=body, headers=ORIGIN).status_code == 202
     again = c.post("/api/desktop/assistant/setup", json=body, headers=ORIGIN)
     assert (again.status_code, again.json()["error"]["code"]) == (409, "running")
-    (c.tmp / "bin" / "go").write_text("")  # type: ignore[attr-defined]
-    assert finished(c)["answer"] == "no_herdr"
+    assert program.finish(c)["answer"] == "no_herdr"
     # a detached child that outlived the API: another process holds the lock (a `flock` on the file), the
     # status file is old and says `running`; a retry is refused however old the file is, and the page says running
     file = c.tmp / "runtime" / "setup-run.json"  # type: ignore[attr-defined]
     da.write_state(file, "running", 1_760_000_000)
     holder = os.open(c.tmp / "runtime" / da.LOCK_NAME, os.O_RDWR)  # type: ignore[attr-defined]
-    fcntl.flock(holder, fcntl.LOCK_EX)
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
         assert c.get("/api/desktop/assistant").json()["run"]["state"] == "running"
         held = c.post("/api/desktop/assistant/setup", json=body, headers=ORIGIN)
