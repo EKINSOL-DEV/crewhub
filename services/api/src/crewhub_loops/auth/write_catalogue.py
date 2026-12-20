@@ -80,6 +80,33 @@ GOVERNED: dict[str, Governed] = {
 
 # Not governed, with the reason (the event log and the rows derived from it, §2.7 item 7).
 EXEMPT: dict[str, Exempt] = {
+    "builtin_shadow_boots": Exempt(
+        "CL-859 W3e: a built-in shadow's evidence; only `domain/shadow_evidence.py` writes it",
+        ("boot_id", "started_at", "stopped_at", "accounted_at"),
+    ),
+    "builtin_shadow": Exempt(
+        "CL-859 W3e: counters of the shadow's comparisons; only raised, by trigger",
+        ("feature_id", "hook", "kind", "outcome", "day", "boot_id", "count"),
+    ),
+    "builtin_shadow_cases": Exempt(
+        "CL-859 W3e: one digest per non-equal or slow comparison; append-only by trigger",
+        (
+            "id",
+            "feature_id",
+            "hook",
+            "kind",
+            "outcome",
+            "slow",
+            "digest",
+            "day",
+            "boot_id",
+            "created_at",
+        ),
+    ),
+    "builtin_shadow_taints": Exempt(
+        "CL-859 W3e: evidence that was lost (a taint stops a window's approval); append-only",
+        ("id", "feature_id", "reason", "day", "boot_id", "created_at"),
+    ),
     "sqlite_sequence": Exempt("SQLite's own counter table", ("name", "seq")),
     "events": Exempt(
         "the event log: written only by `Tx.emit`, never a decision of a person",
