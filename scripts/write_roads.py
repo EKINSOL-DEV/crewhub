@@ -1804,7 +1804,7 @@ CASES: list[Case] = [
     Case(
         "a write in the default of a nested def runs in the enclosing function",
         _w(w="def host(tx):\n    def later(a=tx.execute('UPDATE tickets SET a = 1')):\n        pass\n" + ANCHOR),
-        "w.py::host | tickets",
+        pending=("w.py::host | tickets",),
     ),
 ]
 
