@@ -78,6 +78,49 @@ def test_an_ordinary_test_and_its_child_get_paths_under_the_never_made_folder_an
     assert seen["mkdir"] in ("PermissionError", "OSError") and not home.exists()
 
 
+@pytest.mark.parametrize(
+    "form", ["dir_fd", "rename_from", "rename_to", "relative", "uri", "socket"]
+)
+def test_swallowed_writes_under_no_home_fail_the_test(form: str) -> None:
+    """Send real audit events without writing a file, opening SQLite or binding a socket."""
+    import conftest
+
+    home = Path.home()
+    if form in ("dir_fd", "rename_from", "rename_to"):
+        fd = os.open(home.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if form == "dir_fd":
+                sys.audit("os.mkdir", home.name, 0o700, fd)
+            elif form == "rename_from":
+                sys.audit("os.rename", home.name, "new", fd, -1)
+            else:
+                sys.audit("os.rename", "old", home.name, -1, fd)
+        finally:
+            os.close(fd)
+    elif form == "relative":
+        sys.audit("open", os.path.relpath(home), "w", os.O_WRONLY)
+    elif form == "uri":
+        sys.audit(
+            "sqlite3.connect", home.as_uri().replace("never-made", "%6Eever-made") + "?mode=rwc"
+        )
+    else:
+        sys.audit("socket.bind", None, os.fsencode(home))
+    assert len(conftest._stray_writes) == 1
+    with pytest.raises(pytest.fail.Exception, match="tried to write under"):
+        conftest._fail_stray_writes()
+
+
+def test_the_write_recorder_ignores_reads_and_non_file_addresses() -> None:
+    import conftest
+
+    home = Path.home()
+    sys.audit("open", str(home), "r", os.O_RDONLY)
+    sys.audit("socket.bind", None, ("127.0.0.1", 0))
+    sys.audit("socket.bind", None, b"\0" + os.fsencode(home))
+    sys.audit("sqlite3.connect", home.parent.as_uri() + "-other/data")
+    assert not conftest._stray_writes
+
+
 @pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_a_child_python_that_inherits_the_environment_uses_paths_under_the_tests_temp_folder(
     tmp_path: Path,
