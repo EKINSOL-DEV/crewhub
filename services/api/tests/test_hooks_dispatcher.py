@@ -866,12 +866,23 @@ def test_the_shadow_setup_asks_only_through_run_targeted_on_a_reader() -> None:
     assert shadow_setup.SERVICE_KEY == HOOKS_SERVICE_KEY  # it names the key by value
     path = SRC / "watchdog" / "shadow_setup.py"
     tree = ast.parse(path.read_bytes())
+    # every USE of a dispatcher method's name, a call or a reference (`call = session.call` is the
+    # same reach as `session.call()`): not only the attribute of a Call
+    # (`mode` is also the plain data field `cfg.mode`: for that one name only a CALL counts)
+    nodes = list(ast.walk(tree))
     called = sorted(
-        n.func.attr
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr in dispatcher_methods
+        [
+            n.attr
+            for n in nodes
+            if isinstance(n, ast.Attribute) and n.attr in dispatcher_methods - {"mode"}
+        ]
+        + [
+            n.func.attr
+            for n in nodes
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "mode"
+        ]
     )
     assert called == ["run_targeted", "session"]
     # every spelling of a name: a bare name, an attribute (`tx.write_tx`), an imported name or

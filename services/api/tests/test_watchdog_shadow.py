@@ -1189,3 +1189,58 @@ def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
         "the window compares the built-in's answer on the cases core offers; the thresholds"
         " themselves (the 30 and 120 minutes, the grouping) are not proven in this window."
     )
+
+
+# -- A10: the setup that holds the dispatcher stays behind its two callers --------------------------
+
+
+def test_only_the_lifespan_and_the_runner_import_the_setup_and_only_for_what_they_need():
+    import ast
+
+    wanted = {"api/main.py": {"end_shadow", "make_shadow"}, "watchdog/runner.py": {"items_of"}}
+    src = SRC
+    users: dict[str, set[str]] = {}
+    for path in src.rglob("*.py"):
+        if path.name == "shadow_setup.py" or "shadow_setup" not in path.read_text():
+            continue
+        tree = ast.parse(path.read_text())
+        names: set[str] = set()
+        imports = False
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("shadow_setup"):
+                imports = True
+                names |= {a.name for a in n.names}  # `from ...shadow_setup import X`
+            elif isinstance(n, ast.ImportFrom) and any(a.name == "shadow_setup" for a in n.names):
+                imports = True  # the module itself: what it is used for is read below
+            elif isinstance(n, ast.Import) and any(
+                a.name.endswith("shadow_setup") for a in n.names
+            ):
+                imports = True
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Attribute) and ast.unparse(n.value).endswith("shadow_setup"):
+                names.add(n.attr)  # `shadow_setup.X`
+        if imports:
+            users[path.relative_to(src).as_posix()] = names
+    assert users == wanted
+    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow"}
+
+
+def test_the_evaluator_reaches_the_dispatcher_only_through_run_targeted_for_each_hook():
+    reached: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    class Spy:
+        """Any use of the session other than `run_targeted` is a name this class does not have."""
+
+        def run_targeted(self, *args: Any, **kwargs: Any) -> Any:
+            reached.append(("run_targeted", args, kwargs))
+            return ok(None)
+
+    evaluate = shadow_setup.evaluator(lambda: Spy())  # type: ignore[arg-type, return-value]
+    for hook in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge"):
+        evaluate(ws.Item(hook, "k", {"facts": 1}, None, project_id="pr_1"))
+    assert [(name, args[0]) for name, args, _ in reached] == [
+        ("run_targeted", hook)
+        for hook in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge")
+    ]
+    assert all(args[1] == "watchdog-nudge" for _, args, _ in reached)
+    assert all(kw == {"project_id": "pr_1", "facts": 1} for _, _, kw in reached)

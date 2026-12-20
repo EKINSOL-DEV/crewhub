@@ -26,6 +26,10 @@ from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import parse_iso, to_iso
 
 log = logging.getLogger(__name__)
+# what the two wiring modules (the lifespan and the runner) may take from here: nothing that holds
+# the dispatcher or its key. `test_watchdog_shadow.py` pins who imports this module and what for.
+__all__ = ["end_shadow", "items_of", "make_shadow"]
+
 # where the loader keeps the dispatcher (`hook_load.HOOKS_SERVICE_KEY`; a test pins they agree)
 SERVICE_KEY = "hooks"
 SESSION_MAX_AGE_S = (
