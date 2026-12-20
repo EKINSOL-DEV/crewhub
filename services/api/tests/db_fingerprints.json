@@ -1,6 +1,6 @@
 {
  "db/__init__.py::<file>": "ad2e13b69c4fc1fd",
- "db/connection.py::<file>": "21439199646f8947",
+ "db/connection.py::<file>": "c4a2764abefa0d23",
  "db/connection.py::AWAIT_SENTENCE": "3a5e4bc7e6146c6e",
  "db/connection.py::AuthorizerBusyError": "7d3155d3e350894b",
  "db/connection.py::AuthorizerBusyError.Pass:pass": "f8e211bd496e62be",
@@ -8,7 +8,9 @@
  "db/connection.py::Database.__init__": "7a10b4c591f76879",
  "db/connection.py::Database.authorizer_open": "d0fa1155ebf3cefe",
  "db/connection.py::Database.authorizing": "08880632805cdb88",
+ "db/connection.py::Database.checkpoint_on_start": "27c8e6a07c70093d",
  "db/connection.py::Database.close": "3565d29045f01a11",
+ "db/connection.py::Database.close_if_idle": "8785fc453ee3fc51",
  "db/connection.py::Database.exclusive": "ec684e0b67abb5ce",
  "db/connection.py::Database.lock_held": "f8f8ad355eddcd50",
  "db/connection.py::Database.owns": "eae4ef7d4bdde8b0",

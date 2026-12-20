@@ -92,7 +92,8 @@ async def put_sharing(
             principal.id,
             state.settings.owner_user_id,
             body.host,
-        )
+        ),
+        pending=state.services.setdefault("sharing_changes", set()),
     )
 
 
@@ -109,10 +110,18 @@ def _log_detached(task: "asyncio.Future[SharingOut]") -> None:
         )
 
 
-async def _unsplit(step: Coroutine[Any, Any, SharingOut]) -> SharingOut:
+async def _unsplit(
+    step: Coroutine[Any, Any, SharingOut],
+    *,
+    pending: set[asyncio.Future[SharingOut]] | None = None,
+) -> SharingOut:
     """Run `step` as a task of its own, shielded: if the caller is cancelled the step still
     runs to its end."""
     task = asyncio.ensure_future(step)
+    if pending is not None:
+        # A disconnected caller can leave a shielded database write behind at shutdown.
+        pending.add(task)
+        task.add_done_callback(pending.discard)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

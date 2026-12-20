@@ -1227,17 +1227,22 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 # -- A6: the producers stop before the shadow, and a late offer is counted --------------------------
 
 
-DEVELOP_SHUTDOWN = [  # `git show origin/develop:services/api/src/crewhub_loops/api/main.py`
+BOUNDED_SHUTDOWN = [
+    "deadline = clock.begin()",
     "sweeper.cancel()",
+    "provision_work.stop()",
     "if provisioner is not None:\n    provisioner.cancel()",
-    "if sharing is not None:\n    await sharing.shutdown()",
-    "recorder.stop()",
-    "observer.stop()",
-    "reader_log.flush(state.db, force=True)",
-    "await lifecycle.close()",
-    "watchdog.close()",
-    "uploads.close()",
-    "state.db.close()",
+    "if sharing is not None:\n    await close_sharing(clock, sharing.shutdown)",
+    "recorder.stop(timeout=min(2.0, clock.remaining()))",
+    "observer.stop(timeout=min(2.0, clock.remaining()))",
+    "try:\n    await lifecycle.close(deadline=deadline)\nfinally:\n"
+    "    watchdog_stopped = watchdog.close(deadline)\n"
+    "    uploads_stopped = uploads.close(deadline)\n"
+    "    safe = watchdog_stopped and (shadow is None or not shadow.worker_alive())"
+    " and provision_work.idle() and uploads_stopped"
+    " and lifecycle.workers_stopped() and (not clock.sharing_timed_out)"
+    " and all((t.done() for t in state.services.get('sharing_changes', ())))\n"
+    "    _finish_database(state.db, clock, safe=safe)",
 ]
 
 
@@ -1250,11 +1255,11 @@ def lifespan_finally() -> list[Any]:
     (lifespan,) = [
         n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
     ]
-    (final,) = [t.finalbody for t in ast.walk(lifespan) if isinstance(t, ast.Try) and t.finalbody]
+    (final,) = [t.finalbody for t in lifespan.body if isinstance(t, ast.Try) and t.finalbody]
     return list(final)
 
 
-def test_with_the_shadow_off_the_shutdown_is_develops_own_order_statement_for_statement():
+def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_statement():
     import ast
 
     final = lifespan_finally()
@@ -1263,11 +1268,24 @@ def test_with_the_shadow_off_the_shutdown_is_develops_own_order_statement_for_st
     ]
     assert not switched.orelse  # nothing runs on the OFF path but develop's own statements
     plain = [n for n in final if n is not switched]  # EVERY other node is compared
-    assert [ast.unparse(n) for n in plain] == DEVELOP_SHUTDOWN
+    assert [ast.unparse(n) for n in plain] == BOUNDED_SHUTDOWN
     # the ON path is ONE call, before the line that carries its end state
-    assert [ast.unparse(n) for n in switched.body] == ["end_shadow(shadow, state, watchdog.close)"]
+    assert [ast.unparse(n) for n in switched.body] == [
+        "end_shadow(shadow, state, watchdog.close, cutoff=deadline)",
+    ]
     order = [ast.unparse(n) for n in final]
-    assert order.index(ast.unparse(switched)) < order.index("await lifecycle.close()")
+    assert order.index(ast.unparse(switched)) < order.index(BOUNDED_SHUTDOWN[-1])
+
+
+def test_a_shadow_worker_can_finish_between_the_stop_report_and_database_close():
+    from types import SimpleNamespace
+
+    live = True
+    shadow = object.__new__(ws.Shadow)
+    shadow._thread = SimpleNamespace(is_alive=lambda: live)
+    assert shadow.worker_alive()
+    live = False
+    assert not shadow.worker_alive()
 
 
 def test_the_whole_on_shutdown_is_one_deadline_and_a_producer_that_did_not_stop_taints(
@@ -1506,6 +1524,13 @@ def test_the_shadows_stop_spends_what_is_left_of_the_one_deadline(
 
     shadow_setup.end_shadow(Spy(), state, lambda deadline: True)  # type: ignore[arg-type]
     assert 0 < given[0] <= 0.5
+
+    def stop(deadline: float) -> bool:
+        given.append(deadline)
+        return True
+
+    shadow_setup.end_shadow(Spy(), state, stop, cutoff=0.0)  # type: ignore[arg-type]
+    assert given[1:] == [0.0, 0.0]  # even the 50 ms grace cannot extend the signal budget
 
 
 # -- fix round 2: with no shadow core prepares nothing for one --------------------------------------

@@ -69,8 +69,10 @@ from crewhub_loops.domain.agent_validation import check_agent_home
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
+from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
+from crewhub_loops.shutdown import ShutdownClock
 from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
@@ -97,7 +99,7 @@ def build_state(settings: Settings) -> AppState:
     return AppState(settings=settings, db=db, bus=Bus())
 
 
-async def _provision(state: AppState) -> None:
+async def _provision(state: AppState, work: service_provision.ProvisionWork | None = None) -> None:
     """The key task of a service install (`service_provision.run`): it never stops the API, whatever
     happens to it."""
     secrets_dir = state.settings.service_config_dir / "secrets"
@@ -125,6 +127,7 @@ async def _provision(state: AppState) -> None:
             lambda: service_keys.DirKeystore(secrets_dir),
             label,
             on_tick=on_tick,
+            work=work,
             install_id=state.settings.install_id,  # CL-762: the record of the files it makes
         )
     except asyncio.CancelledError:
@@ -217,11 +220,33 @@ def assert_route_checks(app: FastAPI) -> None:
     assert_route_kinds_known(app)  # CL-615: after every other check, so each keeps its refusal
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
+    # A cancelled request can still own the lock. Never block on it for the final flush.
+    if not safe or not db.lock.acquire(blocking=False):
+        reader_log.warn_unflushed()
+        db.close_if_idle(workers_stopped=False)
+        return
+    try:
+        # A prune and a flush can each retry twice at 100 ms. Leave room for both and
+        # disable SQLite's own busy wait on this connection which is about to be closed.
+        if clock.remaining() > 0.45:
+            db.pragma("busy_timeout = 0")
+            reader_log.flush(db, force=True)
+        else:
+            reader_log.warn_unflushed()
+        db.close_if_idle(workers_stopped=True)
+    finally:
+        db.lock.release()
+
+
+def create_app(
+    settings: Settings | None = None, *, shutdown: ShutdownClock | None = None
+) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        clock = shutdown or ShutdownClock()
         state = build_state(settings)
         # CL-691: the three lists of owner-request operations are equal, or the start stops with
         # one sentence. HERE: the first point after the migrations (`build_state`), and before the
@@ -238,6 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "owner-request operations a newer version added are ignored (a rollback): %s",
                 ", ".join(newer),
             )
+        state.db.checkpoint_on_start()  # after schema checks, before any worker starts
         app.state.chl = state
         if feature_service.lane_wakes_forced_off():  # CL-467: a fixed sentence, no value
             logger.warning("lane wakes are forced off by the operator (the emergency brake is on)")
@@ -266,6 +292,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 logger.warning("the trust-file sweep failed: %s", type(exc).__name__)
         setup_auth(state)  # projects, users, agents from config; the features need their projects
         provisioner = None
+        provision_work = service_provision.ProvisionWork()
         if settings.service_profile:
             # CL-536 slice 6: a setup code shown earlier (a terminal, a scrollback) is worthless
             # from here on, before the first request is served; the install command asks for the
@@ -280,7 +307,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.to_thread(
                 service_provision.clear_attention_at_start, settings.socket_path.parent
             )
-            provisioner = asyncio.create_task(_provision(state))
+            provisioner = asyncio.create_task(_provision(state, provision_work))
         setup_links(state)  # after the seeds: the registry reads the project keys
         # CL-259: the plugin folders: their own tables, their routes (one sentence stops the start)
         # CL-858 S7: the lifecycle port; its timer starter is THIS module's `start_plugin_timers`,
@@ -323,24 +350,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             freeze_routes(app, assert_route_checks)
             yield
         finally:
+            deadline = clock.begin()
             sweeper.cancel()
+            # Cancelling the coroutine does not join a running provisioning tick.
+            provision_work.stop()
             if provisioner is not None:
                 provisioner.cancel()
             if sharing is not None:
-                await sharing.shutdown()
-            recorder.stop()
-            observer.stop()
-            reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
+                await close_sharing(clock, sharing.shutdown)
+            recorder.stop(timeout=min(2.0, clock.remaining()))
+            observer.stop(timeout=min(2.0, clock.remaining()))
             if shadow is not None:
                 # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
                 # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
-                # `lifecycle.close` prints carries its end state. With it off these lines do not
-                # exist and the order below is develop's own.
-                end_shadow(shadow, state, watchdog.close)
-            await lifecycle.close()  # the timers stop, then the plugins' undos (CL-273)
-            watchdog.close()
-            uploads.close()  # stops the janitor and kills the decode worker
-            state.db.close()
+                # `lifecycle.close` prints carries its end state.
+                end_shadow(shadow, state, watchdog.close, cutoff=deadline)
+            try:
+                await lifecycle.close(deadline=deadline)
+            finally:
+                watchdog_stopped = watchdog.close(deadline)
+                uploads_stopped = uploads.close(deadline)
+                safe = (
+                    watchdog_stopped
+                    and (shadow is None or not shadow.worker_alive())
+                    and provision_work.idle()
+                    and uploads_stopped
+                    and lifecycle.workers_stopped()
+                    and not clock.sharing_timed_out
+                    and all(t.done() for t in state.services.get("sharing_changes", ()))
+                )
+                _finish_database(state.db, clock, safe=safe)
 
     # No docs or schema routes: they sit outside `/api` guards' reach and list every route.
     app = FastAPI(

@@ -238,6 +238,7 @@ class DecodeWorker:
             sys.executable, "-I", "-B", str(Path(__file__).resolve()), str(rlimit_as),
         ]  # fmt: skip
         self._lock = threading.Lock()
+        self._shutdown_deadline: float | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._ready = False
         self._buf = b""
@@ -271,6 +272,8 @@ class DecodeWorker:
             job["thumb_out"] = os.fspath(thumb)
             job["thumb_size"] = thumb_size
         with self._lock:
+            if self._shutdown_deadline is not None:
+                raise DecodeRefusedError("worker_unavailable")
             if (
                 self._refuse_all
             ):  # known since the first greeting: no process is spawned for every upload
@@ -316,12 +319,30 @@ class DecodeWorker:
             return DecodeResult(int(answer["width"]), int(answer["height"]), int(answer["frames"]))
         raise DecodeRefusedError(str(answer.get("reason", "undecodable")))
 
-    def close(self) -> None:
-        with self._lock:
-            self._kill()
+    def close(self, deadline: float | None = None) -> bool:
+        """A server shutdown also prevents queued jobs and replacements from starting."""
+        if deadline is None:
+            with self._lock:
+                return self._kill()
+        self._shutdown_deadline = deadline
+        if not self._lock.acquire(blocking=False):
+            # A decode owns the lock while it reads from the child. Signal that exact process
+            # now, leaving pipe cleanup to the lock holder. A racing spawn checks the flag too.
+            proc = self._proc
+            if proc is not None:
+                proc.kill()
+            left = deadline - time.monotonic()
+            if left <= 0 or not self._lock.acquire(timeout=left):
+                return False
+        try:
+            return self._kill()
+        finally:
+            self._lock.release()
 
     # -- process management (call with the lock held) ----------------------------------------
     def _spawn(self) -> subprocess.Popen[bytes]:
+        if self._shutdown_deadline is not None:
+            raise DecodeRefusedError("worker_unavailable")
         self.generation += 1
         self._buf = b""
         self._ready = False
@@ -335,6 +356,9 @@ class DecodeWorker:
             close_fds=True,
             start_new_session=True,
         )
+        if self._shutdown_deadline is not None:  # stop arrived while Popen was starting
+            self._kill()
+            raise DecodeRefusedError("worker_unavailable")
         self._stderr = _StderrTail()
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, args=(self._proc, self._stderr), daemon=True
@@ -435,22 +459,32 @@ class DecodeWorker:
             self._unbounded_logged = True
             log.error("uploads: %s", why)
 
-    def _kill(self) -> None:
-        proc, self._proc, self._ready = self._proc, None, False
+    def _kill(self) -> bool:
+        proc, self._ready = self._proc, False
         self._rss_cap = None
         if proc is None:
-            return
+            return True
         proc.kill()
-        proc.wait()
+        deadline = self._shutdown_deadline
+        if deadline is None:
+            proc.wait()
+        else:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                return False  # keep the handle for a later non-blocking reap
+        self._proc = None
         for pipe in (proc.stdin, proc.stdout):
             if pipe is not None:
                 pipe.close()
+        return True
 
     def _replace(self) -> None:
         """Kill the current process and start its successor (ready in the background of the
         next job: `_ensure_ready` waits for its greeting outside the decode clock)."""
         self._kill()
-        self._spawn()
+        if self._shutdown_deadline is None:
+            self._spawn()
 
     def _read_line(self, deadline: float, watch: bool = False) -> dict[str, Any]:
         """One line of the worker's stdout. `watch`: while waiting, read the worker's resident

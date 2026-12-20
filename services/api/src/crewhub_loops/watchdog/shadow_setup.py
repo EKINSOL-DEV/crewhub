@@ -92,6 +92,8 @@ def end_shadow(
     shadow: Shadow | None,
     state: Any,
     stop_producers: Callable[[float], bool] | None = None,
+    *,
+    cutoff: float = float("inf"),
 ) -> StopReport | None:
     """Stop the producers, then the shadow, inside ONE deadline, and put the end state where the
     shutdown line reads it. Never raises.
@@ -102,7 +104,7 @@ def end_shadow(
     shadow nothing here runs at all (the lifespan's own order is then the old one)."""
     if shadow is None:
         return None
-    deadline = time.monotonic() + SHUTDOWN_BUDGET_S
+    deadline = min(cutoff, time.monotonic() + SHUTDOWN_BUDGET_S)
     if stop_producers is not None:
         try:
             stopped = stop_producers(deadline)
@@ -113,7 +115,8 @@ def end_shadow(
     # the tap stays armed through the stop: an offer that comes after it began is counted
     # (`stopped_early`), and it is cleared only when the stop is over
     try:
-        report = shadow.stop(max(0.05, deadline - time.monotonic()))
+        now = time.monotonic()
+        report = shadow.stop(max(0.0, min(cutoff - now, max(0.05, deadline - now))))
     except Exception:  # noqa: BLE001 - the shutdown goes on
         log.warning("watchdog shadow: the stop failed")
         report = None

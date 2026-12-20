@@ -100,6 +100,18 @@ def _maybe_prune(db: Database) -> None:
         prune(db)
 
 
+def warn_unflushed() -> None:
+    """Report the pending viewer hits when shutdown cannot safely flush them."""
+    # Snapshot the batch without waiting for the timer lock or consuming any rows.
+    hits = sum(entry[0] for entry in _counts.copy().values())
+    if hits:
+        log.warning(
+            "Shutdown skipped the final viewer log flush (%d pending %s)",
+            hits,
+            "hit" if hits == 1 else "hits",
+        )
+
+
 def flush(db: Database, *, force: bool = False) -> None:
     """Write the counted viewer rows in one transaction, at most once a minute (`force`: the
     API's stop). Also the hourly pruning: it runs here whatever the minute guard says, so the

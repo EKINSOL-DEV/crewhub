@@ -69,10 +69,19 @@ class Janitor:
         self._run_once(startup=True)  # before the first request: `.tmp` holds only leftovers
         self._thread.start()
 
-    def close(self) -> None:
+    def stop(self) -> None:
         self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def close(self, deadline: float | None = None) -> bool:
+        self.stop()
+        if self.is_alive():
+            left = 5.0 if deadline is None else min(5.0, deadline - time.monotonic())
+            if left > 0:
+                self._thread.join(timeout=left)
+        return not self.is_alive()
 
     def _run_once(self, *, startup: bool = False) -> None:
         try:

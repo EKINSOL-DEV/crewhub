@@ -294,6 +294,11 @@ class Shadow:
             self._state = "closed"
         log.warning("watchdog shadow: off, it did not start (%s)", type(exc).__name__)
 
+    def worker_alive(self) -> bool:
+        """A worker that missed its join can still finish during plugin shutdown."""
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
     def stop(self, join_s: float = STOP_JOIN_S) -> StopReport:
         """ONE monotonic deadline, taken at entry: taking the lock, the join and the abandonment all
         spend the same allowance. Touches no database. See the module's text."""
