@@ -19,9 +19,13 @@ import contextlib
 import functools
 import hashlib
 import inspect
+import io
 import itertools
+import os
 import re
+import stat
 import textwrap
+import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +59,7 @@ from permission_parity_world import (
     PROJECT_LEAD,
     VAULT,
     WHO,
+    MemoryExports,
     Probe,
     Watch,
     World,
@@ -67,6 +72,59 @@ from permission_parity_world import (
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
 # refused by the central dependencies before any route code: one test sends all of them to every road.
 PROBED = ("member", "admin", "agent", "designated_lead", "operator", "router")
+
+
+def test_exports_use_memfd_when_present_even_if_creation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = MemoryExports(Path("example"))
+    name = "reports.zip"
+    if hasattr(os, "memfd_create"):
+        fd = folder.create(name)
+        try:
+            assert isinstance(fd, int)
+            with os.fdopen(fd, "w+b") as writer:
+                writer.write(b"reports")
+            assert folder.response(folder.path / name).body == b"reports"
+        finally:
+            folder.discard(folder.path / name)
+
+    def refused(filename: str) -> int:
+        assert filename == name
+        raise OSError("creation refused")
+
+    monkeypatch.setattr(os, "memfd_create", refused, raising=False)
+    with pytest.raises(OSError, match="creation refused"):
+        folder.create(name)
+    assert not folder.names()
+
+
+def test_exports_without_memfd_keep_the_zip_until_discard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from crewhub_loops.domain import report_export
+
+    monkeypatch.delattr(os, "memfd_create", raising=False)
+    watch = Watch()
+    with in_memory(watch):
+        folder = report_export._open_exports_dir(Path("example"), create=True)
+        assert folder is not None
+        name = "reports.zip"
+        path = folder.path / name
+        stream = folder.create(name)
+        folder.close()
+        with (
+            report_export.os.fdopen(stream, "w+b") as writer,
+            zipfile.ZipFile(writer, "w") as archive,
+        ):
+            archive.writestr("report.txt", b"sample")
+        body = folder.response(path).body
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            assert archive.read("report.txt") == b"sample"
+        info = folder.lstat(name)
+        assert stat.S_ISREG(info.st_mode) and info.st_mtime > 0
+        assert info.st_size == path.stat().st_size == len(body)
+        report_export.discard(path)
+        assert not folder.names() and stream.closed
+    assert not watch.found
 
 
 @pytest.fixture(scope="module")
