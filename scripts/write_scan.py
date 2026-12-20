@@ -18,6 +18,8 @@ on the pinned list of generic executors. Nothing is skipped silently. What count
 - a PARAMETER used as a table (`f"UPDATE {table} ..."`) or as the whole text: the literal texts that EVERY
   call of that function gives it. A call is tied to the function through the import map (aliases
   included); a call whose target cannot be identified but has the same bare name rejects the inference.
+  Passing the function on by assignment or re-export can hide callers. A re-export leaves findings
+  from known callers intact but makes their parameter inference UNRESOLVED.
   A forwarding helper (`def run(tx, sql): tx.execute(sql)`) is the site of the texts its callers give; a
   caller whose text is not readable, or a helper nobody in the package calls, is UNRESOLVED. A method named
   like an execution call (`query`, `execute`...) is a conduit: its callers are execution calls themselves
@@ -126,6 +128,47 @@ def strip_comments(text: str) -> str:
             out.append(c)
             i += 1
     return "".join(out)
+
+
+# A second reading can add findings, never erase one. SQLite allows comments and
+# whitespace around a schema dot, and all four quoting styles for a table name.
+_SQL_TOKEN = re.compile(
+    r"""--[^\n]*|/\*.*?(?:\*/|\Z)|'(?:''|[^'])*'|"(?:""|[^"])*"|"""
+    r"""\x60(?:\x60\x60|[^\x60])*\x60|\[[^\]]*\]|\{\}|[\w$]+|\S""",
+    re.DOTALL,
+)
+
+
+def sqlite_words(text: str) -> str:
+    """Keep identifier-shaped quoted tokens. Nothing inside a literal is a verb or comment."""
+    words = []
+    for token in _SQL_TOKEN.findall(text):
+        if token.startswith(("--", "/*")):
+            continue
+        if token[0] in "'\"[\x60":
+            name = token[1:-1]
+            token = f'"{name}"' if re.fullmatch(r"\w+", name) else "?"
+        words.append(token)
+    return " ".join(words).replace(" . ", ".")
+
+
+def _targets(pattern: re.Pattern[str], text: str) -> set[tuple[str, str]]:
+    return {((m[1] or "").lower(), m[2].lower()) for m in pattern.finditer(text)}
+
+
+def write_targets(text: str) -> set[tuple[str, str]]:
+    """Migration pins and trigger reachability include every original target."""
+    return _targets(WRITE_SQL, strip_comments(text)) | _targets(WRITE_SQL, sqlite_words(text))
+
+
+def _literal_writes(text: str) -> Iterator[tuple[str, str]]:
+    """Keep even repeated original reports, then add newly recognized targets."""
+    seen = set()
+    for m in UPPER_SQL.finditer(text):
+        target = ((m[1] or "").lower(), m[2].lower())
+        seen.add(target)
+        yield target
+    yield from sorted(_targets(UPPER_SQL, sqlite_words(text)) - seen)
 
 
 OWN_STOP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -258,12 +301,18 @@ class Scanner:
         self.consumed: set[int] = set()
         self._modules: set[str] = set()
         self._local_cache: dict[int, dict[str, list[Entry]]] = {}
+        self._inferred: set[str] = set()
+        self._imported_names: set[tuple[str, str]] = set()
+        self._exports: dict[tuple[str, str], set[str]] = defaultdict(set)
 
     # -- reading the package -----------------------------------------------------------------
 
     def add_module(self, module: str, source: str) -> None:
         tree = ast.parse(source)
-        self._modules.add(module.removesuffix(".py"))
+        path = module.removesuffix(".py")
+        self._modules.add(path)
+        parent, _, name = path.rpartition("/")
+        export_path = parent if name == "__init__" else path
         self.consts[module] = _constants(tree.body)
         self.trees[module] = tree
         imports: dict[str, tuple[str, str | None]] = {}
@@ -285,6 +334,10 @@ class Scanner:
                 )
                 for a in node.names:
                     bind_into(table, dup, a.asname or a.name, (base, a.name) if base is not None else ("?", a.name))
+                    if base is not None:
+                        self._imported_names.add((base, a.name))
+                        if table is imports:
+                            self._exports[(export_path, a.asname or a.name)].add(f"{base}.py::{a.name}")
             elif isinstance(node, ast.Import):
                 for a in node.names:
                     name = a.asname or a.name.split(".")[0]
@@ -795,6 +848,7 @@ class Scanner:
             out.extend(t)
             if len(out) > MAX_TEXTS:
                 return None
+        self._inferred.add(fn.ident)
         return out
 
     def _unknown_caller(self, fn: Fn) -> bool:
@@ -842,10 +896,21 @@ class Scanner:
             self._forwarded(unit)
         for unit in self.funcs.values():
             self._second_net(unit)
+        self._check_reexports()
         for unit in self.funcs.values():
             lambdas = sum(isinstance(n, ast.Lambda) for n in unit.nodes)
             if lambdas > 1 and unit.writes:
                 self._fail(unit, unit.nodes[0], f"{lambdas} lambdas with one name write: one issuer, no telling them apart")
+
+    def _check_reexports(self) -> None:
+        """A second import or an untied attribute can reach a function under another name.
+        Refuse after classification so the writes from known callers are still reported."""
+        for binding, targets in self._exports.items():
+            attr = ("attr", binding[1])
+            if binding in self._imported_names or self.unknown_by_kind.get(attr) or self.name_uses.get(attr):
+                for ident in sorted(targets & self._inferred):
+                    fn = self.funcs[ident]
+                    self._fail(fn, fn.nodes[0], "a re-export can hide callers of this function")
 
     def _index_uses(self) -> None:
         """Every use of a name that is not a call of it: ("name", bare) for a bare Name, ("attr", bare) for
@@ -1080,6 +1145,15 @@ class Scanner:
         for raw in texts:
             for text in self._statements(strip_comments(raw)):
                 self._classify_one(unit, call, text)
+            extra = _targets(WRITE_SQL, sqlite_words(raw)) - _targets(WRITE_SQL, strip_comments(raw))
+            for schema, table in sorted(extra):
+                if table == "{}":
+                    self._fail(unit, call, "the table of a write is a placeholder")
+                elif table not in NOT_TABLES and schema != "temp":
+                    unit.writes.add(table)
+                    unit.write_calls.append((call, table))
+                    if schema == "main":
+                        unit.main_writes.add(table)
 
     def _classify_one(self, unit: Fn, call: ast.AST, text: str) -> None:
         head = re.match(r"(\w+)", text)
@@ -1303,8 +1377,7 @@ class Scanner:
                     continue
                 if id(node) in docs or id(node) in self.consumed:
                     continue
-                for m in UPPER_SQL.finditer(node.value):
-                    schema, table = (m.group(1) or "").lower(), m.group(2).lower()
+                for schema, table in _literal_writes(node.value):
                     if table != "{}" and table not in NOT_TABLES and schema != "temp":
                         unit.writes.add(table)
                         if not self._placed(unit, node):

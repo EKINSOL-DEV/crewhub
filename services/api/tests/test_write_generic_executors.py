@@ -7,6 +7,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,13 +104,38 @@ def test_a_plugin_reader_refuses_a_governed_write(method: str) -> None:
     assert [tuple(r) for r in db.query("SELECT * FROM tickets")] == [(1, "core")]
 
 
-def test_a_plugin_migration_refuses_a_governed_table() -> None:
+def test_a_plugin_migration_refuses_a_governed_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _plugin_world()
+    with db.write() as conn:
+        conn.execute("INSERT INTO ticket_labels VALUES ('1', 'core')")
+        conn.execute(
+            "CREATE TABLE plugin_schema (plugin_id TEXT PRIMARY KEY, version INTEGER, checksum TEXT)"
+        )
+    create = "CREATE TABLE p_mine_a (x INTEGER);"
     for sql in (
         *GOVERNED_WRITES,
         "CREATE TRIGGER p_mine_t AFTER INSERT ON p_mine_a BEGIN UPDATE tickets SET title = 'x'; END",
     ):
         with pytest.raises(PluginError):
             plugin_migrations.check_statement("mine", sql)
+        # Fake just the file. The real runner must roll back the allowed first statement and
+        # refuse the second before execution, even if a later rollback could hide the write.
+        script = f"{create}\n{sql};"
+        migration = SimpleNamespace(
+            name="001_mine.sql", read_text=lambda text=script: text, read_bytes=script.encode
+        )
+        monkeypatch.setattr(plugin_migrations, "discover", lambda _, file=migration: [(1, file)])
+        with db.exclusive("test: observe migration execution and compare schema and data") as conn:
+            before = list(conn.iterdump())
+            seen: list[str] = []
+            conn.set_trace_callback(seen.append)
+            try:
+                with pytest.raises(PluginError):
+                    plugin_migrations.apply(db, "mine", Path("mine"))
+            finally:
+                conn.set_trace_callback(None)
+            assert create in seen and not any(sql in statement for statement in seen)
+            assert not conn.in_transaction and list(conn.iterdump()) == before
     plugin_migrations.check_statement("mine", "UPDATE p_mine_a SET x = 1")  # its own table is fine
 
 
@@ -137,10 +163,6 @@ def test_the_program_migrations_are_the_shipped_files_and_governed_writes_are_pi
     found = {
         p.name
         for p in MIGRATIONS_DIR.glob("*.sql")
-        if {
-            m.group(2).lower()
-            for m in ws.WRITE_SQL.finditer(ws.strip_comments(p.read_text("utf-8")))
-        }
-        & set(GOVERNED)
+        if {table for _schema, table in ws.write_targets(p.read_text("utf-8"))} & set(GOVERNED)
     }  # the scanner's own reading of a write (`UPDATE OR IGNORE`, `main.`, quotes, brackets), no second regex
     assert found == pinned
