@@ -443,15 +443,15 @@ def _shadow_delivery(
     """CL-859 W3e-2d: hand the shadow one revalidation by mode (see `ShadowDelivery`). Reads the
     ticket's key and project only when a shadow is armed; no config = nothing to ask."""
 
-    def make() -> object:
+    def make() -> object | None:
         found = reader.query_one("SELECT key, project_id FROM tickets WHERE id = ?", (ticket_id,))
         if cfg is None or found is None:
-            raise LookupError  # nothing to ask (swallowed by the tap)
+            return None  # nothing to ask: not a loss
         return ShadowDelivery(
             reason, str(found["key"]), str(found["project_id"]), utcnow(), cfg.mode, allowed
         )
 
-    shadow_tap.offer(make)
+    shadow_tap.offer(make, "delivery_check", reason, in_tx=True)
 
 
 def nudging_allowed(
@@ -797,7 +797,10 @@ def claim(
     """Claim the oldest due delivery: new `attempt_id`, 120 s lease. `None` when nothing is due.
     With `reason` only that kind is claimed, so a fast path for one kind skips the rest."""
     moment = now or utcnow()
-    with write_tx(db, bus) as tx:
+    with (
+        shadow_tap.scope(),
+        write_tx(db, bus) as tx,
+    ):  # what the shadow is offered waits for the commit
         if identity_migration.dispatch_paused(tx):
             return None  # an identity migration holds the freeze: claims answer 204
         while True:
@@ -1087,7 +1090,7 @@ def started(
     outcome = ""
     reason: str | None = None
     moment = now or utcnow()
-    with write_tx(db, bus) as tx:
+    with shadow_tap.scope(), write_tx(db, bus) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
@@ -1665,7 +1668,7 @@ def claim_notification(
     # by an admin switching the flag off: they see it on and claim, or off and withdraw.
     outcome = ""
     claim_id = new_id("nc_")
-    with write_tx(db) as tx:
+    with shadow_tap.scope(), write_tx(db) as tx:
         row = tx.query_one(
             "SELECT n.*, d.reason AS delivery_reason, COALESCE(n.ticket_id, d.ticket_id) AS tid"
             " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id WHERE n.id = ?",

@@ -1,39 +1,103 @@
 """CL-859 W3e-2c: the one place where a render site hands the shadow what it rendered.
 
 A line is made where it is made (a stall's message when postman sends it, a notice when it is
-shown): the site calls `offer(make)` right after it has its text. With no shadow, `offer` is one
-global read. With one, `make` builds a plain frozen `ShadowCompose` (the inputs, core's own text and
-recipient) and the shadow's setup (`watchdog/shadow_setup.py`, the only module that knows the
-hooks) turns it into a question. Nothing here raises into a caller, and nothing of core's output is
-read back."""
+shown): the site calls `offer(make, hook, kind)` right after it has its text. With no shadow,
+`offer` is one global read. With one, `make` builds a plain frozen `ShadowCompose` or
+`ShadowDelivery` (the inputs, core's own answer) and the shadow's setup
+(`watchdog/shadow_setup.py`, the only module that knows the hooks) turns it into a question.
+Nothing here raises into a caller, and nothing of core's output is read back.
+
+* A `make` that cannot build its record is a LOSS, not silence: the sink gets a `ShadowLost`
+  (hook, kind) and the shadow counts it and taints its boot. A `make` that returns None has
+  nothing to ask (a ticket that is gone, no config): not a loss.
+* A record made INSIDE a write transaction waits (`in_tx=True` within a `scope()`): it is handed
+  over only after that transaction committed, and dropped when it did not. So the worker never
+  competes with the producer's own write lock for a decision that may be rolled back.
+* The tap belongs to the shadow that armed it (`arm(sink, owner)`, `disarm(owner)`): a second
+  app in the same process cannot disarm, or be disarmed by, another's."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 
 _sink: Callable[[object], None] | None = None
+_owner: object | None = None
+_local = threading.local()
 
 
-def arm(sink: Callable[[object], None]) -> None:
-    global _sink  # noqa: PLW0603 - the one switch of the tap, set at start and cleared at stop
-    _sink = sink
+@dataclass(frozen=True)
+class ShadowLost:
+    """A comparison that could not be built: the shadow counts it (skipped) and taints its boot."""
+
+    hook: str
+    kind: str
 
 
-def disarm() -> None:
-    global _sink  # noqa: PLW0603
-    _sink = None
+def arm(sink: Callable[[object], None], owner: object | None = None) -> None:
+    global _sink, _owner  # noqa: PLW0603 - the one switch of the tap, set at start, cleared at stop
+    _sink, _owner = sink, owner
 
 
-def offer(make: Callable[[], object]) -> None:
+def disarm(owner: object | None = None) -> None:
+    """Clear the tap; with an owner, only when that owner is the one that armed it."""
+    global _sink, _owner  # noqa: PLW0603
+    if owner is not None and owner is not _owner:
+        return
+    _sink, _owner = None, None
+
+
+def armed() -> bool:
+    return _sink is not None
+
+
+def _hand(raw: object) -> None:
     sink = _sink
     if sink is None:
         return
     try:
-        sink(make())
+        sink(raw)
     except Exception:  # noqa: BLE001, S110 - the shadow is never worth a line
         pass
+
+
+def offer(make: Callable[[], object | None], hook: str, kind: str, *, in_tx: bool = False) -> None:
+    if _sink is None:
+        return
+    try:
+        raw = make()
+    except Exception:  # noqa: BLE001 - counted, never raised: a comparison that was lost
+        raw = ShadowLost(hook, kind)
+    if raw is None:
+        return
+    pending = getattr(_local, "pending", None)
+    if in_tx and pending is not None:
+        pending.append(raw)
+    else:
+        _hand(raw)
+
+
+@contextmanager
+def scope() -> Iterator[None]:
+    """Wrap a write transaction (`with scope(), write_tx(...)`): what is offered `in_tx` inside is
+    handed over after the commit, and thrown away when the block raised."""
+    if _sink is None:
+        yield
+        return
+    outer = getattr(_local, "pending", None)
+    box: list[object] = []
+    _local.pending = box
+    try:
+        yield
+    except BaseException:
+        _local.pending = outer
+        raise
+    _local.pending = outer
+    for raw in box:
+        _hand(raw)
 
 
 @dataclass(frozen=True)

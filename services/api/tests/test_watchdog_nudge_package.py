@@ -1769,7 +1769,7 @@ def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_t
     assert differing == []
     assert [r.core_text for r in raws] == plain  # what the shadow compared is what was said
     # nothing is handed over while no shadow is armed
-    shadow_tap.offer(lambda: pytest.fail("built with no shadow"))
+    shadow_tap.offer(lambda: pytest.fail("built with no shadow"), "compose_nudge", "stall")
 
 
 def delivery_world(tmp_path: Path) -> tuple[Database, dict[str, str]]:

@@ -176,7 +176,9 @@ def _compose_of(
 def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen: dict[str, Any] = {}
     out = _attention_text(reader, row, now, seen)
-    shadow_tap.offer(lambda: _compose_of("attention", row, now, out, seen))
+    shadow_tap.offer(
+        lambda: _compose_of("attention", row, now, out, seen), "compose_nudge", "attention"
+    )
     return out
 
 
@@ -213,7 +215,9 @@ def _attention_text(
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen: dict[str, Any] = {}
     out = _unanswered_text(reader, row, now, seen)
-    shadow_tap.offer(lambda: _compose_of("unanswered", row, now, out, seen))
+    shadow_tap.offer(
+        lambda: _compose_of("unanswered", row, now, out, seen), "compose_nudge", "unanswered"
+    )
     return out
 
 
@@ -267,7 +271,7 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     numbers as the escalation line, from the nudge event."""
     seen: dict[str, Any] = {}
     out = _nudge_alert_text(reader, row, now, seen)
-    shadow_tap.offer(lambda: _compose_of("alert", row, now, out, seen))
+    shadow_tap.offer(lambda: _compose_of("alert", row, now, out, seen), "compose_nudge", "alert")
     return out
 
 
@@ -314,7 +318,7 @@ def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | Non
     seen: dict[str, Any] = {}
     out = _planned_text(reader, row, seen)
     kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
-    shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen))
+    shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
     return out
 
 

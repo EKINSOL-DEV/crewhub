@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
-from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery
+from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
 from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
@@ -74,7 +74,7 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
         return None
     cfg = WatchdogConfig.from_settings(settings)
     # the render sites (a stall's line, the notices) hand over what they rendered
-    shadow_tap.arm(lambda raw: shadow.submit([to_item(raw, cfg)]))  # type: ignore[arg-type]
+    shadow_tap.arm(tap_sink(shadow, cfg), shadow)
     return shadow
 
 
@@ -83,7 +83,7 @@ def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
     raises."""
     if shadow is None:
         return None
-    shadow_tap.disarm()  # nothing more is handed over once the stop begins
+    shadow_tap.disarm(shadow)  # nothing more is handed over once the stop begins
     try:
         report = shadow.stop()
     except Exception:  # noqa: BLE001 - the shutdown goes on
@@ -313,12 +313,42 @@ def to_item(
     )
 
 
-def items_of(sink: list[Any], cfg: WatchdogConfig) -> list[Item]:
-    """The tick's raw list as the shadow's items; one that cannot be built is dropped."""
+def _what_of(raw: object) -> tuple[str, str]:
+    """(hook, kind) of a raw record, for counting one that could not be built."""
+    if isinstance(raw, ShadowPlanned):
+        return "on_planned_scan", "planned"
+    if isinstance(raw, ShadowCompose):
+        return "compose_nudge", str(raw.kind)
+    if isinstance(raw, ShadowDelivery):
+        return "delivery_check", str(raw.reason)
+    action = getattr(getattr(raw, "decision", None), "action", "other")
+    return "on_observation", str(action)
+
+
+def items_of(
+    sink: list[Any], cfg: WatchdogConfig, lost: Callable[[str, str], None] | None = None
+) -> list[Item]:
+    """The tick's raw list as the shadow's items. What could not be built (or was already lost on
+    the producer's side) is never silent: `lost(hook, kind)` counts it and taints the boot."""
     out: list[Item] = []
     for raw in sink:
         try:
+            if isinstance(raw, ShadowLost):
+                if lost is not None:
+                    lost(raw.hook, raw.kind)
+                continue
             out.append(to_item(raw, cfg))
-        except Exception:  # noqa: BLE001, S112 - the shadow is never worth a tick
-            continue
+        except Exception:  # noqa: BLE001 - the shadow is never worth a tick
+            if lost is not None:
+                lost(*_what_of(raw))
     return out
+
+
+def tap_sink(shadow: Shadow, cfg: WatchdogConfig) -> Callable[[object], None]:
+    """What the render taps hand to: one record at a time to the shadow, a loss counted."""
+
+    def hand(raw: object) -> None:
+        for one in items_of([raw], cfg, shadow.lost):
+            shadow.submit([one])
+
+    return hand

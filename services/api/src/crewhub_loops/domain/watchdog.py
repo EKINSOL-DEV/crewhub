@@ -35,6 +35,7 @@ from crewhub_loops.domain.progress import (
     worker_leads,
 )
 from crewhub_loops.domain.routing import SMOKE_LABEL, Route, route_stalled
+from crewhub_loops.domain.shadow_tap import ShadowLost
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.settings import Settings
@@ -1121,8 +1122,8 @@ def _shadow_observation(
         return
     try:
         sink.append(ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)))
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except Exception:  # noqa: BLE001 - never a tick's problem, but never silent: a counted loss
+        sink.append(ShadowLost("on_observation", decision.action))
 
 
 def reset_detected(
@@ -1518,7 +1519,7 @@ def planned_pass(
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
         made_late += _planned_notice(tx, now, lead, PLANNED_COORDINATOR_CODE, "coordinator", late)
-    if sink is not None:
+    if sink is not None and windows is not None:
         _shadow_planned(
             tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_who=made_who, late=late,
             lead=lead, made_late=bool(made_late), windows=windows,
@@ -1544,23 +1545,21 @@ class ShadowPlanned:
     made_coordinator: bool
 
 
-def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]]:
-    """Each recipient's last Planned notice, as `_planned_recent` reads it (the same query), only
-    when a shadow is collecting. Never raises."""
+def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
+    """Each recipient's last Planned notice, as `_planned_recent` reads it (the SAME query), only
+    when a shadow is collecting. Never raises, and never answers `{}` for history it could not
+    read: that would say "nobody was told" and make the built-in's window wrong. A failed read is
+    a counted loss and None (the pass then offers nothing)."""
     if sink is None:
-        return {}
+        return None
     try:
         return {
             str(r["recipient_id"]): (None if r["at"] is None else str(r["at"]), bool(r["waiting"]))
-            for r in tx.query(
-                "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
-                " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
-                " WHERE code IN (?, ?) GROUP BY recipient_id",
-                (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE),
-            )
+            for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE))
         }
     except Exception:  # noqa: BLE001 - the shadow is never worth a tick
-        return {}
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+        return None
 
 
 def _shadow_planned(
@@ -1598,8 +1597,16 @@ def _shadow_planned(
                 made_coordinator=made_late,
             )
         )
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except Exception:  # noqa: BLE001 - counted, never raised
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+
+
+# ONE query for "the last Planned notice by recipient": the pass's window and the shadow's copy
+PLANNED_LAST_SQL = (
+    "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
+    " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
+    " WHERE code IN (?, ?) GROUP BY recipient_id"
+)
 
 
 def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
@@ -1612,12 +1619,7 @@ def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
     ahead, counts as old. Keyed by the recipient as `notify` stored it (a renamed agent's
     successor)."""
     recent: set[str] = set()
-    for r in tx.query(
-        "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
-        " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
-        " WHERE code IN (?, ?) GROUP BY recipient_id",
-        (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE),
-    ):
+    for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE)):
         age = now - parse_iso(str(r["at"]))
         if r["waiting"] or timedelta(0) <= age < window:
             recent.add(str(r["recipient_id"]))

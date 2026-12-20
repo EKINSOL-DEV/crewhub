@@ -380,6 +380,16 @@ class Shadow:
                 self._taint_locked("queue_full", day)
             self._lost[key] += n
 
+    def lost(self, hook: str, kind: str) -> None:
+        """A comparison the producer could not even build: counted (skipped) and the boot tainted,
+        like any other loss. Never raises."""
+        if self._state != "running":
+            return
+        try:
+            self._lose([Item(hook, kind, {}, None)], "worker_failed")
+        except Exception:  # noqa: BLE001, S110 - the loss of a loss: nothing left to do
+            pass
+
     def _lose(self, items: Sequence[Item], reason: TaintReason) -> None:
         """Count items skipped, today, and taint; the batch-sized work is done before the lock."""
         counts = Counter((ev.word(one.hook), ev.word(one.kind)) for one in items)
