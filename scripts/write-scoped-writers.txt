@@ -1,0 +1,6 @@
+domain/board.py::_apply_move | ticket_labels | domain/board.py::move_ticket_in_tx | domain/board.py::_move_scope
+domain/board.py::_apply_move | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_move_scope
+domain/board.py::_renumber | ticket_labels | domain/board.py::move_ticket_in_tx | domain/board.py::_renumber_scope
+domain/board.py::_renumber | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_renumber_scope
+domain/labels.py::set_awaiting_deploy | ticket_labels | domain/ready_for_deploy.py::set_ready | -
+domain/tickets.py::_write_labels | ticket_labels | - | -

@@ -250,6 +250,7 @@ class Scanner:
         self.by_target: dict[str, list[Rec]] = defaultdict(list)
         self.unknown_by_bare: dict[str, list[Rec]] = defaultdict(list)
         self.unknown_by_kind: dict[tuple[str, str], list[Rec]] = defaultdict(list)
+        self.name_uses: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
         self.rec_of: dict[int, Rec] = {}
         self.parent_of: dict[int, ast.AST] = {}
         self.consumed: set[int] = set()
@@ -712,7 +713,7 @@ class Scanner:
         visible = names[drop:]
         index = visible.index(name) if name in visible else -1
         recs = self.by_target.get(fn.ident, [])
-        if not recs or self._unknown_caller(fn):
+        if not recs or self._unknown_caller(fn) or self.reference_road(fn) is not None:
             return None
         out: list[str] = []
         for rec in recs:
@@ -774,6 +775,7 @@ class Scanner:
                 self.unknown_by_bare[rec.bare].append(rec)
                 kind = "attr" if isinstance(rec.node.func, ast.Attribute) else "name"
                 self.unknown_by_kind[(kind, rec.bare)].append(rec)
+        self._index_uses()
         for unit in self.funcs.values():
             self._direct(unit)
         for unit in self.funcs.values():
@@ -784,6 +786,69 @@ class Scanner:
             lambdas = sum(isinstance(n, ast.Lambda) for n in unit.nodes)
             if lambdas > 1 and unit.writes:
                 self._fail(unit, unit.nodes[0], f"{lambdas} lambdas with one name write: one issuer, no telling them apart")
+
+    def _index_uses(self) -> None:
+        """Every use of a name that is not a call of it: ("name", bare) for a bare Name, ("attr", bare) for
+        an Attribute: (module, line). A callback, a variable, a table of handlers, `getattr(x, "name")`."""
+        for module, tree in self.trees.items():
+            for node in ast.walk(tree):
+                kind, bare = "", ""
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    kind, bare = "name", node.id
+                elif isinstance(node, ast.Attribute):
+                    kind, bare = "attr", node.attr
+                elif (
+                    isinstance(node, ast.Call)
+                    and _name_of(node.func) == "getattr"
+                    and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                ):
+                    self.name_uses[("attr", node.args[1].value)].append((module, node.lineno))
+                    self.name_uses[("name", node.args[1].value)].append((module, node.lineno))
+                    continue
+                if isinstance(node, ast.alias):  # `from x import name [as other]`, in a module
+                    self.name_uses[("importas" if node.asname else "import", node.name)].append(
+                        (module, getattr(node, "lineno", 0))
+                    )
+                    continue
+                if not bare:
+                    continue
+                above = self.parent_of.get(id(node))
+                if isinstance(above, ast.Call) and above.func is node:
+                    continue
+                if kind == "name" and isinstance(above, ast.Attribute):
+                    continue  # the base of `x.y`: a use of x
+                self.name_uses[(kind, bare)].append((module, getattr(node, "lineno", 0)))
+
+    def reference_road(self, fn: Fn) -> tuple[str, int] | None:
+        """A use of the function's name that is not a call, in the scope where the name means this function:
+        a method is named through an attribute; a function made inside another, only inside that one; a module
+        function by a name or an attribute anywhere. A decorated function is one too. Collisions of another
+        scope (a local variable called `rows`) do not count."""
+        if any(
+            not (isinstance(d, ast.Name) and d.id in ("staticmethod", "classmethod"))
+            for n in fn.nodes
+            for d in getattr(n, "decorator_list", [])
+        ):  # a registration; `staticmethod` and `classmethod` register nothing
+            return fn.module, getattr(fn.nodes[0], "lineno", 0)
+        if fn.cls:
+            return next(iter(self.name_uses.get(("attr", fn.bare), [])), None)
+        if ".<locals>." in fn.name:
+            holder = fn.parent
+            spans = [
+                (getattr(n, "lineno", 0), getattr(n, "end_lineno", 0))
+                for n in (holder.nodes if holder else [])
+            ]
+            for module, line in self.name_uses.get(("name", fn.bare), []):
+                if module == fn.module and any(a <= line <= b for a, b in spans):
+                    return module, line
+            return None
+        for kind in ("name", "attr"):
+            use = next(iter(self.name_uses.get((kind, fn.bare), [])), None)
+            if use is not None:
+                return use
+        return None
 
     def _direct(self, unit: Fn) -> None:
         for root in unit.nodes:

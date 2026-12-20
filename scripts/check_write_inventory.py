@@ -37,6 +37,7 @@ import write_scan as ws  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
 PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
+SCOPED_WRITERS = Path(__file__).resolve().parent / "write-scoped-writers.txt"
 OTHER_DATABASES = Path(__file__).resolve().parent / "write-other-databases.txt"
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
 
@@ -279,6 +280,7 @@ def inventory(conn: sqlite3.Connection) -> list[str]:
         roads.read_lines(OTHER_DATABASES),
         generic,
         closure,
+        roads.read_lines(SCOPED_WRITERS),
     )
 
 

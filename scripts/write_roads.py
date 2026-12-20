@@ -57,19 +57,59 @@ def _bare(call: ast.Call) -> str:
     return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
 
 
-class Roads:
-    """What is certain about a governed write: its own `with`, or every road to it. Whatever is not certain
-    is a road start (PENDING) or UNRESOLVABLE (refused): never SCOPED by inference."""
+class Scoped(NamedTuple):
+    """One line of `write-scoped-writers.txt`: `writer | table | caller | maker` (`-` when there is none)."""
 
-    def __init__(self, scanner: ws.Scanner, closure: dict[str, set[str]] | None = None) -> None:
+    writer: str
+    table: str
+    caller: str
+    maker: str
+
+
+NONE = "-"
+UNIT_ID = r"[\w./-]+\.py::[\w.<>]+"
+SCOPED_LINE = re.compile(rf"^({UNIT_ID}) \| (\w+) \| ({UNIT_ID}|-) \| ({UNIT_ID}|-)$")
+
+
+def parse_scoped(lines: list[str]) -> tuple[dict[tuple[str, str], Scoped], list[str]]:
+    out: dict[tuple[str, str], Scoped] = {}
+    problems: list[str] = []
+    for line in lines:
+        m = SCOPED_LINE.match(line)
+        if not m:
+            problems.append(f"scoped line needs `writer | table | caller | maker` ('-' for none): {line[:80]}")
+            continue
+        entry = Scoped(*m.groups())
+        if (entry.writer, entry.table) in out:
+            problems.append(f"scoped list names {entry.writer} | {entry.table} twice")
+        elif entry.caller == NONE and entry.maker != NONE:
+            problems.append(f"scoped line has a maker and no caller: {line[:80]}")
+        else:
+            out[(entry.writer, entry.table)] = entry
+    return out, problems
+
+
+class Roads:
+    """What is certain about a governed write. SCOPED is never inferred: it needs a line of the scoped list
+    and holds only when the write stands lexically in a `with authorize(tx, ...)` on the SAME tx in the SAME
+    function, or (the named caller form) the writer has exactly ONE caller and no other reference anywhere,
+    and that caller passes one tx to a `with` that opens the scope (`authorize`, or the named maker) and to
+    the writer. Everything else that writes a governed table is PENDING; the road analysis decides only who
+    is a writer."""
+
+    def __init__(
+        self,
+        scanner: ws.Scanner,
+        closure: dict[str, set[str]] | None = None,
+        scoped: dict[tuple[str, str], Scoped] | None = None,
+    ) -> None:
         self.sc = scanner
         self.closure = closure or {}
+        self.scoped = scoped or {}
         self.makers: set[str] = set()
         self.bad_makers: dict[str, str] = {}
-        self.refs: dict[str, list[str]] = {}
         self.deferred: set[str] = set()
         self._scan_units()
-        self._scan_references()
 
     # -- what the scanner does not say -------------------------------------------------------
 
@@ -91,15 +131,27 @@ class Roads:
                 else:
                     self.makers.add(ident)
 
-    def _is_authorize(self, call: ast.Call) -> bool:
+    def _is_authorize(self, call: ast.AST) -> bool:
+        if not isinstance(call, ast.Call):
+            return False
         rec = self.sc.rec_of.get(id(call))
         return _bare(call) == OPENER and rec is not None and rec.target == OPENER_UNIT
 
     def _maker_problem(self, unit: ws.Fn, returns: list[ast.Return]) -> str:
-        """A maker returns a scope on EVERY path; the one bare return allowed is the journal-off one."""
+        """A maker is an undecorated module-level function that returns `authorize(<its tx parameter>, ...)`
+        on every path; the one bare return allowed is `if not <tx>.write_journal_on: return nullcontext()`."""
+        if len(unit.nodes) != 1 or unit.cls or ".<locals>." in unit.name:
+            return "not a single module-level function"
+        if getattr(unit.nodes[0], "decorator_list", None) or unit.ident in self.deferred:
+            return "decorated, a generator or a coroutine"
+        tx = _first_param(unit)
+        if tx is None:
+            return "no parameter for the transaction"
         for r in returns:
             v = r.value
             if isinstance(v, ast.Call) and self._is_authorize(v):
+                if not (v.args and isinstance(v.args[0], ast.Name) and v.args[0].id == tx):
+                    return f"line {r.lineno}: the scope is not opened on its own {tx}"
                 continue
             parent = self.sc.parent_of.get(id(r))
             off = (
@@ -110,141 +162,83 @@ class Roads:
                 and isinstance(parent.test.op, ast.Not)
                 and isinstance(parent.test.operand, ast.Attribute)
                 and parent.test.operand.attr == JOURNAL_OFF
+                and isinstance(parent.test.operand.value, ast.Name)
+                and parent.test.operand.value.id == tx
                 and r in parent.body
             )
             if not off:
                 return f"line {r.lineno}: a return that is not a scope"
-        last = unit.nodes[0].body[-1] if unit.nodes and hasattr(unit.nodes[0], "body") else None
+        last = unit.nodes[0].body[-1] if hasattr(unit.nodes[0], "body") else None
         if not isinstance(last, ast.Return):
             return "its last statement is not a return of a scope"
         return ""
 
-    def _scan_references(self) -> None:
-        """Every use of a name that is not a call of it: a callback, a variable, a dispatch table, a
-        `getattr(x, 'name')`; the road it opens cannot be read."""
-        for module, tree in self.sc.trees.items():
-            for node in ast.walk(tree):
-                name = ""
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                    name = node.id
-                elif isinstance(node, ast.Attribute):
-                    name = node.attr
-                elif (
-                    isinstance(node, ast.Call)
-                    and _bare(node) == "getattr"
-                    and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
-                ):
-                    self.refs.setdefault(node.args[1].value, []).append(f"{module}:{node.lineno}")
-                    continue
-                if not name:
-                    continue
-                parent = self.sc.parent_of.get(id(node))
-                if isinstance(parent, ast.Call) and parent.func is node:
-                    continue
-                if isinstance(parent, ast.Attribute) and isinstance(node, ast.Name):
-                    continue  # the base of `x.y`: a use of x, not a reference to a function named x
-                self.refs.setdefault(name, []).append(f"{module}:{getattr(node, 'lineno', 0)}")
-
-    # -- openers and the lexical cover ---------------------------------------------------------
-
-    def opens(self, node: ast.AST) -> bool:
-        if not isinstance(node, ast.Call):
-            return False
-        if self._is_authorize(node):
-            return True
-        rec = self.sc.rec_of.get(id(node))
-        return rec is not None and rec.target in self.makers
-
-    def _param_call(self, node: ast.AST, unit: ws.Fn) -> str | None:
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            for root in unit.nodes:
-                if node.func.id in ws.params_of(root):
-                    return node.func.id
-        return None
+    # -- the lexical reading ----------------------------------------------------------------------
 
     @staticmethod
     def _reassigned(unit: ws.Fn, name: str) -> bool:
         for root in unit.nodes:
             for node in ws.own(root):
-                if (
-                    isinstance(node, ast.Name)
-                    and node.id == name
-                    and isinstance(node.ctx, ast.Store)
-                ):
+                if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
                     return True
         return False
 
-    def _guard_ok(self, test: ast.AST, param: str) -> bool:
-        return (
-            isinstance(test, ast.Compare)
-            and isinstance(test.left, ast.Name)
-            and test.left.id == param
-            and len(test.ops) == 1
-            and isinstance(test.ops[0], ast.IsNot)
-            and isinstance(test.comparators[0], ast.Constant)
-            and test.comparators[0].value is None
+    @staticmethod
+    def _uses(unit: ws.Fn, name: str) -> int:
+        return sum(
+            isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+            for root in unit.nodes
+            for n in ws.own(root)
         )
 
-    def _item_scoped(self, expr: ast.AST, unit: ws.Fn) -> bool:
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
-            for root in unit.nodes:  # a parameter or local named like an opener is not that opener
-                if expr.func.id in ws.params_of(root) or self._reassigned(unit, expr.func.id):
-                    return False
-        if self.opens(expr):
-            return True
-        if isinstance(
-            expr, ast.IfExp
-        ):  # `with scope_for(ids) if scope_for is not None else nullcontext():`
-            p = self._param_call(expr.body, unit)
-            other = expr.orelse
-            plain = isinstance(other, ast.Call) and _bare(other) == "nullcontext"
-            return (
-                p is not None
-                and plain
-                and self._guard_ok(expr.test, p)
-                and not self._reassigned(unit, p)
-                and self._param_always_scope(unit, p)
-            )
-        return False
-
-    def _param_always_scope(self, unit: ws.Fn, param: str) -> bool:
-        calls = self._tied(unit)
-        if not calls or self._untied(unit) or self.refs.get(unit.bare):
-            return False
-        names: list[str] = []
-        for root in unit.nodes:
-            names = ws.params_of(root)
-        shift = 1 if unit.cls and names[:1] in (["self"], ["cls"]) else 0
-        index = names.index(param) - shift if param in names else -1
-        for rec in calls:
-            arg: ast.AST | None = None
-            for kw in rec.node.keywords:
-                if kw.arg == param:
-                    arg = kw.value
-            if arg is None and 0 <= index < len(rec.node.args):
-                arg = rec.node.args[index]
-            if not (isinstance(arg, ast.Lambda) and self.opens(arg.body)):
-                return False
-        return True
-
-    def covered(self, call: ast.AST, unit: ws.Fn) -> bool:
-        """The call is in the body of a `with` that opens a scope (inside its own function only), and it
-        runs there: a generator, a coroutine, a generator expression or a closure runs later."""
-        rec = self.sc.rec_of.get(id(call))
-        if rec is not None and rec.target in self.deferred:
-            return False
-        prev: ast.AST = call
-        cur = self.sc.parent_of.get(id(call))
+    def _withs(self, node: ast.AST) -> list[ast.AST]:
+        """The `with` items whose body holds the node, inside its own function only (a nested function, a
+        lambda, a class or a generator expression runs later or elsewhere)."""
+        out: list[ast.AST] = []
+        prev: ast.AST = node
+        cur = self.sc.parent_of.get(id(node))
         while cur is not None and not isinstance(cur, BOUNDARY):
             if isinstance(cur, ast.With | ast.AsyncWith) and prev in cur.body:
-                if any(self._item_scoped(item.context_expr, unit) for item in cur.items):
-                    return True
+                out.extend(item.context_expr for item in cur.items)
             prev, cur = cur, self.sc.parent_of.get(id(cur))
-        return False
+        return out
 
-    # -- the roads -------------------------------------------------------------------------------
+    @staticmethod
+    def _arg_name(call: ast.AST) -> str:
+        if isinstance(call, ast.Call) and call.args and isinstance(call.args[0], ast.Name):
+            return call.args[0].id
+        return ""
+
+    @staticmethod
+    def _receiver(call: ast.AST) -> str:
+        f = call.func if isinstance(call, ast.Call) else None
+        return f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
+
+    def _param_scope(self, unit: ws.Fn, item: ast.AST) -> str:
+        """`scope_for(ids) if scope_for is not None else nullcontext()` -> `scope_for`, when the parameter
+        is never assigned and has no other use (empty: it is not that form)."""
+        if not (isinstance(item, ast.IfExp) and isinstance(item.body, ast.Call)):
+            return ""
+        f = item.body.func
+        t = item.test
+        other = item.orelse
+        if not (
+            isinstance(f, ast.Name)
+            and isinstance(t, ast.Compare)
+            and isinstance(t.left, ast.Name)
+            and t.left.id == f.id
+            and len(t.ops) == 1
+            and isinstance(t.ops[0], ast.IsNot)
+            and isinstance(t.comparators[0], ast.Constant)
+            and t.comparators[0].value is None
+            and isinstance(other, ast.Call)
+            and _bare(other) == "nullcontext"
+            and f.id in ws.params_of(unit.nodes[0])
+        ):
+            return ""
+        if self._reassigned(unit, f.id) or self._uses(unit, f.id) != 2:
+            return ""
+        return f.id
 
     def _tied(self, unit: ws.Fn) -> list[ws.Rec]:
         return list(self.sc.by_target.get(unit.ident, []))
@@ -252,40 +246,37 @@ class Roads:
     def _untied(self, unit: ws.Fn) -> list[ws.Rec]:
         return [r for r in self.sc.unknown_by_bare.get(unit.bare, []) if r.unit is not unit]
 
-    def start(self, unit: ws.Fn) -> str:
-        """Why this unit is the start of a road nobody can read (empty: it is called, by name, only)."""
-        for root in unit.nodes:
-            if getattr(root, "decorator_list", None):
-                return "it is decorated (registered by something else)"
-        if self.refs.get(unit.bare):
-            return f"its name is used without a call at {self.refs[unit.bare][0]}"
+    def _single(self, unit: ws.Fn) -> str:
+        """Empty when the function is a module-level function with exactly ONE tied call and no other
+        reference of its name anywhere (a call by its name tied to nothing, a callback, a table, getattr)."""
+        if len(unit.nodes) != 1 or unit.cls or ".<locals>." in unit.name:
+            return "not a single module-level function"
+        if getattr(unit.nodes[0], "decorator_list", None):
+            return "decorated"
+        if unit.ident in self.deferred:
+            return "a generator or a coroutine"
+        tied = self._tied(unit)
+        if len(tied) != 1:
+            return f"{len(tied)} callers tied to it, not exactly one"
         if self._untied(unit):
-            return (
-                f"a call by its name that is tied to nothing, in {self._untied(unit)[0].unit.ident}"
-            )
-        if not self._tied(unit):
-            return "nobody calls it"
+            return f"a call by its name tied to nothing, in {self._untied(unit)[0].unit.ident}"
+        use = next(
+            iter(
+                self.sc.name_uses.get(("name", unit.bare), [])
+                + self.sc.name_uses.get(("attr", unit.bare), [])
+                + self.sc.name_uses.get(("importas", unit.bare), [])
+            ),
+            None,
+        )
+        if use is not None:
+            return f"its name is used without a call, or imported under another name, at {use[0]}:{use[1]}"
         return ""
 
-    def open_road(self, unit: ws.Fn) -> str:
-        """The first reason some road reaches the unit without a scope (empty: every road passes one)."""
-        seen = {unit.ident}
-        todo = [unit]
-        while todo:
-            cur = todo.pop()
-            why = self.start(cur)
-            if why:
-                return f"{cur.ident}: {why}"
-            sites = self._tied(cur)
-            bare = [r for r in sites if not self.covered(r.node, r.unit)]
-            if not bare:
-                continue
-            outside = [r for r in bare if r.unit.ident not in seen]
-            if not outside and len(bare) == len(sites):
-                return f"{cur.ident}: only a cycle calls it"
-            for rec in outside:
-                seen.add(rec.unit.ident)
-                todo.append(rec.unit)
+    def _imports_elsewhere(self, unit: ws.Fn, home: str) -> str:
+        """An `import` of the function's name anywhere but the module of its one caller."""
+        for module, line in self.sc.name_uses.get(("import", unit.bare), []):
+            if module != home:
+                return f"imported in {module}:{line}"
         return ""
 
     # -- the verdict ------------------------------------------------------------------------------
@@ -308,10 +299,118 @@ class Roads:
                 out[i] = u
         return out
 
-    def judge(self, governed: frozenset[str]) -> tuple[dict[str, list[str]], dict[str, str]]:
-        """({writer: the governed tables it is PENDING for}, {writer: why it is UNRESOLVABLE})."""
+    def verify(self, unit: ws.Fn, calls: list[ast.AST], line: Scoped) -> str:
+        """Why the line does not hold (empty: it holds)."""
+        if len(unit.nodes) != 1 or unit.ident in self.deferred:
+            return "the writer is defined twice, or is a generator or a coroutine"
+        if not calls:
+            return "no call of the writer writes that table"
+        tx = _first_param(unit)
+        for c in calls:
+            if not self._receiver(c):
+                return "a write whose receiver is not a plain name"
+        if line.caller == NONE:
+            for c in calls:
+                name = self._receiver(c)
+                if self._reassigned(unit, name):
+                    return f"{name} is assigned again in the writer"
+                if not any(self._is_authorize(i) and self._arg_name(i) == name for i in self._withs(c)):
+                    return f"a write that does not stand in `with authorize({name}, ...)` of this function"
+            return ""
+        return self._caller_form(unit, calls, line, tx)
+
+    def _caller_form(self, unit: ws.Fn, calls: list[ast.AST], line: Scoped, tx: str | None) -> str:
+        if tx is None or self._reassigned(unit, tx):
+            return "the writer has no transaction parameter, or assigns it again"
+        if any(self._receiver(c) != tx for c in calls):
+            return "a write that is not on the writer's own transaction parameter"
+        why = self._single(unit)
+        if why:
+            return f"the writer must have exactly one caller and no other reference: {why}"
+        rec = self._tied(unit)[0]
+        if rec.unit.ident != line.caller:
+            return f"its one caller is {rec.unit.ident}, the line says {line.caller}"
+        caller = rec.unit
+        elsewhere = self._imports_elsewhere(unit, caller.module)
+        if elsewhere:
+            return f"the writer must have exactly one caller and no other reference: {elsewhere}"
+        if len(caller.nodes) != 1 or caller.ident in self.deferred or not isinstance(rec.node, ast.Call):
+            return "the caller is defined twice, or is a generator or a coroutine"
+        x = self._arg_name(rec.node)
+        if not x or not self._one_binding(caller, x):
+            return "the caller does not pass one transaction, bound once (a parameter or `with ... as`), to the writer"
+        guards = {self._param_scope(unit, i) for c in calls for i in self._withs(c)} - {""}
+        if guards:
+            if len(guards) != 1 or not all(
+                any(self._param_scope(unit, i) in guards for i in self._withs(c)) for c in calls
+            ):
+                return "the writes do not all stand under one guarded scope parameter"
+            return self._lambda_form(unit, rec, caller, x, guards.pop(), line)
+        for item in self._withs(rec.node):
+            if self._opens(item, line) and self._arg_name(item) == x:
+                return self._maker_single(line, caller.module)
+        return "the writer's call does not stand in a `with` that opens the scope on the same transaction"
+
+    def _one_binding(self, unit: ws.Fn, name: str) -> bool:
+        """The name is a parameter never assigned, or it is assigned exactly once and by `with ... as name`:
+        so one object is meant wherever it is used in the function."""
+        stores = [
+            n
+            for root in unit.nodes
+            for n in ws.own(root)
+            if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)
+        ]
+        if name in ws.params_of(unit.nodes[0]):
+            return not stores
+        return len(stores) == 1 and isinstance(self.sc.parent_of.get(id(stores[0])), ast.withitem)
+
+    def _opens(self, item: ast.AST, line: Scoped) -> bool:
+        if line.maker == NONE:
+            return self._is_authorize(item)
+        rec = self.sc.rec_of.get(id(item))
+        return rec is not None and rec.target == line.maker and line.maker in self.makers
+
+    def _lambda_form(self, unit: ws.Fn, rec: ws.Rec, caller: ws.Fn, x: str, param: str, line: Scoped) -> str:
+        if line.maker == NONE:
+            return "a scope handed as a callable needs the maker named in the line"
+        names = ws.params_of(unit.nodes[0])
+        shift = 1 if names[:1] in (["self"], ["cls"]) else 0
+        arg: ast.AST | None = next((k.value for k in rec.node.keywords if k.arg == param), None)
+        index = names.index(param) - shift
+        if arg is None and 0 <= index < len(rec.node.args):
+            arg = rec.node.args[index]
+        if not (isinstance(arg, ast.Lambda) and isinstance(arg.body, ast.Call)):
+            return "the caller does not pass a lambda for the scope parameter"
+        if x in {a.arg for a in [*arg.args.posonlyargs, *arg.args.args, *arg.args.kwonlyargs]}:
+            return "the lambda takes the transaction name as its own parameter"
+        if not self._opens(arg.body, line) or self._arg_name(arg.body) != x:
+            return "the lambda does not open the named maker on the caller's transaction"
+        if sum(isinstance(n, ast.Call) for n in ast.walk(arg)) != 1 + sum(
+            isinstance(n, ast.Call) for a in arg.body.args for n in ast.walk(a)
+        ) + sum(isinstance(n, ast.Call) for k in arg.body.keywords for n in ast.walk(k.value)):
+            return "the lambda does more than call the maker"
+        return self._maker_single(line, caller.module)
+
+    def _maker_single(self, line: Scoped, caller_module: str) -> str:
+        if line.maker == NONE:
+            return ""
+        unit = self.sc.funcs.get(line.maker)
+        if unit is None or line.maker not in self.makers:
+            return f"{line.maker} is not a maker ({self.bad_makers.get(line.maker, 'no such function')})"
+        why = self._single(unit)
+        if not why:
+            why = self._imports_elsewhere(unit, caller_module)
+        return f"the maker must have exactly one caller and no other reference: {why}" if why else ""
+
+    def judge(
+        self, governed: frozenset[str]
+    ) -> tuple[dict[str, list[str]], dict[str, str], list[str], set[tuple[str, str]]]:
+        """({writer: the governed tables it is PENDING for}, {writer: why it is UNRESOLVABLE}, the problems
+        of the scoped lines, the pairs that hold as SCOPED)."""
         pending: dict[str, list[str]] = {}
         refused: dict[str, str] = {}
+        broken: list[str] = []
+        held: set[tuple[str, str]] = set()
         for ident, unit in self.writers(governed).items():
             calls = self.hit(unit, governed)
             wanted = set(unit.writes)
@@ -319,7 +418,6 @@ class Roads:
                 wanted |= self.closure.get(t, set())
             wanted &= governed
             for t in sorted(wanted):
-                mine = calls.get(t, [])
                 placed = {table for _call, table in unit.write_calls}
                 lost = {
                     x
@@ -332,11 +430,16 @@ class Roads:
                         "(a forwarded text, or a text only the second net read)"
                     )
                     continue
-                if mine and all(self.covered(c, unit) for c in mine):
-                    continue
-                if self.open_road(unit):
+                line = self.scoped.get((ident, t))
+                if line is None:
                     pending.setdefault(ident, []).append(t)
-        return pending, refused
+                    continue
+                why = self.verify(unit, calls.get(t, []), line)
+                if why:
+                    broken.append(f"scoped line {ident} | {t} does not hold: {why}")
+                else:
+                    held.add((ident, t))
+        return pending, refused, broken, held
 
     def pairs(self, governed: frozenset[str]) -> set[str]:
         """The PENDING pairs, as the lines of the pinned file: `module::function | table`."""
@@ -351,24 +454,31 @@ class Roads:
         return out
 
 
-def parse_other(lines: list[str]) -> tuple[dict[str, tuple[str, str]], list[str]]:
-    """`table | database file | module` -> {table: (database file, module)}."""
-    out: dict[str, tuple[str, str]] = {}
+def _first_param(unit: ws.Fn) -> str | None:
+    names = ws.params_of(unit.nodes[0]) if unit.nodes else []
+    if unit.cls and names[:1] in (["self"], ["cls"]):
+        names = names[1:]
+    return names[0] if names else None
+
+
+def parse_other(lines: list[str]) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """`module::function | table | database file` -> {(function, table): database file}."""
+    out: dict[tuple[str, str], str] = {}
     problems: list[str] = []
     for line in lines:
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) != 3 or not all(parts):
+        if len(parts) != 3 or not all(parts) or not re.match(rf"^{UNIT_ID}$", parts[0]):
             problems.append(
-                f"other-database line needs `table | database file | module`: {line[:80]}"
+                f"other-database line needs `module::function | table | database file`: {line[:80]}"
             )
-        elif parts[0] in out:
-            problems.append(f"other-database list names {parts[0]} twice")
+        elif (parts[0], parts[1]) in out:
+            problems.append(f"other-database list names {parts[0]} | {parts[1]} twice")
         else:
-            out[parts[0]] = (parts[1], parts[2])
+            out[(parts[0], parts[1])] = parts[2]
     return out, problems
 
 
-PAIR = re.compile(r"^[\w./-]+\.py::[\w.<>]+ \| \w+$")
+PAIR = re.compile(rf"^{UNIT_ID} \| \w+$")
 
 
 def parse_lines(raw: bytes, name: str) -> list[str]:
@@ -396,15 +506,15 @@ def read_lines(path: Path) -> list[str]:
 
 def unknown_tables(
     sc: ws.Scanner, sources: dict[str, str], known: frozenset[str]
-) -> dict[str, set[str]]:
-    """Tables a function writes that no catalogue list holds: {table: the modules that write it}. A TEMP
+) -> dict[tuple[str, str], ws.Fn]:
+    """Tables a function writes that no catalogue list holds: {(function, table): the function}. A TEMP
     table of its own module is not one, unless a statement names it `main.<table>`."""
-    out: dict[str, set[str]] = {}
+    out: dict[tuple[str, str], ws.Fn] = {}
     for unit in sc.funcs.values():
         temp = {t.lower() for t in TEMP_TABLE.findall(sources.get(unit.module, ""))}
         for table in unit.writes:
             if table not in known and (table not in temp or table in unit.main_writes):
-                out.setdefault(table, set()).add(unit.module)
+                out[(unit.ident, table)] = unit
     return out
 
 
@@ -414,8 +524,106 @@ def _strings(tree: ast.AST) -> list[str]:
     ]
 
 
-def other_database_problems(sc: ws.Scanner, table: str, file: str, module: str) -> list[str]:
-    """The proof that a table belongs to another database file of its module (empty: proven)."""
+def _connect_makers(sc: ws.Scanner, module: str) -> set[str]:
+    """The functions of the module that open a connection of their own (`sqlite3.connect(...)`)."""
+    out = set()
+    for unit in sc.funcs.values():
+        if unit.module != module:
+            continue
+        for root in unit.nodes:
+            for n in ws.own(root):
+                f = n.func if isinstance(n, ast.Call) else None
+                if (
+                    isinstance(f, ast.Attribute)
+                    and f.attr == "connect"
+                    and isinstance(f.value, ast.Name)
+                    and f.value.id == "sqlite3"
+                ):
+                    out.add(unit.bare)
+    return out
+
+
+def _handle_problems(sc: ws.Scanner, unit: ws.Fn, table: str) -> list[str]:
+    """Where the connection a function writes the table on comes from, traced inside the module: a
+    parameter (every caller is in the module, tied, and nothing else names the function), or a local that
+    holds a module attribute which the module sets only to None or to a function that opens its own
+    connection. Anything else cannot be proven."""
+    out: list[str] = []
+    names = ws.params_of(unit.nodes[0]) if len(unit.nodes) == 1 else []
+    makers = _connect_makers(sc, unit.module)
+    for call, t in unit.write_calls:
+        if t != table:
+            continue
+        f = call.func if isinstance(call, ast.Call) else None
+        name = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
+        if not name:
+            out.append(f"{unit.ident}: a write whose connection is not a plain name")
+            continue
+        if name in names:
+            tied = sc.by_target.get(unit.ident, [])
+            outside = [r for r in tied if r.unit.module != unit.module]
+            unknown = [r for r in sc.unknown_by_bare.get(unit.bare, []) if r.unit is not unit]
+            uses = sc.name_uses.get(("name", unit.bare), []) + sc.name_uses.get(("attr", unit.bare), [])
+            if not tied or outside or unknown or uses or _registered(unit):
+                out.append(f"{unit.ident}: the connection is a parameter and a caller is outside the module or unread")
+            continue
+        sources = _attr_sources(unit, name)
+        if not sources:
+            out.append(f"{unit.ident}: where the connection {name} comes from cannot be told")
+            continue
+        for attr in sources:
+            for module_unit in sc.funcs.values():
+                if module_unit.module != unit.module:
+                    continue
+                for root in module_unit.nodes:
+                    for n in ws.own(root):
+                        if isinstance(n, ast.Assign) and any(
+                            isinstance(t2, ast.Attribute) and t2.attr == attr for t2 in n.targets
+                        ):
+                            v = n.value
+                            if not (
+                                (isinstance(v, ast.Constant) and v.value is None)
+                                or (isinstance(v, ast.Call) and _bare(v) in makers)
+                            ):
+                                out.append(f"{module_unit.ident}: sets {attr} to something that is not its own connection")
+    return out
+
+
+def _registered(unit: ws.Fn) -> bool:
+    """Decorated by something other than `staticmethod` or `classmethod` (a registration)."""
+    return any(
+        not (isinstance(d, ast.Name) and d.id in ("staticmethod", "classmethod"))
+        for n in unit.nodes
+        for d in getattr(n, "decorator_list", [])
+    )
+
+
+def _attr_sources(unit: ws.Fn, name: str) -> set[str]:
+    """`conn = self._conn` -> {"_conn"}: the attributes a local is assigned from (empty if anything else)."""
+    out: set[str] = set()
+    for root in unit.nodes:
+        for n in ws.own(root):
+            targets: list[ast.AST] = []
+            value: ast.AST | None = None
+            if isinstance(n, ast.Assign):
+                targets, value = list(n.targets), n.value
+            elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                targets, value = [n.target], n.value
+            if not any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                continue
+            if isinstance(value, ast.Attribute):
+                out.add(value.attr)
+            else:
+                return set()
+    return out
+
+
+def other_database_problems(
+    sc: ws.Scanner, table: str, file: str, unit: ws.Fn, others: dict[tuple[str, str], str]
+) -> list[str]:
+    """The proof that a function writes a table that belongs to another database file of its module
+    (empty: proven)."""
+    module = unit.module
     tree = sc.trees.get(module)
     if tree is None:
         return [f"table {table}: the module {module} is not in the package"]
@@ -423,14 +631,7 @@ def other_database_problems(sc: ws.Scanner, table: str, file: str, module: str) 
     out: list[str] = []
     if not any(file == s or s.endswith("/" + file) for s in strings):
         out.append(f"table {table}: {module} holds no string constant for the database file {file}")
-    if not any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "connect"
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "sqlite3"
-        for n in ast.walk(tree)
-    ):
+    if not _connect_makers(sc, module):
         out.append(f"table {table}: {module} opens no connection of its own (sqlite3.connect)")
     create = re.compile(rf"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{re.escape(table)}\b", re.I)
     if not any(create.search(s) for s in strings):
@@ -439,6 +640,7 @@ def other_database_problems(sc: ws.Scanner, table: str, file: str, module: str) 
         )
     if any(table in u.main_writes for u in sc.funcs.values() if u.module == module):
         out.append(f"table {table}: a statement of {module} names it main.{table}")
+    out += [f"table {table}: {p}" for p in _handle_problems(sc, unit, table)]
     return out
 
 
@@ -451,18 +653,25 @@ def check(
     other_lines: list[str],
     generic: frozenset[str],
     closure: dict[str, set[str]] | None = None,
+    scoped_lines: list[str] | None = None,
 ) -> list[str]:
     """The problems of WRITE_INVENTORY (empty: it holds)."""
     found: list[str] = []
     for unit in sc.funcs.values():  # refuse, never skip
         if unit.problems and unit.ident not in generic:
             found.append(f"WRITE_INVENTORY: cannot read {unit.ident}: {unit.problems[0]}")
-    roads = Roads(sc, closure)
+    scoped, scoped_problems = parse_scoped(list(scoped_lines or []))
+    found += scoped_problems
+    roads = Roads(sc, closure, scoped)
     for ident, why in sorted(roads.bad_makers.items()):
         found.append(f"WRITE_INVENTORY: {ident} returns a scope on some paths only ({why})")
-    _pending, refused = roads.judge(governed)
+    _pending, refused, broken, held = roads.judge(governed)
+    found += broken
     for ident, why in sorted(refused.items()):
         found.append(f"WRITE_INVENTORY: cannot place a governed write in {ident}: {why}")
+    for pair in sorted(set(scoped) - held - {(i, t) for i, ts in _pending.items() for t in ts}):
+        if not any(f"{pair[0]} | {pair[1]}" in b for b in broken) and pair[0] not in refused:
+            found.append(f"scoped line names a pair that is not a governed writer pair (delete it): {pair[0]} | {pair[1]}")
     for table in sorted(governed - roads.reached(governed)):
         found.append(
             f"governed table {table}: no function that writes it is found (refuse, never skip)"
@@ -482,18 +691,14 @@ def check(
     other, problems = parse_other(other_lines)
     found += problems
     seen = unknown_tables(sc, sources, known)
-    for table in sorted(set(seen) - set(other)):
-        found.append(f"table {table} (written in {sorted(seen[table])}) is in no list")
-    for table in sorted(set(other) - set(seen)):
+    for key in sorted(set(seen) - set(other)):
+        found.append(f"table {key[1]} (written in {key[0]}) is in no list")
+    for key in sorted(set(other) - set(seen)):
         found.append(
-            f"other-database table {table} is not written by any function (delete the line)"
+            f"other-database line {key[0]} | {key[1]} is not a write of that function (delete the line)"
         )
-    for table in sorted(set(seen) & set(other)):
-        file, module = other[table]
-        if seen[table] != {module}:
-            found.append(f"table {table}: written in {sorted(seen[table])}, the list says {module}")
-        else:
-            found += other_database_problems(sc, table, file, module)
+    for key in sorted(set(seen) & set(other)):
+        found += other_database_problems(sc, key[1], other[key], seen[key], other)
     return found
 
 
@@ -505,10 +710,13 @@ WRITE = "tx.execute('UPDATE tickets SET status = ? WHERE id = ?', (1, t))"
 SCOPE = "def scope(tx):\n    return authorize(tx, (), ())\n"
 # a scoped writer of the governed table in its own module: a fixture of one writer always has a governed table that is written
 ANCHOR = (
-    "def zz_scope(tx):\n    return authorize(tx, (), ())\n"
-    "def zz_move(tx, t):\n    with zz_scope(tx):\n        tx.execute('UPDATE tickets SET a = 1')\n"
+    "def zz_move(tx, t):\n    with authorize(tx, (), ()):\n        tx.execute('UPDATE tickets SET a = 1')\n"
 )
 INS = f"def ins(tx, t):\n    {WRITE}\n"
+LEX = f"def lex(tx, t):\n    with authorize(tx, (), ()):\n        {WRITE}\n"
+S_LEX = "w.py::lex | tickets | - | -"
+S_CALLER = "w.py::ins | tickets | w.py::route | -"
+MAKER = "def scope(tx):\n    if not tx.write_journal_on:\n        return nullcontext()\n    return authorize(tx, (), ())\n"
 GOOD = "def good(tx):\n    with scope(tx):\n        ins(tx, 1)\n"
 SHARED = SCOPE + INS + GOOD
 PARAM = (
@@ -518,12 +726,13 @@ PARAM = (
     f"        {WRITE}\n" + SCOPE
 )
 NULL = "from contextlib import nullcontext\n"
-OTHER = "capped | write-boundary.db | rec.py"
+OTHER = "rec.py::put | capped | write-boundary.db"
 REC = (
     "import sqlite3\nFILE = 'write-boundary.db'\n"
     "def open_db(p):\n    return sqlite3.connect(p)\n"
     "SCHEMA = 'CREATE TABLE IF NOT EXISTS capped (a)'\n"
     "def put(c):\n    c.execute('INSERT INTO capped VALUES (1)')\n"
+    "def run(p):\n    put(open_db(p))\n"
 )
 TRIG = {"zz_known": {"tickets"}}  # a write to zz_known reaches the governed table through a trigger
 
@@ -534,6 +743,7 @@ class Case(NamedTuple):
     needle: str = ""  # a problem that must hold this text; "" means no problem at all
     pending: tuple[str, ...] = ()
     other: tuple[str, ...] = ()
+    scoped: tuple[str, ...] = ()  # lines of the scoped list: `writer | table | caller | maker`
     generic: frozenset[str] = frozenset()
     closure: dict[str, set[str]] | None = None
     governed: frozenset[str] = GOVERNED_FX
@@ -549,19 +759,14 @@ def _pend(w: str, t: str = "tickets") -> str:
 
 
 CASES: list[Case] = [
-    Case(
-        "a scoped writer holds",
-        _w(
-            w=SCOPE
-            + f"def move(tx, t):\n    with scope(tx):\n        {WRITE}\ndef route(tx):\n    move(tx, 1)\n"
-        ),
-    ),
+    Case("a lexically scoped writer holds", _w(w=LEX), scoped=(S_LEX,)),
     Case("a new pending writer", _w(w=f"def raw(tx, t):\n    {WRITE}\n"), "not on the list"),
     Case(
         "a pending line of a scoped writer",
-        _w(w=SCOPE + f"def move(tx, t):\n    with scope(tx):\n        {WRITE}\n"),
+        _w(w=LEX),
         "scoped or gone",
-        pending=(_pend("w.py::move"),),
+        pending=(_pend("w.py::lex"),),
+        scoped=(S_LEX,),
     ),
     Case(
         "a pending line of a writer that is gone",
@@ -596,7 +801,7 @@ CASES: list[Case] = [
         known=KNOWN_FX | {"zz_new"},
     ),
     # roads
-    Case("one road in a scope holds", _w(w=SHARED)),
+    Case("one road in a scope is not enough: a scoped line is", _w(w=SHARED), "w.py::ins"),
     Case(
         "a second road without a scope",
         _w(w=SHARED + "def other(tx):\n    ins(tx, 2)\n"),
@@ -743,11 +948,8 @@ CASES: list[Case] = [
     ),
     Case(
         "a scope as the second with-item holds",
-        _w(
-            w=SCOPE
-            + INS
-            + "def route(tx):\n    with open('f') as f, scope(tx):\n        ins(tx, 1)\n"
-        ),
+        _w(w=INS + "def route(tx):\n    with open('f') as f, authorize(tx, (), ()):\n        ins(tx, 1)\n"),
+        scoped=(S_CALLER,),
     ),
     # the lexical cover
     Case(
@@ -853,11 +1055,8 @@ CASES: list[Case] = [
     ),
     Case(
         "a maker whose bare return is the journal-off one holds",
-        _w(
-            w=NULL
-            + "def scope(tx):\n    if not tx.write_journal_on:\n        return nullcontext()\n    return authorize(tx, (), ())\n"
-            + f"def m(tx, t):\n    with scope(tx):\n        {WRITE}\n"
-        ),
+        _w(w=NULL + MAKER + INS + "def top(tx):\n    with scope(tx):\n        ins(tx, 1)\n"),
+        scoped=("w.py::ins | tickets | w.py::top | w.py::scope",),
     ),
     Case(
         "a maker that can fall off its end",
@@ -878,8 +1077,9 @@ CASES: list[Case] = [
         "w.py::m",
     ),
     Case(
-        "a scope passed as a lambda by every caller",
+        "a scope passed as a lambda by its one caller holds",
         _w(w=PARAM + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"),
+        scoped=("w.py::renum | tickets | w.py::a | w.py::scope",),
     ),
     Case(
         "a caller that passes no scope",
@@ -1002,20 +1202,20 @@ CASES: list[Case] = [
     Case(
         "an other-database line nobody writes",
         _w(w=ANCHOR),
-        "not written by any function",
+        "is not a write of that function",
         other=(OTHER,),
     ),
     Case(
         "an other-database line for the wrong module",
         _w(rec=REC, w=ANCHOR),
-        "the list says",
-        other=("capped | write-boundary.db | other.py",),
+        "is not a write of that function",
+        other=("other.py::put | capped | write-boundary.db",),
     ),
     Case(
         "an other-database file that no string names",
         _w(rec=REC, w=ANCHOR),
         "no string constant for the database file",
-        other=("capped | irrelevant.db | rec.py",),
+        other=("rec.py::put | capped | irrelevant.db",),
     ),
     Case(
         "an other-database table with no CREATE TABLE",
@@ -1055,12 +1255,12 @@ CASES: list[Case] = [
             + ANCHOR
         ),
         "no string constant for the database file",
-        other=("zz_side | whatever.db | w.py",),
+        other=("w.py::f | zz_side | whatever.db",),
     ),
     Case(
         "an other-database line of the wrong shape",
         _w(rec=REC, w=ANCHOR),
-        "needs `table",
+        "needs `module::function | table | database file`",
         other=("capped | write-boundary.db",),
     ),
     # unreadable SQL
@@ -1118,6 +1318,9 @@ def run_case(case: Case) -> list[str]:
     ):
         pass  # a case that writes the governed table itself needs no anchor
     sc, sources = fixture_scan(modules)
+    scoped = list(case.scoped)
+    if "def zz_move" in "".join(modules.values()):  # the anchor is lexically scoped, and listed as such
+        scoped.append("w.py::zz_move | tickets | - | -")
     problems = check(
         sc,
         sources,
@@ -1127,6 +1330,7 @@ def run_case(case: Case) -> list[str]:
         list(case.other),
         case.generic,
         case.closure,
+        scoped,
     )
     if case.needle:
         return (

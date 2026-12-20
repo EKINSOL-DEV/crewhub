@@ -1,4 +1,9 @@
-capped | write-boundary.db | auth/write_boundary_record.py
-counts | permission-observer.db | auth/permission_observer.py
-findings | permission-observer.db | auth/permission_observer.py
-hits | write-boundary.db | auth/write_boundary_record.py
+auth/permission_observer.py::Observer._retention | counts | permission-observer.db
+auth/permission_observer.py::Observer._retention | findings | permission-observer.db
+auth/permission_observer.py::_write_finding | findings | permission-observer.db
+auth/permission_observer.py::write_row | counts | permission-observer.db
+auth/permission_observer.py::write_row | findings | permission-observer.db
+auth/write_boundary_record.py::Recorder._handle | capped | write-boundary.db
+auth/write_boundary_record.py::Recorder._handle | hits | write-boundary.db
+auth/write_boundary_record.py::Recorder._retention | capped | write-boundary.db
+auth/write_boundary_record.py::Recorder._retention | hits | write-boundary.db
