@@ -555,7 +555,13 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
         paragraphs += _text(redact_copied(str(r["answer"])))
     body, text = _envelope(paragraphs)
     summary = comments.create_comment_in_tx(
-        tx, str(ticket["id"]), actor_id=actor_id, body=body, body_text=text, held=not reply
+        tx,
+        str(ticket["id"]),
+        actor_id=actor_id,
+        body=body,
+        body_text=text,
+        held=not reply,
+        mentions=False,  # it copies the person's words: a handle in an answer wakes nobody
     )
     tx.execute(  # its lasting identity: a reader never sees it, whatever its text becomes
         "INSERT OR IGNORE INTO grill_summaries (comment_id, ticket_id) VALUES (?, ?)",
