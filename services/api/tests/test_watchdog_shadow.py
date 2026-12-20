@@ -867,6 +867,80 @@ def test_an_unfinished_boot_that_is_not_ours_is_unclean_and_its_evidence_is_neve
     assert ev.window(db).start_boot is None
 
 
+@pytest.mark.parametrize("outcome", ["equal", "differ"])
+def test_one_planned_comparison_covers_both_early_levels(db: Database, outcome: str):
+    from crewhub_loops.domain import watchdog
+    from test_watchdog_nudge_package import planned_pass_items
+
+    _, sink = planned_pass_items(db, {"CL-1": 20, "CL-2": 60})
+    items = shadow_setup.items_of(sink, watchdog.WatchdogConfig(mode="nudge"))
+    shadow = ws.Shadow(
+        db, lambda i: ok(i.core if outcome == "equal" else Say("different")), clock=Clock()
+    )
+    boot = ev.start_boot(db)
+    ev.record_batch(db, boot, shadow._ask(items))
+    assert counts(db) == {("planned_due_both", outcome): 1}
+    tick_seen(db, boot, [p for p in EVERY if p[0] != "on_planned_scan" or p[1] == "planned_idle"])
+    finished(db, boot)
+    window = ev.window(db)
+    assert not window.missing and window.ready == (outcome == "equal")
+    if outcome == "differ":
+        assert window.failed == (("on_planned_scan", "planned_due_both", "differ"),)
+
+
+def test_unknown_planned_levels_are_one_loss_and_never_a_comparison(db: Database):
+    from dataclasses import replace
+
+    from crewhub_loops.domain import watchdog
+    from test_watchdog_nudge_package import planned_pass_items
+
+    _, (raw,) = planned_pass_items(db, {"CL-1": 20, "CL-2": 60})
+    reversed_levels = replace(raw, early_kinds=("planned_early_coord", "planned_early_agent"))
+    shadow = ws.Shadow(db, lambda i: ok(i.core), clock=Clock())
+    # Drive loss accounting synchronously, with no worker or pending comparison.
+    shadow._state = "running"
+    shadow._boot = ev.start_boot(db)
+    losses = []
+
+    def lost(hook: str, kind: str) -> None:
+        losses.append((hook, kind))
+        shadow.lost(hook, kind)
+
+    assert shadow_setup.items_of([reversed_levels], watchdog.WatchdogConfig(), lost) == []
+    assert losses == [("on_planned_scan", "planned_unknown")]
+    assert reasons(shadow) == {"worker_failed"} and not shadow._healthy
+    shadow._flush([])
+    assert counts(db) == {("planned_unknown", "skipped"): 1}
+
+
+def test_an_unknown_planned_row_grants_no_coverage(db: Database):
+    rest = [p for p in EVERY if p[0] != "on_planned_scan"]
+    boot = good_boot(db, [*rest, ("on_planned_scan", "planned_unknown")])
+    window = ev.window(db)
+    assert window.start_boot == boot
+    assert window.missing == (
+        ("on_planned_scan", "planned"),
+        ("on_planned_scan", "planned_idle"),
+        ("on_planned_scan", "planned_early_agent"),
+        ("on_planned_scan", "planned_early_coord"),
+    )
+
+
+def test_held_passes_and_legacy_early_counts_never_prove_a_due_notice(db: Database):
+    rest = [p for p in EVERY if p[0] != "on_planned_scan"]
+    good_boot(db, [*rest, ("on_planned_scan", "planned_held_coord")])
+    assert ev.window(db).missing == (
+        ("on_planned_scan", "planned"),
+        ("on_planned_scan", "planned_idle"),
+        ("on_planned_scan", "planned_early_agent"),
+    )
+    good_boot(db, [*rest, ("on_planned_scan", "planned_early_agent")])
+    assert ev.window(db).missing == (
+        ("on_planned_scan", "planned"),
+        ("on_planned_scan", "planned_idle"),
+    )
+
+
 def test_a_window_needs_the_idle_planned_pass_as_well_as_a_planned_notice(db: Database):
     for kind in ("planned_idle", "planned_early_agent", "planned_early_coord"):
         db = Database(":memory:")

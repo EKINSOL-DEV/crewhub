@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
 from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
@@ -243,15 +244,20 @@ def compose_item(raw: ShadowCompose) -> Item:
     )
 
 
+class UnknownPlannedKindError(ValueError):
+    """The pass cannot be compared under a known set of coverage levels."""
+
+
 def planned_kind(raw: ShadowPlanned) -> str:
-    """`planned`: a candidate is due. `planned_idle`: the pass is truly empty (no candidate of any
-    kind). `planned_held`: only tickets below their threshold, none with a free recipient. The
-    kinds `planned_early_agent` / `planned_early_coord` are set by the producer, one per level."""
-    if raw.kind:
-        return raw.kind
-    if raw.agent or raw.coordinator:
-        return "planned"
-    return "planned_held" if raw.early_agent or raw.early_coordinator else "planned_idle"
+    """Keep the pass's own coverage and any observable early levels in one counter."""
+    due = raw.agent or raw.coordinator
+    base = "planned" if due else "planned_held"
+    if not raw.early_kinds:
+        return base if due or raw.early_agent or raw.early_coordinator else "planned_idle"
+    try:
+        return PLANNED_KINDS[(base, *raw.early_kinds)]
+    except KeyError:
+        raise UnknownPlannedKindError from None
 
 
 def planned_item(raw: ShadowPlanned) -> Item:
@@ -359,7 +365,10 @@ def to_item(
 def _what_of(raw: object) -> tuple[str, str]:
     """(hook, kind) of a raw record, for counting one that could not be built."""
     if isinstance(raw, ShadowPlanned):
-        return "on_planned_scan", planned_kind(raw)
+        try:
+            return "on_planned_scan", planned_kind(raw)
+        except UnknownPlannedKindError:
+            return "on_planned_scan", "planned_unknown"
     if isinstance(raw, ShadowCompose):
         return "compose_nudge", str(raw.kind)
     if isinstance(raw, ShadowDelivery):
