@@ -238,12 +238,11 @@ class ServiceServer:
             # Set before the subprocess: install can create a plist and then fail.
             self.install_attempted = True
             self.command("install")
-            # A launcher that predates claims installs (or adopts) without
-            # recording one: stop here, never stop or remove that service.
+            # Even a successful install must prove ownership before setup.
             require(
                 self.owns_service(),
-                "service install did not record this smoke check's claim (a launcher "
-                "without claim support?); nothing is stopped or removed. Check "
+                "service install did not record this smoke check's claim; "
+                "nothing is stopped or removed. Check "
                 "crewhub service status and uninstall it yourself if it is the test's",
             )
         code = subprocess.run(
@@ -284,8 +283,13 @@ class ServiceServer:
             )
 
     def command(self, action, *, check=True):
+        args = [str(self.root / "crewhub"), "service", action]
+        if action == "install":
+            # Older launchers ignore the claim environment variable but reject
+            # an unknown option before they can install or adopt a service.
+            args.append("--require-claim")
         result = subprocess.run(
-            [str(self.root / "crewhub"), "service", action],
+            args,
             capture_output=True,
             text=True,
             timeout=100,

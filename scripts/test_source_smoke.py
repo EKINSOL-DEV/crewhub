@@ -14,6 +14,35 @@ from unittest.mock import patch
 
 import smoke_source_install as smoke
 
+INSTALL = ["service", "install", "--require-claim"]
+
+
+class SmokeClaimTests(unittest.TestCase):
+    def test_legacy_launcher_refuses_install_without_setup_retry_or_cleanup(self):
+        # A legacy launcher would ignore the environment and adopt an existing
+        # service on plain `install`. Its parser rejects the new option instead.
+        def legacy(args, **kwargs):
+            self.assertEqual(args[1:], INSTALL)
+            self.assertEqual(kwargs["env"]["CREWHUB_SERVICE_CLAIM"], server.claim)
+            return subprocess.CompletedProcess(args, 2, "", "unrecognized arguments")
+
+        with (
+            patch.object(smoke.os, "environ", {}),
+            patch.object(smoke.os, "open", return_value=7),
+            patch.object(smoke.fcntl, "flock"),
+            patch.object(smoke.secrets, "token_hex", return_value="smoke-claim"),
+            patch.object(smoke.ServiceServer, "owns_service", return_value=False),
+            patch.object(smoke.subprocess, "run", side_effect=legacy) as run,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            server = smoke.ServiceServer(Path("install"))
+            with self.assertRaisesRegex(
+                smoke.SmokeFailure, r"service install failed \(exit 2\)"
+            ):
+                server.start()
+            server.cleanup()
+            run.assert_called_once()
+
 
 class SmokeSafetyTests(unittest.TestCase):
     def setUp(self):
@@ -45,7 +74,7 @@ class SmokeSafetyTests(unittest.TestCase):
     def fake_run(self, args, **kwargs):
         if args[:2] == ["/bin/launchctl", "print"]:
             return subprocess.CompletedProcess(args, 113, "", "")
-        if args[-2:] == ["service", "install"]:
+        if args[1:] == INSTALL:
             self.write_claim(kwargs)
         if args[-2:] == ["service", "uninstall"]:
             (self.root / ".service-claim").unlink()
@@ -55,6 +84,9 @@ class SmokeSafetyTests(unittest.TestCase):
 
     def commands(self):
         return [call.args[0] for call in self.run.call_args_list]
+
+    def launcher_commands(self):
+        return [args[1:] for args in self.commands() if args[0] != "/bin/launchctl"]
 
     def assert_no_mutations(self):
         self.popen.assert_not_called()
@@ -152,7 +184,7 @@ class SmokeSafetyTests(unittest.TestCase):
 
     def test_install_failure_still_uninstalls_test_service(self):
         def fake(args, **kwargs):
-            if args[-2:] == ["service", "install"]:
+            if args[1:] == INSTALL:
                 self.write_claim(kwargs)
                 return subprocess.CompletedProcess(
                     args, 1, "", "startup failed after plist"
@@ -169,17 +201,14 @@ class SmokeSafetyTests(unittest.TestCase):
             self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
         ):
             smoke.exercise(self.root, service=True)
-        self.assertEqual(
-            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
-            ["install", "uninstall"],
-        )
+        self.assertEqual(self.launcher_commands(), [INSTALL, ["service", "uninstall"]])
         self.assertFalse((self.root / ".smoke-lock").exists())
 
     def test_install_refused_for_another_service_never_uninstalls_it(self):
         # Another install created this folder's service after the preflight:
         # the CLI refuses the claimed install, so the smoke must not clean up.
         def fake(args, **kwargs):
-            if args[-2:] == ["service", "install"]:
+            if args[1:] == INSTALL:
                 return subprocess.CompletedProcess(args, 1, "", "already has one")
             return self.fake_run(args, **kwargs)
 
@@ -193,15 +222,12 @@ class SmokeSafetyTests(unittest.TestCase):
             self.assertRaisesRegex(smoke.SmokeFailure, "service install failed"),
         ):
             smoke.exercise(self.root, service=True)
-        self.assertEqual(
-            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
-            ["install"],
-        )
+        self.assertEqual(self.launcher_commands(), [INSTALL])
 
     def test_install_without_its_claim_stops_before_setup_and_never_uninstalls(self):
-        # An older launcher ignores the claim and may adopt another service.
+        # A broken launcher reports success without recording the claim.
         def fake(args, **kwargs):
-            if args[-2:] == ["service", "install"]:
+            if args[1:] == INSTALL:
                 return subprocess.CompletedProcess(args, 0, "", "")
             return self.fake_run(args, **kwargs)
 
@@ -215,17 +241,14 @@ class SmokeSafetyTests(unittest.TestCase):
             self.assertRaisesRegex(smoke.SmokeFailure, "did not record"),
         ):
             smoke.exercise(self.root, service=True)
-        self.assertEqual(
-            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
-            ["install"],
-        )
+        self.assertEqual(self.launcher_commands(), [INSTALL])
 
     def test_failed_install_without_claim_says_a_job_may_remain_and_how_to_remove_it(
         self,
     ):
         # The install failed and its ownership is unknown: no claim of this run.
         def fake(args, **kwargs):
-            if args[-2:] == ["service", "install"]:
+            if args[1:] == INSTALL:
                 return subprocess.CompletedProcess(args, 1, "", "bootstrap timed out")
             return self.fake_run(args, **kwargs)
 
@@ -243,10 +266,7 @@ class SmokeSafetyTests(unittest.TestCase):
             smoke.exercise(self.root, service=True)
         self.assertIn("A service job may still be running", said.getvalue())
         self.assertIn(f"{self.root / 'crewhub'} service uninstall", said.getvalue())
-        self.assertNotIn(
-            "uninstall",
-            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
-        )
+        self.assertEqual(self.launcher_commands(), [INSTALL])
 
     def test_final_check_needs_an_explicit_not_installed_answer(self):
         def fake(args, **kwargs):
@@ -279,8 +299,8 @@ class SmokeSafetyTests(unittest.TestCase):
         ):
             smoke.exercise(self.root, service=True)
         self.assertEqual(
-            [args[-1] for args in self.commands() if args[0] != "/bin/launchctl"],
-            ["install", "setup-code", "uninstall"],
+            self.launcher_commands(),
+            [INSTALL, ["setup-code"], ["service", "uninstall"]],
         )
 
     def test_later_exception_or_keyboard_interrupt_uninstalls(self):
