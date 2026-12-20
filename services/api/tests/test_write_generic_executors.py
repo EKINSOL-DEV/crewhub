@@ -139,7 +139,7 @@ def test_the_program_migrations_are_the_shipped_files_and_governed_writes_are_pi
         for p in MIGRATIONS_DIR.glob("*.sql")
         if {
             m.group(2).lower()
-            for m in ws.WRITE_SQL.finditer(ws.COMMENTS.sub(" ", p.read_text("utf-8")))
+            for m in ws.WRITE_SQL.finditer(ws.strip_comments(p.read_text("utf-8")))
         }
         & set(GOVERNED)
     }  # the scanner's own reading of a write (`UPDATE OR IGNORE`, `main.`, quotes, brackets), no second regex
