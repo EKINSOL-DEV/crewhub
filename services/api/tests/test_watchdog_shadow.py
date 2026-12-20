@@ -1339,34 +1339,49 @@ def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
 # -- A10: the setup that holds the dispatcher stays behind its two callers --------------------------
 
 
-def test_only_the_lifespan_and_the_runner_import_the_setup_and_only_for_what_they_need():
+def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_functions():
+    """The setup holds the dispatcher and its key. Looked at: every .py of the server, the plugins
+    and the clients (the tests are the checkers, not the checked). The ONLY mention of the module is
+    `from crewhub_loops.watchdog.shadow_setup import <names>` in the lifespan (end_shadow,
+    make_shadow) and in the runner (items_of): not a module import, not an alias of the module, not
+    a string (`importlib`), not a plugin or a client. A renamed import (`as`) still names the
+    function it takes, so what is looked at is the imported name, never its alias."""
     import ast
 
-    wanted = {"api/main.py": {"end_shadow", "make_shadow"}, "watchdog/runner.py": {"items_of"}}
-    src = SRC
-    users: dict[str, set[str]] = {}
-    for path in src.rglob("*.py"):
-        if path.name == "shadow_setup.py" or "shadow_setup" not in path.read_text():
-            continue
-        tree = ast.parse(path.read_text())
-        names: set[str] = set()
-        imports = False
-        for n in ast.walk(tree):
-            if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("shadow_setup"):
-                imports = True
-                names |= {a.name for a in n.names}  # `from ...shadow_setup import X`
-            elif isinstance(n, ast.ImportFrom) and any(a.name == "shadow_setup" for a in n.names):
-                imports = True  # the module itself: what it is used for is read below
-            elif isinstance(n, ast.Import) and any(
-                a.name.endswith("shadow_setup") for a in n.names
-            ):
-                imports = True
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Attribute) and ast.unparse(n.value).endswith("shadow_setup"):
-                names.add(n.attr)  # `shadow_setup.X`
-        if imports:
-            users[path.relative_to(src).as_posix()] = names
-    assert users == wanted
+    root = SRC.parents[3]  # the repository
+    wanted = {
+        "services/api/src/crewhub_loops/api/main.py": {"end_shadow", "make_shadow"},
+        "services/api/src/crewhub_loops/watchdog/runner.py": {"items_of"},
+    }
+    seen: dict[str, set[str]] = {}
+    stray: list[str] = []
+    scanned = 0
+    for folder in (SRC, root / "plugins", root / "clients"):
+        assert folder.is_dir(), folder  # a moved folder must not make the scan pass empty
+        for path in folder.rglob("*.py"):
+            scanned += 1
+            if path.name == "shadow_setup.py" or b"shadow_setup" not in path.read_bytes():
+                continue
+            rel = path.relative_to(root).as_posix()
+            for n in ast.walk(ast.parse(path.read_bytes())):
+                if (
+                    isinstance(n, ast.ImportFrom)
+                    and n.module == "crewhub_loops.watchdog.shadow_setup"
+                ):
+                    seen.setdefault(rel, set()).update(a.name for a in n.names)  # alias resolved
+                elif (
+                    isinstance(n, ast.ImportFrom | ast.Import | ast.Attribute | ast.Name)
+                    and "shadow_setup" in ast.unparse(n)
+                ) or (
+                    isinstance(n, ast.Constant)  # a name to import by (a docstring has spaces)
+                    and isinstance(n.value, str)
+                    and "shadow_setup" in n.value
+                    and not any(c.isspace() for c in n.value)
+                ):
+                    stray.append(f"{rel}:{getattr(n, 'lineno', 0)}")
+    assert scanned > 100  # the scan really read the tree (server, plugins and clients)
+    assert stray == []
+    assert seen == wanted
     assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow"}
 
 

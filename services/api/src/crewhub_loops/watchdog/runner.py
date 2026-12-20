@@ -31,7 +31,7 @@ from crewhub_loops.domain import watchdog as domain
 from crewhub_loops.domain.watchdog_shadow import Shadow
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import utcnow
-from crewhub_loops.watchdog import shadow_setup
+from crewhub_loops.watchdog.shadow_setup import items_of
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ class Watchdog:
             if (
                 self._shadow is not None and sink
             ):  # committed: now, and only now, the shadow may ask
-                self._shadow.submit(shadow_setup.items_of(sink, self.cfg, self._shadow.lost))
+                self._shadow.submit(items_of(sink, self.cfg, self._shadow.lost))
             if self._first and result.outcome != "clock_reset":
                 log.info("watchdog: short restart, continuity kept")
             self._first = False  # only a committed tick has applied the reset (restart or not)
