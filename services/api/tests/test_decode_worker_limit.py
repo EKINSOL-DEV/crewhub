@@ -1,14 +1,17 @@
-"""CL-297 S2b: the image decode worker where the OS refuses RLIMIT_AS (macOS). Linux keeps its limit byte for byte; where the OS refuses, images are REFUSED (fail
-closed) unless the parent's memory watchdog is on, which kills the worker by its own pid above idle + growth. In memory: no image is decoded, no Pillow; the
-children are 10-15 ms `python -c` programs because the kill by pid is the point."""
+"""CL-297 S2b: the image decode worker when the OS refuses RLIMIT_AS (macOS).
+The parent handles a fake child's actual JSON protocol, memory readings and lifetime in memory.
+"""
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
-import sys
+import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -21,31 +24,92 @@ from crewhub_loops.uploads.service import UploadService
 from owner_id import OWNER_ID
 from world_db import migrated
 
-# a worker that greets with the given limit, then answers every job by echoing the pixel cap it was given (or sits on the job: `hang`)
-CHILD = """
-import json, sys, time
-print(json.dumps({{"ready": True, "limit": {limit!r}}}), flush=True)
-for line in sys.stdin:
-    if {hang}:
-        time.sleep(30)
-    job = json.loads(line)
-    print(json.dumps({{"ok": True, "width": job["max_pixels"], "height": 1, "frames": 1}}), flush=True)
-"""
+
+class Pipe:
+    """An in-memory read end. None means no answer yet, empty bytes mean EOF."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data: bytes | None = data
+
+    def fileno(self) -> "Pipe":
+        return self  # the fake select and read take this handle
+
+    def read(self, size: int) -> bytes:
+        assert self.data is not None
+        chunk, self.data = self.data[:size], self.data[size:]
+        return chunk
+
+    def close(self) -> None:
+        self.data = b""
 
 
-def worker(limit: str, hang: bool = False, **kw: object) -> dw.DecodeWorker:
-    code = CHILD.format(limit=limit, hang=hang)
-    return dw.DecodeWorker(command=[sys.executable, "-c", code], timeout=2.0, poll=0.002, **kw)  # type: ignore[arg-type]
+class Child:
+    def __init__(self, pid: int, limit: str, hang: bool, error: bytes) -> None:
+        self.pid = pid
+        self.hang = hang
+        self.jobs = 0
+        self.killed = False
+        self.reaped = False
+        self.stdin = SimpleNamespace(write=self.write, flush=lambda: None, close=lambda: None)
+        greeting = json.dumps({"ready": True, "limit": limit}).encode() + b"\n"
+        self.stdout = Pipe(b"" if error else greeting)
+        self.stderr = Pipe(error)
+
+    def write(self, line: bytes) -> None:
+        self.jobs += 1
+        pixels = json.loads(line)["max_pixels"]
+        answer = {"ok": True, "width": pixels, "height": 1, "frames": 1}
+        self.stdout.data = None if self.hang else json.dumps(answer).encode() + b"\n"
+
+    def poll(self) -> int | None:
+        return -9 if self.killed else None
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self) -> None:
+        assert self.killed
+        self.reaped = True
 
 
-def gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return False
-    return False
+class Children:
+    def __init__(self) -> None:
+        self.started: list[Child] = []
+
+    def worker(
+        self, limit: str, *, hang: bool = False, error: bytes = b"", **kw: Any
+    ) -> dw.DecodeWorker:
+        def spawn(_command: list[str], **opts: Any) -> Child:
+            assert opts["stdin"] == opts["stdout"] == opts["stderr"] == subprocess.PIPE
+            child = Child(100 + len(self.started), limit, hang, error)
+            self.started.append(child)
+            return child
+
+        return dw.DecodeWorker(spawn=spawn, **kw)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def children(monkeypatch: pytest.MonkeyPatch) -> Children:
+    now = 0.0
+
+    def select(
+        readers: list[Pipe], _w: list, _x: list, timeout: float
+    ) -> tuple[list[Pipe], list, list]:
+        nonlocal now
+        if readers[0].data is None:
+            now += timeout
+            return [], [], []
+        return readers, [], []
+
+    def inline(*, target: Any, args: tuple, daemon: bool) -> SimpleNamespace:
+        return SimpleNamespace(start=lambda: target(*args), join=lambda timeout: None)
+
+    # Replace only the decoder's view of these modules. Its real read loop and stderr drain run.
+    monkeypatch.setattr(dw, "os", SimpleNamespace(read=Pipe.read, fspath=os.fspath))
+    monkeypatch.setattr(dw, "select", SimpleNamespace(select=select))
+    monkeypatch.setattr(dw, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(dw, "threading", SimpleNamespace(Thread=inline, Lock=threading.Lock))
+    return Children()
 
 
 def test_linux_sets_the_same_limit_and_macos_refusal_is_a_word_not_a_crash() -> None:
@@ -64,23 +128,24 @@ def test_linux_sets_the_same_limit_and_macos_refusal_is_a_word_not_a_crash() -> 
     assert dw.apply_limit(SimpleNamespace(RLIMIT_AS=9, setrlimit=refuse), 1 << 30) == "none"
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_without_an_os_limit_images_are_refused_and_nothing_else_is_spawned_again() -> None:
-    off = worker("none")  # the watchdog is off by default
+def test_without_an_os_limit_images_are_refused_and_nothing_else_is_spawned_again(
+    children: Children,
+) -> None:
+    off = children.worker("none")  # the watchdog is off by default
     with pytest.raises(dw.DecodeRefusedError) as first:
         off.decode("/nope", "image/png")
     assert (
         first.value.reason == "cannot_bound" and off.pid is None
     )  # the process was killed, not kept
+    assert children.started[0].killed
     generation = off.generation
     with pytest.raises(dw.DecodeRefusedError) as again:
         off.decode("/nope", "image/png")
     assert (
         again.value.reason == "cannot_bound" and off.generation == generation
     )  # known: no process per upload
-    on_unreadable = worker(
+    assert len(children.started) == 1
+    on_unreadable = children.worker(
         "none", watchdog=True, rss_reader=lambda _pid: None
     )  # on, but it cannot read the size: closed too
     with pytest.raises(dw.DecodeRefusedError) as unreadable:
@@ -88,12 +153,9 @@ def test_without_an_os_limit_images_are_refused_and_nothing_else_is_spawned_agai
     assert unreadable.value.reason == "cannot_bound"
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linux_never_reads_a_size() -> (
-    None
-):
+def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linux_never_reads_a_size(
+    children: Children,
+) -> None:
     sizes = iter(
         [100 << 20, 120 << 20, 5 << 30, 5 << 30, 5 << 30]
     )  # idle 100 MiB, then growing past idle + 1 GiB
@@ -103,20 +165,20 @@ def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linu
         reads.append(pid)
         return next(sizes)
 
-    watched = worker("none", hang=True, watchdog=True, rss_reader=reader)
+    watched = children.worker("none", hang=True, watchdog=True, rss_reader=reader)
     with pytest.raises(dw.DecodeRefusedError) as over:
         watched.decode("/nope", "image/png")
-    assert over.value.reason == "resource_limit" and set(reads) == {
-        reads[0]
-    }  # only ever its own child's pid
-    assert gone(reads[0]) and watched.pid != reads[0]  # that pid is dead and replaced
+    assert over.value.reason == "resource_limit"
+    killed, replacement = children.started
+    assert set(reads) == {killed.pid} and killed.killed and killed.reaped
+    assert watched.pid == replacement.pid != killed.pid
     watched.close()
-    fine = worker("none", watchdog=True, rss_reader=lambda _pid: 50 << 20)
+    fine = children.worker("none", watchdog=True, rss_reader=lambda _pid: 50 << 20)
     assert (
         fine.decode("/nope", "image/png").width == dw.WATCHDOG_MAX_PIXELS
     )  # the 16 MP cap went into the job
     fine.close()
-    linux = worker(
+    linux = children.worker(
         "as",
         watchdog=True,
         rss_reader=lambda _pid: pytest.fail("a worker with its OS limit is never watched"),
@@ -127,16 +189,11 @@ def test_the_watchdog_kills_its_own_child_above_the_cap_caps_the_pixels_and_linu
     linux.close()
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_worker_that_dies_at_start_leaves_its_last_words_in_the_log(
+    children: Children,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    code = (
-        "import sys; print('Traceback: boom at line 425', file=sys.stderr, flush=True); sys.exit(1)"
-    )
-    dead = dw.DecodeWorker(command=[sys.executable, "-c", code], timeout=2.0)
+    dead = children.worker("none", error=b"Traceback: boom at line 425\n")
     with (
         caplog.at_level(logging.ERROR, logger=dw.log.name),
         pytest.raises(dw.DecodeRefusedError) as refused,
@@ -172,15 +229,14 @@ def test_the_api_answers_501_with_a_sentence_not_a_500(tmp_path: Path) -> None:
     )  # the temp file is gone
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_the_size_is_read_before_the_job_is_written_and_again_before_the_answer_counts() -> None:
+def test_the_size_is_read_before_the_job_is_written_and_again_before_the_answer_counts(
+    children: Children,
+) -> None:
     answers: list[int | None] = [
         100 << 20,
         None,
     ]  # idle at the greeting, then the reader stops working
-    dropped = worker(
+    dropped = children.worker(
         "none", watchdog=True, rss_reader=lambda _pid: answers.pop(0) if len(answers) > 1 else None
     )
     with pytest.raises(dw.DecodeRefusedError) as unreadable:
@@ -188,12 +244,13 @@ def test_the_size_is_read_before_the_job_is_written_and_again_before_the_answer_
             "/nope", "image/png"
         )  # the child would answer at once: that answer is never accepted
     assert unreadable.value.reason == "cannot_bound" and dropped.pid is None
+    assert children.started[0].jobs == 0
     sizes = [
         100 << 20,
         100 << 20,
         5 << 30,
     ]  # idle, before the job, after an instant answer: over the cap
-    late = worker("none", watchdog=True, rss_reader=lambda _pid: sizes.pop(0))
+    late = children.worker("none", watchdog=True, rss_reader=lambda _pid: sizes.pop(0))
     with pytest.raises(dw.DecodeRefusedError) as over:
         late.decode("/nope", "image/png")
     assert over.value.reason == "resource_limit"  # a job that ended within one poll was still read
@@ -220,16 +277,15 @@ def test_stderr_is_drained_in_chunks_cut_and_escaped_never_held_whole() -> None:
     assert len(many.lines()) == dw.STDERR_LINES and many.lines()[-1] == "l49"  # the last 20 only
 
 
-@pytest.mark.usefixtures(
-    "private_home"
-)  # CL-836: it starts a child that inherits HOME and the safe paths
-def test_the_polls_own_reads_follow_the_same_rule_a_zero_or_a_bool_size_closes_the_door() -> None:
+def test_the_polls_own_reads_follow_the_same_rule_a_zero_or_a_bool_size_closes_the_door(
+    children: Children,
+) -> None:
     for odd in (0, -5, True):
         sizes = [
             100 << 20,
             100 << 20,
         ]  # idle, before the job; then the poll reads something that is not a size
-        seen = worker(
+        seen = children.worker(
             "none",
             hang=True,
             watchdog=True,
