@@ -600,69 +600,54 @@ def test_a_stop_during_the_database_read_or_the_bind_opens_nothing() -> None:
     asyncio.run(run())
 
 
-class LockedFake:
-    """Like the real SharingPort for the route's purposes: one change at a time, `want` read once the lock is held; the first change waits at a gate."""
-
-    port = 8001
-
-    def __init__(self) -> None:
-        self.lock = asyncio.Lock()
-        self.gate: asyncio.Event | None = None
-        self.listening = True
-        self.entered = asyncio.Event()
-
-    async def reconcile(self, want) -> None:  # noqa: ANN001
-        async with self.lock:
-            if self.gate is not None:
-                self.entered.set()
-                await self.gate.wait()
-            self.listening = bool(await asyncio.to_thread(want))
-
-
 def test_a_cancelled_request_still_commits_and_reconciles_as_one_step(
-    desktop: TestClient, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CL-356 (outside review round 1, P2): off arrives over the sharing listener, its write is slow, the listener closes (the request is cancelled), a later on
-    reopens, then the slow write commits. The port must end as the database says."""
-    import threading
-
+    """Finish the cancelled off-write after a later on-write. The port must follow the database."""
     from crewhub_loops.api.routers.desktop_sharing import _change, _unsplit
+    from crewhub_loops.db.connection import Database
+    from world_db import migrated
 
-    state = desktop.app.state.chl  # type: ignore[attr-defined]
-    _account(desktop)
-    _store(desktop)
-    release_write = threading.Event()
-    first = [True]
-    real = ds.set_host
-
-    def slow_first(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
-        if first[0] and kwargs.get("host") is None:
-            first[0] = False
-            release_write.wait(5)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(ds, "set_host", slow_first)
+    db = Database(":memory:")
+    migrated(db)
+    state = SimpleNamespace(db=db, bus=None, settings=SimpleNamespace(port=8000))
+    client = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chl=state)))
+    _account(client)
+    _store(client)
 
     async def run() -> None:
-        port = LockedFake()
-        off = asyncio.ensure_future(_unsplit(_change(state, port, OWNER_ID, OWNER_ID, None)))
-        await asyncio.sleep(0.01)  # its write is waiting in its thread
-        off.cancel()  # the sharing listener closed: the request is cancelled
+        entered = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+
+        async def in_memory(fn, *args, **kwargs):
+            if fn is ds.set_host and kwargs["host"] is None:
+                entered.set_result(asyncio.current_task())
+                await release.wait()
+            return fn(*args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", in_memory)
+        port = FakeSharing()
+        port.listening = True
+        off = asyncio.create_task(_unsplit(_change(state, port, OWNER_ID, OWNER_ID, None)))
+        await asyncio.wait((off, entered), return_when=asyncio.FIRST_COMPLETED)
+        assert entered.done()
+        write = entered.result()
+        off.cancel()
         with pytest.raises(asyncio.CancelledError):
             await off
-        await _unsplit(_change(state, port, OWNER_ID, OWNER_ID, NAME))  # a later "on" reopens
-        assert port.listening and ds.stored(state.db) == NAME
-        release_write.set()  # the cancelled write now commits "off"
-        for _ in range(200):
-            await asyncio.sleep(0.005)
-            if ds.stored(state.db) is None and not port.listening:
-                break
-        assert ds.stored(state.db) is None  # the database says off ...
-        assert (
-            not port.listening
-        )  # ... and the port followed: the write and its reconcile were not split
+        assert not write.done()
+        await port.close()
+        await _unsplit(_change(state, port, OWNER_ID, OWNER_ID, NAME))
+        assert port.listening and ds.stored(db) == NAME
+        release.set()
+        await write
+        assert ds.stored(db) is None and not port.listening
+        assert port.calls == [True, False]
 
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    finally:
+        db.close()
 
 
 def test_the_engine_stopping_marks_a_port_that_is_closed_right_now_too() -> None:
@@ -718,34 +703,47 @@ def test_the_error_of_a_step_nobody_awaits_any_more_gets_one_log_line(
     assert lines == ["sharing: a change whose request was cancelled failed (OSError)"]
 
 
-def test_close_all_marks_every_port_before_it_waits_for_any_of_them() -> None:
-    """CL-358 (outside review round 1): both ports hold their lock (a change is reading the database); close_all must mark BOTH as closing at once, whichever it would wait for first."""
-    import threading
+def test_close_all_marks_every_port_before_it_waits_for_any_of_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hold both reads until the first cleanup starts. All ports must be marked by then."""
+    import weakref
 
     from crewhub_loops import sharing_port
 
     async def run() -> None:
         servers: list[FakeServer] = []
         socks: list[FakeSocket] = []
+        monkeypatch.setattr(sharing_port, "_ALL", weakref.WeakSet())
         first, _g1 = _port(servers, socks)
         second, _g2 = _port(servers, socks)
-        release = threading.Event()
+        release = asyncio.Event()
+        both_reading = asyncio.Event()
+        started = 0
 
-        def slow_want() -> bool:  # the database read of a change in flight
-            release.wait(5)
-            return True
+        async def read(fn):
+            nonlocal started
+            started += 1
+            if started == 2:
+                both_reading.set()
+            await release.wait()
+            return fn()
 
-        a = asyncio.create_task(first.reconcile(slow_want))
-        b = asyncio.create_task(second.reconcile(slow_want))
-        await asyncio.sleep(0.01)  # both changes hold their lock in the thread
-        stopping = asyncio.create_task(sharing_port.close_all())
-        await asyncio.sleep(0.01)
-        assert first._closing and second._closing  # noqa: SLF001 - marked before either cleanup could finish
-        release.set()
-        await asyncio.gather(a, b, stopping)
-        assert (
-            not servers and not first.listening and not second.listening
-        )  # the changes that finished during the stop opened nothing
+        finish = sharing_port.SharingPort.finish_shutdown
+
+        async def finish_after_marking(port):
+            assert first._closing and second._closing
+            release.set()
+            await finish(port)
+
+        monkeypatch.setattr(asyncio, "to_thread", read)
+        monkeypatch.setattr(sharing_port.SharingPort, "finish_shutdown", finish_after_marking)
+        tasks = [asyncio.create_task(port.reconcile(lambda: True)) for port in (first, second)]
+        await both_reading.wait()
+        await sharing_port.close_all()
+        assert release.is_set()
+        await asyncio.gather(*tasks)
+        assert not servers and not first.listening and not second.listening
 
     asyncio.run(run())
 
