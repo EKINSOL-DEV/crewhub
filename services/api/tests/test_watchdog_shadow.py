@@ -1096,7 +1096,7 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     )
     tx = SimpleNamespace()
     watchdog._shadow_planned(  # type: ignore[arg-type]
-        tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_keys=set(),
+        tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
         late=[{"key": "CL-1", "since": "s"}], lead="", windows={},
     )  # fmt: skip
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
@@ -1468,3 +1468,40 @@ def test_the_shadows_stop_spends_what_is_left_of_the_one_deadline(
 
     shadow_setup.end_shadow(Spy(), state, lambda deadline: True)  # type: ignore[arg-type]
     assert 0 < given[0] <= 0.5
+
+
+# -- fix round 2: with no shadow core prepares nothing for one --------------------------------------
+
+
+def test_the_send_gate_is_the_same_with_and_without_a_collecting_shadow_and_off_builds_no_capture(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import watchdog
+
+    asked: list[dict[str, Any]] = []
+    real = watchdog.send_block_reasons
+
+    def spy(**kwargs: Any) -> Any:
+        asked.append({k: v for k, v in kwargs.items() if k not in ("now", "cfg")})
+        return real(**kwargs)
+
+    built: list[str] = []
+    for name in ("_shadow_observation", "_shadow_windows", "_shadow_planned"):
+        original = getattr(watchdog, name)
+
+        def watch(*a: Any, _n: str = name, _o: Any = original, **k: Any) -> Any:
+            built.append(_n)
+            return _o(*a, **k)
+
+        monkeypatch.setattr(watchdog, name, watch)
+    monkeypatch.setattr(watchdog, "send_block_reasons", spy)
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    watchdog.tick(seeded(), None, now=NOW, cfg=cfg, first_tick=False, sink=None)
+    off_gate, off_built = list(asked), list(built)
+    asked.clear()
+    built.clear()
+    sink: list[Any] = []
+    watchdog.tick(seeded(), None, now=NOW, cfg=cfg, first_tick=False, sink=sink)
+    assert off_gate and off_gate == asked  # the very same arguments, whichever path built them
+    assert off_built == []  # no shadow: no capture function ran at all
+    assert "_shadow_observation" in built and sink

@@ -1286,20 +1286,40 @@ def _tick(
         delivery = (
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
-        gate: dict[str, Any] = dict(
-            open_delivery=ticket_id in with_delivery,
-            last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
-            agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
-            + sum(1 for k in nudge_groups if k[0] == lead),
-            tick_nudges=result.nudged + len(nudge_groups),
-            joins_group=(lead, str(t["project_id"])) in nudge_groups,
-            group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
-            + len(str(t["key"]))
-            + 1
-            > KEYS_BUDGET
-            and (str(lead), str(t["project_id"])) in nudge_groups,
-        )
-        blocked = bool(send_block_reasons(now=now, cfg=cfg, **gate))
+        gate: dict[str, Any] | None = None
+        if sink is None:  # no shadow: the call as it always was, nothing built for anyone else
+            blocked = bool(
+                send_block_reasons(
+                    open_delivery=ticket_id in with_delivery,
+                    last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
+                    agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
+                    + sum(1 for k in nudge_groups if k[0] == lead),
+                    tick_nudges=result.nudged + len(nudge_groups),
+                    now=now,
+                    cfg=cfg,
+                    joins_group=(lead, str(t["project_id"])) in nudge_groups,
+                    group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
+                    + len(str(t["key"]))
+                    + 1
+                    > KEYS_BUDGET
+                    and (str(lead), str(t["project_id"])) in nudge_groups,
+                )
+            )
+        else:  # a shadow collects: the SAME values, kept for it (a test pins that they agree)
+            gate = dict(
+                open_delivery=ticket_id in with_delivery,
+                last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
+                agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
+                + sum(1 for k in nudge_groups if k[0] == lead),
+                tick_nudges=result.nudged + len(nudge_groups),
+                joins_group=(lead, str(t["project_id"])) in nudge_groups,
+                group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
+                + len(str(t["key"]))
+                + 1
+                > KEYS_BUDGET
+                and (str(lead), str(t["project_id"])) in nudge_groups,
+            )
+            blocked = bool(send_block_reasons(now=now, cfg=cfg, **gate))
         facts = Facts(
             now=now,
             cfg=cfg,
@@ -1318,7 +1338,7 @@ def _tick(
             send_blocked=blocked,
         )
         decision = decide(facts)
-        if sink is not None:
+        if sink is not None and gate is not None:
             _shadow_observation(sink, t, facts, decision, gate)
         if grace and decision.action != "resume":
             # W9: the picture may predate the restart. Continuity is kept and a resolution is
@@ -1504,11 +1524,11 @@ def planned_pass(
         if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
             late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
-    windows = _shadow_windows(tx, sink)  # read BEFORE this pass writes its own notices
+    # read BEFORE this pass writes its own notices; nothing at all without a shadow
+    windows = None if sink is None else _shadow_windows(tx, sink)
     made_agent = 0
-    made_keys: set[tuple[str, str]] = (
-        set()
-    )  # (ticket key, level) core made a notice for: shadow only
+    # (level, the tickets) of each notice core made: references only, the shadow reads them
+    made_parts: list[tuple[str, list[Any]]] | None = None if sink is None else []
     for who, items in sorted(by_agent.items()):
         stored = _resolved(tx, who)
         if stored not in recent:
@@ -1516,17 +1536,17 @@ def planned_pass(
             made_agent += made
             if made:
                 recent.add(stored)
-                if sink is not None:
-                    made_keys.update((str(r["key"]), "agent") for r in items)
+                if made_parts is not None:
+                    made_parts.append(("agent", items))
     made_late = 0
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
         made_late += _planned_notice(tx, now, lead, PLANNED_COORDINATOR_CODE, "coordinator", late)
-        if made_late and sink is not None:
-            made_keys.update((str(r["key"]), "coordinator") for r in late)
-    if sink is not None and windows is not None:
+        if made_late and made_parts is not None:
+            made_parts.append(("coordinator", late))
+    if sink is not None and windows is not None and made_parts is not None:
         _shadow_planned(
-            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_keys=made_keys, late=late,
+            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
             lead=lead, windows=windows,
         )  # fmt: skip
     return made_agent, made_late
@@ -1573,7 +1593,7 @@ def _shadow_planned(
     now: datetime,
     cfg: WatchdogConfig,
     by_agent: dict[str, list[sqlite3.Row]],
-    made_keys: set[tuple[str, str]],
+    made_parts: list[tuple[str, list[Any]]],
     late: list[sqlite3.Row],
     lead: str,
     windows: dict[str, tuple[str | None, bool]],
@@ -1596,7 +1616,7 @@ def _shadow_planned(
                 agent=agent,
                 coordinator=tuple((str(r["key"]), str(r["since"]), coordinator) for r in late),
                 windows=windows,
-                made=frozenset(made_keys),
+                made=frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows),
             )
         )
     except Exception:  # noqa: BLE001 - counted, never raised
