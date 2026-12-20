@@ -389,7 +389,18 @@ def test_a_parameter_or_a_local_import_that_shadows_a_module_name_is_followed_or
         ticket_sql="DEL = 'DELETE FROM tickets'\n",
         other_sql="DEL = 'DELETE FROM notes'\n",
     )
-    assert _bad(t, "a.py::first") and _bad(t, "a.py::second")
+    # each function's own import is followed: one reads the tickets text, the other the notes text
+    assert t.funcs["a.py::first"].writes == {"tickets"} and not t.funcs["a.py::first"].unresolved
+    assert t.funcs["a.py::second"].writes == {"notes"} and not t.funcs["a.py::second"].unresolved
+    twice = scan(
+        a=(
+            "def both(tx):\n    from . import ticket_sql as q\n    from . import other_sql as q\n"
+            "    tx.execute(q.DEL)\n"
+        ),
+        ticket_sql="DEL = 'DELETE FROM tickets'\n",
+        other_sql="DEL = 'DELETE FROM notes'\n",
+    )
+    assert _bad(twice, "a.py::both")  # one name, two imports in one function: not read
 
 
 def test_a_callable_used_in_a_nested_scope_or_with_its_text_not_first_is_unresolved() -> None:
@@ -582,3 +593,15 @@ def test_the_check_has_no_name_enforcing_and_its_switch_is_a_ci_gate_that_is_on(
     assert not hasattr(cws, "ENFORCING")
     assert "ENFORCING" not in Path(cws.__file__).read_text(encoding="utf-8")
     assert cws.FAIL_ON_NEW_SITES is True
+
+
+def test_the_shapes_the_third_review_planted_are_seen_or_refused_by_the_site_check(
+    tmp_path: Path,
+) -> None:
+    import write_roads as wr  # noqa: PLC0415 - the shapes are shared with the inventory check
+
+    for label, modules in wr.SHAPES:
+        found = judge(
+            scan(**{k.removesuffix(".py"): v for k, v in modules.items()}), doc([]), tmp_path
+        )
+        assert found, label

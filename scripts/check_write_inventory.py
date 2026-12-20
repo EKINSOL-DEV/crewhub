@@ -11,7 +11,10 @@ column groups are non-empty, uniquely named and partition the columns. Every kin
 planted in a bite and must be seen, with its own diagnostic.
 
 Run from `services/api`: `.venv/bin/python ../../scripts/check_write_inventory.py`.
-(WRITE_INVENTORY and SYSTEM_ACTIONS, the two checks that read the code, are a later PR.)
+WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) runs here too: the governed writers with a road that no
+write scope covers, as pairs (writer, table), and the tables of other database files, each equal to its
+pinned list (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS, the check of the
+automation actions, is a later PR (B3b).
 """
 
 from __future__ import annotations
@@ -22,12 +25,21 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 
 from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
 from crewhub_loops.db.migrate import migrate  # noqa: E402
 
+import check_write_sites as cws  # noqa: E402
+import write_roads as roads  # noqa: E402
+import write_scan as ws  # noqa: E402
+
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
+PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
+SCOPED_WRITERS = Path(__file__).resolve().parent / "write-scoped-writers.txt"
+OTHER_DATABASES = Path(__file__).resolve().parent / "write-other-databases.txt"
+SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
 
 
 def build_schema() -> tuple[sqlite3.Connection, set[str], dict[str, str]]:
@@ -250,11 +262,35 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
     return fails
 
 
+def inventory(conn: sqlite3.Connection) -> list[str]:
+    """WRITE_INVENTORY on the real package (`write_roads.py`): the pending writers and the other-database
+    tables equal their pinned lists; nothing unreadable, nothing unlisted."""
+    scanner = ws.scan(SRC)
+    generic = frozenset(g.function for g in cws.parse_generic(cws.read_lines(cws.GENERIC))[0])
+    known = (
+        frozenset(cat.GOVERNED) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
+    )
+    closure = cws.trigger_closure(conn, frozenset(cat.GOVERNED))
+    return roads.check(
+        scanner,
+        ws.package_sources(SRC),
+        frozenset(cat.GOVERNED),
+        known,
+        roads.read_lines(PENDING_WRITERS),
+        roads.read_lines(OTHER_DATABASES),
+        generic,
+        closure,
+        roads.read_lines(SCOPED_WRITERS),
+        cws.trigger_problems(conn),
+    )
+
+
 def main() -> int:
     conn, core, owner = build_schema()
     runs = {
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
-        "BITES": _bites(conn, core, owner),
+        "WRITE_INVENTORY": inventory(conn),
+        "BITES": _bites(conn, core, owner) + roads.bites(),
     }
     bad = 0
     for name, found in runs.items():

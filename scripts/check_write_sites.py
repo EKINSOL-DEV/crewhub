@@ -114,7 +114,7 @@ def trigger_closure(conn: object, governed: frozenset[str]) -> dict[str, set[str
     direct: dict[str, set[str]] = {}
     rows = conn.execute("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
     for table, sql in rows:
-        for m in ws.WRITE_SQL.finditer(sql or ""):
+        for m in ws.WRITE_SQL.finditer(ws.strip_comments(sql or "")):  # a comment inside a statement is not text
             direct.setdefault(str(table).lower(), set()).add(m.group(2).lower())
     reach = {t: set(v) for t, v in direct.items()}
     changed = True
@@ -126,6 +126,25 @@ def trigger_closure(conn: object, governed: frozenset[str]) -> dict[str, set[str
                 hit |= more
                 changed = True
     return {t: hit & governed for t, hit in reach.items() if hit & governed}
+
+
+WRITE_VERB = re.compile(r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\b", re.I)
+
+
+def trigger_problems(conn: object) -> list[str]:
+    """Triggers of the migrated schema with a write whose target cannot be read: every write verb of the body
+    (comments out, quote-aware; `DO UPDATE` of an upsert is part of its INSERT) must have a table name the
+    scanner reads. Such a trigger could reach a governed table unseen, so it is a problem, never skipped."""
+    out: list[str] = []
+    rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
+    for name, sql in rows:
+        body = ws.strip_comments(sql or "")
+        begin = re.search(r"\bBEGIN\b", body, re.I)
+        body = re.sub(r"\bDO\s+UPDATE\b", "DO", body[begin.end() :] if begin else body, flags=re.I)
+        found = [m for m in ws.WRITE_SQL.finditer(body) if m.group(2).lower() not in ws.NOT_TABLES and m.group(2) != "{}"]
+        if len(WRITE_VERB.findall(body)) != len(found):
+            out.append(f"trigger {name}: a write whose target table cannot be read")
+    return out
 
 
 def governed_sites(
