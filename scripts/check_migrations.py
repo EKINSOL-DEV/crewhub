@@ -1,7 +1,9 @@
 """CL-893: describe migration statements that need review, without running them.
 
-The inventory must be complete. A non-additive statement goes in the review
-and deployment notes but does not by itself block the change.
+New non-additive migrations require a line in scripts/migrations-not-additive.txt.
+Use one exact repository-relative path per line followed by ` # ` and a reason.
+The list may be empty. Every added line needs the coordinator's review through
+the baseline growth check. Always report the statements, even for listed files.
 """
 
 import os
@@ -17,6 +19,40 @@ PATHS = (f":(top,glob){CORE}/*.sql", ":(top,glob)plugins/*/migrations/*.sql")
 
 class InventoryError(Exception):
     """A missing base, incomplete inventory or unreadable migration."""
+
+
+def _migration_path(path: str) -> bool:
+    return (
+        re.fullmatch(rf"(?:{CORE}|plugins/[^/]+/migrations)/[^/]*\.sql", path) is not None
+        and path.isprintable()
+        and "\\" not in path
+        and not {".", ".."}.intersection(path.split("/"))
+    )
+
+
+def exceptions() -> set[str]:
+    """Read the same committed file as the growth check, even in a shallow checkout."""
+    name = baseline.MIGRATION_EXCEPTIONS
+    try:
+        entry = baseline._git("ls-tree", "-z", "HEAD", "--", name)
+        match = re.fullmatch(
+            rf"100644 blob ([0-9a-f]{{40}}(?:[0-9a-f]{{24}})?)\t{re.escape(name)}\0",
+            entry,
+        )
+        if not match:
+            raise InventoryError(f"Expected a regular file at {name}.")
+        text = baseline._git("cat-file", "blob", match[1])
+    except (OSError, RuntimeError, UnicodeError):
+        raise InventoryError(f"Cannot read {name}.") from None
+    paths = set()
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip(baseline.BLANK) or line.startswith("#"):
+            continue
+        path, _, reason = line.partition(" # ")
+        if not _migration_path(path) or not reason.strip() or path in paths:
+            raise InventoryError(f"Expected one migration path and reason at {name} line {number}.")
+        paths.add(path)
+    return paths
 
 
 def inventory(base: str) -> list[tuple[str, str]]:
@@ -52,9 +88,7 @@ def inventory(base: str) -> list[tuple[str, str]]:
             entry = header.fullmatch(info)
             if not entry or len(entry[1]) != len(base):
                 raise InventoryError("Expected a regular file for each added migration.")
-            if not re.fullmatch(rf"(?:{CORE}|plugins/[^/]+/migrations)/[^/]*\.sql", path):
-                raise InventoryError("Unexpected migration path.")
-            if not path.isprintable() or "\\" in path or {".", ".."}.intersection(path.split("/")):
+            if not _migration_path(path):
                 raise InventoryError("Unsafe migration path.")
             failure = "Cannot read an added migration as UTF-8."
             text = baseline._git("cat-file", "blob", entry[1])
@@ -156,8 +190,12 @@ def classify(text: str) -> list[tuple[str, str]]:
 
 def main() -> int:
     try:
+        allowed = exceptions()
         # Share the baseline check's exact absent-ref/no-history test and vouched merge parent.
         base = baseline._base()
+    except InventoryError as error:
+        print(f"Migration inventory failed: {error}")
+        return 1
     except baseline.BaseUnavailable:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             print(
@@ -189,6 +227,9 @@ def main() -> int:
         print(f"{name}: {verdict}")
         for number, (kind, statement) in enumerate(rows, 1):
             print(f"  {number}. {kind}: {statement}")
+        if verdict == "not add-only" and name not in allowed:
+            print(f"FAIL: {name} has no exception in {baseline.MIGRATION_EXCEPTIONS}.")
+            failed = True
     return int(failed)
 
 

@@ -82,3 +82,19 @@ make dev
 ```
 
 Open the setup page again and use the new code.
+
+## Review database migrations
+
+`./scripts/check.sh` checks new SQL files in `services/api/src/crewhub_loops/db/migrations/`
+and `plugins/*/migrations/` against the merge base with `origin/develop`.
+A renamed or moved file counts as new even when its contents are identical.
+The check accepts creating tables, indexes and triggers, adding columns and
+inserting seed rows. The [plugin migration rules](plugins.md#4-migrations)
+also apply and forbid triggers in plugins.
+
+For any other statement, request review of the exact repository-relative
+path and the reason. Each exception in `scripts/migrations-not-additive.txt`
+uses one line in the form `path/to/migration.sql # reason`. The file must
+exist and may be empty. The baseline check requires the coordinator's
+authorization for each added line. Include the reported statements in
+review and deployment notes even when the file has an exception.

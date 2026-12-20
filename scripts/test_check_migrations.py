@@ -90,6 +90,8 @@ class MigrationClassifierTests(unittest.TestCase):
 BASE = "a" * 40
 CORE_SQL = "services/api/src/crewhub_loops/db/migrations/.new.sql"
 PLUGIN_SQL = "plugins/.demo/migrations/001_renamed.sql"
+LIST = "scripts/migrations-not-additive.txt"
+ENTRY = f"100644 blob {'e' * 40}\t{LIST}\0"
 
 
 def addition(path, oid="b" * 40, mode="100644"):
@@ -97,16 +99,79 @@ def addition(path, oid="b" * 40, mode="100644"):
 
 
 class InventoryTests(unittest.TestCase):
-    def run_check(self, replies, actions=None):
+    def run_check(self, replies, actions=None, *, listed="", entry=ENTRY):
         output = io.StringIO()
         env = {} if actions is None else {"GITHUB_ACTIONS": actions}
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(baseline, "_git", side_effect=replies) as git,
+            patch.object(baseline, "_git", side_effect=[entry, listed, *replies]) as git,
             redirect_stdout(output),
         ):
             result = main()
-        return result, output.getvalue(), git.call_args_list
+        self.assertEqual(git.call_args_list[0], call("ls-tree", "-z", "HEAD", "--", LIST))
+        if entry == ENTRY:
+            self.assertEqual(git.call_args_list[1], call("cat-file", "blob", "e" * 40))
+        return result, output.getvalue(), git.call_args_list[2:]
+
+    def test_empty_list_permits_an_additive_migration(self):
+        code, text, _ = self.run_check([BASE, BASE, addition(CORE_SQL), "CREATE TABLE t(id);"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"{CORE_SQL}: add-only", text)
+
+    def test_missing_or_unreadable_list_fails_even_in_shallow_ci(self):
+        for entry in (
+            "",
+            ENTRY.replace("100644", "120000"),
+            baseline.GitError(1, "detail"),
+        ):
+            with self.subTest(entry=entry):
+                code, text, _ = self.run_check([baseline.GitError(1, "")], "true", entry=entry)
+                self.assertEqual(code, 1)
+                self.assertIn(LIST, text)
+                self.assertNotIn("detail", text)
+        for listed in (
+            UnicodeError(),
+            CORE_SQL,
+            f"{CORE_SQL} #  ",
+            ".new.sql # no path",
+        ):
+            with self.subTest(listed=listed):
+                code, text, _ = self.run_check([BASE, BASE, ""], listed=listed)
+                self.assertEqual(code, 1)
+                self.assertIn(LIST, text)
+
+    def test_exception_applies_to_one_path_and_preserves_the_evidence(self):
+        revisions = [BASE, BASE, addition(PLUGIN_SQL), "DROP TABLE notes;"]
+        allowed = f"{PLUGIN_SQL} # retire the old table\n"
+        for listed, expected in (("", 1), (allowed, 0)):
+            with self.subTest(listed=listed):
+                code, text, _ = self.run_check(revisions, listed=listed)
+                self.assertEqual(code, expected)
+                self.assertEqual("FAIL:" in text, expected == 1)
+                self.assertIn(f"{PLUGIN_SQL}: not add-only", text)
+                self.assertIn("1. not add-only: DROP TABLE notes", text)
+
+    def test_identical_blob_moved_to_another_plugin_needs_a_new_exception(self):
+        moved = PLUGIN_SQL.replace(".demo/", "other/")
+        listed = f"{PLUGIN_SQL} # retire the old table\n"
+        for path, expected in ((PLUGIN_SQL, 0), (moved, 1)):
+            with self.subTest(path=path):
+                code, text, calls = self.run_check(
+                    [BASE, BASE, addition(path), "DROP TABLE notes;"], listed=listed
+                )
+                self.assertEqual(code, expected)
+                self.assertIn(f"{path}: not add-only", text)
+                self.assertIn("--no-renames", calls[2].args)
+                self.assertEqual(calls[-1], call("cat-file", "blob", "b" * 40))
+
+    def test_first_entry_against_an_absent_list_needs_review(self):
+        self.assertIn(LIST, baseline.FILES)
+        entry = f"{PLUGIN_SQL} # rebuild table"
+        diff = f"diff --git a/{LIST} b/{LIST}\nnew file mode 100644\n--- /dev/null\n+++ b/{LIST}\n"
+        self.assertEqual(baseline.added_lines(diff), [])
+        added = baseline.added_lines(diff + f"@@ -0,0 +1 @@\n+{entry}\n")
+        self.assertEqual(baseline.refused(added, None), [entry])
+        self.assertEqual(baseline.refused(added, {entry}), [])
 
     def test_only_a_missing_base_in_actions_produces_a_note(self):
         for before in ([], [BASE]):
@@ -115,17 +180,31 @@ class InventoryTests(unittest.TestCase):
                     code, text, _ = self.run_check([*before, baseline.GitError(1, "")], actions)
                     self.assertEqual(code, 0 if actions == "true" else 1)
                     self.assertEqual("NOTE" in text, actions == "true")
-        for err in (baseline.GitError(1, "detail"), baseline.GitError(128, ""), OSError("detail")):
+        for err in (
+            baseline.GitError(1, "detail"),
+            baseline.GitError(128, ""),
+            OSError("detail"),
+        ):
             code, text, _ = self.run_check([err], "true")
             self.assertEqual(code, 1)
             self.assertNotIn("detail", text)
 
-    def test_readable_base_in_actions_names_new_files_and_statements_including_renames(self):
+    def test_readable_base_in_actions_names_new_files_and_statements_including_renames(
+        self,
+    ):
         diff = addition(CORE_SQL) + addition(PLUGIN_SQL, "c" * 40, "100755")
         code, text, calls = self.run_check(
-            [BASE, BASE, diff, "CREATE TABLE t(id);", "UPDATE t SET id=2; DELETE FROM t;"], "true"
+            [
+                BASE,
+                BASE,
+                diff,
+                "CREATE TABLE t(id);",
+                "UPDATE t SET id=2; DELETE FROM t;",
+            ],
+            "true",
         )
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
+        self.assertIn(f"FAIL: {PLUGIN_SQL}", text)
         self.assertIn(f"{CORE_SQL}: add-only", text)
         self.assertIn(f"{PLUGIN_SQL}: not add-only", text)
         self.assertIn("UPDATE t", text)

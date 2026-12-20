@@ -15,9 +15,9 @@ The ONE skip is the file named by CHL_BASELINE_ADDITIONS_WORDED_FILE. Only the m
 it writes the file itself from that word (never from a file of the PR). When it is set the file
 must be a readable plain file (else this check FAILS, never skips) and every added non-blank line
 must appear in it as a whole line; a line that does not is refused. Added = a `+` line inside a
-hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the three files>` (base: the merge base of
+hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the fixed files>` (base: the merge base of
 origin/develop and HEAD; in the merge tool's local merge commit, which the tool vouches for with the file `<worded file>.base`, HEAD^1, develop's side); blank lines and
-removed lines need nothing. The baselines are read from these three fixed paths only.
+removed lines need nothing. FILES includes the list of non-additive migration exceptions.
 
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
 check fails and says what to fetch; it never guesses a base and never fetches by itself. The ONE
@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 
+MIGRATION_EXCEPTIONS = "scripts/migrations-not-additive.txt"
 FILES = (
     "scripts/write-uncovered-baseline.txt",
     "scripts/write-pending-baseline.txt",
@@ -42,6 +43,7 @@ FILES = (
     "scripts/write-pending-writers.txt",
     "scripts/write-other-databases.txt",
     "scripts/write-scoped-writers.txt",
+    MIGRATION_EXCEPTIONS,
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
