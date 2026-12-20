@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import functools
 import io
 import ipaddress
 import os
@@ -138,8 +139,15 @@ _STDLIB = sysconfig.get_paths()["stdlib"]
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
 
-def _stdlib(filename: str) -> bool:
-    return filename.startswith(_STDLIB) and "site-packages" not in filename
+@functools.cache
+def _stdlib(
+    filename: str, root: str = _STDLIB, resolve: Callable[[str], str] = os.path.realpath
+) -> bool:
+    """A framework symlink can give sysconfig and a frame different names for the same library."""
+    if "site-packages" in filename or filename.startswith("<"):
+        return False
+    actual = resolve(filename)
+    return actual.startswith(resolve(root) + os.sep) and "site-packages" not in actual
 
 
 @dataclass

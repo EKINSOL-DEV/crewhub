@@ -25,6 +25,7 @@ import os
 import re
 import stat
 import textwrap
+import threading
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -63,6 +64,7 @@ from permission_parity_world import (
     Probe,
     Watch,
     World,
+    _stdlib,
     app_tasks,
     in_memory,
     make_client,
@@ -72,6 +74,46 @@ from permission_parity_world import (
 # The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
 # refused by the central dependencies before any route code: one test sends all of them to every road.
 PROBED = ("member", "admin", "agent", "designated_lead", "operator", "router")
+
+
+def test_framework_aliases_only_hide_frames_in_the_standard_library() -> None:
+    aliases = {
+        "framework": "python",
+        "library/contextlib.py": "python/contextlib.py",
+        "library/plugin.py": "python/site-packages/plugin.py",
+        "library/app.py": "python-extra/app.py",
+        "site-packages/other.py": "python/other.py",
+    }
+
+    def resolve(name: str) -> str:
+        return aliases[name].replace("/", os.sep)
+
+    assert _stdlib("library/contextlib.py", "framework", resolve)
+    assert not _stdlib("library/plugin.py", "framework", resolve)
+    assert not _stdlib("library/app.py", "framework", resolve)
+    assert not _stdlib("site-packages/other.py", "framework", resolve)
+
+
+def test_only_one_portal_started_directly_by_the_test_client_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = [
+        ("packages/anyio/from_thread.py", "start_blocking_portal", 1),
+        ("packages/starlette/testclient.py", "__enter__", 2),
+    ]
+    thread = threading.Thread(name="test-portal")  # never started
+    watch = Watch()
+    monkeypatch.setattr(watch, "chain", lambda: frames)
+    watch.thread(thread)
+    assert watch.portals == 1 and not watch.found
+    watch.thread(thread)
+    assert len(watch.found) == 1
+
+    frames.insert(1, ("application.py", "start", 3))
+    other = Watch()
+    monkeypatch.setattr(other, "chain", lambda: frames)
+    other.thread(thread)
+    assert other.portals == 0 and len(other.found) == 1
 
 
 def test_exports_use_memfd_when_present_even_if_creation_fails(
