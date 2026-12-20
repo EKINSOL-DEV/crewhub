@@ -1061,8 +1061,8 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     )
     tx = SimpleNamespace()
     watchdog._shadow_planned(  # type: ignore[arg-type]
-        tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_who=set(),
-        late=[{"key": "CL-1", "since": "s"}], lead="", made_late=False, windows={},
+        tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_keys=set(),
+        late=[{"key": "CL-1", "since": "s"}], lead="", windows={},
     )  # fmt: skip
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
 
@@ -1182,3 +1182,10 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
     shadow_tap.arm(lambda raw: None, spy := Spy())
     shadow_setup.end_shadow(spy, state)  # type: ignore[arg-type]
     assert seen == [True] and not shadow_tap.armed()
+
+
+def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
+    assert ev.WINDOW_LIMIT == (
+        "the window compares the built-in's answer on the cases core offers; the thresholds"
+        " themselves (the 30 and 120 minutes, the grouping) are not proven in this window."
+    )

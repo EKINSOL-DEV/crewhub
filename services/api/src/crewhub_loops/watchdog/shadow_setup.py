@@ -240,7 +240,7 @@ def planned_item(raw: ShadowPlanned) -> Item:
     made = [
         v.EligibleItem(ticket_key=c.ticket_key, level=c.level)
         for c in cands
-        if (c.recipient in raw.made_agents if c.level == "agent" else raw.made_coordinator)
+        if (c.ticket_key, c.level) in raw.made
     ]
     return Item(
         hook="on_planned_scan",

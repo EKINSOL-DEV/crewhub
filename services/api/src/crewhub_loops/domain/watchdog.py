@@ -1506,7 +1506,9 @@ def planned_pass(
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     windows = _shadow_windows(tx, sink)  # read BEFORE this pass writes its own notices
     made_agent = 0
-    made_who: set[str] = set()  # only filled for a shadow; nothing else reads it
+    made_keys: set[tuple[str, str]] = (
+        set()
+    )  # (ticket key, level) core made a notice for: shadow only
     for who, items in sorted(by_agent.items()):
         stored = _resolved(tx, who)
         if stored not in recent:
@@ -1515,15 +1517,17 @@ def planned_pass(
             if made:
                 recent.add(stored)
                 if sink is not None:
-                    made_who.add(who)
+                    made_keys.update((str(r["key"]), "agent") for r in items)
     made_late = 0
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
         made_late += _planned_notice(tx, now, lead, PLANNED_COORDINATOR_CODE, "coordinator", late)
+        if made_late and sink is not None:
+            made_keys.update((str(r["key"]), "coordinator") for r in late)
     if sink is not None and windows is not None:
         _shadow_planned(
-            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_who=made_who, late=late,
-            lead=lead, made_late=bool(made_late), windows=windows,
+            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_keys=made_keys, late=late,
+            lead=lead, windows=windows,
         )  # fmt: skip
     return made_agent, made_late
 
@@ -1542,8 +1546,7 @@ class ShadowPlanned:
     agent: tuple[tuple[str, str, str], ...]  # (key, since, recipient)
     coordinator: tuple[tuple[str, str, str], ...]
     windows: dict[str, tuple[str | None, bool]]  # recipient -> (last tried at, one still waits)
-    made_agents: frozenset[str]
-    made_coordinator: bool
+    made: frozenset[tuple[str, str]]  # (ticket key, level) of every ticket core made a notice for
 
 
 def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
@@ -1570,10 +1573,9 @@ def _shadow_planned(
     now: datetime,
     cfg: WatchdogConfig,
     by_agent: dict[str, list[sqlite3.Row]],
-    made_who: set[str],
+    made_keys: set[tuple[str, str]],
     late: list[sqlite3.Row],
     lead: str,
-    made_late: bool,
     windows: dict[str, tuple[str | None, bool]],
 ) -> None:
     try:
@@ -1594,8 +1596,7 @@ def _shadow_planned(
                 agent=agent,
                 coordinator=tuple((str(r["key"]), str(r["since"]), coordinator) for r in late),
                 windows=windows,
-                made_agents=frozenset(_resolved(tx, who) for who in made_who),
-                made_coordinator=made_late,
+                made=frozenset(made_keys),
             )
         )
     except Exception:  # noqa: BLE001 - counted, never raised

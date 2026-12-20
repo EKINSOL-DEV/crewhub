@@ -242,13 +242,23 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+# THE honest limit of this window, in the words the owner's window card prints (W4). It is also the
+# reason the full population is its own slice (W3g): until then the window proves the built-in's
+# ANSWER on the cases core offers, not the rules that decide which cases there are.
+WINDOW_LIMIT: Final = (
+    "the window compares the built-in's answer on the cases core offers; the thresholds themselves"
+    " (the 30 and 120 minutes, the grouping) are not proven in this window."
+)
+
+
 @dataclass(frozen=True)
 class Window:
     """`start_boot`: the first boot of the run of finished, clean boots that ends the evidence
     (None: there is none). `missing`: the (hook, kind) pairs of `REQUIRED_COVERAGE` with no
     COMPARED answer (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything in
     the run that is not an `equal`: a `differ`, a `missing`, an `error`, a `skipped`. `ready`: a
-    run exists, nothing is missing and nothing failed."""
+    run exists, nothing is missing and nothing failed. `WINDOW_LIMIT` says what even a ready window
+    does not prove."""
 
     start_boot: int | None
     missing: tuple[tuple[str, str], ...]
