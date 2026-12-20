@@ -1418,3 +1418,19 @@ def test_on_without_a_dependency_graph_says_failed_and_off_says_off(db: Database
     dispatcher.shadow_report = ("off", 0, 0)
     assert shadow_setup.make_shadow(state, Settings(watchdog_shadow="off")) is None
     assert dispatcher.shadow_report == ("off", 0, 0)
+
+
+def test_the_shadows_stop_spends_what_is_left_of_the_one_deadline(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    state, _ = app_state(db)
+    monkeypatch.setattr(shadow_setup, "SHUTDOWN_BUDGET_S", 0.5)
+    given: list[float] = []
+
+    class Spy:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
+            given.append(join_s)
+            return ws.StopReport(ran=True)
+
+    shadow_setup.end_shadow(Spy(), state, lambda deadline: True)  # type: ignore[arg-type]
+    assert 0 < given[0] <= 0.5
