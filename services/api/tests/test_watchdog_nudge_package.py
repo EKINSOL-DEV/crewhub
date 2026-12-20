@@ -4,6 +4,7 @@ bytecode written into the repository's plugins folder), and every parity table r
 four functions the package REGISTERED, not through its helpers."""
 
 import ast
+import dataclasses
 import importlib
 import importlib.util
 import itertools
@@ -12,6 +13,7 @@ import logging
 import shutil
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import ModuleType, SimpleNamespace
@@ -28,13 +30,16 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delivery_kinds, nudge_text, watchdog
 from crewhub_loops.domain import notification_lines as nl
 from crewhub_loops.domain.subtasks import compress_keys
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
+from crewhub_loops.domain.watchdog_shadow import freeze_item
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
 from crewhub_loops.plugins import bundled, hook_load
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
 from crewhub_loops.settings import Settings
+from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -928,8 +933,9 @@ def test_every_shipping_road_carries_the_plugins_folder_whole_and_writes_no_byte
     assert {"**/__pycache__", "**/*.pyc", "**/.ruff_cache", "**/.DS_Store"} <= set(ignored)
 
 
-def test_no_path_in_src_calls_run_targeted_yet():
-    """Dormant (CL-859 W3d): the watchdog keeps using core's own rules until the shadow slice. A
+def test_only_the_shadow_setup_calls_run_targeted():
+    """CL-859 W3d, W3e-2a: the watchdog keeps using core's own rules; the ONE caller is the shadow's
+    setup (a comparison, never a decision; the guard in `test_hooks_dispatcher.py` pins its use). A
     CALL of `run_targeted` (or a reference to it as a value) anywhere in src; its definition and
     words in comments do not count. Only a file whose text holds the name is parsed: a call or a
     reference needs the name in the text (a name composed at run time, e.g. by getattr, is a
@@ -944,7 +950,7 @@ def test_no_path_in_src_calls_run_targeted_yet():
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
-    assert used == []
+    assert used == ["watchdog/shadow_setup.py"]
 
 
 # ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------
@@ -1561,3 +1567,469 @@ def test_the_state_guard_refuses_the_forms_an_honest_mistake_writes():
         "def register(ctx):\n    seen = []\n    ctx.add(lambda x: seen)",
     ):
         assert state_problems(source), source
+
+
+# -- W3e-2b: the Planned pass ---------------------------------------------------------------------
+
+
+def planned_world(db: Database, *tickets: tuple[str, ...]) -> None:
+    with write_tx(db, None) as tx:
+        for pid in ("lead", "coord", "other"):
+            tx.execute(
+                "INSERT OR IGNORE INTO principals (id, kind, display_name, created_at)"
+                " VALUES (?, 'agent', ?, ?)",
+                (pid, pid, PLANNED_STAMP),
+            )
+            tx.execute(
+                "INSERT OR IGNORE INTO agents (principal_id, herdr_session, role, is_coordinator)"
+                " VALUES (?, 's', 'lead', ?)",
+                (pid, int(pid == "coord")),
+            )
+        tx.execute(
+            "INSERT OR IGNORE INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP),
+        )
+        for n, (key, since, *who) in enumerate(tickets, 1):
+            tx.execute(
+                "INSERT INTO tickets (id, key, project_id, number, title, kind, status,"
+                " assignee_id, created_by, created_at, updated_at, status_changed_at)"
+                " VALUES (?, ?, 'pr_1', ?, 'T', 'task', 'planned', ?, 'lead', ?, ?, ?)",
+                (
+                    f"t_{key}",
+                    key,
+                    n + int(key[-1]) * 10,
+                    who[0] if who else "lead",
+                    since,
+                    since,
+                    since,
+                ),
+            )
+
+
+def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_shadow():
+    from crewhub_loops.domain import watchdog
+
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    results, notes = [], []
+    for sink in ([], None):  # a shadow collecting, and none
+        db = Database(":memory:")
+        migrated(db)
+        planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+        with write_tx(db, None) as tx:
+            results.append(watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink))
+        columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
+        sql = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
+        notes.append([tuple(r) for r in db.query(sql)])
+    assert results[0] == results[1] == (1, 1)
+    assert notes[0] == notes[1] != []
+
+
+def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleNamespace):
+    from crewhub_loops.domain import watchdog
+
+    planned = pkg.hooks["on_planned_scan"]
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    db = Database(":memory:")
+    migrated(db)
+    sink: list[Any] = []
+    # CL-1 has waited 3 h (both notices), CL-2 only 40 min (the agent's, later)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:
+        made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    assert made == (1, 1)
+    (first,) = sink
+    item = shadow_setup.planned_item(first)
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
+    got = planned(item.facts["batch"])
+    assert [(i.ticket_key, i.level) for i in item.core.items] == [
+        ("CL-1", "agent"),
+        ("CL-1", "coordinator"),
+    ]
+    assert got == item.core  # the built-in would have made the same two notices
+    # a second ticket falls due while the first notices hold the window: core makes none, nor does it
+    with write_tx(db, None) as tx:  # the drain claimed them: they hold the window from then on
+        tx.execute("UPDATE notifications SET claimed_at = created_at, sent_at = created_at")
+    planned_world(db, ("CL-2", "2026-12-19T11:00:00.000Z"))
+    sink.clear()
+    with write_tx(db, None) as tx:
+        again = watchdog.planned_pass(
+            tx, now=NOW + timedelta(minutes=10), cfg=cfg, nudging={"pr_1"}, sink=sink
+        )
+    assert again == (0, 0)
+    item = shadow_setup.planned_item(sink[0])
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
+    assert item.core.items == () and planned(item.facts["batch"]) == item.core
+    # a third ticket, another agent's, falls due in the same window: core makes ITS notice only
+    # (the first agent is still inside its window), and the built-in agrees on that answer
+    planned_world(db, ("CL-3", "2026-12-19T11:00:00.000Z", "other"))
+    sink.clear()
+    with write_tx(db, None) as tx:
+        some = watchdog.planned_pass(
+            tx, now=NOW + timedelta(minutes=11), cfg=cfg, nudging={"pr_1"}, sink=sink
+        )
+    assert some == (1, 0)
+    item = shadow_setup.planned_item(sink[0])
+    assert freeze_item(item).core == item.core  # what the shadow's submit would keep
+    assert [(i.ticket_key, i.level) for i in item.core.items] == [("CL-3", "agent")]
+    assert planned(item.facts["batch"]) == item.core
+
+
+PLANNED_STAMP = "2026-12-19T08:00:00Z"
+
+
+# ---- W3e-2c: the lines core renders, handed to the shadow and asked of the built-in ------------------
+
+
+def render_core_lines(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Core's 17 golden lines, through the real functions, in a fixed order: what a person is told."""
+    payload = {
+        "ticket": "CL-21",
+        "quietMinutes": 47,
+        "quietSince": "2026-12-19T10:29:00Z",
+        "nudge": 1,
+    }
+    lone = [w2.member("t1", "CL-21", "2026-12-19T10:29:00Z", 1)]
+    many = [
+        w2.member("t1", "CL-21", "2026-12-19T11:13:00Z", 1),
+        w2.member("t2", "CL-41", "2026-12-19T10:29:00Z", 3),
+    ]
+    other = [w2.member("t9", "CL-9", "2026-12-19T11:00:00Z", 1)]  # its own ticket resumed
+    keyed = nl._Keys("CL-1,CL-2")
+    keyed.keys = ("CL-1", "CL-2")
+    named = {"members": [{"name": "lane-a", "status": "blocked"}, {"name": "b", "status": "idle"}]}
+    row = w2n._row
+    to = {"recipient_id": "lead-1"}
+    out: list[str | None] = [
+        w2._text(monkeypatch, lone, {}, payload, to),
+        w2._text(monkeypatch, [], {"t1": "2 of 5"}, {**payload, "nudge": 2}, to),
+        w2._text(monkeypatch, many, {"t2": "1 open"}, payload, to),
+        w2._text(monkeypatch, other, {}, payload, to),
+    ]
+    for fake, kind in (
+        (dict(payload=named, tickets=keyed), "_attention"),
+        (dict(payload={"agent": "lead-z"}, tickets=keyed), "_attention"),
+        (dict(tickets=keyed), "_attention"),
+        (dict(tickets=keyed), "_unanswered"),
+        (dict(tickets=keyed, quiet=("2026-12-19T10:29:00Z", 250)), "_unanswered"),
+        (dict(tickets=keyed, quiet=(None, 1)), "_unanswered"),
+        (dict(tickets=keyed), "_nudge_alert"),
+    ):
+        w2n._fake(monkeypatch, **fake)
+        out.append(getattr(nl, kind)(None, row(last_error="no_pane"), w2n.NOW))
+    out.append(nl._attention(None, row(dedupe_key="x"), w2n.NOW))  # not a stall's episode
+    out.append(nl._nudge_alert(None, row(delivery_reason="lane"), w2n.NOW))  # not a stall's
+    for code, n in (("planned_stale", 1), ("planned_stale", 7), ("planned_stale_late", 4)):
+        out.append(planned_core(monkeypatch, code, [f"agent{i}" for i in range(n)]))
+    out.append(planned_core(monkeypatch, "planned_stale", []))  # nothing qualifies
+    return out
+
+
+def test_identity_compose_nudge_the_lines_are_the_same_with_and_without_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import shadow_tap
+
+    plain = render_core_lines(monkeypatch)  # no shadow armed: the lines as they are today
+    assert len(plain) == 17
+    shadow_tap.arm(lambda raw: None)
+    try:
+        armed = render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    assert armed == plain  # byte for byte, all 17 (None included)
+    assert all(x is None or type(x) is str for x in armed)  # a plain str, never the subclass
+
+
+def test_every_line_core_renders_is_handed_to_the_shadow_and_the_built_in_says_the_same(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    from crewhub_loops.domain import shadow_tap
+
+    compose = pkg.hooks["compose_nudge"]
+    plain = render_core_lines(monkeypatch)
+    raws: list[Any] = []
+    shadow_tap.arm(raws.append)
+    try:
+        held = shadow_tap.hold()  # the stall lines are rendered inside a claim's transaction
+        with held:
+            render_core_lines(monkeypatch)
+            assert held.after_commit is not None
+            held.after_commit()  # the commit
+    finally:
+        shadow_tap.disarm()
+    assert len(raws) == 17
+    differing = []
+    for raw in raws:
+        item = shadow_setup.compose_item(raw)
+        assert freeze_item(item).core == item.core  # what the shadow's submit would keep
+        got = compose(item.facts["input"])
+        if got != item.core:
+            differing.append((raw.kind, raw.core_text, got))
+    assert differing == []
+    # what the shadow compared is what was said (the stall lines wait for the commit: any order)
+    assert sorted(str(r.core_text) for r in raws) == sorted(str(x) for x in plain)
+    # nothing is handed over while no shadow is armed
+    shadow_tap.offer(lambda: pytest.fail("built with no shadow"), "compose_nudge", "stall")
+
+
+@contextmanager
+def held_tx(db: Database) -> Iterator[Any]:
+    """A write transaction the way the three delivery entry points open one: the hold first."""
+    from crewhub_loops.domain import shadow_tap
+
+    held = shadow_tap.hold()
+    with held, write_tx(db, None, after_commit=held.after_commit) as tx:
+        yield tx
+
+
+def delivery_world() -> tuple[Database, dict[str, str]]:
+    db = Database(":memory:")
+    migrated(db)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:  # CL-1's project has switched the nudge on
+        tx.execute(
+            "INSERT INTO project_features (project_id, key, value, revision, updated_at, updated_by)"
+            " VALUES ('pr_1', 'watchdog_nudge', 'true', 1, ?, 'lead')",
+            (PLANNED_STAMP,),
+        )
+    return db, {"id": "n1", "recipient_id": "lead", "ticket_id": "t_CL-1", "code": "planned_stale"}
+
+
+def test_identity_delivery_check_core_answers_the_same_with_and_without_the_shadow():
+    from crewhub_loops.domain import deliveries, shadow_tap
+
+    db, row = delivery_world()
+    for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
+        cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
+
+        def answers(cfg: Any = cfg) -> list[bool]:
+            with held_tx(db) as tx:
+                return [
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg),
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg, "attention"),
+                    deliveries._planned_still_due(tx, row, cfg),  # type: ignore[arg-type]
+                ]
+
+        plain = answers()
+        shadow_tap.arm(lambda raw: None)
+        try:
+            armed = answers()
+        finally:
+            shadow_tap.disarm()
+        assert armed == plain
+        assert plain[0] is want and plain[1] is want
+
+
+def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(pkg: SimpleNamespace):
+    from crewhub_loops.domain import deliveries, shadow_tap
+
+    check = pkg.hooks["delivery_check"]
+    db, row = delivery_world()
+
+    def asked(mode: str | None) -> tuple[list[Any], list[bool]]:
+        cfg = None if mode is None else WatchdogConfig(mode=mode)  # type: ignore[arg-type]
+        raws: list[Any] = []
+        shadow_tap.arm(raws.append)
+        try:
+            with held_tx(db) as tx:
+                said = [
+                    deliveries.nudging_allowed(tx, "t_CL-1", cfg),
+                    deliveries._planned_still_due(tx, row, cfg),  # type: ignore[arg-type]
+                ]
+        finally:
+            shadow_tap.disarm()
+        return raws, said
+
+    for mode, want in (("nudge", True), ("observe", False), ("off", False), (None, False)):
+        raws, said = asked(mode)
+        assert said[0] is want
+        assert len(raws) == (0 if mode is None else 2)
+        for raw in raws:
+            item = shadow_setup.delivery_item(raw)
+            assert freeze_item(item).core == item.core  # what the shadow's submit would keep
+            got = shadow_setup.normalise(check(item.facts["facts"]))
+            assert got == shadow_setup.normalise(item.core), (mode, raw)
+            assert item.project_id == "pr_1" and raw.ticket_key == "CL-1"
+    # a project that switched it off is core's own refusal: the built-in is not asked
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE project_features SET value = 'false'")
+    raws, said = asked("nudge")
+    assert said[0] is False and len(raws) == 1  # only the Planned notice's mode check
+
+
+def test_the_planned_mode_check_asks_about_a_still_named_ticket_in_its_own_project(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import deliveries, shadow_tap, watchdog
+
+    db, row = delivery_world()
+    with write_tx(db, None) as tx:  # a second project holds the ticket the summary still names
+        tx.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_2', 'q', 'QQ', 'Q', 'lead', ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP),
+        )
+        tx.execute(
+            "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
+            " created_by, created_at, updated_at, status_changed_at)"
+            " VALUES ('t_QQ-1', 'QQ-1', 'pr_2', 1, 'T', 'task', 'planned', 'lead', 'lead', ?, ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP, PLANNED_STAMP),
+        )
+    monkeypatch.setattr(watchdog, "prune_planned_members", lambda tx, n, r: [{"id": "t_QQ-1"}])
+    raws: list[Any] = []
+    shadow_tap.arm(raws.append)
+    try:
+        with held_tx(db) as tx:
+            assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="nudge")) is True  # type: ignore[arg-type]
+            assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="observe")) is False  # type: ignore[arg-type]
+    finally:
+        shadow_tap.disarm()
+    asked, refused = raws
+    assert (asked.ticket_key, asked.project_id, asked.core_allowed) == ("QQ-1", "pr_2", True)
+    # core said no on the mode: the branch value and the shadow's copy are the same one
+    assert (refused.ticket_key, refused.project_id, refused.core_allowed) == ("CL-1", "pr_1", False)
+
+
+def test_the_required_delivery_kinds_are_every_reason_core_revalidates():
+    from crewhub_loops.domain import deliveries
+    from crewhub_loops.domain import shadow_evidence as ev
+
+    core_reasons = (
+        {"stalled"}
+        | set(deliveries.WATCHDOG_ALERT_CODES)
+        | set(deliveries.PLANNED_CODES)
+        | {"uncertain", "unroutable"}  # a nudge's own delivery alerts (`_is_nudge_notification`)
+    )
+    assert set(ev.REQUIRED_COVERAGE["delivery_check"]) == core_reasons
+
+
+class Unit:
+    """The unit of work of a real dispatcher session in a test: the project's enabled features."""
+
+    def __init__(self, on: dict[str, set[str]]) -> None:
+        self.on = on
+
+    def enabled(self, project_id: str) -> set[str]:
+        return self.on[project_id]
+
+    def isolated(self) -> Any:
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+
+def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_with(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    """The road the worker takes, whole: `to_item` / `planned_item` / `compose_item` /
+    `delivery_item` -> `Shadow.submit` (the snapshot) -> the worker -> the evaluator -> a REAL
+    dispatcher -> the shipped built-in. Every field of every item that arrives equals the field it
+    was built with (all of `dataclasses.fields(Item)`), and all four hooks give an `equal` answer:
+    none is `missing` (a project hook without its project) and none `differ` (an unnormalised reason)."""
+    from crewhub_loops.domain import deliveries, shadow_tap, watchdog
+    from crewhub_loops.domain import watchdog_shadow as ws
+    from crewhub_loops.hooks import Dispatcher, Registration, Registry
+    from crewhub_loops.hooks.specs import SPECS
+    from test_watchdog_shadow import NOW as OBS_NOW
+    from test_watchdog_shadow import seeded
+
+    cfg = WatchdogConfig(mode="nudge")
+    built: list[Any] = []
+    obs: list[Any] = []  # 2a: a real tick's stalled episode
+    watchdog.tick(seeded(), None, now=OBS_NOW, cfg=cfg, first_tick=False, sink=obs)
+    built += shadow_setup.items_of(obs, cfg)
+    pdb = Database(":memory:")  # 2b: a Planned pass
+    migrated(pdb)
+    planned_world(pdb, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    praws: list[Any] = []
+    with write_tx(pdb, None) as tx:
+        watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=praws)
+    built.append(shadow_setup.planned_item(praws[0]))
+    raws: list[Any] = []  # 2c: one rendered line
+    shadow_tap.arm(raws.append)
+    try:
+        render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    built.append(shadow_setup.compose_item(raws[0]))
+    ddb, row = delivery_world()  # 2d: a mode revalidation
+    draws: list[Any] = []
+    shadow_tap.arm(draws.append)
+    try:
+        with held_tx(ddb) as tx:
+            deliveries.nudging_allowed(tx, "t_CL-1", cfg)
+    finally:
+        shadow_tap.disarm()
+    built.append(shadow_setup.delivery_item(draws[0]))
+    assert {i.hook for i in built} == {
+        "on_observation",
+        "on_planned_scan",
+        "compose_nudge",
+        "delivery_check",
+    }
+    assert any(i.project_id for i in built) and any(i.norm for i in built)
+
+    registry = Registry(SPECS)
+    registry.publish([Registration("watchdog-nudge", tuple(pkg.hooks.values()), rank=0)])
+    session = Dispatcher(registry).session(Unit({"pr_1": {"watchdog-nudge"}}))
+    real = shadow_setup.evaluator(lambda: session)
+    arrived: list[Any] = []
+
+    def spy(item: Any) -> Any:
+        arrived.append(item)
+        return real(item)
+
+    db = Database(":memory:")
+    migrated(db)
+    shadow = ws.Shadow(db, spy)
+    shadow.start()
+    assert all(shadow.submit([one]) for one in built)
+    assert not shadow.stop(2.0).worker_alive
+    assert len(arrived) == len(built)
+    for sent, got in zip(built, arrived, strict=True):
+        for f in dataclasses.fields(ws.Item):  # EVERY field, by value
+            assert getattr(got, f.name) == getattr(sent, f.name), (sent.hook, f.name)
+    got_outcomes = {tuple(r) for r in db.query("SELECT hook, outcome FROM builtin_shadow")}
+    assert got_outcomes == {(i.hook, "equal") for i in built}
+
+
+def test_with_no_shadow_the_render_sites_prepare_nothing_for_one(monkeypatch: pytest.MonkeyPatch):
+    from crewhub_loops.domain import notification_lines as nl
+    from crewhub_loops.domain import shadow_tap
+
+    built: list[str] = []
+    real_compose = nl._compose_of  # noqa: SLF001
+
+    def compose(*a: Any, **k: Any) -> Any:
+        built.append("compose")
+        return real_compose(*a, **k)
+
+    monkeypatch.setattr(nl, "_compose_of", compose)
+    notes: list[Any] = []  # the capture dict each line function was handed
+    for name in ("_attention_text", "_unanswered_text", "_nudge_alert_text", "_planned_text"):
+        real = getattr(nl, name)
+
+        def spy(*a: Any, _real: Any = real, **k: Any) -> Any:
+            notes.append(a[-1])
+            return _real(*a, **k)
+
+        monkeypatch.setattr(nl, name, spy)
+    off = render_core_lines(monkeypatch)
+    assert built == []  # no tap: no record is built for a line
+    assert notes and all(n is None for n in notes)  # and nothing is captured on the way
+    notes.clear()
+    shadow_tap.arm(lambda raw: None)
+    try:
+        on = render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    assert notes and all(isinstance(n, dict) for n in notes)
+    assert built and on == off  # the spy does see a shadow's preparation, and the lines agree
+    monkeypatch.undo()  # the render helper's fakes off: the real `_tickets`
+    # the key list: a plain string for core, the key-carrying subclass only when asked for
+    reader = SimpleNamespace(query=lambda sql, args=(): [{"key": "CL-1"}, {"key": "CL-2"}])
+    row = {"id": "n", "delivery_id": "d", "ticket_key": "CL-1"}
+    assert type(nl._tickets(reader, row, "stalled")) is str  # type: ignore[arg-type]  # noqa: SLF001
+    tracked = nl._tickets(reader, row, "stalled", track=True)  # type: ignore[arg-type]  # noqa: SLF001
+    assert isinstance(tracked, nl._Keys) and tracked.keys == ("CL-1", "CL-2")  # noqa: SLF001

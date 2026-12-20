@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.timeutil import now_iso
 
@@ -208,3 +209,130 @@ def record_batch(
             add_taint(tx, boot_id, feature_id, reason, day, stamp)
         if mark:
             stop_boot(tx, boot_id)
+
+
+# ---- the window: when the comparison counts ------------------------------------------------------
+
+# What the shadow must have SEEN before a comparison window means anything (CL-859 W3e-2): every
+# hook, and for each every decision type and reason the built-in decides. A piece of W3e-2 may be
+# deployed alone; the window counts only from the moment all four hooks are live. This table is
+# the one list (the owner's card prints it literally).
+REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
+    # `resume`, `onset_attention` and `none` are left out: the built-in answers a bare no to them
+    # whatever the facts, and core's side is the same constant, so they can never differ
+    "on_observation": ("onset_stalled", "nudge", "escalate"),
+    "on_planned_scan": ("planned",),
+    "delivery_check": (
+        "stalled",
+        "attention",
+        "stalled_unanswered",
+        "planned_stale",
+        "planned_stale_late",
+        "uncertain",
+        "unroutable",
+    ),
+    "compose_nudge": (
+        "stall",
+        "attention",
+        "unanswered",
+        "alert",
+        "planned_agent",
+        "planned_coordinator",
+    ),
+}
+
+
+# THE honest limit of this window, in the words the owner's window card prints (W4). It is also the
+# reason the full population is its own slice (W3g): until then the window proves the built-in's
+# ANSWER on the cases core offers, not the rules that decide which cases there are.
+WINDOW_LIMIT: Final = (
+    "the window compares the built-in's answer on the cases core offers; the thresholds themselves"
+    " (the 30 and 120 minutes, the grouping) are not proven in this window."
+)
+
+
+@dataclass(frozen=True)
+class Window:
+    """`start_boot`: the first boot of the run of finished, clean boots that ends the evidence
+    (None: there is none). `missing`: the (hook, kind) pairs of `REQUIRED_COVERAGE` with no
+    COMPARED answer (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything
+    in the run, and in the boot that is running now, that is not an `equal` (a taint of the
+    running boot is `("", "taint", reason)`). `ready`: a run exists, nothing is missing and
+    nothing failed. `limit` is what even a ready window does not prove, for the owner's card."""
+
+    start_boot: int | None
+    missing: tuple[tuple[str, str], ...]
+    failed: tuple[tuple[str, str, str], ...] = ()
+    limit: str = WINDOW_LIMIT
+
+    @property
+    def ready(self) -> bool:
+        return self.start_boot is not None and not self.missing and not self.failed
+
+
+COMPARED = ("equal", "differ")  # the outcomes that are a comparison; the rest is never evidence
+
+
+def window(reader: Reader, running: int | None = None) -> Window:
+    """Read the counters (never writes). `running`: the boot id of THIS process's own shadow, the
+    one boot that may be unfinished. A boot is ELIGIBLE when it ended with its clean stop mark,
+    holds no taint, and compared (equal or differ) something for EACH of the four hooks in that
+    same boot. The window is the run of consecutive eligible boots that ends at the latest boot
+    before `running`; every other boot without a stop mark (a crash, a failed start, a tainted
+    stop: they look the same) is NOT eligible, ends the run and restarts the window after it. The
+    running boot is not judged for coverage, but a taint or a non-equal answer on it blocks the
+    window too: what is known is never discarded. Coverage and failures count over the run."""
+    boots = [
+        (int(r["boot_id"]), r["stopped_at"] is not None)
+        for r in reader.query(
+            "SELECT boot_id, stopped_at FROM builtin_shadow_boots ORDER BY 1 DESC"
+        )
+        if running is None or int(r["boot_id"]) != running
+    ]
+    tainted = {
+        int(r["boot_id"])
+        for r in reader.query(
+            "SELECT DISTINCT boot_id FROM builtin_shadow_taints WHERE feature_id = 'watchdog-nudge'"
+        )
+    }
+    marks_ok = ",".join("?" for _ in COMPARED)
+    hooks_of: dict[int, set[str]] = {}
+    for r in reader.query(
+        "SELECT DISTINCT boot_id, hook FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"  # noqa: S608
+        f" AND outcome IN ({marks_ok})",
+        COMPARED,
+    ):
+        hooks_of.setdefault(int(r["boot_id"]), set()).add(str(r["hook"]))
+    run: list[int] = []
+    for boot, finished in boots:
+        if finished and boot not in tainted and set(REQUIRED_COVERAGE) <= hooks_of.get(boot, set()):
+            run.append(boot)
+        else:
+            break
+    every = tuple((h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds)
+    judged = list(run) + ([running] if running is not None else [])
+    seen: set[tuple[str, str]] = set()
+    failed: list[tuple[str, str, str]] = []
+    if judged:
+        marks = ",".join("?" for _ in judged)
+        for r in reader.query(
+            "SELECT boot_id, hook, kind, outcome FROM builtin_shadow"  # noqa: S608
+            f" WHERE feature_id = 'watchdog-nudge' AND boot_id IN ({marks})"
+            " GROUP BY boot_id, hook, kind, outcome ORDER BY hook, kind, outcome",
+            tuple(judged),
+        ):
+            pair = (str(r["hook"]), str(r["kind"]))
+            if r["outcome"] in COMPARED and int(r["boot_id"]) != running:
+                seen.add(pair)
+            if r["outcome"] != "equal" and (*pair, str(r["outcome"])) not in failed:
+                failed.append((*pair, str(r["outcome"])))
+    if running is not None:
+        for r in reader.query(
+            "SELECT DISTINCT reason FROM builtin_shadow_taints WHERE boot_id = ?"
+            " AND feature_id = 'watchdog-nudge' ORDER BY reason",
+            (running,),
+        ):
+            failed.append(("", "taint", str(r["reason"])))
+    if not run:
+        return Window(None, every, tuple(failed))
+    return Window(min(run), tuple(p for p in every if p not in seen), tuple(failed))

@@ -29,6 +29,7 @@ class Observation:
         self.calls: dict[tuple[str, str, str | None], int] = {}
         self.failures: deque[Failure] = deque(maxlen=max_failures)
         self.failure_count = 0
+        self.targeted_failures = 0  # `run_targeted` (the shadow's asks): never in `failure_count`
         self.dropped = 0  # a key beyond the limit: counted, not stored
         self.errors = 0  # a recording that itself failed
         # S5: the dispatcher's view of an event against what the hard-wired path did, by
@@ -69,6 +70,13 @@ class Observation:
             self.failure_count += 1
             self.failures.append(record)
 
+    def targeted_failure(self) -> None:
+        """An implementation that failed when ASKED by `run_targeted` (the watchdog shadow): the
+        shadow counts it as its own `error`; the legacy `failures` of the shutdown line are the
+        hooks' own calls and do not move."""
+        with self._lock:
+            self.targeted_failures += 1
+
     def error(self) -> None:
         with self._lock:
             self.errors += 1
@@ -83,4 +91,5 @@ class Observation:
                 "failure_count": self.failure_count,
                 "dropped": self.dropped,
                 "errors": self.errors,
+                "targeted_failures": self.targeted_failures,
             }

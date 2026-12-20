@@ -16,6 +16,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
+from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
@@ -27,15 +28,22 @@ from crewhub_loops.domain import (
     scheduled_tasks,
 )
 from crewhub_loops.domain import watchdog as domain
+from crewhub_loops.domain.watchdog_shadow import Shadow
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import utcnow
+from crewhub_loops.watchdog.shadow_setup import items_of
 
 log = logging.getLogger(__name__)
 
 
 class Watchdog:
-    def __init__(self, db: Database, bus: Bus, settings: Settings) -> None:
+    def __init__(
+        self, db: Database, bus: Bus, settings: Settings, shadow: Shadow | None = None
+    ) -> None:
         self._db = db
+        self._shadow = (
+            shadow  # CL-859 W3e-2: None (the default and the switch off) = nothing is collected
+        )
         self._bus = bus
         self.cfg = domain.WatchdogConfig.from_settings(settings)
         self._settings = settings  # the owner id is read per call, never copied (CL-327)
@@ -64,13 +72,16 @@ class Watchdog:
         self._thread.start()
         self._fast_thread.start()
 
-    def close(self) -> None:
+    def close(self, deadline: float | None = None) -> bool:
+        """Stop both threads. `deadline` (a `time.monotonic()` value): wait no longer than that in
+        all, instead of 5 s for each; True when both have ended (the shadow's shutdown needs it)."""
         self._stop.set()
         scheduled_tasks.FAST_WANTED.set()  # release the fast loop so it can see the stop
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        if self._fast_thread.is_alive():
-            self._fast_thread.join(timeout=5)
+        for thread in (self._thread, self._fast_thread):
+            if thread.is_alive():
+                left = 5.0 if deadline is None else max(0.0, deadline - time.monotonic())
+                thread.join(timeout=left)
+        return not (self._thread.is_alive() or self._fast_thread.is_alive())
 
     def run_once(self, *, now: datetime | None = None) -> None:
         """One tick; the first after a start is a `clock_reset` or a short restart. Never raises."""
@@ -88,6 +99,7 @@ class Watchdog:
             return
         except Exception:
             self._intent = True
+        sink: list[Any] | None = None if self._shadow is None else []
         try:
             result = domain.tick(
                 self._db,
@@ -96,7 +108,12 @@ class Watchdog:
                 cfg=self.cfg,
                 first_tick=self._first,
                 force_reset=self._intent,
+                sink=sink,
             )
+            if (
+                self._shadow is not None and sink
+            ):  # committed: now, and only now, the shadow may ask
+                self._shadow.submit(items_of(sink, self.cfg, self._shadow.lost))
             if self._first and result.outcome != "clock_reset":
                 log.info("watchdog: short restart, continuity kept")
             self._first = False  # only a committed tick has applied the reset (restart or not)

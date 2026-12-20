@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from crewhub_loops.domain import watchdog_shadow as ws
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import Allow, Deny
 from crewhub_loops.settings import Settings
+from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
@@ -253,7 +255,8 @@ def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Databas
     shadow = started(db, lambda i: script[i.kind](i))
     assert shadow.submit([item(k) for k in ("same", "same", "diff", "gone", "boom")])
     report = shadow.stop(1.0)
-    assert report == ws.StopReport(worker_alive=False, skipped=0, tainted=False)
+    # a `missing` and an `error` are counted AND the boot is not a clean one (never `stopped`)
+    assert report == ws.StopReport(ran=True, worker_alive=False, skipped=0, tainted=True)
     assert counts(db) == {
         ("same", "equal"): 2,
         ("diff", "differ"): 1,
@@ -261,9 +264,8 @@ def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Databas
         ("boom", "error"): 1,
     }
     assert sorted(r[0] for r in rows(db, "SELECT outcome FROM builtin_shadow_cases")) == ["differ"]
-    assert rows(db, "SELECT stopped_at IS NOT NULL FROM builtin_shadow_boots") == [
-        (1,)
-    ]  # a clean stop
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
 
 
 def test_the_budget_skips_what_it_did_not_reach_and_taints_the_batch(db: Database):
@@ -628,6 +630,7 @@ def test_a_stop_that_cannot_take_the_shadows_lock_still_returns_at_its_deadline(
     began = time.monotonic()
     report = shadow.stop(0.02)
     assert time.monotonic() - began < 1.0 and report.worker_alive and report.tainted
+    assert report.ran  # a running worker whose lock was not ours is `hung`, never `failed`
     let_go.set()
     holder.join(2)
     assert shadow._thread is not None
@@ -685,15 +688,898 @@ def test_the_kill_switch_is_off_by_default_and_read_as_a_setting():
     assert Settings(watchdog_shadow="on").watchdog_shadow == "on"
 
 
-def test_nothing_in_src_uses_the_shadow_yet():
-    """Dormant: no other module of src names the shadow or its writers (W3e-2 wires the call sites)."""
+def test_only_the_wiring_modules_name_the_shadow():
+    """Where the shadow is named in src (W3e-2a): the runner (the hand-off) and the setup the
+    lifespan calls; the tick only appends plain values to a list and names neither."""
     own = {"watchdog_shadow.py", "shadow_evidence.py"}
-    named = [
+    wired = {"runner.py", "shadow_setup.py"}
+    named = {
         path.name
         for path in SRC.rglob("*.py")
         if path.name not in own
         and re.search(
             r"^\s*(from|import) .*(watchdog_shadow|shadow_evidence)", path.read_text(), re.M
         )
+    }
+    assert named <= wired, named
+
+
+# -- W3e-2a: the observation call site, the normaliser and the shutdown line ---------------------
+
+NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+STAMP = "2026-12-19T11:00:00Z"
+
+
+def seeded() -> Database:
+    """A migrated database with one In-progress ticket and an open stalled episode on it."""
+    db = Database(":memory:")
+    migrated(db)
+    with write_tx(db, None) as tx:
+        tx.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at)"
+            " VALUES ('lead', 'agent', 'lead', ?)",
+            (STAMP,),
+        )
+        tx.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
+            (STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
+            " created_by, created_at, updated_at, status_changed_at)"
+            " VALUES ('t_1', 'CL-1', 'pr_1', 1, 'T', 'task', 'in_progress', 'lead', 'lead', ?, ?, ?)",
+            (STAMP, STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO ticket_watch (ticket_id, state, detected_at, updated_at)"
+            " VALUES ('t_1', 'stalled', ?, ?)",
+            (STAMP, STAMP),
+        )
+    return db
+
+
+def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
+    names = [
+        r["name"]
+        for r in db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        if not r["name"].startswith("sqlite_")
     ]
-    assert named == []
+    out = {n: [tuple(r) for r in db.query(f'SELECT * FROM "{n}"')] for n in names}  # noqa: S608
+    # the two columns that hold the wall clock of the run itself: the event's stamp and the
+    # time a run took (two runs cannot share them)
+    for table, column in (("events", "ts"), ("watchdog_runs", "finished_at")):
+        names_ = [r["name"] for r in db.query(f"PRAGMA table_info({table})")]  # noqa: S608
+        at = names_.index(column)
+        out[table] = [r[:at] + r[at + 1 :] for r in out[table]]
+    return out
+
+
+def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow():
+    from crewhub_loops.domain import watchdog
+
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    sink: list[Any] = []
+    plain, shadowed = seeded(), seeded()
+    for db, into in ((plain, None), (shadowed, sink)):
+        watchdog.tick(db, None, now=NOW, cfg=cfg, first_tick=False, sink=into)
+    assert sink, "the stalled episode was asked about"
+    items = shadow_setup.items_of(sink, cfg)
+    for built in items:
+        assert ws.freeze_item(built).core == built.core  # none is refused at the submit
+    assert [(i.hook, i.project_id) for i in items] == [("on_observation", "pr_1")] * len(sink)
+    assert dump(plain) == dump(shadowed)  # every table, every column
+
+
+def test_the_normaliser_drops_only_the_listed_fields_and_everything_else_still_differs():
+    from crewhub_loops.hooks import nudge_views as v
+    from crewhub_loops.watchdog.shadow_setup import IGNORED_FIELDS, normalise
+
+    assert [(c, f) for c, f, _ in IGNORED_FIELDS] == [("Decline", "reason"), ("Deny", "reason")]
+    assert all(why for _, _, why in IGNORED_FIELDS)  # each carries the reason it cannot match
+    core = v.Decline(reason="")
+    assert ws.compare(core, ok(v.Decline(reason="mode")), normalise)[0] == "equal"
+    nudge, escalate = v.Intervene(kind="nudge"), v.Intervene(kind="escalate")
+    assert ws.compare(nudge, ok(escalate), normalise)[0] == "differ"
+    assert ws.compare(nudge, ok(v.Decline(reason="")), normalise)[0] == "differ"
+    assert ws.compare(core, ok(nudge), normalise)[0] == "differ"
+
+
+def test_the_shutdown_line_ends_with_the_three_shadow_fields_and_the_old_seven_do_not_move():
+    from crewhub_loops.hooks.dispatch import Dispatcher
+    from crewhub_loops.hooks.registry import Registry
+    from crewhub_loops.hooks.specs import SPECS
+
+    d = Dispatcher(Registry(SPECS))
+    old = d.report_line()
+    assert old.endswith("; shadow: off; shadow_skipped: 0; shadow_tainted: 0")
+    seven = old.removesuffix("; shadow: off; shadow_skipped: 0; shadow_tainted: 0")
+    assert seven == (
+        "hooks observation: calls: none; pairs: none; mismatches: none; undeclared: 0; failures: 0;"
+        " errors: 0; dropped: 0"
+    )
+    d.shadow_report = ("hung", 4, 1)
+    assert d.report_line() == seven + "; shadow: hung; shadow_skipped: 4; shadow_tainted: 1"
+
+
+def finished(db: Database, boot: int) -> None:
+    with write_tx(db) as tx:
+        ev.stop_boot(tx, boot)
+
+
+def tick_seen(db: Database, boot: int, pairs: Any, outcome: Any = "equal") -> None:
+    with write_tx(db) as tx:
+        for hook, kind in pairs:
+            ev.raise_counter(tx, boot, "watchdog-nudge", hook, kind, outcome)
+
+
+EVERY = [(h, k) for h, kinds in ev.REQUIRED_COVERAGE.items() for k in kinds]
+ONE_EACH = [(h, ev.REQUIRED_COVERAGE[h][0]) for h in ev.REQUIRED_COVERAGE]
+
+
+def good_boot(db: Database, pairs: Any = EVERY) -> int:
+    boot = ev.start_boot(db)
+    tick_seen(db, boot, pairs)
+    finished(db, boot)
+    return boot
+
+
+def test_the_window_is_a_run_of_clean_boots_that_each_compared_all_four_hooks(db: Database):
+    assert ev.window(db).start_boot is None and list(ev.window(db).missing) == EVERY
+    one = good_boot(db)
+    assert ev.window(db).ready and ev.window(db).start_boot == one
+    running = ev.start_boot(db)  # this process's own boot: it is not judged, the run stays
+    assert ev.window(db, running).ready and ev.window(db, running).start_boot == one
+    assert not ev.window(db).ready  # the same boot seen by a reader that does not know it is ours
+    tick_seen(db, running, [("on_observation", "nudge")], "missing")
+    assert not ev.window(db, running).ready  # what it already lost blocks the window now
+    finished(db, running)  # it ends having compared nothing: not eligible, the window restarts
+    assert ev.window(db).start_boot is None and not ev.window(db).ready
+    two = good_boot(db)
+    assert ev.window(db).start_boot == two and ev.window(db).ready
+
+
+def test_a_running_boot_with_a_taint_or_a_differ_blocks_the_window_too(db: Database):
+    good_boot(db)
+    running = ev.start_boot(db)
+    assert ev.window(db, running).ready
+    tick_seen(db, running, [("compose_nudge", "stall")], "differ")
+    got = ev.window(db, running)
+    assert not got.ready and ("compose_nudge", "stall", "differ") in got.failed
+    other = ev.start_boot(db)  # a second running boot id that holds only a taint
+    with write_tx(db) as tx:
+        ev.add_taint(tx, other, "watchdog-nudge", "budget")
+    got = ev.window(db, other)
+    assert not got.ready and ("", "taint", "budget") in got.failed
+
+
+def test_an_unfinished_boot_that_is_not_ours_is_unclean_and_its_evidence_is_never_discarded(
+    db: Database,
+):
+    good_boot(db)
+    crashed = ev.start_boot(db)  # no stop mark: a crash, a failed start and a tainted stop look so
+    tick_seen(db, crashed, EVERY)
+    tick_seen(db, crashed, [("compose_nudge", "stall")], "differ")
+    with write_tx(db) as tx:
+        ev.add_taint(tx, crashed, "watchdog-nudge", "worker_failed")
+    now = ev.window(db, ev.start_boot(db))
+    assert now.start_boot is None and not now.ready  # the crashed boot ended the run
+    assert ev.window(db).start_boot is None
+
+
+def test_the_window_carries_the_owners_limit_as_a_field(db: Database):
+    assert ev.window(db).limit == ev.WINDOW_LIMIT
+
+
+def test_the_window_counts_only_a_comparison_and_lists_what_failed(db: Database):
+    for outcome in ("missing", "error", "skipped"):  # none of these is a comparison
+        boot = ev.start_boot(db)
+        tick_seen(db, boot, EVERY, outcome)
+        finished(db, boot)
+        assert ev.window(db).start_boot is None and not ev.window(db).ready
+    boot = ev.start_boot(db)  # two project hooks only ever `missing`, the others equal
+    tick_seen(db, boot, [p for p in EVERY if p[0] in ("compose_nudge", "on_planned_scan")])
+    tick_seen(
+        db, boot, [p for p in EVERY if p[0] in ("on_observation", "delivery_check")], "missing"
+    )
+    finished(db, boot)
+    assert not ev.window(db).ready  # no boot compared all four hooks
+    good = good_boot(db)
+    now = ev.window(db)
+    assert now.start_boot == good and now.ready and now.failed == ()
+    boot = ev.start_boot(db)  # a later clean boot with one `differ`: covered, but not ready
+    tick_seen(db, boot, EVERY)
+    tick_seen(db, boot, [("compose_nudge", "stall")], "differ")
+    finished(db, boot)
+    got = ev.window(db)
+    assert got.missing == () and got.failed == (("compose_nudge", "stall", "differ"),)
+    assert not got.ready
+
+
+def test_hooks_that_were_never_live_together_never_make_a_window(db: Database):
+    a = ev.start_boot(db)  # boot 1: three hooks, boot 2: the fourth, boot 3: the first three again
+    tick_seen(db, a, [p for p in EVERY if p[0] != "compose_nudge"])
+    finished(db, a)
+    b = ev.start_boot(db)
+    tick_seen(db, b, [p for p in EVERY if p[0] == "compose_nudge"])
+    finished(db, b)
+    c = ev.start_boot(db)
+    tick_seen(db, c, [p for p in EVERY if p[0] != "compose_nudge"])
+    finished(db, c)
+    assert ev.window(db).start_boot is None and not ev.window(db).ready
+
+
+def test_a_crashed_or_tainted_boot_restarts_the_window(db: Database):
+    first = good_boot(db)
+    assert ev.window(db).start_boot == first
+    crashed = ev.start_boot(db)  # no clean stop mark
+    tick_seen(db, crashed, EVERY)
+    last = good_boot(db)
+    assert ev.window(db).start_boot == last  # the crashed boot ended the run before it
+    tainted = ev.start_boot(db)
+    tick_seen(db, tainted, EVERY)
+    with write_tx(db) as tx:
+        ev.add_taint(tx, tainted, "watchdog-nudge", "budget")
+        ev.stop_boot(tx, tainted)
+    assert not ev.window(db).ready and ev.window(db).start_boot is None
+    after = good_boot(db)
+    assert ev.window(db).start_boot == after
+    del crashed
+
+
+def test_the_required_coverage_names_every_kind_the_views_can_carry():
+    import typing
+
+    from crewhub_loops.hooks import nudge_views as v
+
+    hints = typing.get_type_hints(v.ComposeInput)
+    assert set(ev.REQUIRED_COVERAGE["compose_nudge"]) == set(typing.get_args(hints["kind"]))
+    observed = set(typing.get_args(typing.get_type_hints(v.ObservationFacts)["observed"]))
+    # what the built-in decides from the facts: the other kinds answer a constant, on both sides
+    constant = {"none", "resume", "onset_attention"}
+    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - constant
+
+
+# -- A5: a shadow that did not start is said so ----------------------------------------------------
+
+
+def app_state(db: Database) -> tuple[Any, Any]:
+    from crewhub_loops.hooks import Dispatcher, Registry
+    from crewhub_loops.hooks.specs import SPECS
+
+    dispatcher = Dispatcher(Registry(SPECS))
+    dispatcher.enablement_graph = object()
+    return SimpleNamespace(db=db, services={"hooks": dispatcher}, feature_states=None), dispatcher
+
+
+def test_a_start_that_fails_says_false_and_the_tap_is_never_armed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    from crewhub_loops.domain import shadow_tap
+
+    state, dispatcher = app_state(db)
+    on = Settings(watchdog_shadow="on")
+    real = ev.start_boot
+    monkeypatch.setattr(ev, "start_boot", lambda database: (_ for _ in ()).throw(OSError("full")))
+    assert shadow_setup.make_shadow(state, on) is None  # the boot row could not be written
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow_tap.offer(
+        lambda: pytest.fail("armed for a shadow that did not start"), "compose_nudge", "stall"
+    )
+    monkeypatch.setattr(ev, "start_boot", real)  # and a thread that cannot start
+    monkeypatch.setattr(
+        threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no thread"))
+    )
+    dispatcher.shadow_report = ("off", 0, 0)
+    assert shadow_setup.make_shadow(state, on) is None
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow_tap.offer(
+        lambda: pytest.fail("armed for a shadow that did not start"), "compose_nudge", "stall"
+    )
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+
+
+def test_the_shutdown_line_of_a_shadow_that_was_on_is_never_off_or_clean_by_default(db: Database):
+    state, dispatcher = app_state(db)
+
+    class Raises:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
+            raise RuntimeError("no")
+
+    class NeverRan:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
+            return ws.StopReport()
+
+    assert shadow_setup.end_shadow(Raises(), state) is None  # type: ignore[arg-type]
+    assert dispatcher.shadow_report == ("hung", 0, 1)
+    shadow_setup.end_shadow(NeverRan(), state)  # type: ignore[arg-type]
+    assert dispatcher.shadow_report == ("failed", 0, 1)
+    shadow = started(db, lambda i: ok(i.core))
+    shadow_setup.end_shadow(shadow, state)
+    assert dispatcher.shadow_report == ("stopped", 0, 0)
+
+
+# -- A4: nothing the shadow cannot build goes missing without a count ------------------------------
+
+
+def stopped_counts(shadow: ws.Shadow, db: Database) -> tuple[dict[Any, int], list[Any]]:
+    assert not shadow.stop(2.0).worker_alive
+    got = {
+        (r[0], r[1], r[2]): r[3]
+        for r in rows(
+            db, "SELECT hook, kind, outcome, sum(count) FROM builtin_shadow GROUP BY 1,2,3"
+        )
+    }
+    return got, rows(db, "SELECT reason FROM builtin_shadow_taints")
+
+
+def test_a_line_or_notice_the_tap_could_not_build_is_counted_and_taints_but_nothing_to_ask_is_not(
+    db: Database,
+):
+    from crewhub_loops.domain import shadow_tap
+    from crewhub_loops.domain.watchdog import WatchdogConfig
+
+    shadow = started(db, lambda i: ok(i.core))
+    shadow_tap.arm(shadow_setup.tap_sink(shadow, WatchdogConfig()), shadow.lost, shadow)
+    try:
+        shadow_tap.offer(lambda: None, "delivery_check", "stalled")  # nothing to ask: no loss
+        shadow_tap.offer(lambda: 1 / 0, "compose_nudge", "stall")  # the site could not build it
+        shadow_tap.offer(
+            lambda: object(), "delivery_check", "attention"
+        )  # a record that is no item
+    finally:
+        shadow_tap.disarm(shadow)
+    got, taints = stopped_counts(shadow, db)
+    assert got == {
+        ("compose_nudge", "stall", "skipped"): 1,
+        ("on_observation", "other", "skipped"): 1,  # the unknown record: counted under `other`
+    }
+    assert taints == [("worker_failed",)]
+
+
+def test_an_observation_that_cannot_be_collected_is_a_counted_loss_not_silence(db: Database):
+    from crewhub_loops.domain import watchdog
+
+    sink: list[Any] = []
+    decision = SimpleNamespace(action="nudge")
+    watchdog._shadow_observation(sink, {}, SimpleNamespace(state=None), decision, {})  # type: ignore[arg-type]
+    assert sink == [watchdog.ShadowLost("on_observation", "nudge")]
+    shadow = started(db, lambda i: ok(i.core))
+    assert shadow_setup.items_of(sink, watchdog.WatchdogConfig(), shadow.lost) == []
+    got, taints = stopped_counts(shadow, db)
+    assert got == {("on_observation", "nudge", "skipped"): 1} and taints == [("worker_failed",)]
+
+
+def test_a_planned_history_that_could_not_be_read_is_a_loss_and_never_an_empty_window(db: Database):
+    from crewhub_loops.domain import watchdog
+    from test_watchdog_nudge_package import planned_world
+
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+
+    class Flaky:
+        """The pass's own read of the window works; the shadow's copy of it fails."""
+
+        def __init__(self, tx: Any) -> None:
+            self._tx, self.reads = tx, 0
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._tx, name)
+
+        def query(self, sql: str, params: Any = ()) -> Any:
+            if sql == watchdog.PLANNED_LAST_SQL:
+                self.reads += 1
+                if self.reads == 2:
+                    raise sqlite3.OperationalError("locked")
+            return self._tx.query(sql, params)
+
+    sink: list[Any] = []
+    with write_tx(db, None) as tx:
+        flaky = Flaky(tx)
+        watchdog.planned_pass(
+            flaky,  # type: ignore[arg-type]
+            now=datetime(2026, 12, 19, 12, 0, tzinfo=UTC),
+            cfg=watchdog.WatchdogConfig(mode="nudge"),
+            nudging={"pr_1"},
+            sink=sink,
+        )
+    assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]  # no item built on `{}`
+    assert flaky.reads == 2
+
+
+def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.MonkeyPatch):
+    from crewhub_loops.domain import watchdog
+
+    sink: list[Any] = []
+    monkeypatch.setattr(
+        watchdog.ShadowPlanned, "__init__", lambda self, **kw: (_ for _ in ()).throw(KeyError("x"))
+    )
+    tx = SimpleNamespace()
+    watchdog._shadow_planned(  # type: ignore[arg-type]
+        tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
+        late=[{"key": "CL-1", "since": "s"}], lead="", windows={},
+    )  # fmt: skip
+    assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
+
+
+# -- A7: what is offered inside a write transaction is handed over after its commit ---------------
+
+
+def test_an_offer_inside_a_transaction_waits_for_the_commit_and_dies_with_anything_else(
+    db: Database,
+):
+    from crewhub_loops.db.connection import WriteDropped, commit_guard
+    from crewhub_loops.domain import shadow_tap
+
+    handed: list[object] = []
+    shadow_tap.arm(handed.append)
+    try:
+        held = shadow_tap.hold()
+        with held, write_tx(db, None, after_commit=held.after_commit):
+            shadow_tap.offer(lambda: "kept", "delivery_check", "stalled", in_tx=True)
+            shadow_tap.offer(lambda: "now", "compose_nudge", "alert")  # not in a transaction
+            assert handed == ["now"]  # the write lock is still held: nothing else yet
+        assert handed == ["now", "kept"]
+        held = shadow_tap.hold()  # a rollback by an error
+        with pytest.raises(RuntimeError), held, write_tx(db, None, after_commit=held.after_commit):
+            shadow_tap.offer(lambda: "never", "delivery_check", "stalled", in_tx=True)
+            raise RuntimeError("rolled back")
+
+        def drop(conn: Any) -> None:
+            raise WriteDropped
+
+        token = commit_guard.set(drop)  # a commit guard's silent drop: the block returns normally
+        try:
+            held = shadow_tap.hold()
+            with held, write_tx(db, None, after_commit=held.after_commit):
+                shadow_tap.offer(lambda: "dropped", "delivery_check", "stalled", in_tx=True)
+        finally:
+            commit_guard.reset(token)
+        assert handed == ["now", "kept"]  # nothing committed, nothing compared
+        # NO hold open: never handed over before a commit; it is a counted loss
+        told: list[tuple[str, str]] = []
+        shadow_tap.arm(handed.append, lambda hook, kind: told.append((hook, kind)))
+        with write_tx(db, None):
+            shadow_tap.offer(lambda: "early", "delivery_check", "stalled", in_tx=True)
+            assert "early" not in handed
+        assert told == [("delivery_check", "stalled")] and "early" not in handed
+    finally:
+        shadow_tap.disarm()
+
+
+def test_a_hand_over_that_fails_after_the_commit_is_a_counted_loss(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    told: list[tuple[str, str]] = []
+
+    def broken(raw: object) -> None:
+        raise RuntimeError("sink")
+
+    shadow_tap.arm(broken, lambda hook, kind: told.append((hook, kind)))
+    try:
+        held = shadow_tap.hold()
+        with held, write_tx(db, None, after_commit=held.after_commit):
+            shadow_tap.offer(lambda: "x", "delivery_check", "stalled", in_tx=True)
+        assert told == [("delivery_check", "stalled")]
+    finally:
+        shadow_tap.disarm()
+
+
+def test_with_no_shadow_the_hold_is_one_shared_object_that_changes_nothing(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    held = shadow_tap.hold()
+    assert held is shadow_tap.hold() and held.after_commit is None  # write_tx's own call
+    with held, write_tx(db, None, after_commit=held.after_commit):
+        pass
+
+
+def test_the_taps_owner_alone_can_disarm_it():
+    from crewhub_loops.domain import shadow_tap
+
+    mine, theirs = object(), object()
+    shadow_tap.arm(lambda raw: None, None, mine)
+    shadow_tap.disarm(theirs)  # another shadow's stop must not blind this one
+    assert shadow_tap.armed()
+    shadow_tap.disarm(mine)
+    assert not shadow_tap.armed()
+
+
+def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after_its_commit():
+    import ast
+
+    for name in ("deliveries.py", "delivery_kinds.py", "notification_lines.py"):
+        tree = ast.parse((Path(ws.__file__).parent / name).read_text(encoding="utf-8"))
+        for w in (n for n in ast.walk(tree) if isinstance(n, ast.With)):
+            order = [ast.unparse(i.context_expr) for i in w.items]
+            if "held" in order:  # every block that opens a hold: the hold comes FIRST and its
+                at = next(  # callback is the transaction's own
+                    n
+                    for n, i in enumerate(w.items)
+                    if ast.unparse(i.context_expr).startswith("write_tx")
+                )
+                assert order.index("held") < at, (name, w.lineno)
+                assert "after_commit=held.after_commit" in order[at], (name, w.lineno)
+    tree = ast.parse((Path(ws.__file__).parent / "deliveries.py").read_text(encoding="utf-8"))
+    opened = {
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        for w in ast.walk(fn)
+        if isinstance(w, ast.With) and any(ast.unparse(i.context_expr) == "held" for i in w.items)
+    }
+    assert {"claim", "started", "claim_notification"} <= opened
+
+
+# -- A6: the producers stop before the shadow, and a late offer is counted --------------------------
+
+
+DEVELOP_SHUTDOWN = [  # `git show origin/develop:services/api/src/crewhub_loops/api/main.py`
+    "sweeper.cancel()",
+    "if provisioner is not None:\n    provisioner.cancel()",
+    "if sharing is not None:\n    await sharing.shutdown()",
+    "recorder.stop()",
+    "observer.stop()",
+    "reader_log.flush(state.db, force=True)",
+    "await lifecycle.close()",
+    "watchdog.close()",
+    "uploads.close()",
+    "state.db.close()",
+]
+
+
+def lifespan_finally() -> list[Any]:
+    import ast
+
+    import crewhub_loops.api.main as main
+
+    tree = ast.parse(Path(main.__file__).read_text(encoding="utf-8"))
+    (lifespan,) = [
+        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
+    ]
+    (final,) = [t.finalbody for t in ast.walk(lifespan) if isinstance(t, ast.Try) and t.finalbody]
+    return list(final)
+
+
+def test_with_the_shadow_off_the_shutdown_is_develops_own_order_statement_for_statement():
+    import ast
+
+    final = lifespan_finally()
+    (switched,) = [
+        n for n in final if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
+    ]
+    assert not switched.orelse  # nothing runs on the OFF path but develop's own statements
+    plain = [n for n in final if n is not switched]  # EVERY other node is compared
+    assert [ast.unparse(n) for n in plain] == DEVELOP_SHUTDOWN
+    # the ON path is ONE call, before the line that carries its end state
+    assert [ast.unparse(n) for n in switched.body] == ["end_shadow(shadow, state, watchdog.close)"]
+    order = [ast.unparse(n) for n in final]
+    assert order.index(ast.unparse(switched)) < order.index("await lifecycle.close()")
+
+
+def test_the_whole_on_shutdown_is_one_deadline_and_a_producer_that_did_not_stop_taints(
+    db: Database,
+):
+    state, dispatcher = app_state(db)
+    seen: list[float] = []
+    shadow = started(db, lambda i: ok(i.core))
+
+    def stuck(deadline: float) -> bool:
+        seen.append(deadline - time.monotonic())
+        return False  # the watchdog's thread did not end
+
+    shadow_setup.end_shadow(shadow, state, stuck)
+    assert 0 < seen[0] <= shadow_setup.SHUTDOWN_BUDGET_S  # ONE budget, shared with the stop
+    assert dispatcher.shadow_report == ("stopped", 0, 1)  # the boot is tainted: fail closed
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+    clean = started(db, lambda i: ok(i.core))
+    shadow_setup.end_shadow(clean, state, lambda deadline: True)
+    assert dispatcher.shadow_report == ("stopped", 0, 0)
+
+
+def test_the_watchdog_close_with_a_deadline_waits_no_longer_than_it_and_says_if_it_ended():
+    import crewhub_loops.watchdog.runner as runner
+
+    release = threading.Event()
+    thread = threading.Thread(target=lambda: release.wait(5))
+    thread.start()
+    stub = SimpleNamespace(_stop=threading.Event(), _thread=thread, _fast_thread=thread)
+    began = time.monotonic()
+    assert runner.Watchdog.close(stub, time.monotonic() + 0.02) is False  # type: ignore[arg-type]
+    assert time.monotonic() - began < 1.0
+    release.set()
+    thread.join(2)
+    assert runner.Watchdog.close(stub, time.monotonic() + 1.0) is True  # type: ignore[arg-type]
+
+
+def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_through_the_stop(
+    db: Database,
+):
+    from crewhub_loops.domain import shadow_tap
+
+    inside, release = threading.Event(), threading.Event()
+
+    def slow(i: ws.Item) -> Any:
+        inside.set()
+        release.wait(2.0)
+        return ok(i.core)
+
+    shadow = started(db, slow)
+    assert shadow.submit([item("stall")])
+    assert inside.wait(2.0)
+    done: list[ws.StopReport] = []
+    stopper = threading.Thread(target=lambda: done.append(shadow.stop(2.0)))
+    stopper.start()
+    for _ in range(1_000_000):  # no sleep: look until the stop has closed admission
+        if shadow._state == "closing":  # noqa: SLF001
+            break
+    assert shadow.submit([item("alert")]) is False  # the producer was later than the stop
+    release.set()
+    stopper.join(2.0)
+    assert done and not done[0].worker_alive
+    assert counts(db) == {("stall", "equal"): 1, ("alert", "skipped"): 1}
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+
+    seen: list[bool] = []
+
+    class Spy:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
+            seen.append(shadow_tap.armed())  # still armed while the stop runs
+            return ws.StopReport(ran=True)
+
+    state, _ = app_state(db)
+    shadow_tap.arm(lambda raw: None, None, spy := Spy())
+    shadow_setup.end_shadow(spy, state)  # type: ignore[arg-type]
+    assert seen == [True] and not shadow_tap.armed()
+
+
+def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
+    assert ev.WINDOW_LIMIT == (
+        "the window compares the built-in's answer on the cases core offers; the thresholds"
+        " themselves (the 30 and 120 minutes, the grouping) are not proven in this window."
+    )
+
+
+# -- A10: the setup that holds the dispatcher stays behind its two callers --------------------------
+
+
+def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_functions():
+    """The setup holds the dispatcher and its key. Looked at: every .py of the server, the plugins
+    and the clients (the tests are the checkers, not the checked). The ONLY mention of the module is
+    `from crewhub_loops.watchdog.shadow_setup import <names>` in the lifespan (end_shadow,
+    make_shadow) and in the runner (items_of): not a module import, not an alias of the module, not
+    a string (`importlib`), not a plugin or a client. A renamed import (`as`) still names the
+    function it takes, so what is looked at is the imported name, never its alias."""
+    import ast
+
+    root = SRC.parents[3]  # the repository
+    wanted = {
+        "services/api/src/crewhub_loops/api/main.py": {"end_shadow", "make_shadow"},
+        "services/api/src/crewhub_loops/watchdog/runner.py": {"items_of"},
+    }
+    seen: dict[str, set[str]] = {}
+    stray: list[str] = []
+    scanned = 0
+    for folder in (SRC, root / "plugins", root / "clients"):
+        assert folder.is_dir(), folder  # a moved folder must not make the scan pass empty
+        for path in folder.rglob("*.py"):
+            scanned += 1
+            if path.name == "shadow_setup.py" or b"shadow_setup" not in path.read_bytes():
+                continue
+            rel = path.relative_to(root).as_posix()
+            for n in ast.walk(ast.parse(path.read_bytes())):
+                if (
+                    isinstance(n, ast.ImportFrom)
+                    and n.module == "crewhub_loops.watchdog.shadow_setup"
+                ):
+                    seen.setdefault(rel, set()).update(a.name for a in n.names)  # alias resolved
+                elif (
+                    isinstance(n, ast.ImportFrom | ast.Import | ast.Attribute | ast.Name)
+                    and "shadow_setup" in ast.unparse(n)
+                ) or (
+                    isinstance(n, ast.Constant)  # a name to import by (a docstring has spaces)
+                    and isinstance(n.value, str)
+                    and "shadow_setup" in n.value
+                    and not any(c.isspace() for c in n.value)
+                ):
+                    stray.append(f"{rel}:{getattr(n, 'lineno', 0)}")
+    assert scanned > 100  # the scan really read the tree (server, plugins and clients)
+    assert stray == []
+    assert seen == wanted
+    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow"}
+
+
+def test_the_evaluator_reaches_the_dispatcher_only_through_run_targeted_for_each_hook():
+    reached: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    class Spy:
+        """Any use of the session other than `run_targeted` is a name this class does not have."""
+
+        def run_targeted(self, *args: Any, **kwargs: Any) -> Any:
+            reached.append(("run_targeted", args, kwargs))
+            return ok(None)
+
+    evaluate = shadow_setup.evaluator(lambda: Spy())  # type: ignore[arg-type, return-value]
+    for hook in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge"):
+        evaluate(ws.Item(hook, "k", {"facts": 1}, None, project_id="pr_1"))
+    assert [(name, args[0]) for name, args, _ in reached] == [
+        ("run_targeted", hook)
+        for hook in ("on_observation", "on_planned_scan", "delivery_check", "compose_nudge")
+    ]
+    assert all(args[1] == "watchdog-nudge" for _, args, _ in reached)
+    assert all(kw == {"project_id": "pr_1", "facts": 1} for _, _, kw in reached)
+
+
+# -- fix round 2: a late producer, a late loss and a lock that cannot be taken -----------------------
+
+
+def test_a_loss_after_the_last_flush_writes_itself_and_taints_the_boot_that_stopped_clean(
+    db: Database,
+):
+    shadow = started(db, lambda i: ok(i.core))
+    assert shadow.submit([item("a")])
+    assert shadow.stop(1.0).tainted is False
+    assert rows(db, "SELECT stopped_at IS NOT NULL FROM builtin_shadow_boots") == [(1,)]
+    shadow.lost("compose_nudge", "stall")  # the producer was later than the last flush
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
+    assert ("compose_nudge", "stall", "skipped") in {
+        (r[0], r[1], r[2]) for r in rows(db, "SELECT hook, kind, outcome FROM builtin_shadow")
+    }
+
+
+def test_a_submit_still_freezing_when_the_stop_comes_is_queued_and_asked_not_lost(db: Database):
+    inside, release = threading.Event(), threading.Event()
+    real = ws.freeze_item
+
+    def slow_freeze(one: ws.Item) -> ws.Item:
+        inside.set()
+        release.wait(1.0)
+        return real(one)
+
+    shadow = started(db, lambda i: ok(i.core))
+    ws.freeze_item = slow_freeze  # type: ignore[assignment]
+    try:
+        submitter = threading.Thread(target=lambda: shadow.submit([item("a")]))
+        submitter.start()
+        assert inside.wait(1.0)
+        stopper = threading.Thread(target=lambda: shadow.stop(1.0))
+        stopper.start()
+        for _ in range(1_000_000):  # no sleep: look until the stop has closed admission
+            if shadow._state == "closing":  # noqa: SLF001
+                break
+        release.set()
+        submitter.join(1.0)
+        stopper.join(1.0)
+    finally:
+        ws.freeze_item = real  # type: ignore[assignment]
+    assert counts(db) == {("a", "equal"): 1}
+
+
+def test_a_producer_that_did_not_stop_taints_the_boot(db: Database):
+    shadow = started(db, lambda i: ok(i.core))
+    shadow.taint("stopped_early")
+    assert shadow.stop(1.0).tainted
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+
+
+def test_on_without_a_dependency_graph_says_failed_and_off_says_off(db: Database):
+    state, dispatcher = app_state(db)
+    dispatcher.enablement_graph = None  # the hooks are loaded but their graph is not
+    assert shadow_setup.make_shadow(state, Settings(watchdog_shadow="on")) is None
+    assert dispatcher.shadow_report == ("failed", 0, 1)  # ON was asked: never `off`
+    dispatcher.shadow_report = ("off", 0, 0)
+    assert shadow_setup.make_shadow(state, Settings(watchdog_shadow="off")) is None
+    assert dispatcher.shadow_report == ("off", 0, 0)
+
+
+def test_the_shadows_stop_spends_what_is_left_of_the_one_deadline(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    state, _ = app_state(db)
+    monkeypatch.setattr(shadow_setup, "SHUTDOWN_BUDGET_S", 0.5)
+    given: list[float] = []
+
+    class Spy:
+        def stop(self, join_s: float = 2.0) -> ws.StopReport:
+            given.append(join_s)
+            return ws.StopReport(ran=True)
+
+    shadow_setup.end_shadow(Spy(), state, lambda deadline: True)  # type: ignore[arg-type]
+    assert 0 < given[0] <= 0.5
+
+
+# -- fix round 2: with no shadow core prepares nothing for one --------------------------------------
+
+
+def test_the_send_gate_is_the_same_with_and_without_a_collecting_shadow_and_off_builds_no_capture(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import watchdog
+
+    asked: list[dict[str, Any]] = []
+    real = watchdog.send_block_reasons
+
+    def spy(**kwargs: Any) -> Any:
+        asked.append({k: v for k, v in kwargs.items() if k not in ("now", "cfg")})
+        return real(**kwargs)
+
+    built: list[str] = []
+    for name in ("_shadow_observation", "_shadow_windows", "_shadow_planned"):
+        original = getattr(watchdog, name)
+
+        def watch(*a: Any, _n: str = name, _o: Any = original, **k: Any) -> Any:
+            built.append(_n)
+            return _o(*a, **k)
+
+        monkeypatch.setattr(watchdog, name, watch)
+    monkeypatch.setattr(watchdog, "send_block_reasons", spy)
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    watchdog.tick(seeded(), None, now=NOW, cfg=cfg, first_tick=False, sink=None)
+    off_gate, off_built = list(asked), list(built)
+    asked.clear()
+    built.clear()
+    sink: list[Any] = []
+    watchdog.tick(seeded(), None, now=NOW, cfg=cfg, first_tick=False, sink=sink)
+    assert off_gate and off_gate == asked  # the very same arguments, whichever path built them
+    assert off_built == []  # no shadow: no capture function ran at all
+    assert "_shadow_observation" in built and sink
+
+
+def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_pass_reads_nothing_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import ast
+
+    from crewhub_loops.domain import watchdog
+    from test_watchdog_nudge_package import planned_world
+
+    tree = ast.parse(Path(watchdog.__file__).read_text(encoding="utf-8"))
+    (tick,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_tick"]
+    guarded = [
+        branch
+        for node in ast.walk(tick)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None"
+        for branch in node.orelse
+    ]
+    copies = [
+        c
+        for c in ast.walk(tick)
+        if isinstance(c, ast.Call)
+        and ast.unparse(c.func) == "dict"
+        and any(k.arg == "open_delivery" for k in c.keywords)
+    ]
+    inside = [c for c in copies if any(c in list(ast.walk(b)) for b in guarded)]
+    assert copies and inside == copies  # every gate copy sits in the `else` of `sink is None`
+
+    built: list[str] = []
+    for name in ("_shadow_windows", "_shadow_planned"):
+        original = getattr(watchdog, name)
+
+        def watch(*a: Any, _n: str = name, _o: Any = original, **k: Any) -> Any:
+            built.append(_n)
+            return _o(*a, **k)
+
+        monkeypatch.setattr(watchdog, name, watch)
+    db = Database(":memory:")
+    migrated(db)
+    planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    with write_tx(db, None) as tx:
+        watchdog.planned_pass(
+            tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=None
+        )
+    assert built == []  # the pass with no sink never reads the shadow's history
+
+
+def test_a_record_whose_tap_was_disarmed_before_the_commit_is_a_counted_loss(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    told: list[tuple[str, str]] = []
+    handed: list[object] = []
+    owner = object()
+    shadow_tap.arm(handed.append, lambda hook, kind: told.append((hook, kind)), owner)
+    held = shadow_tap.hold()
+    with held, write_tx(db, None, after_commit=held.after_commit):
+        shadow_tap.offer(lambda: "x", "delivery_check", "stalled", in_tx=True)
+        shadow_tap.disarm(owner)  # the shutdown cleared the tap while the request was open
+    assert handed == [] and told == [("delivery_check", "stalled")]

@@ -81,6 +81,7 @@ STOP_JOIN_S = 2.0  # the ONE deadline of a stop
 PENDING_MAX = 64  # distinct (hook, kind, day) counts waiting to be written; more share one bucket
 TAINTS_MAX = 16  # distinct (reason, day) taints waiting to be written
 IDLE_POLL_S = 0.25  # an idle worker looks at the abandonment flag this often
+LATE_WRITE_WAIT_S = 0.05  # a loss after the last flush waits this long for the database, no more
 ITEMS_MAX = 200  # items of one tick's list that are queued; the rest is counted skipped
 SAID_MAX = 64  # distinct log lines per process
 
@@ -94,6 +95,10 @@ class Item:
     kind: str
     facts: Mapping[str, Any]
     core: object
+    project_id: str | None = None  # a project hook is asked for ONE project (its enablement)
+    # applied to the built-in's answer before the comparison: a word that has no counterpart in
+    # core's answer (a `Decline.reason`) is dropped here, never ignored by the comparison itself
+    norm: Callable[[object], object] | None = None
 
 
 VIEWS = "crewhub_loops.hooks."  # the only dataclasses a snapshot accepts: the hooks' own views
@@ -141,7 +146,8 @@ def freeze_item(item: Item) -> Item:
     facts = freeze(item.facts)
     if not isinstance(facts, Mapping):
         raise Refused("facts")
-    return Item(item.hook, item.kind, facts, freeze(item.core))
+    # every OTHER field (project_id, norm, any later one) rides along: `replace`, not a rebuild
+    return dataclasses.replace(item, facts=facts, core=freeze(item.core))
 
 
 def canonical(value: object) -> bytes:
@@ -174,7 +180,9 @@ def digest(core: object, plugin: object) -> str:
     return h.hexdigest()
 
 
-def compare(core: object, answer: Any) -> tuple[Outcome, str]:
+def compare(
+    core: object, answer: Any, norm: Callable[[object], object] | None = None
+) -> tuple[Outcome, str]:
     """(outcome, digest) of one question. Never raises."""
     status = getattr(answer, "status", None)
     if status == "missing":
@@ -182,8 +190,9 @@ def compare(core: object, answer: Any) -> tuple[Outcome, str]:
     if status != "ok":
         return "error", ""
     try:
-        same = canonical(core) == canonical(answer.value)
-        return ("equal" if same else "differ"), digest(core, answer.value)
+        value = answer.value if norm is None else norm(answer.value)
+        same = canonical(core) == canonical(value)
+        return ("equal" if same else "differ"), digest(core, value)
     except Exception:  # noqa: BLE001 - an answer that cannot be compared is an error, never a difference
         return "error", ""
 
@@ -192,6 +201,7 @@ def compare(core: object, answer: Any) -> tuple[Outcome, str]:
 class StopReport:
     """What `stop` found: fixed numbers, the shutdown's own line."""
 
+    ran: bool = False  # the shadow was running when the stop came (False: it never started)
     worker_alive: bool = False  # the worker did not end within the deadline
     skipped: int = 0  # items never asked: still queued, or the rest of the batch in hand
     tainted: bool = False  # anything was lost or failed on this boot, the final write included
@@ -234,16 +244,19 @@ class Shadow:
         self._said: set[tuple[str, str, str]] = set()
         self._healthy = True  # nothing was lost or failed on this boot, for good once false
         self._clean_pending = False  # the worker is in the write that carries the clean mark
+        self._inflight = 0  # submits between their admission and their hand-over
+        self._final = False  # the worker's last flush took what was waiting: later losses write
         self._abandoned = threading.Event()  # stop gave up on the worker
         self._boot: int | None = None
         self._thread: threading.Thread | None = None
         self.written = 0
 
     # lifecycle: whoever creates the shadow (the app's lifespan, in W3e-2) --------------------
-    def start(self) -> None:
-        """A boot row, then the worker. A database that refuses the boot row, or a thread that
-        cannot start, leaves the shadow OFF (nothing is queued). Single-use: a second start raises.
-        A `stop` that comes while this runs wins: nothing is published, admission stays closed."""
+    def start(self) -> bool:
+        """A boot row, then the worker; True when it is running. A database that refuses the boot
+        row, or a thread that cannot start, leaves the shadow OFF (nothing is queued) and says
+        False: the caller must not arm anything. Single-use: a second start raises. A `stop` that
+        comes while this runs wins: nothing is published, admission stays closed (False)."""
         with self._cond:
             if self._state != "new":
                 raise RuntimeError("a shadow is single-use: make a new one")
@@ -253,10 +266,10 @@ class Shadow:
             thread = threading.Thread(target=self._run, name="watchdog-shadow", daemon=True)
         except Exception as exc:  # noqa: BLE001 - the shadow is optional: off, one line
             self._give_up(exc)
-            return
+            return False
         with self._cond:
             if self._state != "starting":
-                return  # stopped meanwhile: the boot row stays, unclean, and nothing runs
+                return False  # stopped meanwhile: the boot row stays, unclean, and nothing runs
             self._boot, self._thread = boot, thread
             try:
                 thread.start()
@@ -264,8 +277,17 @@ class Shadow:
                 self._thread = None
                 self._state = "closed"
                 log.warning("watchdog shadow: off, it did not start (%s)", type(exc).__name__)
-                return
+                self._mark_unstarted(boot)
+                return False
             self._state = "running"
+        return True
+
+    def _mark_unstarted(self, boot: int) -> None:
+        """Best effort: the boot row of a worker that never ran is tainted, not left idle."""
+        try:
+            ev.record_batch(self._db, boot, [], [(FEATURE, "worker_failed", self._today())])
+        except Exception:  # noqa: BLE001, S110 - the row stays unclean, which is the safe side
+            pass
 
     def _give_up(self, exc: Exception) -> None:
         with self._cond:
@@ -279,6 +301,7 @@ class Shadow:
         report = StopReport()
         if not self._cond.acquire(timeout=max(0.0, join_s)):
             self._abandoned.set()  # a lock held that long: give up on everything
+            report.ran = self._state in ("running", "closing")  # read without the lock: a hint
             report.worker_alive = self._thread is not None
             report.tainted = True
             return report
@@ -286,6 +309,7 @@ class Shadow:
             if self._state in ("new", "starting"):
                 self._state = "closed"
                 return report
+            report.ran = self._state in ("running", "closing")
             if self._state == "running":
                 self._state = "closing"
             self._cond.notify_all()
@@ -309,15 +333,34 @@ class Shadow:
                 self._cond.release()
         else:
             self._abandoned.set()
-        report.tainted = not self._healthy
+            report.tainted = True  # the lock was not ours: what the boot lost is unknown
+            return report
+        report.tainted = True  # an abandoned worker never leaves a clean boot
         return report
 
     # the tick's side ---------------------------------------------------------------------------
     def submit(self, items: Sequence[Item]) -> bool:
         """Snapshot, then a short lock; nothing else, and it never raises. False: not queued (not
         started, closed, full or refused: counted)."""
-        if not items or self._state != "running":
+        if not items:
             return False
+        with self._cond:  # ADMISSION: running (queue it) or closing (a late producer: count it)
+            state = self._state
+            if state == "running":
+                self._inflight += 1  # the worker waits for a submit that is already in progress
+        if state == "closing":
+            self._lose(items, "stopped_early")
+            return False
+        if state != "running":
+            return False
+        try:
+            return self._queue(items)
+        finally:
+            with self._cond:
+                self._inflight -= 1
+                self._cond.notify_all()
+
+    def _queue(self, items: Sequence[Item]) -> bool:
         frozen: list[Item] = []
         refused: list[Item] = []
         for n, one in enumerate(items):
@@ -329,9 +372,12 @@ class Shadow:
                 refused.append(one)
         full: list[Item] = []
         with self._cond:
-            if self._state != "running":
-                return False
-            queued = bool(frozen) and len(self._pending) < self._queue_max
+            # still counted in `_inflight`: a stop that came meanwhile waits for this hand-over
+            if self._abandoned.is_set():
+                full = list(frozen)
+                queued = False
+            else:
+                queued = bool(frozen) and len(self._pending) < self._queue_max
             if queued:
                 self._pending.append(tuple(frozen))
                 self._pending_items += len(frozen)
@@ -341,7 +387,7 @@ class Shadow:
         if refused:
             self._lose(refused, "worker_failed")
         if full:
-            self._lose(full, "queue_full")
+            self._lose(full, "stopped_early" if self._abandoned.is_set() else "queue_full")
         return queued
 
     # state ---------------------------------------------------------------------------------------
@@ -360,6 +406,16 @@ class Shadow:
                 self._taint_locked("queue_full", day)
             self._lost[key] += n
 
+    def lost(self, hook: str, kind: str) -> None:
+        """A comparison the producer could not even build: counted (skipped) and the boot tainted,
+        like any other loss. Never raises."""
+        if self._state not in ("running", "closing"):
+            return
+        try:
+            self._lose([Item(hook, kind, {}, None)], "worker_failed")
+        except Exception:  # noqa: BLE001, S110 - the loss of a loss: nothing left to do
+            pass
+
     def _lose(self, items: Sequence[Item], reason: TaintReason) -> None:
         """Count items skipped, today, and taint; the batch-sized work is done before the lock."""
         counts = Counter((ev.word(one.hook), ev.word(one.kind)) for one in items)
@@ -367,13 +423,50 @@ class Shadow:
         with self._cond:
             self._merge_locked(counts, day)
             self._taint_locked(reason, day)
+            late = self._final
+        if late:
+            self._write_late()
+
+    def taint(self, reason: TaintReason) -> None:
+        """The boot is not trustworthy for a reason only the caller knows (a producer that did not
+        stop in time). Never raises."""
+        try:
+            with self._cond:
+                self._taint_locked(reason)
+                late = self._final
+            if late:
+                self._write_late()
+        except Exception:  # noqa: BLE001, S110 - nothing left to do
+            pass
+
+    def _write_late(self) -> None:
+        """A loss that came after the worker's last flush: it writes itself (best effort, a very
+        short wait for the database), so the boot that stopped clean still carries the taint."""
+        if not self._db.lock.acquire(timeout=LATE_WRITE_WAIT_S):
+            return  # the loss stays in memory; the process is going away
+        try:
+            with self._cond:
+                lost, self._lost = self._lost, Counter()
+                taints, self._taints = self._taints, set()
+                boot = self._boot
+            if boot is None or not (lost or taints):
+                return
+            skipped = [(FEATURE, h, k, d, n) for (h, k, d), n in lost.items()]
+            written = [(FEATURE, reason, day) for reason, day in taints]
+            ev.record_batch(self._db, boot, [], written, skipped, stop=False)
+        except Exception:  # noqa: BLE001, S110 - the database is going away
+            pass
+        finally:
+            self._db.lock.release()
 
     # the worker's side -------------------------------------------------------------------------
     def _run(self) -> None:
         while True:
             with self._cond:
                 while (
-                    not self._pending and self._state == "running" and not self._abandoned.is_set()
+                    not self._pending
+                    and (self._state == "running" or self._inflight > 0)
+                    and not self._abandoned.is_set()
                 ):
                     self._cond.wait(
                         self._poll_s
@@ -406,9 +499,12 @@ class Shadow:
             t0 = self._clock()
             try:
                 answer = self._evaluate(item)
-                outcome, dig = compare(item.core, answer)
+                outcome, dig = compare(item.core, answer, item.norm)
             except Exception:  # noqa: BLE001 - a built-in that raises is an `error`, never an exception here
                 outcome, dig = "error", ""
+            if outcome in ("missing", "error"):  # counted, and the boot is not a clean one
+                with self._cond:
+                    self._taint_locked("worker_failed", day)
             slow = self._clock() - t0 > self._slow_s
             out.append(Result(FEATURE, item.hook, item.kind, outcome, dig, slow, day))
             self._say(item, outcome)
@@ -446,6 +542,8 @@ class Shadow:
             taints, self._taints = self._taints, set()
             boot = self._boot
             will_mark = final and self._healthy
+            if final:
+                self._final = True  # from here a later loss writes itself
         if not (results or lost or taints or will_mark):
             return
         skipped = [(FEATURE, h, k, d, n) for (h, k, d), n in lost.items()]

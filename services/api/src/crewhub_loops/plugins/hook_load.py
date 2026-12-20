@@ -572,6 +572,7 @@ def activate(
         events=[EventDecl(*declared) for declared in event_declarations()],
         ctx_names=SDK2_CTX_NAMES,
     )
+    dispatcher.enablement_graph = prepared.graph
     services[HOOKS_SERVICE_KEY] = dispatcher
     if db is not None and states is not None:
         _observe_events(dispatcher, db, states, prepared.graph)

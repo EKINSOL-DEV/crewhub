@@ -35,6 +35,7 @@ from crewhub_loops.domain.progress import (
     worker_leads,
 )
 from crewhub_loops.domain.routing import SMOKE_LABEL, Route, route_stalled
+from crewhub_loops.domain.shadow_tap import ShadowLost
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.settings import Settings
@@ -1057,6 +1058,7 @@ def tick(
     first_tick: bool = False,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     """One pass in one `write_tx` (§2.2). A failed tick rolls back whole; `record_error` writes
     its row afterwards. Never calls herdr.
@@ -1070,7 +1072,12 @@ def tick(
     sent while `restart_hold` says so (the grace window, and until a snapshot received after the
     restart is there); a resolution still is applied. The window and the start are in the
     database, not in the caller: a restart cannot renew them. `grace` holds this one tick
-    whatever the database says."""
+    whatever the database says.
+
+    `sink` (CL-859 W3e-2): the shadow's list. When given, the tick only APPENDS to it what the
+    shadow will ask the built-in later (the question and core's own answer); it reads and changes
+    nothing else, and an item that cannot be built is dropped. Whoever passes it hands it over
+    after the commit; a rolled-back tick's list is thrown away."""
     began = time.perf_counter()
     _persist_reset_intent(db, now=now, cfg=cfg, first_tick=first_tick, force_reset=force_reset)
     with write_tx(db, bus) as tx:
@@ -1081,12 +1088,42 @@ def tick(
             first_tick=first_tick,
             force_reset=force_reset,
             grace=grace,
+            sink=sink,
         )
         took = timedelta(seconds=time.perf_counter() - began)
         _record_run(
             tx, result, finished_at=now + took
         )  # the real duration: finished_at > started_at
     return result
+
+
+@dataclass(frozen=True)
+class ShadowRaw:
+    """What the tick hands the shadow for one ticket, as plain frozen values (CL-859 W3e-2a): the
+    facts the decision was made from, core's decision, and the send gate as it stood. The shadow
+    turns it into its question after the commit (`watchdog/shadow_setup.py`); this module knows
+    nothing of the hooks."""
+
+    ticket_key: str
+    project_id: str
+    facts: Facts
+    decision: Decision
+    gate: dict[str, Any]
+
+
+def _shadow_observation(
+    sink: list[Any], t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
+) -> None:
+    """Append what `on_observation` would be asked for this ticket. Only a decision that tells (or
+    resolves, or opens a notice) is asked: a ticket nothing happened to (no action, no open state)
+    has the built-in decline by construction, and asking for every candidate would cost every tick
+    for nothing. Never raises: the shadow is never worth a tick."""
+    if decision.action == "none" and facts.state is None:
+        return
+    try:
+        sink.append(ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)))
+    except Exception:  # noqa: BLE001 - never a tick's problem, but never silent: a counted loss
+        sink.append(ShadowLost("on_observation", decision.action))
 
 
 def reset_detected(
@@ -1130,6 +1167,7 @@ def _tick(
     first_tick: bool,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     base_cfg = cfg
     result = TickResult(started_at=now)
@@ -1248,15 +1286,32 @@ def _tick(
         delivery = (
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
-        blocked = bool(
-            send_block_reasons(
+        gate: dict[str, Any] | None = None
+        if sink is None:  # no shadow: the call as it always was, nothing built for anyone else
+            blocked = bool(
+                send_block_reasons(
+                    open_delivery=ticket_id in with_delivery,
+                    last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
+                    agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
+                    + sum(1 for k in nudge_groups if k[0] == lead),
+                    tick_nudges=result.nudged + len(nudge_groups),
+                    now=now,
+                    cfg=cfg,
+                    joins_group=(lead, str(t["project_id"])) in nudge_groups,
+                    group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
+                    + len(str(t["key"]))
+                    + 1
+                    > KEYS_BUDGET
+                    and (str(lead), str(t["project_id"])) in nudge_groups,
+                )
+            )
+        else:  # a shadow collects: the SAME values, kept for it (a test pins that they agree)
+            gate = dict(
                 open_delivery=ticket_id in with_delivery,
                 last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
                 agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
                 + sum(1 for k in nudge_groups if k[0] == lead),
                 tick_nudges=result.nudged + len(nudge_groups),
-                now=now,
-                cfg=cfg,
                 joins_group=(lead, str(t["project_id"])) in nudge_groups,
                 group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
                 + len(str(t["key"]))
@@ -1264,28 +1319,27 @@ def _tick(
                 > KEYS_BUDGET
                 and (str(lead), str(t["project_id"])) in nudge_groups,
             )
+            blocked = bool(send_block_reasons(now=now, cfg=cfg, **gate))
+        facts = Facts(
+            now=now,
+            cfg=cfg,
+            verdict=v,
+            last_activity=activity[ticket_id],
+            state=state,
+            excluded=why,
+            reassigned=reassigned,
+            unattended_since=since,
+            detected_at=_opt(None if w is None else w["detected_at"]),
+            nudges=0 if w is None else int(w["nudges"]),
+            last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
+            nudge_delivery_state=None if delivery is None else str(delivery["state"]),
+            nudge_delivery_updated_at=None if delivery is None else _opt(delivery["updated_at"]),
+            escalated=w is not None and w["escalated_at"] is not None,
+            send_blocked=blocked,
         )
-        decision = decide(
-            Facts(
-                now=now,
-                cfg=cfg,
-                verdict=v,
-                last_activity=activity[ticket_id],
-                state=state,
-                excluded=why,
-                reassigned=reassigned,
-                unattended_since=since,
-                detected_at=_opt(None if w is None else w["detected_at"]),
-                nudges=0 if w is None else int(w["nudges"]),
-                last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
-                nudge_delivery_state=None if delivery is None else str(delivery["state"]),
-                nudge_delivery_updated_at=None
-                if delivery is None
-                else _opt(delivery["updated_at"]),
-                escalated=w is not None and w["escalated_at"] is not None,
-                send_blocked=blocked,
-            )
-        )
+        decision = decide(facts)
+        if sink is not None and gate is not None:
+            _shadow_observation(sink, t, facts, decision, gate)
         if grace and decision.action != "resume":
             # W9: the picture may predate the restart. Continuity is kept and a resolution is
             # applied, but nothing opens and nothing is sent while the restart holds it.
@@ -1329,7 +1383,7 @@ def _tick(
         result.escalated += _notify_unanswered(tx, members)
     if not reset and not grace:
         result.planned_agent, result.planned_coordinator = planned_pass(
-            tx, now=now, cfg=base_cfg, nudging=nudging
+            tx, now=now, cfg=base_cfg, nudging=nudging, sink=sink
         )
     else:
         _prune_planned_notices(tx)
@@ -1405,7 +1459,12 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 
 
 def planned_pass(
-    tx: Tx, *, now: datetime, cfg: WatchdogConfig, nudging: set[str]
+    tx: Tx,
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    nudging: set[str],
+    sink: list[Any] | None = None,
 ) -> tuple[int, int]:
     """Tickets that sit in Planned without moving to In progress: the assigned agent is told after
     `planned_agent_min` (30), the coordinator after `planned_coordinator_min` (120). Returns the
@@ -1434,7 +1493,10 @@ def planned_pass(
     tick's clock). The due tickets are chosen in SQL (oldest entry first, at most `MAX_PLANNED`),
     so tickets that need nothing never fill the pass. The time counted is the time in Planned, not
     the time the ticket could be acted on. The coordinator is told about a ticket assigned to
-    itself only once, as the agent."""
+    itself only once, as the agent.
+
+    `sink` (CL-859 W3e-2b): the shadow's list; the pass only APPENDS to it what the built-in would
+    be asked (`ShadowPlanned`), and reads nothing that decides."""
     _prune_planned_notices(tx)
     drop_stale_planned_notices(tx, now=to_iso(now))
     if cfg.mode != "nudge" or not nudging:
@@ -1462,7 +1524,11 @@ def planned_pass(
         if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
             late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
+    # read BEFORE this pass writes its own notices; nothing at all without a shadow
+    windows = None if sink is None else _shadow_windows(tx, sink)
     made_agent = 0
+    # (level, the tickets) of each notice core made: references only, the shadow reads them
+    made_parts: list[tuple[str, list[Any]]] | None = None if sink is None else []
     for who, items in sorted(by_agent.items()):
         stored = _resolved(tx, who)
         if stored not in recent:
@@ -1470,11 +1536,99 @@ def planned_pass(
             made_agent += made
             if made:
                 recent.add(stored)
+                if made_parts is not None:
+                    made_parts.append(("agent", items))
     made_late = 0
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
         made_late += _planned_notice(tx, now, lead, PLANNED_COORDINATOR_CODE, "coordinator", late)
+        if made_late and made_parts is not None:
+            made_parts.append(("coordinator", late))
+    if sink is not None and windows is not None and made_parts is not None:
+        _shadow_planned(
+            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
+            lead=lead, windows=windows,
+        )  # fmt: skip
     return made_agent, made_late
+
+
+@dataclass(frozen=True)
+class ShadowPlanned:
+    """What the Planned pass hands the shadow (CL-859 W3e-2b), plain frozen values: the tickets
+    that were due for each notice (key, the entry into Planned, the recipient as `notify` stores
+    it), each recipient's last Planned notice and whether one still waits, and which notices core
+    made. The shadow turns it into its question after the commit."""
+
+    now: datetime
+    agent_min: int
+    coordinator_min: int
+    window_min: int
+    agent: tuple[tuple[str, str, str], ...]  # (key, since, recipient)
+    coordinator: tuple[tuple[str, str, str], ...]
+    windows: dict[str, tuple[str | None, bool]]  # recipient -> (last tried at, one still waits)
+    made: frozenset[tuple[str, str]]  # (ticket key, level) of every ticket core made a notice for
+
+
+def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
+    """Each recipient's last Planned notice, as `_planned_recent` reads it (the SAME query), only
+    when a shadow is collecting. Never raises, and never answers `{}` for history it could not
+    read: that would say "nobody was told" and make the built-in's window wrong. A failed read is
+    a counted loss and None (the pass then offers nothing)."""
+    if sink is None:
+        return None
+    try:
+        return {
+            str(r["recipient_id"]): (None if r["at"] is None else str(r["at"]), bool(r["waiting"]))
+            for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE))
+        }
+    except Exception:  # noqa: BLE001 - the shadow is never worth a tick
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+        return None
+
+
+def _shadow_planned(
+    tx: Tx,
+    sink: list[Any],
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    by_agent: dict[str, list[sqlite3.Row]],
+    made_parts: list[tuple[str, list[Any]]],
+    late: list[sqlite3.Row],
+    lead: str,
+    windows: dict[str, tuple[str | None, bool]],
+) -> None:
+    try:
+        agent = tuple(
+            (str(r["key"]), str(r["since"]), _resolved(tx, who))
+            for who, items in sorted(by_agent.items())
+            for r in items
+        )
+        if not agent and not late:
+            return
+        coordinator = _resolved(tx, lead) if lead else ""
+        sink.append(
+            ShadowPlanned(
+                now=now,
+                agent_min=cfg.planned_agent_min,
+                coordinator_min=cfg.planned_coordinator_min,
+                window_min=cfg.planned_window_min,
+                agent=agent,
+                coordinator=tuple((str(r["key"]), str(r["since"]), coordinator) for r in late),
+                windows=windows,
+                made=frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows),
+            )
+        )
+    except Exception:  # noqa: BLE001 - counted, never raised
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+
+
+# ONE query for "the last Planned notice by recipient": the pass's window and the shadow's copy
+PLANNED_LAST_SQL = (
+    "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
+    " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
+    " WHERE code IN (?, ?) GROUP BY recipient_id"
+)
 
 
 def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
@@ -1487,12 +1641,7 @@ def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
     ahead, counts as old. Keyed by the recipient as `notify` stored it (a renamed agent's
     successor)."""
     recent: set[str] = set()
-    for r in tx.query(
-        "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
-        " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
-        " WHERE code IN (?, ?) GROUP BY recipient_id",
-        (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE),
-    ):
+    for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE)):
         age = now - parse_iso(str(r["at"]))
         if r["waiting"] or timedelta(0) <= age < window:
             recent.add(str(r["recipient_id"]))
@@ -1625,16 +1774,17 @@ def planned_members(
     )
 
 
-def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> int:
+def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> list[sqlite3.Row]:
     """At the claim: drop the tickets that no longer qualify from the notice, and with them their
-    records (so a ticket that qualifies again later is reported again). Returns how many remain."""
+    records (so a ticket that qualifies again later is reported again). Returns the ones that remain
+    (each with its own project)."""
     valid = planned_members(tx, notification_id, recipient_id)
     tx.execute(
         "DELETE FROM planned_notice WHERE notification_id = ?"
         " AND ticket_id NOT IN (SELECT value FROM json_each(?))",
         (notification_id, _ids_json(str(r["id"]) for r in valid)),
     )
-    return len(valid)
+    return valid
 
 
 def _reset_continuity(tx: Tx) -> None:
