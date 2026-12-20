@@ -868,24 +868,53 @@ class DarwinProbeTests(unittest.TestCase):
         self.help.return_value.stdout = b"check-stopped\n  --check-ownership   inspect"
         self.present = fake("pathlib.Path.is_file", return_value=True)
         self.markers = {".service-command.lock"}
-        fake("os.path.lexists", side_effect=lambda path: path.name in self.markers)
+        fake("os.path.lexists", side_effect=lambda path: str(path.relative_to(self.root)) in self.markers)
 
     def test_only_the_installed_parser_selects_the_option_even_after_a_reinstall(self):
         self.assertEqual(self.probe(self.root, False, False), "crewhub-socket-ok ownership")
         self.assertEqual(self.help.call_args.args[0][-3:], ["service", "check-stopped", "--help"])
         self.help.return_value.stdout = b"check-stopped"
         self.assertEqual(self.probe(self.root, False, True), "crewhub-socket-ok legacy")
-        with self.assertRaisesRegex(SystemExit, "newer reviewed revision"):
-            self.probe(self.root, True, True)
         self.help.return_value.stdout = b""
         with self.assertRaisesRegex(SystemExit, "newer reviewed revision"):
             self.probe(self.root, False, True)
 
+    def assert_legacy_upgrade(self, requested):
+        try:
+            result = self.probe(self.root, requested, True)
+        except SystemExit as exc:
+            self.fail(f"stopped upgrade refused: {exc}")
+        self.assertEqual(result, "crewhub-socket-ok legacy")
+
+    def test_upgrade_with_an_ordinary_log_uses_the_installed_stopped_check(self):
+        self.help.return_value.stdout = b"check-stopped"
+        self.markers.add("logs/service.log")
+        self.assert_legacy_upgrade(requested=True)
+        self.assertIn("'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground') verify_service=no", self.script)
+        legacy = self.script.split("# Retain the preflight", 1)[1].split("fi # Darwin ownership", 1)[0]
+        self.assertIn('"$python_bin" "$install_dir/source/clients/source_runtime.py" '
+                      '--root "$install_dir" service check-stopped\n', legacy)
+        self.client.connect.side_effect = None
+        with self.assertRaisesRegex(SystemExit, "service stop"):
+            self.probe(self.root, True, True)
+
+    def test_legacy_parser_refuses_either_smoke_marker_even_without_a_service_request(self):
+        self.help.return_value.stdout = b"check-stopped"
+        for marker in (".service-claim", ".service-claim.lock"):
+            self.markers = {marker}
+            for requested in (False, True):
+                with (
+                    self.subTest(marker=marker, requested=requested),
+                    self.assertRaisesRegex(SystemExit, "Let the smoke check finish.*before retrying"),
+                ):
+                    self.probe(self.root, requested, True)
+        self.help.return_value.stdout = b"check-stopped --check-ownership"
+        self.assertEqual(self.probe(self.root, True, True), "crewhub-socket-ok ownership")
+
     def test_orphan_is_a_service_trace_even_without_a_parser(self):
         self.markers.add(".service-orphan.plist")
         self.help.return_value.stdout = b"check-stopped"
-        with self.assertRaisesRegex(SystemExit, "back up"):
-            self.probe(self.root, False, True)
+        self.assert_legacy_upgrade(requested=False)
         self.present.return_value = False
         with self.assertRaisesRegex(SystemExit, "back up"):
             self.probe(self.root, False, True)

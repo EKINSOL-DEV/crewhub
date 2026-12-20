@@ -81,6 +81,34 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(self.events, ["command", "claim", "unlock"])
         self.s.stop.assert_not_called()
 
+    def test_plain_stopped_check_permits_an_upgrade_only_after_stop(self):
+        self.s.plist = Path("job.plist")
+        self.s.validate_plist.return_value = True
+        self.s.loaded = service.Service.loaded.__get__(self.s)
+        self.s.target = "test-job"
+        result = subprocess.CompletedProcess([], 0, "path = job.plist\n", "")
+        self.s.call = Mock(return_value=result)
+        with self.assertRaisesRegex(runtime.Refused, "stop this service"):
+            self.run_cli("check-stopped")
+        self.assertEqual(self.output.getvalue(), "")
+        result.returncode = 5
+        with self.assertRaisesRegex(runtime.Refused, "cannot determine service state"):
+            self.run_cli("check-stopped")
+        result.returncode = 113
+        self.assertEqual(self.run_cli("check-stopped"), 0)
+        self.assertEqual(self.output.getvalue(), "")
+        self.s.stop.assert_not_called()
+
+    def test_plain_stopped_check_rejects_an_invalid_plist_before_asking_launchd(self):
+        self.s.validate_plist = service.Service.validate_plist.__get__(self.s)
+        self.s.home = Path("home")
+        self.s.plist = MagicMock()
+        self.s.plist.exists.return_value = True
+        self.s.plist.read_bytes.return_value = b"invalid"
+        with patch.object(service, "checked"), self.assertRaisesRegex(runtime.Refused, "invalid service plist"):
+            self.run_cli("check-stopped")
+        self.s.loaded.assert_not_called()
+
     def test_only_a_successful_ownership_check_emits_the_proof(self):
         with self.assertRaises(SystemExit) as help_exit:
             self.run_cli("check-stopped", "--help")

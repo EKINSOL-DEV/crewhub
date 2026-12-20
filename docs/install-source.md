@@ -140,10 +140,11 @@ same `--dir` to retry; it reuses the checkout and keeps configuration and data.
 An incomplete Git clone must be moved aside at `<directory>/source` first.
 On macOS the current checkout checks for a loaded service, an active smoke
 lock and a multiply linked service log before replacing dependencies, web
-assets or the launcher. Allow a running smoke check to finish. A service
-checkout that rejects the ownership check needs a reviewed source update
-while stopped. An older foreground checkout with only a command lock can
-still run its original check. If the virtual environment is missing, see
+assets or the launcher. Older checkouts run their original stopped check.
+After `crewhub service stop`, you can retry with `--service` even if the
+service log, command lock or orphan record remains. If a smoke claim or
+its lock is present, let the smoke check finish and verify the claim is
+cleared before retrying. If the virtual environment is missing, see
 [stopping the service with system Python](install-macos-service.md#stop-without-a-virtual-environment)
 before retrying. Keep the installer and source revision together.
 An installation interrupted by a power failure may leave `.install-lock`:

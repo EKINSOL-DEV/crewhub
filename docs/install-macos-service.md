@@ -68,11 +68,16 @@ the smoke lock and claim, hard links to the log and the loaded job. It runs
 before dependency installation, asset builds or launcher replacement, even
 if the virtual environment is missing. The installer checks the installed
 parser's help and requires positive confirmation from the socket probe and
-the ownership check. An older foreground checkout with only a command lock
-can still run its original stopped check. A service request or traces such as
-an orphan registration require a checkout that supports ownership checks.
-Stop and back up the installation before updating its source. The check
-leaves stale claims for the next lifecycle command and never starts or stops a job.
+the ownership check. This check leaves stale claims for the next lifecycle
+command and never starts or stops a job.
+
+If the installed parser predates `--check-ownership`, the installer probes
+the socket and runs the original `service check-stopped`. It validates the
+plist and refuses a loaded job. After `crewhub service stop`, you can retry
+with `--service` even if the log, command lock or orphan record remains.
+An older parser cannot verify `.service-claim` or `.service-claim.lock`.
+If either is present, let the smoke check finish and verify that both
+markers are gone before retrying.
 
 ### Stop without a virtual environment
 

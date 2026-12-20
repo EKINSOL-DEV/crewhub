@@ -246,7 +246,7 @@ if [ "$service" = yes ] && [ ! -f "$install_dir/source/clients/source_service.py
   fail 'this checkout predates service support; stop CrewHub, update its source checkout, then rerun (see docs/install-macos-service.md)'
 fi
 python_bin=$install_dir/source/services/api/.venv/bin/python
-# Darwin ownership: require a capable parser before rebuilding a service. A
+# Darwin ownership: select the check supported by the installed parser. A
 # damaged or missing virtual environment must not skip the preflight.
 if [ "$os" = darwin ]; then
   verify_service=$service
@@ -284,12 +284,13 @@ def probe(root, requested, trace):
         if b"--check-ownership" in result.stdout.split():
             mode = "ownership"
         else:
-            # Older foreground runs can leave a command lock on their own.
-            markers = (".service-claim.lock", ".service-claim", ".service-orphan.plist", "logs/service.log")
-            if requested or any(os.path.lexists(root / name) for name in markers):
-                sys.exit(repair)
+            # A stopped service can leave a log, command lock or orphan record.
+            # Only a smoke claim needs a check this parser cannot perform.
+            markers = (".service-claim.lock", ".service-claim")
+            if any(os.path.lexists(root / name) for name in markers):
+                sys.exit("crewhub: Let the smoke check finish and verify its claim is cleared before retrying.")
             mode = "legacy"
-    elif trace:
+    elif requested or trace:
         sys.exit(repair)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(1)
@@ -323,7 +324,7 @@ if [ "$os" = darwin ] && [ "$verify_service" = yes ]; then
   )
   [ "$ownership_proof" = crewhub-ownership-ok ] || fail 'Repair the installed Python interpreter and retry the ownership check.'
 else
-# Retain the preflight for an older foreground checkout with no service state.
+# Retain the preflight that validates the plist and refuses a loaded job.
 if [ "$os" = darwin ] && [ -x "$python_bin" ] && [ -f "$install_dir/source/clients/source_service.py" ]; then
   "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped
 fi
