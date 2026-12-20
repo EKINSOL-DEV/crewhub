@@ -105,6 +105,9 @@ Core tables are never written by SQL: the core's own domain functions are the on
 
 ## 4. Migrations
 
+New files also go through the [repository migration check](build-from-source.md#review-database-migrations).
+An exception there leaves the plugin rules below in force.
+
 `plugins/<id>/migrations/001_name.sql`, `002_...`: three digits, an underscore, lower-case letters, digits and underscores, `.sql`. They are numbered 1..n with no gap and they only grow. They are the plugin's own: the core's `user_version` is never touched, and how far a plugin has run is kept in `plugin_schema`.
 
 - All pending files of one plugin run in ONE transaction at start-up. SDK 1: before `plugin.py` is imported. SDK 2: AFTER `register(ctx)` and the route checks (the database is shut while `register` runs, so it cannot read its tables there; section 12), and before any SDK 2 route is mounted. A changed file that was already applied (its checksum is kept) stops the start; so does a folder with fewer files than were applied. To change a table, add a new numbered file.
