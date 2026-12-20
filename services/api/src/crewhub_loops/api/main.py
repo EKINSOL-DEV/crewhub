@@ -331,10 +331,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recorder.stop()
             observer.stop()
             reader_log.flush(state.db, force=True)  # F4: the viewer keys' counted minute
-            # CL-859 W3e-2: the shadow ends first (a bounded join): the line below carries it
+            # CL-859 W3e-2: the producers of what the shadow compares stop first (the watchdog's
+            # ticks and its drains), then the shadow ends (a bounded join, and the tap is cleared
+            # only then: a late offer is counted, not lost), and only then the line that carries
+            # its end state (`lifecycle.close` prints it)
+            watchdog.close()
             end_shadow(shadow, state)
             await lifecycle.close()  # the timers stop, then the plugins' undos (CL-273)
-            watchdog.close()
             uploads.close()  # stops the janitor and kills the decode worker
             state.db.close()
 

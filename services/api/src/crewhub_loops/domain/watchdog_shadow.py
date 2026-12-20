@@ -336,7 +336,12 @@ class Shadow:
     def submit(self, items: Sequence[Item]) -> bool:
         """Snapshot, then a short lock; nothing else, and it never raises. False: not queued (not
         started, closed, full or refused: counted)."""
-        if not items or self._state != "running":
+        if not items:
+            return False
+        if self._state == "closing":  # a producer that is later than the stop: counted, not lost
+            self._lose(items, "stopped_early")
+            return False
+        if self._state != "running":
             return False
         frozen: list[Item] = []
         refused: list[Item] = []

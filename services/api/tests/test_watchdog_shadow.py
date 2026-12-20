@@ -1121,3 +1121,66 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_opens_the_tap_sc
         )
     }
     assert {"claim", "started", "claim_notification"} <= opened
+
+
+# -- A6: the producers stop before the shadow, and a late offer is counted --------------------------
+
+
+def test_the_shutdown_stops_the_watchdog_then_the_shadow_then_the_line_that_carries_it():
+    import ast
+
+    import crewhub_loops.api.main as main
+
+    tree = ast.parse(Path(main.__file__).read_text(encoding="utf-8"))
+    (lifespan,) = [
+        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
+    ]
+    (final,) = [t.finalbody for t in ast.walk(lifespan) if isinstance(t, ast.Try) and t.finalbody]
+    calls = [
+        ast.unparse(n.value.value if isinstance(n.value, ast.Await) else n.value).split("(")[0]
+        for n in final
+        if isinstance(n, ast.Expr)
+    ]
+    order = [c for c in calls if c in ("watchdog.close", "end_shadow", "lifecycle.close")]
+    assert order == ["watchdog.close", "end_shadow", "lifecycle.close"]
+
+
+def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_through_the_stop(
+    db: Database,
+):
+    from crewhub_loops.domain import shadow_tap
+
+    inside, release = threading.Event(), threading.Event()
+
+    def slow(i: ws.Item) -> Any:
+        inside.set()
+        release.wait(2.0)
+        return ok(i.core)
+
+    shadow = started(db, slow)
+    assert shadow.submit([item("stall")])
+    assert inside.wait(2.0)
+    done: list[ws.StopReport] = []
+    stopper = threading.Thread(target=lambda: done.append(shadow.stop(2.0)))
+    stopper.start()
+    deadline = time.monotonic() + 2.0
+    while shadow._state != "closing" and time.monotonic() < deadline:  # noqa: SLF001
+        time.sleep(0.001)
+    assert shadow.submit([item("alert")]) is False  # the producer was later than the stop
+    release.set()
+    stopper.join(2.0)
+    assert done and not done[0].worker_alive
+    assert counts(db) == {("stall", "equal"): 1, ("alert", "skipped"): 1}
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+
+    seen: list[bool] = []
+
+    class Spy:
+        def stop(self) -> ws.StopReport:
+            seen.append(shadow_tap.armed())  # still armed while the stop runs
+            return ws.StopReport(ran=True)
+
+    state, _ = app_state(db)
+    shadow_tap.arm(lambda raw: None, spy := Spy())
+    shadow_setup.end_shadow(spy, state)  # type: ignore[arg-type]
+    assert seen == [True] and not shadow_tap.armed()

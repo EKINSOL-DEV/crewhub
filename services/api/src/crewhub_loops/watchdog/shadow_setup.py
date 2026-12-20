@@ -83,12 +83,14 @@ def end_shadow(shadow: Shadow | None, state: Any) -> StopReport | None:
     raises."""
     if shadow is None:
         return None
-    shadow_tap.disarm(shadow)  # nothing more is handed over once the stop begins
+    # the tap stays armed through the stop: an offer that comes after it began is counted
+    # (`stopped_early`), and it is cleared only when the stop is over
     try:
         report = shadow.stop()
     except Exception:  # noqa: BLE001 - the shutdown goes on
         log.warning("watchdog shadow: the stop failed")
         report = None
+    shadow_tap.disarm(shadow)
     dispatcher = state.services.get(SERVICE_KEY)
     if isinstance(dispatcher, Dispatcher):
         if report is None:  # it was on, and its end is unknown: never "off", never "stopped"
