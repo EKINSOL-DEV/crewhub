@@ -717,6 +717,24 @@ LEX = f"def lex(tx, t):\n    with authorize(tx, (), ()):\n        {WRITE}\n"
 S_LEX = "w.py::lex | tickets | - | -"
 S_CALLER = "w.py::ins | tickets | w.py::route | -"
 MAKER = "def scope(tx):\n    if not tx.write_journal_on:\n        return nullcontext()\n    return authorize(tx, (), ())\n"
+ROUTE = "def route(tx):\n    with authorize(tx, (), ()):\n        ins(tx, 1)\n"
+S_MAKER = "w.py::ins | tickets | w.py::route | w.py::scope"
+S_LAMBDA = "w.py::renum | tickets | w.py::a | w.py::scope"
+RECATTR = (
+    "import sqlite3\nFILE = 'write-boundary.db'\n"
+    "def open_db(p):\n    return sqlite3.connect(p)\n"
+    "SCHEMA = 'CREATE TABLE IF NOT EXISTS capped (a)'\n"
+    "class R:\n    def start(self, p):\n        self._conn = open_db(p)\n"
+    "    def stop(self):\n        self._conn = None\n"
+    "    def put(self):\n        c = self._conn\n        c.execute('INSERT INTO capped VALUES (1)')\n"
+)
+RECSTATIC = (
+    "import sqlite3\nFILE = 'write-boundary.db'\n"
+    "def open_db(p):\n    return sqlite3.connect(p)\n"
+    "SCHEMA = 'CREATE TABLE IF NOT EXISTS capped (a)'\n"
+    "class R:\n    @staticmethod\n    def put(c):\n        c.execute('INSERT INTO capped VALUES (1)')\n"
+    "    def run(self, p):\n        self.put(open_db(p))\n"
+)
 GOOD = "def good(tx):\n    with scope(tx):\n        ins(tx, 1)\n"
 SHARED = SCOPE + INS + GOOD
 PARAM = (
@@ -1274,6 +1292,499 @@ CASES: list[Case] = [
         _w(w="def f(tx, q):\n    tx.execute(q)\n" + ANCHOR),
         generic=frozenset({"w.py::f"}),
     ),
+    # -- the scoped list: SCOPED is never inferred (the round-2 shapes) ----------------------------
+    Case("a lexical writer without its scoped line is pending", _w(w=LEX), "w.py::lex | tickets"),
+    Case(
+        "a write beside the with, not in it",
+        _w(w=f"def lex(tx, t):\n    with authorize(tx, (), ()):\n        pass\n    {WRITE}\n"),
+        "does not stand in `with authorize(tx",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a with on another transaction",
+        _w(w=f"def lex(tx, t, other):\n    with authorize(other, (), ()):\n        {WRITE}\n"),
+        "does not stand in `with authorize(tx",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a maker where only authorize counts for a lexical line",
+        _w(w=NULL + MAKER + f"def lex(tx, t):\n    with scope(tx):\n        {WRITE}\n"),
+        "does not stand in",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "authorize of another object",
+        _w(w=f"def lex(tx, t, oauth):\n    with oauth.authorize(tx):\n        {WRITE}\n"),
+        "does not stand in",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "the transaction assigned again after the with is opened",
+        _w(w=f"def lex(tx, t, o):\n    with authorize(tx, (), ()):\n        tx = o\n        {WRITE}\n"),
+        "assigned again",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a write in a closure inside the with",
+        _w(w=f"def lex(tx, t):\n    with authorize(tx, (), ()):\n        def inner():\n            {WRITE}\n        return inner\n"),
+        "w.py::lex.<locals>.inner",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a write in a generator expression inside the with",
+        _w(w="def lex(tx, t):\n    with authorize(tx, (), ()):\n        return list(tx.execute('UPDATE tickets SET a = 1') for _ in t)\n"),
+        "not stand in",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a generator writer, the scope open across the yields",
+        _w(w=f"def lex(tx, t):\n    with authorize(tx, (), ()):\n        yield 1\n        {WRITE}\n"),
+        "generator or a coroutine",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a coroutine writer",
+        _w(w=f"async def lex(tx, t):\n    with authorize(tx, (), ()):\n        {WRITE}\n"),
+        "generator or a coroutine",
+        scoped=(S_LEX,),
+    ),
+    Case(
+        "a write whose receiver is not a plain name",
+        _w(w="def lex(self, t):\n    with authorize(self.tx, (), ()):\n        self.tx.execute('UPDATE tickets SET a = 1')\n"),
+        "not a plain name",
+        scoped=("w.py::lex | tickets | - | -",),
+    ),
+    Case(
+        "a scoped line for a pair that writes nothing",
+        _w(w=SCOPE),
+        "not a governed writer pair",
+        scoped=("w.py::gone | tickets | - | -",),
+    ),
+    Case(
+        "a scoped line for another table than the writer's",
+        _w(w=LEX),
+        "w.py::lex | tickets",
+        scoped=("w.py::lex | zz_known | - | -",),
+    ),
+    Case("a scoped line named twice", _w(w=LEX), "twice", scoped=(S_LEX, S_LEX)),
+    Case(
+        "a scoped line with a maker and no caller",
+        _w(w=LEX),
+        "a maker and no caller",
+        scoped=("w.py::lex | tickets | - | w.py::scope",),
+    ),
+    Case(
+        "a scoped line of the wrong shape",
+        _w(w=LEX),
+        "needs `writer | table | caller | maker`",
+        scoped=("w.py::lex | tickets",),
+    ),
+    # the caller form: exactly one caller, no other reference, one transaction
+    Case(
+        "the caller form holds",
+        _w(w=INS + ROUTE),
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the caller form, the transaction made by `with ... as`",
+        _w(w=INS + "def route(db):\n    with db.write() as tx:\n        with authorize(tx, (), ()):\n            ins(tx, 1)\n"),
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a second caller of the writer",
+        _w(w=INS + ROUTE + "def other(tx):\n    ins(tx, 2)\n"),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a second caller in another module",
+        _w(w=INS + ROUTE, r="import w\ndef other(tx):\n    w.ins(tx, 2)\n"),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the writer handed to a callback",
+        _w(w=INS + ROUTE + "def reg(db):\n    db.write(ins)\n"),
+        "used without a call",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the writer imported under another name, in another module",
+        _w(w=INS + ROUTE, r="from w import ins as run\ndef other(db):\n    db.write(run)\n"),
+        "another name",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the writer imported by its name in another module",
+        _w(w=INS + ROUTE, r="from w import ins\n"),
+        "imported in r.py",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the writer reached by getattr",
+        _w(w=INS + ROUTE + "import w\ndef dyn(tx):\n    getattr(w, 'ins')(tx, 2)\n"),
+        "used without a call",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the writer in a dispatch table",
+        _w(w=INS + ROUTE + "H = {'x': ins}\n"),
+        "used without a call",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a call by its name tied to nothing",
+        _w(w=INS + ROUTE + "def far(tx, svc):\n    svc.ins(tx, 4)\n"),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the caller on the line is not the caller",
+        _w(w=INS + ROUTE),
+        "the line says w.py::elsewhere",
+        scoped=("w.py::ins | tickets | w.py::elsewhere | -",),
+    ),
+    Case(
+        "the scope on another transaction than the writer's",
+        _w(w=INS + "def route(tx, o):\n    with authorize(o, (), ()):\n        ins(tx, 1)\n"),
+        "does not stand in a `with`",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the call beside the with",
+        _w(w=INS + "def route(tx):\n    with authorize(tx, (), ()):\n        pass\n    ins(tx, 1)\n"),
+        "does not stand in a `with`",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the call inside a lambda in the with (runs later)",
+        _w(w=INS + "def route(tx, run):\n    with authorize(tx, (), ()):\n        run(lambda: ins(tx, 1))\n"),
+        "the line says",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the call inside a closure in the with (runs later)",
+        _w(w=INS + "def route(tx, run):\n    with authorize(tx, (), ()):\n        def later():\n            ins(tx, 1)\n        run(later)\n"),
+        "the line says",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the call with an unpacked argument",
+        _w(w=INS + "def route(tx, args):\n    with authorize(tx, (), ()):\n        ins(*args)\n"),
+        "one transaction",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the caller assigns its transaction twice",
+        _w(w=INS + "def route(tx, o):\n    tx = o\n    with authorize(tx, (), ()):\n        ins(tx, 1)\n"),
+        "bound once",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the caller's transaction made twice by with-as",
+        _w(w=INS + "def route(db):\n    with db.write() as tx:\n        pass\n    with db.write() as tx:\n        with authorize(tx, (), ()):\n            ins(tx, 1)\n"),
+        "bound once",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a writer that writes on another object than its transaction parameter",
+        _w(w="def ins(tx, t, o):\n    o.execute('UPDATE tickets SET a = 1')\ndef route(tx, o):\n    with authorize(tx, (), ()):\n        ins(tx, 1, o)\n"),
+        "own transaction parameter",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a writer method (overridable) in the caller form",
+        _w(w=f"class Svc:\n    def ins(self, tx, t):\n        {WRITE}\ndef route(tx, s):\n    with authorize(tx, (), ()):\n        s.ins(tx, 1)\n"),
+        "not a single module-level function",
+        scoped=("w.py::Svc.ins | tickets | w.py::route | -",),
+    ),
+    Case(
+        "a decorated writer in the caller form",
+        _w(w=f"@register\ndef ins(tx, t):\n    {WRITE}\n" + ROUTE),
+        "decorated",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a writer defined twice",
+        _w(w=INS + INS + ROUTE),
+        "defined twice",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a writer that calls itself",
+        _w(w=f"def ins(tx, n):\n    {WRITE}\n    if n:\n        ins(tx, n - 1)\n" + ROUTE),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "the caller form, the maker named on the line",
+        _w(w=NULL + MAKER + INS + "def route(tx):\n    with scope(tx):\n        ins(tx, 1)\n"),
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker that is not the one named",
+        _w(w=NULL + MAKER + INS + ROUTE),
+        "does not stand in a `with`",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker with a second caller",
+        _w(w=NULL + MAKER + INS + "def route(tx):\n    with scope(tx):\n        ins(tx, 1)\ndef more(tx):\n    with scope(tx):\n        pass\n"),
+        "the maker must have exactly one caller",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker handed to a callback",
+        _w(w=NULL + MAKER + INS + "def route(tx, db):\n    db.use(scope)\n    with scope(tx):\n        ins(tx, 1)\n"),
+        "the maker must have exactly one caller",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker imported in another module",
+        _w(w=NULL + MAKER + INS + "def route(tx):\n    with scope(tx):\n        ins(tx, 1)\n", r="from w import scope\n"),
+        "imported in r.py",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker that opens the scope on another object",
+        _w(w=NULL + "def scope(tx, o):\n    if not tx.write_journal_on:\n        return nullcontext()\n    return authorize(o, (), ())\n" + INS + "def route(tx, o):\n    with scope(tx, o):\n        ins(tx, 1)\n"),
+        "does not stand in a `with`",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a decorated maker",
+        _w(w=NULL + "@cache\n" + MAKER + INS + "def route(tx):\n    with scope(tx):\n        ins(tx, 1)\n"),
+        "does not stand in a `with`",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a maker defined twice (the later one shadows)",
+        _w(w=NULL + MAKER + MAKER + INS + "def route(tx):\n    with scope(tx):\n        ins(tx, 1)\n"),
+        "does not stand in a `with`",
+        scoped=(S_MAKER,),
+    ),
+    Case(
+        "a lambda that takes the transaction as its own parameter",
+        _w(w=PARAM + "def a(tx):\n    renum(tx, 1, lambda tx: scope(tx))\n"),
+        "its own parameter",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a lambda that opens the scope on another transaction",
+        _w(w=PARAM + "def a(tx, o):\n    renum(tx, 1, lambda i: scope(o))\n"),
+        "does not open the named maker",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a lambda that does more than call the maker",
+        _w(w=PARAM + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx) if i else scope(tx))\n"),
+        "does not pass a lambda",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a lambda whose scope call carries a second call",
+        _w(w=PARAM + "def a(tx, f):\n    renum(tx, 1, lambda i: scope(f(tx)))\n"),
+        "does not open the named maker",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a name passed for the scope parameter, not a lambda",
+        _w(w=PARAM + "def a(tx, s):\n    renum(tx, 1, s)\n"),
+        "does not pass a lambda",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "no scope passed at all",
+        _w(w=PARAM + "def a(tx):\n    renum(tx, 1)\n"),
+        "does not pass a lambda",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "a lambda form with no maker on the line",
+        _w(w=PARAM + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"),
+        "needs the maker named",
+        scoped=("w.py::renum | tickets | w.py::a | -",),
+    ),
+    Case(
+        "the scope parameter used a third time in the writer",
+        _w(
+            w=NULL
+            + MAKER
+            + f"def renum(tx, t, scope_for=None):\n    log(scope_for)\n    with scope_for(t) if scope_for is not None else nullcontext():\n        {WRITE}\n"
+            + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"
+        ),
+        "does not stand in a `with`",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "the scope parameter assigned in the writer",
+        _w(
+            w=NULL
+            + MAKER
+            + f"def renum(tx, t, scope_for=None):\n    scope_for = scope_for or None\n    with scope_for(t) if scope_for is not None else nullcontext():\n        {WRITE}\n"
+            + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx))\n"
+        ),
+        "does not stand in a `with`",
+        scoped=(S_LAMBDA,),
+    ),
+    Case(
+        "the guard tests another condition",
+        _w(
+            w=NULL
+            + MAKER
+            + f"def renum(tx, t, scope_for, on):\n    with scope_for(t) if on else nullcontext():\n        {WRITE}\n"
+            + "def a(tx):\n    renum(tx, 1, lambda i: scope(tx), True)\n"
+        ),
+        "does not stand in a `with`",
+        scoped=(S_LAMBDA,),
+    ),
+    # -- the writers the scanner must see (every SQL site, the runner, the definition frame) -------
+    Case(
+        "a write text returned, run by nobody in its function",
+        _w(w="def make(tx):\n    return 'UPDATE tickets SET a = 1'\n" + ANCHOR),
+        "no execution call of this function runs",
+    ),
+    Case(
+        "a write text handed to another function",
+        _w(w="def make(tx, run):\n    run('UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "no execution call of this function runs",
+    ),
+    Case(
+        "a write text in a keyword of an execution call",
+        _w(w="def f(tx):\n    tx.execute(sql='UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "w.py::f | tickets",
+    ),
+    Case(
+        "a write text put in a variable and run",
+        _w(w="def f(tx):\n    q = 'UPDATE tickets SET a = 1'\n    tx.execute(q)\n" + ANCHOR),
+        "w.py::f | tickets",
+    ),
+    Case(
+        "a write text put in a variable and never run",
+        _w(w="def f(tx):\n    q = 'UPDATE tickets SET a = 1'\n    return q\n" + ANCHOR),
+        "no execution call of this function runs",
+    ),
+    Case(
+        "a write text as a default of a parameter",
+        _w(w="def f(tx, q='UPDATE tickets SET a = 1'):\n    tx.execute(q)\n" + ANCHOR),
+        "w.py::f",
+    ),
+    Case(
+        "the journal's runner called with a governed write",
+        _w(w="from crewhub_loops.domain.write_journal import _run\ndef f(conn):\n    _run(conn, 'UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "w.py::f | tickets",
+    ),
+    Case(
+        "the journal's runner named and not called",
+        _w(w="from crewhub_loops.domain.write_journal import _run\ndef f(conn, go):\n    go(_run)\n" + ANCHOR),
+        "statement runner that is not a direct call",
+    ),
+    Case(
+        "a write run at definition time, in a default of a nested def",
+        _w(w=INS + ROUTE + "def host(tx):\n    def later(a=ins(tx, 2)):\n        pass\n"),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    Case(
+        "a write run at definition time, in a decorator of a nested def",
+        _w(w=INS + ROUTE + "def host(tx):\n    @ins(tx, 2)\n    def later():\n        pass\n"),
+        "exactly one caller",
+        scoped=(S_CALLER,),
+    ),
+    # -- the forwarded text: parameter inference only without a reference road ------------------
+    Case(
+        "a forwarder called by its name only is read",
+        _w(w="def run(tx, q):\n    tx.execute(q)\ndef a(tx):\n    run(tx, 'UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "cannot place a governed write in w.py::run",
+    ),
+    Case(
+        "a forwarder with a callback reference is not read",
+        _w(w="def run(tx, q):\n    tx.execute(q)\ndef a(tx):\n    run(tx, 'UPDATE tickets SET a = 1')\ndef b(db):\n    db.use(run)\n" + ANCHOR),
+        "cannot read w.py::run",
+    ),
+    Case(
+        "a decorated forwarder is not read",
+        _w(w="@register\ndef run(tx, q):\n    tx.execute(q)\ndef a(tx):\n    run(tx, 'UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "cannot read w.py::run",
+    ),
+    Case(
+        "a collision of another scope is no reference",
+        _w(w="def outer(tx):\n    def run(q):\n        tx.execute(q)\n    run('UPDATE tickets SET a = 1')\ndef other(run):\n    return run\n" + ANCHOR),
+        "cannot place a governed write in w.py::outer.<locals>.run",
+    ),
+    Case(
+        "an execution method taken as a variable",
+        _w(w="def f(tx):\n    q = tx.query\n    q('UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "not a direct call",
+    ),
+    Case(
+        "an execution method passed as a callback",
+        _w(w="def f(tx, go):\n    go(tx.execute)\n" + ANCHOR),
+        "not a direct call",
+    ),
+    Case(
+        "an execution method stored in a dict",
+        _w(w="def f(tx):\n    return {'q': tx.query_one}\n" + ANCHOR),
+        "not a direct call",
+    ),
+    Case(
+        "an execution method taken by name with getattr",
+        _w(w="def f(tx):\n    getattr(tx, 'execute')('UPDATE tickets SET a = 1')\n" + ANCHOR),
+        "taken by name",
+    ),
+    # -- other databases, per function ------------------------------------------------------------
+    Case(
+        "a second function writes the other-database table without a line",
+        _w(rec=REC + "def more(c):\n    c.execute('INSERT INTO capped VALUES (2)')\ndef go(p):\n    more(open_db(p))\n", w=ANCHOR),
+        "(written in rec.py::more) is in no list",
+        other=(OTHER,),
+    ),
+    Case(
+        "the connection is a parameter and a caller is in another module",
+        _w(rec=REC, w=ANCHOR, r="import rec\ndef go(c):\n    rec.put(c)\n"),
+        "outside the module or unread",
+        other=(OTHER,),
+    ),
+    Case(
+        "the connection is a parameter and the function is handed to a callback",
+        _w(rec=REC + "def reg(db):\n    db.use(put)\n", w=ANCHOR),
+        "outside the module or unread",
+        other=(OTHER,),
+    ),
+    Case(
+        "the connection is a parameter and nobody calls the function",
+        _w(rec=REC.replace("def run(p):\n    put(open_db(p))\n", ""), w=ANCHOR),
+        "outside the module or unread",
+        other=(OTHER,),
+    ),
+    Case(
+        "the connection is held in an attribute the module opens itself",
+        _w(rec=RECATTR, w=ANCHOR),
+        other=("rec.py::R.put | capped | write-boundary.db",),
+    ),
+    Case(
+        "the connection attribute is set to something that is not the module's own",
+        _w(rec=RECATTR.replace("self._conn = open_db(p)", "self._conn = p"), w=ANCHOR),
+        "that is not its own connection",
+        other=("rec.py::R.put | capped | write-boundary.db",),
+    ),
+    Case(
+        "the connection of a local that comes from a call",
+        _w(rec=REC.replace("def put(c):\n    c.execute(", "def put(p):\n    c = make(p)\n    c.execute("), w=ANCHOR),
+        "cannot be told",
+        other=(OTHER,),
+    ),
+    Case(
+        "a static method is no registration",
+        _w(rec=RECSTATIC, w=ANCHOR),
+        other=("rec.py::R.put | capped | write-boundary.db",),
+    ),
+    Case(
+        "a registered method is not read as called by its module only",
+        _w(rec=RECSTATIC.replace("@staticmethod", "@register"), w=ANCHOR),
+        "outside the module or unread",
+        other=("rec.py::R.put | capped | write-boundary.db",),
+    ),
 ]
 
 # the readers of the pinned lists: bytes, and the text the error must hold ("": they read)
@@ -1291,7 +1802,7 @@ READER_CASES: list[tuple[str, bytes, str]] = [
 
 
 IMPORT = "from crewhub_loops.domain.write_journal import authorize\n"
-JOURNAL = "def authorize(tx, actions, footprint):\n    pass\n"
+JOURNAL = "def authorize(tx, actions, footprint):\n    pass\ndef _run(conn, sql, params=()):\n    pass\n"
 
 
 def fixture_scan(modules: dict[str, str]) -> tuple[ws.Scanner, dict[str, str]]:

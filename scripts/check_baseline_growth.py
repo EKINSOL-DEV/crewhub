@@ -41,6 +41,7 @@ FILES = (
     "scripts/write-generic-executors.txt",
     "scripts/write-pending-writers.txt",
     "scripts/write-other-databases.txt",
+    "scripts/write-scoped-writers.txt",
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
