@@ -10,22 +10,21 @@ Nothing here raises into a caller, and nothing of core's output is read back.
 * A `make` that cannot build its record is a LOSS, not silence: the sink gets a `ShadowLost`
   (hook, kind) and the shadow counts it and taints its boot. A `make` that returns None has
   nothing to ask (a ticket that is gone, no config): not a loss.
-* A record made INSIDE a write transaction waits (`in_tx=True` within a `scope()`): it is handed
-  over only after that transaction committed, and dropped when it did not. So the worker never
-  competes with the producer's own write lock for a decision that may be rolled back.
-* The tap belongs to the shadow that armed it (`arm(sink, owner)`, `disarm(owner)`): a second
-  app in the same process cannot disarm, or be disarmed by, another's."""
+* A record made INSIDE a write transaction waits (`in_tx=True` while `hold()` is open): it is
+  handed over by the transaction's own `after_commit` (`write_tx(..., after_commit=)`), so only a
+  commit hands anything over: a rollback, an error and a commit guard's silent drop (`WriteDropped`:
+  the callback is not run) all hand over nothing. A hand-over that fails is a counted loss.
+* The tap belongs to the shadow that armed it (`arm(sink, lost, owner)`, `disarm(owner)`): a
+  second app in the same process cannot disarm, or be disarmed by, another's."""
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-_sink: Callable[[object], None] | None = None
-_owner: object | None = None
+_armed: tuple[Callable[[object], None], Callable[[str, str], None], object | None] | None = None
 _local = threading.local()
 
 
@@ -37,35 +36,45 @@ class ShadowLost:
     kind: str
 
 
-def arm(sink: Callable[[object], None], owner: object | None = None) -> None:
-    global _sink, _owner  # noqa: PLW0603 - the one switch of the tap, set at start, cleared at stop
-    _sink, _owner = sink, owner
+def arm(
+    sink: Callable[[object], None],
+    lost: Callable[[str, str], None] | None = None,
+    owner: object | None = None,
+) -> None:
+    """`sink` takes one record; `lost(hook, kind)` is told of a record that could not be handed
+    over (the sink raised): the shadow counts it."""
+    global _armed  # noqa: PLW0603 - the one switch of the tap, set at start, cleared at stop
+    _armed = (sink, lost or (lambda hook, kind: None), owner)
 
 
 def disarm(owner: object | None = None) -> None:
     """Clear the tap; with an owner, only when that owner is the one that armed it."""
-    global _sink, _owner  # noqa: PLW0603
-    if owner is not None and owner is not _owner:
+    global _armed  # noqa: PLW0603
+    if owner is not None and (_armed is None or owner is not _armed[2]):
         return
-    _sink, _owner = None, None
+    _armed = None
 
 
 def armed() -> bool:
-    return _sink is not None
+    return _armed is not None
 
 
-def _hand(raw: object) -> None:
-    sink = _sink
-    if sink is None:
+def _deliver(raw: object, hook: str, kind: str) -> None:
+    taken = _armed
+    if taken is None:
         return
+    sink, lost, _ = taken
     try:
         sink(raw)
-    except Exception:  # noqa: BLE001, S110 - the shadow is never worth a line
-        pass
+    except Exception:  # noqa: BLE001 - never raised into a caller: a counted loss
+        try:
+            lost(hook, kind)
+        except Exception:  # noqa: BLE001, S110 - the loss of a loss: nothing left to do
+            pass
 
 
 def offer(make: Callable[[], object | None], hook: str, kind: str, *, in_tx: bool = False) -> None:
-    if _sink is None:
+    if _armed is None:
         return
     try:
         raw = make()
@@ -73,31 +82,52 @@ def offer(make: Callable[[], object | None], hook: str, kind: str, *, in_tx: boo
         raw = ShadowLost(hook, kind)
     if raw is None:
         return
-    pending = getattr(_local, "pending", None)
-    if in_tx and pending is not None:
-        pending.append(raw)
+    held = getattr(_local, "held", None)
+    if in_tx and held is not None:
+        held.box.append((raw, hook, kind))
     else:
-        _hand(raw)
+        _deliver(raw, hook, kind)
 
 
-@contextmanager
-def scope() -> Iterator[None]:
-    """Wrap a write transaction (`with scope(), write_tx(...)`): what is offered `in_tx` inside is
-    handed over after the commit, and thrown away when the block raised."""
-    if _sink is None:
-        yield
-        return
-    outer = getattr(_local, "pending", None)
-    box: list[object] = []
-    _local.pending = box
-    try:
-        yield
-    except BaseException:
-        _local.pending = outer
-        raise
-    _local.pending = outer
-    for raw in box:
-        _hand(raw)
+class Held:
+    """What is offered inside ONE write transaction, until it is known to have committed.
+
+        held = shadow_tap.hold()
+        with held, write_tx(db, bus, after_commit=held.after_commit) as tx: ...
+
+    `after_commit` is the transaction's own callback: it runs only after a real commit. Leaving the
+    block drops whatever it did not hand over. With no shadow armed `hold()` is a shared object
+    that does nothing and `after_commit` is None, so the call is `write_tx`'s own."""
+
+    __slots__ = ("after_commit", "box", "_outer")
+
+    def __init__(self, live: bool) -> None:
+        self.box: list[tuple[object, str, str]] = []
+        self.after_commit: Callable[[], None] | None = self._release if live else None
+        self._outer: object | None = None
+
+    def _release(self) -> None:
+        box, self.box = self.box, []
+        for raw, hook, kind in box:
+            _deliver(raw, hook, kind)
+
+    def __enter__(self) -> Held:
+        if self.after_commit is not None:
+            self._outer = getattr(_local, "held", None)
+            _local.held = self
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self.after_commit is not None:
+            _local.held = self._outer
+            self.box = []  # rolled back, dropped or errored: nothing was committed to compare
+
+
+_NOT_HELD = Held(False)
+
+
+def hold() -> Held:
+    return Held(True) if _armed is not None else _NOT_HELD
 
 
 @dataclass(frozen=True)

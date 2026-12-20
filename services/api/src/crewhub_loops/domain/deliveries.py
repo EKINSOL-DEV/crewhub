@@ -438,17 +438,18 @@ def stall_send_check(
 
 
 def _shadow_delivery(
-    reader: Reader, ticket_id: str, reason: str, cfg: "WatchdogConfig | None", allowed: bool
+    reader: Reader, ticket_id: str, reason: str, mode: str | None, allowed: bool
 ) -> None:
-    """CL-859 W3e-2d: hand the shadow one revalidation by mode (see `ShadowDelivery`). Reads the
-    ticket's key and project only when a shadow is armed; no config = nothing to ask."""
+    """CL-859 W3e-2d: hand the shadow one revalidation by mode (see `ShadowDelivery`). Called only
+    with a shadow armed. `mode` is the one the caller's branch read (the same value, once);
+    None (no config) = nothing to ask."""
 
     def make() -> object | None:
         found = reader.query_one("SELECT key, project_id FROM tickets WHERE id = ?", (ticket_id,))
-        if cfg is None or found is None:
+        if mode is None or found is None:
             return None  # nothing to ask: not a loss
         return ShadowDelivery(
-            reason, str(found["key"]), str(found["project_id"]), utcnow(), cfg.mode, allowed
+            reason, str(found["key"]), str(found["project_id"]), utcnow(), mode, allowed
         )
 
     shadow_tap.offer(make, "delivery_check", reason, in_tx=True)
@@ -463,13 +464,16 @@ def nudging_allowed(
     `reason`: what is being revalidated (a delivery reason or notification code), for the shadow."""
     from crewhub_loops.domain.nudge_switch import intervenes
 
-    if cfg is None or cfg.mode != "nudge":
-        _shadow_delivery(reader, ticket_id, reason, cfg, False)
+    mode = None if cfg is None else cfg.mode  # read ONCE: the branch and the shadow's copy
+    if mode != "nudge":
+        if shadow_tap.armed():
+            _shadow_delivery(reader, ticket_id, reason, mode, False)
         return False
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
     allowed = ticket is not None and intervenes(reader, str(ticket["project_id"]))
-    if allowed:  # a project that switched it off is core's own refusal: the built-in is not asked
-        _shadow_delivery(reader, ticket_id, reason, cfg, True)
+    # a project that switched it off is core's own refusal: the built-in is not asked
+    if allowed and shadow_tap.armed():
+        _shadow_delivery(reader, ticket_id, reason, mode, True)
     return allowed
 
 
@@ -797,10 +801,8 @@ def claim(
     """Claim the oldest due delivery: new `attempt_id`, 120 s lease. `None` when nothing is due.
     With `reason` only that kind is claimed, so a fast path for one kind skips the rest."""
     moment = now or utcnow()
-    with (
-        shadow_tap.scope(),
-        write_tx(db, bus) as tx,
-    ):  # what the shadow is offered waits for the commit
+    held = shadow_tap.hold()  # what the shadow is offered in the transaction waits for its commit
+    with held, write_tx(db, bus, after_commit=held.after_commit) as tx:
         if identity_migration.dispatch_paused(tx):
             return None  # an identity migration holds the freeze: claims answer 204
         while True:
@@ -1090,7 +1092,8 @@ def started(
     outcome = ""
     reason: str | None = None
     moment = now or utcnow()
-    with shadow_tap.scope(), write_tx(db, bus) as tx:
+    held = shadow_tap.hold()
+    with held, write_tx(db, bus, after_commit=held.after_commit) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
@@ -1639,19 +1642,19 @@ def _planned_still_due(tx: Tx, row: sqlite3.Row, cfg: "WatchdogConfig | None") -
     none is left."""
     from crewhub_loops.domain.watchdog import prune_planned_members  # watchdog imports this module
 
-    allowed = cfg is not None and cfg.mode == "nudge"  # read ONCE: the branch and the shadow's copy
-    code = str(row["code"])
-    if not allowed:
-        if cfg is not None and row["ticket_id"]:  # core says no: the notice's own ticket is asked
-            _shadow_delivery(tx, str(row["ticket_id"]), code, cfg, allowed)
+    mode = None if cfg is None else cfg.mode  # read ONCE: the branch and the shadow's copy
+    if mode != "nudge":
+        if shadow_tap.armed() and row["ticket_id"]:  # core says no: the notice's own ticket
+            _shadow_delivery(tx, str(row["ticket_id"]), str(row["code"]), mode, False)
         tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (row["id"],))
         return False
     left = prune_planned_members(tx, str(row["id"]), str(row["recipient_id"]))
-    # a summary can name tickets of several projects: the one asked about is a ticket that is
-    # still named (and its own project), else the notice's own
-    ticket = str(left[0]["id"]) if left else row["ticket_id"]
-    if ticket:
-        _shadow_delivery(tx, str(ticket), code, cfg, allowed)
+    if shadow_tap.armed():
+        # a summary can name tickets of several projects: the one asked about is a ticket that
+        # is still named (its own project is read from it), else the notice's own
+        ticket = left[0]["id"] if left else row["ticket_id"]
+        if ticket:
+            _shadow_delivery(tx, str(ticket), str(row["code"]), mode, True)
     return bool(left)
 
 
@@ -1675,7 +1678,8 @@ def claim_notification(
     # by an admin switching the flag off: they see it on and claim, or off and withdraw.
     outcome = ""
     claim_id = new_id("nc_")
-    with shadow_tap.scope(), write_tx(db) as tx:
+    held = shadow_tap.hold()
+    with held, write_tx(db, after_commit=held.after_commit) as tx:
         row = tx.query_one(
             "SELECT n.*, d.reason AS delivery_reason, COALESCE(n.ticket_id, d.ticket_id) AS tid"
             " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id WHERE n.id = ?",

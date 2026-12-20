@@ -986,7 +986,7 @@ def test_a_line_or_notice_the_tap_could_not_build_is_counted_and_taints_but_noth
     from crewhub_loops.domain.watchdog import WatchdogConfig
 
     shadow = started(db, lambda i: ok(i.core))
-    shadow_tap.arm(shadow_setup.tap_sink(shadow, WatchdogConfig()), shadow)
+    shadow_tap.arm(shadow_setup.tap_sink(shadow, WatchdogConfig()), shadow.lost, shadow)
     try:
         shadow_tap.offer(lambda: None, "delivery_check", "stalled")  # nothing to ask: no loss
         shadow_tap.offer(lambda: 1 / 0, "compose_nudge", "stall")  # the site could not build it
@@ -1070,39 +1070,82 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
 # -- A7: what is offered inside a write transaction is handed over after its commit ---------------
 
 
-def test_an_offer_inside_a_transaction_waits_for_the_commit_and_dies_with_a_rollback(db: Database):
+def test_an_offer_inside_a_transaction_waits_for_the_commit_and_dies_with_anything_else(
+    db: Database,
+):
+    from crewhub_loops.db.connection import WriteDropped, commit_guard
     from crewhub_loops.domain import shadow_tap
 
     handed: list[object] = []
-    shadow_tap.arm(handed.append, shadow_tap)
+    shadow_tap.arm(handed.append)
     try:
-        with shadow_tap.scope(), write_tx(db, None):
+        held = shadow_tap.hold()
+        with held, write_tx(db, None, after_commit=held.after_commit):
             shadow_tap.offer(lambda: "kept", "delivery_check", "stalled", in_tx=True)
             shadow_tap.offer(lambda: "now", "compose_nudge", "alert")  # not in a transaction
             assert handed == ["now"]  # the write lock is still held: nothing else yet
         assert handed == ["now", "kept"]
-        with pytest.raises(RuntimeError), shadow_tap.scope(), write_tx(db, None):
+        held = shadow_tap.hold()  # a rollback by an error
+        with pytest.raises(RuntimeError), held, write_tx(db, None, after_commit=held.after_commit):
             shadow_tap.offer(lambda: "never", "delivery_check", "stalled", in_tx=True)
             raise RuntimeError("rolled back")
-        assert handed == ["now", "kept"]  # a decision that was rolled back is not compared
-        shadow_tap.offer(lambda: "later", "delivery_check", "stalled", in_tx=True)  # no scope open
+
+        def drop(conn: Any) -> None:
+            raise WriteDropped
+
+        token = commit_guard.set(drop)  # a commit guard's silent drop: the block returns normally
+        try:
+            held = shadow_tap.hold()
+            with held, write_tx(db, None, after_commit=held.after_commit):
+                shadow_tap.offer(lambda: "dropped", "delivery_check", "stalled", in_tx=True)
+        finally:
+            commit_guard.reset(token)
+        assert handed == ["now", "kept"]  # nothing committed, nothing compared
+        shadow_tap.offer(lambda: "later", "delivery_check", "stalled", in_tx=True)  # no hold open
         assert handed[-1] == "later"
     finally:
-        shadow_tap.disarm(shadow_tap)
+        shadow_tap.disarm()
+
+
+def test_a_hand_over_that_fails_after_the_commit_is_a_counted_loss(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    told: list[tuple[str, str]] = []
+
+    def broken(raw: object) -> None:
+        raise RuntimeError("sink")
+
+    shadow_tap.arm(broken, lambda hook, kind: told.append((hook, kind)))
+    try:
+        held = shadow_tap.hold()
+        with held, write_tx(db, None, after_commit=held.after_commit):
+            shadow_tap.offer(lambda: "x", "delivery_check", "stalled", in_tx=True)
+        assert told == [("delivery_check", "stalled")]
+    finally:
+        shadow_tap.disarm()
+
+
+def test_with_no_shadow_the_hold_is_one_shared_object_that_changes_nothing(db: Database):
+    from crewhub_loops.domain import shadow_tap
+
+    held = shadow_tap.hold()
+    assert held is shadow_tap.hold() and held.after_commit is None  # write_tx's own call
+    with held, write_tx(db, None, after_commit=held.after_commit):
+        pass
 
 
 def test_the_taps_owner_alone_can_disarm_it():
     from crewhub_loops.domain import shadow_tap
 
     mine, theirs = object(), object()
-    shadow_tap.arm(lambda raw: None, mine)
+    shadow_tap.arm(lambda raw: None, None, mine)
     shadow_tap.disarm(theirs)  # another shadow's stop must not blind this one
     assert shadow_tap.armed()
     shadow_tap.disarm(mine)
     assert not shadow_tap.armed()
 
 
-def test_every_write_transaction_that_can_revalidate_a_delivery_opens_the_tap_scope():
+def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after_its_commit():
     import ast
 
     tree = ast.parse((Path(ws.__file__).parent / "deliveries.py").read_text(encoding="utf-8"))
@@ -1114,7 +1157,11 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_opens_the_tap_sc
         if isinstance(w, ast.With)
         and any(
             isinstance(i.context_expr, ast.Call)
-            and ast.unparse(i.context_expr.func) == "shadow_tap.scope"
+            and ast.unparse(i.context_expr.func) == "write_tx"
+            and any(
+                k.arg == "after_commit" and ast.unparse(k.value) == "held.after_commit"
+                for k in i.context_expr.keywords
+            )
             for i in w.items
         )
     }
@@ -1179,7 +1226,7 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
             return ws.StopReport(ran=True)
 
     state, _ = app_state(db)
-    shadow_tap.arm(lambda raw: None, spy := Spy())
+    shadow_tap.arm(lambda raw: None, None, spy := Spy())
     shadow_setup.end_shadow(spy, state)  # type: ignore[arg-type]
     assert seen == [True] and not shadow_tap.armed()
 

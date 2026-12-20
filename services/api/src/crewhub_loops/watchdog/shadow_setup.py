@@ -78,7 +78,7 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
         return None
     cfg = WatchdogConfig.from_settings(settings)
     # the render sites (a stall's line, the notices) hand over what they rendered
-    shadow_tap.arm(tap_sink(shadow, cfg), shadow)
+    shadow_tap.arm(tap_sink(shadow, cfg), shadow.lost, shadow)
     return shadow
 
 

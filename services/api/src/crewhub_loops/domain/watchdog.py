@@ -1712,7 +1712,7 @@ def _prune_planned_notices(tx: Tx) -> None:
 
 
 _PLANNED_MEMBERS = (
-    """SELECT t.id, t.key, t.assignee_id, t.project_id, n.since FROM planned_notice n
+    """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
     JOIN tickets t ON t.id = n.ticket_id JOIN projects p ON p.id = t.project_id
     WHERE n.notification_id = :notification AND t.status = 'planned'
       AND t.status_changed_at = n.since

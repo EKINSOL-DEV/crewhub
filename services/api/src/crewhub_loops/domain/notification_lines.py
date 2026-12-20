@@ -143,9 +143,26 @@ def _quiet(
 def _compose_of(
     kind: str, row: Mapping[str, Any], now: datetime, out: str | None, seen: dict[str, Any] | None
 ) -> ShadowCompose:
-    """What the shadow is asked about this line: the facts the function read, as plain values
-    (`seen` is filled by the function as it goes; whatever it did not reach stays empty)."""
+    """What the shadow is asked about this line: the facts the function read, as plain values.
+    `seen` holds only REFERENCES to what the line function already had in hand (plain assignments
+    that cannot fail); every conversion happens here, inside the tap's protected `make`, so a
+    surprise is a counted loss and never an error of the line."""
+    from crewhub_loops.domain.watchdog import PLANNED_AGENT_MIN, PLANNED_COORDINATOR_MIN
+
     seen = seen or {}  # only built with a shadow armed, which always passes its own dict
+    payload = seen.get("payload") or {}
+    if kind == "attention":
+        who = str(payload.get("agent") or "")
+    elif kind in ("unanswered", "alert"):
+        who = str(row["delivery_recipient_id"] or payload.get("agent") or "")
+    else:
+        who = ""
+    blocked = payload.get("members") if kind == "attention" else None
+    blocked_names = tuple(
+        str(m.get("name"))
+        for m in (blocked if isinstance(blocked, list) else [])
+        if isinstance(m, dict) and m.get("status") == "blocked"
+    )
     tickets = seen.get("tickets")
     keys: tuple[str, ...] = tuple(getattr(tickets, "keys", ()))
     since, nudges = seen.get("since"), seen.get("nudges")
@@ -157,7 +174,7 @@ def _compose_of(
         else (k, 0, None, None)
         for n, k in enumerate(keys)
     )
-    planned = seen.get("planned") or []
+    planned = [(str(m["key"]), str(m["assignee_id"])) for m in seen.get("members") or ()]
     if kind.startswith("planned"):
         members = tuple((k, 0, None, None) for k, _ in planned)
     return ShadowCompose(
@@ -166,27 +183,26 @@ def _compose_of(
         recipient=str(row["recipient_id"]),
         members=members,
         core_text=out,
-        who=str(seen.get("who") or ""),
+        who=who,
         delivery_id=None if seen.get("delivery") is None else str(seen["delivery"]),
         code=None if row["code"] is None else str(row["code"]),
-        detail=seen.get("detail"),
+        detail=(str(row["last_error"]) if row["last_error"] else None) if kind == "alert" else None,
         minutes=int(seen.get("minutes") or 0),
-        threshold_min=int(
-            seen.get("agent_min" if kind == "planned_agent" else "coordinator_min") or 0
-        ),
+        threshold_min=PLANNED_AGENT_MIN if kind == "planned_agent" else PLANNED_COORDINATOR_MIN,
         holders=tuple(a for _, a in planned),
-        blocked_names=tuple(seen.get("blocked") or ()),
+        blocked_names=blocked_names,
         episode_valid=bool(seen.get("episode_valid", True)),
-        stalled_delivery=bool(seen.get("stalled_delivery", True)),
+        stalled_delivery=row["delivery_reason"] == "stalled" if kind == "alert" else True,
     )
 
 
 def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
     out = _attention_text(reader, row, now, seen)
-    shadow_tap.offer(
-        lambda: _compose_of("attention", row, now, out, seen), "compose_nudge", "attention"
-    )
+    if seen is not None:
+        shadow_tap.offer(
+            lambda: _compose_of("attention", row, now, out, seen), "compose_nudge", "attention"
+        )
     return out
 
 
@@ -208,25 +224,18 @@ def _attention_text(
     who = _names(payload.get("members"), "blocked") or _short(payload.get("agent") or "lane")
     tickets = _tickets(reader, row, "attention", track=seen is not None)
     minutes = _minutes(now, row["created_at"])
-    if seen is not None:  # only what the shadow compares; nothing of this is built without one
-        members = payload.get("members")
-        seen["tickets"] = tickets
-        seen["who"] = str(payload.get("agent") or "")
-        seen["blocked"] = tuple(
-            str(m.get("name"))
-            for m in (members if isinstance(members, list) else [])
-            if isinstance(m, dict) and m.get("status") == "blocked"
-        )
-        seen["minutes"] = minutes
+    if seen is not None:  # references only; the shadow converts them (`_compose_of`)
+        seen.update(tickets=tickets, payload=payload, minutes=minutes)
     return nudge_text.attention_line(tickets=tickets, who=who, minutes=minutes)
 
 
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
     out = _unanswered_text(reader, row, now, seen)
-    shadow_tap.offer(
-        lambda: _compose_of("unanswered", row, now, out, seen), "compose_nudge", "unanswered"
-    )
+    if seen is not None:
+        shadow_tap.offer(
+            lambda: _compose_of("unanswered", row, now, out, seen), "compose_nudge", "unanswered"
+        )
     return out
 
 
@@ -254,8 +263,7 @@ def _unanswered_text(
     )
     since, nudges = _quiet(reader, row, payload)
     if seen is not None:
-        seen.update(delivery=delivery_id, since=since, nudges=nudges)
-        seen["who"] = str(row["delivery_recipient_id"] or payload.get("agent") or "")
+        seen.update(delivery=delivery_id, since=since, nudges=nudges, payload=payload)
     if not isinstance(since, str):
         return None
     try:
@@ -283,7 +291,10 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     numbers as the escalation line, from the nudge event."""
     seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
     out = _nudge_alert_text(reader, row, now, seen)
-    shadow_tap.offer(lambda: _compose_of("alert", row, now, out, seen), "compose_nudge", "alert")
+    if seen is not None:
+        shadow_tap.offer(
+            lambda: _compose_of("alert", row, now, out, seen), "compose_nudge", "alert"
+        )
     return out
 
 
@@ -291,8 +302,6 @@ def _nudge_alert_text(
     reader: Reader, row: Mapping[str, Any], now: datetime, seen: dict[str, Any] | None
 ) -> str | None:
     key, delivery_id = row["ticket_key"], row["delivery_id"]
-    if seen is not None:
-        seen["stalled_delivery"] = row["delivery_reason"] == "stalled"
     if not key or not delivery_id or row["delivery_reason"] != "stalled":
         return None
     payload = _payload(
@@ -303,8 +312,7 @@ def _nudge_alert_text(
     )
     since, nudges = _quiet(reader, row, payload, by_delivery=True)
     if seen is not None:
-        seen.update(delivery=delivery_id, since=since, nudges=nudges)
-        seen["who"] = str(row["delivery_recipient_id"] or payload.get("agent") or "")
+        seen.update(delivery=delivery_id, since=since, nudges=nudges, payload=payload)
     if not isinstance(since, str):
         return None
     try:
@@ -317,7 +325,6 @@ def _nudge_alert_text(
     tickets = _tickets(reader, row, "stalled", by_delivery=True, track=seen is not None)
     if seen is not None:
         seen["tickets"] = tickets
-        seen["detail"] = str(row["last_error"]) if row["last_error"] else None
     return nudge_text.alert_line(
         tickets=tickets,
         code=_safe(row["code"]),
@@ -333,8 +340,9 @@ def _nudge_alert_text(
 def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
     out = _planned_text(reader, row, seen)
-    kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
-    shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
+    if seen is not None:
+        kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
+        shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
     return out
 
 
@@ -355,8 +363,7 @@ def _planned_text(
 
     members = planned_members(reader, str(row["id"]), str(row["recipient_id"]))
     if seen is not None:
-        seen["planned"] = [(str(m["key"]), str(m["assignee_id"])) for m in members]
-        seen["agent_min"], seen["coordinator_min"] = PLANNED_AGENT_MIN, PLANNED_COORDINATOR_MIN
+        seen["members"] = members
     if not members:
         return None
     n = len(members)

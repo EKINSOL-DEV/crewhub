@@ -210,12 +210,13 @@ def _stalled_message(
     )  # the clock and settings of the send-time check
     if len(members) > 1 or (members and str(members[0]["id"]) != str(row["ticket_id"])):
         grouped = _stalled_group_message(reader, row, members, prefix, base)
-        shadow_tap.offer(
-            lambda: _shadow_stall(reader, row, prefix, base, now, members, grouped),
-            "compose_nudge",
-            "stall",
-            in_tx=True,
-        )
+        if shadow_tap.armed():
+            shadow_tap.offer(
+                lambda: _shadow_stall(reader, row, prefix, base, now, members, grouped),
+                "compose_nudge",
+                "stall",
+                in_tx=True,
+            )
         return grouped
     event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
     payload = {} if event is None else json.loads(event["payload"])
@@ -236,14 +237,15 @@ def _stalled_message(
         reminder=int(payload.get("nudge", 1)),
         link=base,
     )
-    shadow_tap.offer(
-        lambda: _shadow_stall(
-            reader, row, prefix, base, now, [], single, (key, payload, kids, minutes)
-        ),
-        "compose_nudge",
-        "stall",
-        in_tx=True,
-    )
+    if shadow_tap.armed():
+        shadow_tap.offer(
+            lambda: _shadow_stall(
+                reader, row, prefix, base, now, [], single, (key, payload, kids, minutes)
+            ),
+            "compose_nudge",
+            "stall",
+            in_tx=True,
+        )
     return single
 
 
