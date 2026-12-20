@@ -401,7 +401,8 @@ def _standing(client: TestClient, key: str, handle: str) -> tuple[bool, str]:
     return got.allowed, got.leg
 
 
-RICH = "`@outsider-a` thanks, @outsider-b may look"  # a handle INSIDE code, one OUTSIDE it
+# a handle INSIDE code, one OUTSIDE it, and two glued: only the first of those is a mention
+RICH = "`@outsider-a` thanks, @outsider-b may look, @outsider-c@outsider-d"
 
 
 def _rich_answer(client: TestClient, key: str, position: int) -> None:
@@ -431,6 +432,8 @@ def test_a_handle_in_an_answer_wakes_nobody_through_the_summary_and_the_assignee
     ]  # no mention, no outsider
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
     assert _standing(client, key, "outsider-b") == (True, "mention")  # the original, outside code
+    assert _standing(client, key, "outsider-c") == (True, "mention")
+    assert _standing(client, key, "outsider-d") == (False, "no_standing")  # glued: no mention
     other = _press_ticket(client, assignee="catalog-lead")
     _ask(client, other, PRESS_LEAD, ["Who?"])
     gone = _ask(client, other, NEWS, ["Later?"])
@@ -441,6 +444,7 @@ def test_a_handle_in_an_answer_wakes_nobody_through_the_summary_and_the_assignee
     assert told == [("catalog-lead", "comment"), ("press-lead", "comment")]
     assert _standing(client, other, "outsider-a") == (False, "no_standing")
     assert _standing(client, other, "outsider-b") == (True, "mention")
+    assert _standing(client, other, "outsider-d") == (False, "no_standing")
 
 
 def test_a_withdrawn_round_and_an_earlier_sent_round_are_not_told_by_a_later_summary(
