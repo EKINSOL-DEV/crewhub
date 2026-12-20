@@ -1,9 +1,11 @@
 """Classify migration text without applying it or reading a checkout."""
 
+import ast
 import io
 import os
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import call, patch
 
 import check_baseline_growth as baseline
@@ -96,6 +98,20 @@ ENTRY = f"100644 blob {'e' * 40}\t{LIST}\0"
 
 def addition(path, oid="b" * 40, mode="100644"):
     return f":000000 {mode} {'0' * 40} {oid} A\0{path}\0"
+
+
+class ExceptionListTests(unittest.TestCase):
+    def test_the_exception_list_is_a_string_literal_in_the_growth_checks_files(self):
+        """The merge tool reads FILES from the source as string literals only, never by running it."""
+        tree = ast.parse(Path(baseline.__file__).read_text(encoding="utf-8"))
+        (files,) = [
+            node.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "FILES" for t in node.targets)
+        ]
+        self.assertIsInstance(files, ast.Tuple)
+        self.assertTrue(all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in files.elts))
+        self.assertIn(baseline.MIGRATION_EXCEPTIONS, [e.value for e in files.elts])
 
 
 class InventoryTests(unittest.TestCase):

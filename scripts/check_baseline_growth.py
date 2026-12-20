@@ -43,7 +43,7 @@ FILES = (
     "scripts/write-pending-writers.txt",
     "scripts/write-other-databases.txt",
     "scripts/write-scoped-writers.txt",
-    MIGRATION_EXCEPTIONS,
+    "scripts/migrations-not-additive.txt",  # the merge tool reads FILES as string literals: the same text as MIGRATION_EXCEPTIONS
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
