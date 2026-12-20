@@ -108,10 +108,15 @@ class UploadService:
         if self.janitor is not None:
             self.janitor.start()
 
-    def close(self) -> None:
-        if self.janitor is not None:
-            self.janitor.close()
-        self.worker.close()
+    def close(self, deadline: float | None = None) -> bool:
+        """Stop both upload workers within one monotonic deadline, even if a sweep runs late."""
+        options = {} if deadline is None else {"deadline": deadline}
+        try:
+            stopped = self.janitor is None or self.janitor.close(**options) is not False
+        finally:
+            # The decoder still needs its kill signal when the janitor used the whole budget.
+            reaped = self.worker.close(**options) is not False
+        return stopped and reaped
 
     # -- upload --------------------------------------------------------------------------------
     def charge_attempt(self, principal: Principal) -> None:
