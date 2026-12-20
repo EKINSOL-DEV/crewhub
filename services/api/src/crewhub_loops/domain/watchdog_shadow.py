@@ -145,7 +145,8 @@ def freeze_item(item: Item) -> Item:
     facts = freeze(item.facts)
     if not isinstance(facts, Mapping):
         raise Refused("facts")
-    return Item(item.hook, item.kind, facts, freeze(item.core))
+    # every OTHER field (project_id, norm, any later one) rides along: `replace`, not a rebuild
+    return dataclasses.replace(item, facts=facts, core=freeze(item.core))
 
 
 def canonical(value: object) -> bytes:

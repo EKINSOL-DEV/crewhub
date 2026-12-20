@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
 
@@ -39,6 +40,16 @@ def reader_session(dispatcher: Dispatcher, state: Any, graph: Any) -> Session:
     return dispatcher.session(ReaderContext(state.db, state.feature_states, graph))
 
 
+def evaluator(session: Callable[[], Session]) -> Callable[[Item], Any]:
+    """What the worker calls for one item: the ONE dispatch call of the shadow, on the item's own
+    hook, project and facts (a test runs a real dispatcher through exactly this)."""
+
+    def evaluate(item: Item) -> Any:
+        return session().run_targeted(item.hook, FEATURE, project_id=item.project_id, **item.facts)
+
+    return evaluate
+
+
 def make_shadow(state: Any, settings: Settings) -> Shadow | None:
     """The started shadow, or None: the switch is off, the dispatcher or its graph is not there."""
     if settings.watchdog_shadow != "on":
@@ -57,10 +68,7 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
             held["at"] = now
         return held["session"]  # type: ignore[no-any-return]
 
-    def evaluate(item: Item) -> Any:
-        return session().run_targeted(item.hook, FEATURE, project_id=item.project_id, **item.facts)
-
-    shadow = Shadow(state.db, evaluate)
+    shadow = Shadow(state.db, evaluator(session))
     shadow.start()
     cfg = WatchdogConfig.from_settings(settings)
     # the render sites (a stall's line, the notices) hand over what they rendered

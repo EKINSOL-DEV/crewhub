@@ -4,6 +4,7 @@ bytecode written into the repository's plugins folder), and every parity table r
 four functions the package REGISTERED, not through its helpers."""
 
 import ast
+import dataclasses
 import importlib
 import importlib.util
 import itertools
@@ -1848,3 +1849,93 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(
         tx.execute("UPDATE project_features SET value = 'false'")
     raws, said = asked("nudge")
     assert said[0] is False and len(raws) == 1  # only the Planned notice's mode check
+
+
+class Unit:
+    """The unit of work of a real dispatcher session in a test: the project's enabled features."""
+
+    def __init__(self, on: dict[str, set[str]]) -> None:
+        self.on = on
+
+    def enabled(self, project_id: str) -> set[str]:
+        return self.on[project_id]
+
+    def isolated(self) -> Any:
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+
+def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_with(
+    pkg: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The road the worker takes, whole: `to_item` / `planned_item` / `compose_item` /
+    `delivery_item` -> `Shadow.submit` (the snapshot) -> the worker -> the evaluator -> a REAL
+    dispatcher -> the shipped built-in. Every field of every item that arrives equals the field it
+    was built with (all of `dataclasses.fields(Item)`), and all four hooks give an `equal` answer:
+    none is `missing` (a project hook without its project) and none `differ` (an unnormalised reason)."""
+    from crewhub_loops.domain import deliveries, shadow_tap, watchdog
+    from crewhub_loops.domain import watchdog_shadow as ws
+    from crewhub_loops.hooks import Dispatcher, Registration, Registry
+    from crewhub_loops.hooks.specs import SPECS
+    from test_watchdog_shadow import NOW as OBS_NOW
+    from test_watchdog_shadow import seeded
+
+    cfg = WatchdogConfig(mode="nudge")
+    built: list[Any] = []
+    obs: list[Any] = []  # 2a: a real tick's stalled episode
+    watchdog.tick(seeded(tmp_path, "r"), None, now=OBS_NOW, cfg=cfg, first_tick=False, sink=obs)
+    built += shadow_setup.items_of(obs, cfg)
+    pdb = Database(tmp_path / "road-p.db")  # 2b: a Planned pass
+    migrated(pdb)
+    planned_world(pdb, ("CL-1", "2026-12-19T09:00:00.000Z"))
+    praws: list[Any] = []
+    with write_tx(pdb, None) as tx:
+        watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=praws)
+    built.append(shadow_setup.planned_item(praws[0]))
+    raws: list[Any] = []  # 2c: one rendered line
+    shadow_tap.arm(raws.append)
+    try:
+        render_core_lines(monkeypatch)
+    finally:
+        shadow_tap.disarm()
+    built.append(shadow_setup.compose_item(raws[0]))
+    ddb, row = delivery_world(tmp_path)  # 2d: a mode revalidation
+    draws: list[Any] = []
+    shadow_tap.arm(draws.append)
+    try:
+        with write_tx(ddb, None) as tx:
+            deliveries.nudging_allowed(tx, "t_CL-1", cfg)
+    finally:
+        shadow_tap.disarm()
+    built.append(shadow_setup.delivery_item(draws[0]))
+    assert {i.hook for i in built} == {
+        "on_observation",
+        "on_planned_scan",
+        "compose_nudge",
+        "delivery_check",
+    }
+    assert any(i.project_id for i in built) and any(i.norm for i in built)
+
+    registry = Registry(SPECS)
+    registry.publish([Registration("watchdog-nudge", tuple(pkg.hooks.values()), rank=0)])
+    session = Dispatcher(registry).session(Unit({"pr_1": {"watchdog-nudge"}}))
+    real = shadow_setup.evaluator(lambda: session)
+    arrived: list[Any] = []
+
+    def spy(item: Any) -> Any:
+        arrived.append(item)
+        return real(item)
+
+    db = Database(":memory:")
+    migrated(db)
+    shadow = ws.Shadow(db, spy)
+    shadow.start()
+    assert all(shadow.submit([one]) for one in built)
+    assert not shadow.stop(2.0).worker_alive
+    assert len(arrived) == len(built)
+    for sent, got in zip(built, arrived, strict=True):
+        for f in dataclasses.fields(ws.Item):  # EVERY field, by value
+            assert getattr(got, f.name) == getattr(sent, f.name), (sent.hook, f.name)
+    got_outcomes = {tuple(r) for r in db.query("SELECT hook, outcome FROM builtin_shadow")}
+    assert got_outcomes == {(i.hook, "equal") for i in built}
