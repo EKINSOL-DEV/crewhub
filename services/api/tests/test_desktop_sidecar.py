@@ -1524,12 +1524,14 @@ def test_the_inherited_listener_accepts_after_the_parent_closes_its_copy(
     import copy
 
     held = Listener()
+    held.connect(b"early")
     child = copy.copy(held)  # pass_fds shares the underlying queue, with independent close
     held.close()
     taken = child.adopt(monkeypatch)
     assert taken is child and not taken.inheritable
     taken.connect(b"hello")
-    assert taken.accept() == b"hello"
+    assert [taken.accept(), taken.accept()] == [b"early", b"hello"]
+    assert not held.pending
     assert "sidecar: adopted the listening socket fd" in capsys.readouterr().out
 
 
