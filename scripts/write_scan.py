@@ -107,6 +107,7 @@ class Fn:
     cls: str = ""  # qualified name of the class this unit is a method of
     parent: Fn | None = None
     writes: set[str] = field(default_factory=set)  # tables (a `temp.` table is not one)
+    write_calls: list[tuple[ast.AST, str]] = field(default_factory=list)  # (call, table) of each write
     problems: list[str] = field(default_factory=list)  # why it is UNRESOLVED
     executions: int = 0  # execution calls in its body: a generic entry pins the number
     received: set[str] = field(default_factory=set)  # texts a forwarding helper or lambda is given
@@ -885,6 +886,7 @@ class Scanner:
                     continue
                 else:
                     unit.writes.add(table)
+                    unit.write_calls.append((call, table))
         elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
             return
         elif verb in DDL_VERBS:
