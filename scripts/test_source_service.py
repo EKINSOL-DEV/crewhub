@@ -16,11 +16,106 @@ import urllib.request
 import urllib.response
 from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
 import source_runtime as runtime
 import source_service as service
+
+
+class OwnershipTests(unittest.TestCase):
+    """Run the real command dispatch and ownership checks against in-memory state."""
+
+    def setUp(self):
+        self.root = MagicMock()
+        (self.root / ".install-lock").exists.return_value = False
+        self.s = service.Service.__new__(service.Service)
+        self.make = Mock(return_value=self.s)
+        self.lock = Mock(return_value=contextlib.nullcontext())
+        self.released = True
+        self.s.claim_released = lambda: contextlib.nullcontext(self.released)
+        self.s.claim = Mock()
+        self.s.read_claim = Mock(return_value=None)
+        self.s.publish_claim = Mock()
+        self.s.log = Mock()
+        self.s.log.lstat.return_value = SimpleNamespace(st_mode=0o100600, st_nlink=1)
+        self.s.validate_plist = Mock(return_value=False)
+        self.s.orphaned = Mock(return_value=False)
+        self.s.loaded = Mock(return_value=None)
+        self.s.install, self.s.start, self.s.stop = Mock(), Mock(), Mock()
+
+    def run_cli(self, action, *options, token=None):
+        env = {} if token is None else {service.CLAIM_ENV: token}
+        with (
+            patch.object(service, "os", SimpleNamespace(environ=env)),
+            patch.object(service, "Service", self.make),
+            patch.object(service, "command_lock", self.lock),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return service.main(self.root, [action, *options])
+
+    def test_live_lock_alone_blocks_ordinary_commands_before_and_under_the_command_lock(self):
+        self.released = False
+        for action in ("install", "start", "restart", "stop", "uninstall"):
+            with self.subTest(action=action), self.assertRaisesRegex(runtime.Refused, "running smoke"):
+                self.run_cli(action)
+        self.lock.assert_not_called()
+        # A smoke check claims the installation between the two probes.
+        self.s.claim_released = Mock(
+            side_effect=[contextlib.nullcontext(True), contextlib.nullcontext(False)]
+        )
+        with self.assertRaisesRegex(runtime.Refused, "running smoke"):
+            self.run_cli("stop")
+        self.s.stop.assert_not_called()
+
+    def test_preflight_refuses_live_or_foreign_claim_and_hard_link_before_launchctl(self):
+        self.released = False
+        with self.assertRaisesRegex(runtime.Refused, "running smoke"):
+            self.run_cli("check-stopped", "--check-ownership")
+        self.make.assert_called_with(self.root, config_required=False)
+        self.lock.assert_called_with(self.root, create=False)
+        self.released = True
+        self.s.read_claim.return_value = b"a" * 32
+        with self.assertRaisesRegex(runtime.Refused, "not created by this smoke"):
+            self.run_cli("check-stopped", "--check-ownership", token="b" * 32)
+        self.s.read_claim.return_value = None
+        self.s.log.lstat.return_value.st_nlink = 2
+        with self.assertRaisesRegex(runtime.Refused, "hard links"):
+            self.run_cli("check-stopped")
+        self.s.loaded.assert_not_called()
+        self.s.claim.unlink.assert_not_called()
+
+    def test_preflight_leaves_a_stale_claim_for_the_next_lifecycle_command(self):
+        self.s.read_claim.return_value = b"old"
+        self.assertEqual(self.run_cli("check-stopped", "--check-ownership"), 0)
+        self.s.claim.unlink.assert_not_called()
+        self.assertEqual(self.run_cli("stop"), 0)
+        self.s.claim.unlink.assert_called_once_with()
+        self.s.stop.assert_called_once_with()
+
+    def test_smoke_install_requires_both_the_claim_environment_and_the_held_lock(self):
+        mine = "a" * 32
+        for token in (None, "", "bad", "g" * 32):
+            with self.assertRaisesRegex(runtime.Refused, service.CLAIM_ENV):
+                self.run_cli("install", "--require-claim", token=token)
+        with self.assertRaisesRegex(runtime.Refused, "live smoke"):
+            self.run_cli("install", "--require-claim", token=mine)
+        self.lock.assert_not_called()
+        self.s.publish_claim.assert_not_called()
+        self.s.install.assert_not_called()
+        self.released = False
+        self.assertEqual(self.run_cli("install", "--require-claim", token=mine), 0)
+        self.s.publish_claim.assert_called_once_with(mine)
+        self.s.install.assert_called_once_with(exclusive=True)
+
+    def test_a_missing_command_lock_is_never_created_by_preflight(self):
+        with (
+            patch.object(service, "checked"),
+            patch.object(service.os, "open", side_effect=FileNotFoundError) as opened,
+            service.command_lock(self.root, create=False),
+        ):
+            self.assertEqual(opened.call_args.args[1], os.O_RDONLY | os.O_NOFOLLOW)
 
 
 class ServiceTests(unittest.TestCase):

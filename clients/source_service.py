@@ -1,5 +1,7 @@
 """macOS LaunchAgent for the local source installation (not the signed service)."""
 
+from __future__ import annotations
+
 import argparse
 import contextlib
 import fcntl
@@ -63,7 +65,7 @@ def process_running(pid: int | None) -> bool:
 
 
 @contextlib.contextmanager
-def command_lock(root: Path):
+def command_lock(root: Path, *, create: bool = True):
     """One lifecycle command at a time, held with flock(2) on a lock FILE.
 
     The kernel releases the lock when the holding process dies, even by
@@ -71,7 +73,15 @@ def command_lock(root: Path):
     """
     path = root / ".service-command.lock"
     checked(path)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    except FileNotFoundError:
+        if create:
+            raise
+        # A read-only installer check must not leave a lock file behind.
+        yield
+        return
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -299,6 +309,21 @@ class Service:
         finally:
             Path(tmp).unlink(missing_ok=True)
 
+    def require_idle_claim(self, *, discard_stale: bool = False) -> None:
+        """The smoke lock covers the gap before the claim is published too."""
+        with self.claim_released() as released:
+            if not released:
+                raise Refused("a running smoke check owns this service; nothing changed")
+            # Only an ordinary lifecycle command under command_lock clears stale
+            # claims, including malformed ones. The installer's probe never does.
+            if self.read_claim() is not None and discard_stale:
+                self.claim.unlink()
+
+    def require_smoke_lock(self) -> None:
+        with self.claim_released() as released:
+            if released:
+                raise Refused("a smoke install requires a live smoke check lock")
+
     def authorize(self, token: str | None, *, create: bool) -> None:
         """Let a lifecycle command act only on a service its caller may own.
 
@@ -306,22 +331,12 @@ class Service:
         touches only that one; an ordinary command (no token) never touches a
         service a running smoke check created. Called under command_lock.
         """
-        held = self.read_claim()
         if token is None:
-            if held is None:
-                return
-            with self.claim_released() as released:
-                if not released:
-                    raise Refused(
-                        "a running smoke check owns this service; nothing changed"
-                    )
-                # No smoke check holds the lock: the claim is stale, even when
-                # empty or malformed. What the smoke left is an ordinary
-                # service of this installation now.
-                self.claim.unlink()
+            self.require_idle_claim(discard_stale=True)
             return
         if not CLAIM_FORMAT.fullmatch(token):
             raise Refused(f"{CLAIM_ENV} is not a valid smoke check claim")
+        held = self.read_claim()
         if not create:
             if held != token.encode():
                 raise Refused(
@@ -366,7 +381,11 @@ class Service:
             f"service did not become healthy; inspect {self.log} and run crewhub service status"
         )
 
-    def check_stopped(self) -> None:
+    def check_stopped(self, token: str | None = None) -> None:
+        self.check_log_links()
+        self.require_idle_claim()
+        if token is not None:
+            self.authorize(token, create=False)
         self.validate_plist(required=False)
         if self.loaded() is not None:
             raise Refused(
@@ -650,9 +669,22 @@ def main(root: Path, argv: list[str]) -> int:
     parser.add_argument(
         "--follow", "-f", action="store_true", help="follow service logs"
     )
+    # Older launchers reject these options instead of silently doing less.
+    parser.add_argument("--require-claim", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--check-ownership", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     token = os.environ.get(CLAIM_ENV) or None
+    if args.require_claim and (
+        args.action != "install" or not CLAIM_FORMAT.fullmatch(token or "")
+    ):
+        raise Refused(f"--require-claim needs service install and a valid {CLAIM_ENV}")
+    if args.check_ownership and args.action != "check-stopped":
+        raise Refused("--check-ownership requires service check-stopped")
     service = Service(root, config_required=args.action != "check-stopped")
+    if args.action == "check-stopped":
+        with command_lock(root, create=False):
+            service.check_stopped(token)
+        return 0
     if (
         args.action in ("install", "start", "restart")
         and (root / ".install-lock").exists()
@@ -676,6 +708,11 @@ def main(root: Path, argv: list[str]) -> int:
                 str(service.log),
             ]
         )
+    # Refuse before creating a command lock, then recheck under it.
+    if token is None:
+        service.require_idle_claim()
+    if args.require_claim:
+        service.require_smoke_lock()
     with command_lock(root):
         # Recheck after taking the service lock: the installer may have acquired
         # its build lock between the first check and this one.
@@ -687,6 +724,8 @@ def main(root: Path, argv: list[str]) -> int:
                 "installation is being rebuilt; wait for the installer to finish"
             )
         if args.action in LIFECYCLE:
+            if args.require_claim:
+                service.require_smoke_lock()
             service.authorize(token, create=args.action == "install")
         if args.action == "install":
             try:
@@ -718,8 +757,6 @@ def main(root: Path, argv: list[str]) -> int:
             print(
                 "Service removed. Configuration, accounts, uploads and source are retained."
             )
-        elif args.action == "check-stopped":
-            service.check_stopped()
     if args.action == "install":
         if sys.stdout.isatty():
             # Only the interactive caller receives a code, never launchd's logs.

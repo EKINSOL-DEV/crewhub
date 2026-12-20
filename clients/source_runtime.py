@@ -4,6 +4,8 @@ This runner is separate from the signed service and desktop launchers. Its
 optional macOS LaunchAgent runs this same local app, without external agent jobs.
 """
 
+from __future__ import annotations
+
 import argparse
 import errno
 import json
