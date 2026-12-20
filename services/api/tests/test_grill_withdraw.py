@@ -321,3 +321,74 @@ def test_a_withdraw_send_moves_a_wait_only_for_one_who_may_take_it_back(client: 
     assert sent.status_code == 200 and sent.json()["grill"]["unsent"] == 0, sent.text
     assert len(_summaries(client, key)) == 1
     assert _waiting_on(client, key) == OWNER_ID
+
+
+# who may ask: the assignee, the project lead (`press-lead`) or an operator (`loop-lead`)
+NEWS = Principal(
+    id="loop-lead",
+    kind="agent",
+    display_name="loop-lead",
+    via="key",
+    agent_role="lead",
+    operator=True,
+)
+
+
+def _summary_told(client: TestClient, key: str) -> tuple[list[str], str]:
+    """Who got a delivery of the ticket's ONE summary (sorted, duplicates kept) and its text."""
+    as_(client, PERSON)
+    found = [
+        c
+        for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]
+        if "Answers to the questions" in str(c["body"])
+    ]
+    assert len(found) == 1
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        told = sorted(
+            str(r[0])
+            for r in conn.execute(
+                "SELECT recipient_id FROM deliveries WHERE comment_id = ?", (found[0]["id"],)
+            )
+        )
+    return told, str(found[0]["body"])
+
+
+def test_a_summary_with_several_askers_tells_each_of_them_once_and_the_wait_goes_to_the_oldest(
+    client: TestClient,
+) -> None:
+    """CL-886: routing wakes the assignee only; every other asker whose round is in the summary is
+    told once by its own id. The wait after the send is the oldest round's asker (documented)."""
+    # one of the askers is the assignee, and the press lead asks two rounds (woken once)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["One?"])
+    _ask(client, key, CATALOG, ["Two?"])
+    _ask(client, key, PRESS_LEAD, ["Three?"])
+    for position in (1, 2, 3):
+        _answer(client, key, position, "Yes.")
+    told, text = _summary_told(client, key)
+    assert told == ["catalog-lead", "press-lead"] and "@" not in text
+    assert _waiting_on(client, key) == "press-lead"
+    # two askers who are not the assignee
+    other = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, other, NEWS, ["News?"])
+    _ask(client, other, PRESS_LEAD, ["Press?"])
+    _answer(client, other, 1, "A.")
+    _answer(client, other, 2, "B.")
+    told, _ = _summary_told(client, other)
+    assert told == ["catalog-lead", "loop-lead", "press-lead"]
+    assert _waiting_on(client, other) == "loop-lead"
+
+
+def test_the_summary_a_withdraw_sends_tells_its_askers_too_and_not_the_withdrawn_round(
+    client: TestClient,
+) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["One?"])
+    _ask(client, key, NEWS, ["Two?"])
+    gone = _ask(client, key, CATALOG, ["Three?"])  # the assignee's own round is withdrawn
+    _answer(client, key, 1, "A.")
+    _answer(client, key, 2, "B.")
+    as_(client, PERSON)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{gone}/withdraw").status_code == 200
+    told, _ = _summary_told(client, key)
+    assert told == ["catalog-lead", "loop-lead", "press-lead"]  # catalog by routing, once

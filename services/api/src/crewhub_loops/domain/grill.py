@@ -431,7 +431,8 @@ def withdraw_round(
 
 
 def _tell_asker(tx: Tx, ticket: sqlite3.Row, comment_id: str, actor_id: str, asker_id: str) -> None:
-    """One delivery of the withdraw note to the round's asker, by its exact id (never a parsed
+    """One delivery of the withdraw note (CL-813) or of a summary (CL-886) to the round's asker,
+    by its exact id (never a parsed
     `@mention`, which grants no comment standing either): only when someone else withdrew, the
     asker still has standing on the ticket (its assignee, a member agent or the lead, an operator)
     and receives deliveries, the ticket is not held, and routing did not reach it already."""
@@ -527,7 +528,9 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
     (a withdraw sends what is left, CL-813) the summary is no reply of the person, so no Review
     ticket moves back and no wait is cleared by it. The wait moves to the asker only when there
     is none, or when it is a round's own (`_round_of_wait`) AND `waits.may_withdraw` lets the
-    withdrawer take that wait back; otherwise it stays exactly as it is."""
+    withdrawer take that wait back; otherwise it stays exactly as it is. The wait goes to the asker
+    of the OLDEST round in the summary; every asker in it is told by a delivery (CL-886), but only
+    that one holds the wait."""
     reply = withdrawer is None
     rows = tx.query(
         "SELECT g.*, a.body_text AS answer FROM ticket_grill g"
@@ -564,6 +567,10 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
             "UPDATE ticket_grill SET sent_at = ? WHERE question_comment_id = ?",
             (now, r["question_comment_id"]),
         )
+    # CL-886: routing wakes the assignee only; every OTHER asker whose round is in this summary is
+    # told once by its exact id (an asker of two rounds once, the assignee never twice)
+    for asker_id in dict.fromkeys(str(r["asker_id"]) for r in rows):
+        _tell_asker(tx, get_ticket(tx, str(ticket["id"])), str(summary["id"]), actor_id, asker_id)
     fresh = get_ticket(tx, str(ticket["id"]))
     if withdrawer is not None:
         if fresh["waiting_on_id"] is None or (

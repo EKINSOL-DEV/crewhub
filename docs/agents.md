@@ -275,6 +275,7 @@ A question to a person must reach their **Waiting on you** list (the badge and `
   line or paragraph. The first person on that line is asked. A `?` alone, a mention in the middle of a sentence, or one in code asks nobody.
 - Only the **ticket's assignee, the project lead or an operator** can ask, only **people** are asked, and a ticket that already waits on another
   person keeps that wait (a person decides). A Done, archived or held ticket waits on nobody. Rejected or not allowed asks are plain comments.
+- When one summary of answers holds several askers' rounds, each asking agent is told once by a delivery of its own; the ticket then waits on the asker of the oldest round in the summary (CL-886).
 - It **clears** when the person replies in a comment (in any open column, as in Review), when you take it back with
   `crewhub ticket withdraw REF` (the asker, the project lead or an operator; also an admin or the person asked), or when the ticket is
   Done. The person's list shows the newest wait first. The assignment itself is the standing (no project membership row is needed: `agent_projects` is informational); an agent that is not the assignee, the lead or an operator is refused, member or not. The current assignee may also take a wait back.
