@@ -170,7 +170,9 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     """(was `agent_id` @mentioned on this ticket, was the search bounded). Evidence is the TEXT
     of the bodies (a mention is plain `@handle` text outside code: there is no mention node and no
     mention table), never the deliveries a mention made. Only comment roads ask (a mention is a
-    comment-only standing). Bounded: the ticket body, and of its newest `MENTION_COMMENTS_WINDOW`
+    comment-only standing). A grill SUMMARY (`grill_summaries`, by comment id and ticket) is never
+    evidence, not even after an edit: it copies others' words (CL-886); a real mention belongs in
+    its own comment. Bounded: the ticket body, and of its newest `MENTION_COMMENTS_WINDOW`
     comments at most `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`."""
     from crewhub_loops.domain.routing import extract_mention_handles
 
@@ -196,6 +198,8 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
         "  SELECT body_text, body_json, row_number() OVER (ORDER BY created_at DESC) AS n"
         "  FROM (SELECT body_text, body_json, created_at FROM comments"
         "        WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
+        "        AND NOT EXISTS (SELECT 1 FROM grill_summaries g WHERE g.comment_id = comments.id"
+        "                        AND g.ticket_id = comments.ticket_id)"
         "        ORDER BY created_at DESC LIMIT ?))"
         " WHERE n > ? OR instr(substr(body_text, 1, ?), ?) > 0 LIMIT ?",
         (

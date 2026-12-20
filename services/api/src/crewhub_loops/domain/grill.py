@@ -12,7 +12,6 @@ not sent yet are marked, lose their buttons, refuse an answer and are never sent
 stay."""
 
 import json
-import re
 import sqlite3
 from typing import Any
 
@@ -30,7 +29,7 @@ from crewhub_loops.domain.common import (
     load_party,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.routing import MENTION_RE, Route
+from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.sanitize import sanitize_doc
@@ -41,32 +40,7 @@ from crewhub_loops.timeutil import now_iso
 SUMMARY_TITLES = ("Answers to the grill: ", "Answers to the questions: ")
 
 
-# every `@handle` that could be read as a mention in ANY context: the router's own pattern without
-# its lookbehind (once a handle is set apart, its neighbour changes, so the lookbehind must not
-# decide what is set apart). Derived, never written again here: the handle shape has one home.
-_HANDLE = re.compile(MENTION_RE.pattern.replace(r"(?<![\w@/.-])", ""))
-
-
-def _runs(line: str, inert: bool) -> list[dict[str, Any]]:
-    """The text runs of one line. `inert` (CL-886): every `@handle` is set in a `code` mark, which
-    `routing.extract_mention_handles` (the router and the write boundary's judge) never reads, so
-    the stored summary of copied words can never give a handle's agent a delivery or standing; the
-    words themselves stay in the text."""
-    if not inert:
-        return [{"type": "text", "text": line}]
-    runs: list[dict[str, Any]] = []
-    at = 0
-    for found in _HANDLE.finditer(line):
-        if found.start() > at:
-            runs.append({"type": "text", "text": line[at : found.start()]})
-        runs.append({"type": "text", "text": found.group(), "marks": [{"type": "code"}]})
-        at = found.end()
-    if at < len(line):
-        runs.append({"type": "text", "text": line[at:]})
-    return runs
-
-
-def _text(text: str, *, bold: str = "", inert: bool = False) -> list[dict[str, Any]]:
+def _text(text: str, *, bold: str = "") -> list[dict[str, Any]]:
     """The paragraphs of a plain text (one per non-empty line); `bold` leads the first one."""
     lines = [line.strip() for line in text.splitlines() if line.strip()] or [""]
     paragraphs: list[dict[str, Any]] = []
@@ -75,7 +49,7 @@ def _text(text: str, *, bold: str = "", inert: bool = False) -> list[dict[str, A
         if i == 0 and bold:
             runs.append({"type": "text", "text": bold, "marks": [{"type": "bold"}]})
         if line:
-            runs.extend(_runs(line, inert))
+            runs.append({"type": "text", "text": line})
         paragraphs.append({"type": "paragraph", "content": runs})
     return paragraphs
 
@@ -577,10 +551,8 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
     # looks like a key can never stop the round from being sent
     for r in rows:
         # (`redact_copied` never makes a text longer: the summary is never longer than before)
-        paragraphs += _text(
-            redact_copied(str(r["question"])), bold=f"{r['position']}. ", inert=True
-        )
-        paragraphs += _text(redact_copied(str(r["answer"])), inert=True)
+        paragraphs += _text(redact_copied(str(r["question"])), bold=f"{r['position']}. ")
+        paragraphs += _text(redact_copied(str(r["answer"])))
     body, text = _envelope(paragraphs)
     summary = comments.create_comment_in_tx(
         tx,
