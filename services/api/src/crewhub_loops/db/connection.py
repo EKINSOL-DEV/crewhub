@@ -4,9 +4,7 @@ Writes go through `Database.write()`: `BEGIN IMMEDIATE` … `COMMIT`, rolled bac
 """
 
 import asyncio
-import contextlib
 import logging
-import os
 import sqlite3
 import sys
 import threading
@@ -93,33 +91,25 @@ def block_owner() -> object:
 # CL-885: set by the plugin SDK (`ctx.write()`'s entry, and around `ctx.comment()`,
 # `ctx.host_task()`, `ctx.host_task_result()`) to the plugin's id. A write block opened while one
 # of the same Database is open on this thread is REFUSED for such a caller (the plugin's 409);
-# for a core caller it is only OBSERVED for now (`nested_write_observed`, once per pair of call
-# sites per process) and goes on exactly as before. Core refuses in a later change, after prod
-# showed no observation.
+# for a core caller it is REFUSED as well (a `NestedWriteBlockError`, a 500), after ONE ERROR line
+# per pair of call sites per process (`nested_write_refused`): the prod safety net, because the
+# static search for core nesting resolves only some calls.
 plugin_writer: ContextVar[str | None] = ContextVar("plugin_writer", default=None)
-OBSERVED_WORD = "nested_write_observed"
+REFUSED_WORD = "nested_write_refused"
 _observed: set[tuple[str, str]] = set()  # the (outer site, inner site) pairs already logged
 _observed_lock = threading.Lock()  # one process-wide check-and-add (each Database has its own lock)
-_SKIP_FILES = frozenset({__file__, contextlib.__file__})
-_TX_FILE = os.path.join("domain", "tx.py")
+_SKIP_MODULES = frozenset({__name__, "contextlib", "crewhub_loops.domain.tx"})
 
 
 def _call_site() -> str:
-    """The first frame outside this module, `contextlib` and `write_tx`: `path:line`, the path
-    from the package (or the tests) on, never a home folder."""
+    """The first frame outside this module, `contextlib` and `write_tx`, found by MODULE name, never
+    by file name (a frozen build gives `co_filename` and `__file__` different forms):
+    `module::function`. A frame without a `__name__` (exec, a callback from C) is never skipped and
+    reads `?`."""
     frame = sys._getframe(1)  # noqa: SLF001 - a cheap walk of a few frames
-    while frame.f_back is not None and (
-        frame.f_code.co_filename in _SKIP_FILES or frame.f_code.co_filename.endswith(_TX_FILE)
-    ):
+    while frame.f_back is not None and frame.f_globals.get("__name__") in _SKIP_MODULES:
         frame = frame.f_back
-    name = frame.f_code.co_filename.replace(os.sep, "/")
-    for marker in ("/crewhub_loops/", "/tests/"):
-        if marker in name:
-            name = marker[1:] + name.rsplit(marker, 1)[1]
-            break
-    else:
-        name = name.rsplit("/", 1)[-1]
-    return f"{name}:{frame.f_lineno}"
+    return f"{frame.f_globals.get('__name__') or '?'}::{frame.f_code.co_qualname}"
 
 
 def _safe_site() -> str:
@@ -130,10 +120,10 @@ def _safe_site() -> str:
         return "?"
 
 
-def _observe(outer: str, other_task: bool) -> None:
-    """CL-885: one WARNING line per process for each pair of call sites. NEVER raises: a failing
-    logger (a handler or a filter that raises) must not turn the write it observes into an error,
-    let alone roll back a block that would commit."""
+def _log_refused(outer: str, other_task: bool) -> None:
+    """CL-885: one ERROR line per process for each pair of call sites: the two functions only,
+    never a statement or a value. NEVER raises: a failing logger (a handler or a filter that
+    raises) must not change the refusal that follows."""
     try:
         inner = _call_site()
         with _observed_lock:
@@ -141,20 +131,19 @@ def _observe(outer: str, other_task: bool) -> None:
                 return
             _observed.add((outer, inner))
         kind = "another task's block held across an await" if other_task else "a nested block"
-    except Exception:  # noqa: BLE001 - the observation never changes what the write does
+    except Exception:  # noqa: BLE001 - the log line never changes what the write does
         return
     try:  # the log call itself: EVERYTHING it raises stays here (a filter or handler may raise
         # even a BaseException such as CancelledError; there is no await in it, so nothing else can)
-        logger.warning(
+        logger.error(
             "%s: a write block was opened while another of the same database is open on this"
-            " thread (%s; outer opened at %s, inner at %s); it goes on as before, not refused yet"
-            " (CL-885)",
-            OBSERVED_WORD,
+            " thread (%s; outer %s, inner %s); refused (CL-885)",
+            REFUSED_WORD,
             kind,
             outer,
             inner,
         )
-    except BaseException:  # noqa: BLE001, S110 - the commit path never sees a logging failure
+    except BaseException:  # noqa: BLE001, S110 - the refusal never sees a logging failure
         pass
 
 
@@ -169,10 +158,10 @@ AWAIT_SENTENCE = (
 
 
 class NestedWriteBlockError(RuntimeError):
-    """CL-885: `Database.write()` opened by a PLUGIN caller (`plugin_writer`) while a write block
-    of the SAME Database is open on this thread, refused before `BEGIN`; the SDK turns it into the
-    plugin's 409. `other_task`: the open block belongs to another asyncio task (it was held across
-    an await), not to the caller."""
+    """CL-885: `Database.write()` opened while a write block of the SAME Database is open on this
+    thread, refused before `BEGIN`; for a PLUGIN caller (`plugin_writer`) the SDK turns it into the
+    plugin's 409, for a core caller it is the 500 (a programming error). `other_task`: the open
+    block belongs to another asyncio task (it was held across an await), not to the caller."""
 
     def __init__(self, *, other_task: bool) -> None:
         super().__init__(AWAIT_SENTENCE if other_task else NESTED_SENTENCE)
@@ -295,16 +284,17 @@ class Database:
         `outcome`, when given, gets `dropped = True` if a read request's commit guard dropped the
         write: the caller must then run none of its after-commit effects."""
         with self.lock:
-            # CL-885: a second block is refused (a plugin) or observed (core) before BEGIN, whatever
-            # `in_transaction` says (SQLite may have rolled the open block back already: a BEGIN
-            # would then commit the inner write on its own)
+            # CL-885: a second block is refused (a plugin: its 409; core: logged once, then raised)
+            # before BEGIN, whatever `in_transaction` says (SQLite may have rolled the open block
+            # back already: a BEGIN would then commit the inner write on its own)
             block = self._write_block
             owner = block_owner()
             if block.sites:  # a block of this connection is open on this thread
                 other_task = owner not in block.sites  # every open block is another task's
                 if plugin_writer.get() is not None:  # a plugin: refused before BEGIN
                     raise NestedWriteBlockError(other_task=other_task)
-                _observe(block.outer_site(owner), other_task)  # core: observed, goes on as before
+                _log_refused(block.outer_site(owner), other_task)  # core: last, after the plugin
+                raise NestedWriteBlockError(other_task=other_task)
             mine = block.sites.setdefault(owner, [])
             mine.append(_safe_site())
             try:
