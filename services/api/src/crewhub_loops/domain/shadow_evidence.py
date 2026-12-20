@@ -255,14 +255,15 @@ WINDOW_LIMIT: Final = (
 class Window:
     """`start_boot`: the first boot of the run of finished, clean boots that ends the evidence
     (None: there is none). `missing`: the (hook, kind) pairs of `REQUIRED_COVERAGE` with no
-    COMPARED answer (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything in
-    the run that is not an `equal`: a `differ`, a `missing`, an `error`, a `skipped`. `ready`: a
-    run exists, nothing is missing and nothing failed. `WINDOW_LIMIT` says what even a ready window
-    does not prove."""
+    COMPARED answer (equal or differ) in that run. `failed`: (hook, kind, outcome) of everything
+    in the run, and in the boot that is running now, that is not an `equal` (a taint of the
+    running boot is `("", "taint", reason)`). `ready`: a run exists, nothing is missing and
+    nothing failed. `limit` is what even a ready window does not prove, for the owner's card."""
 
     start_boot: int | None
     missing: tuple[tuple[str, str], ...]
     failed: tuple[tuple[str, str, str], ...] = ()
+    limit: str = WINDOW_LIMIT
 
     @property
     def ready(self) -> bool:
@@ -272,29 +273,30 @@ class Window:
 COMPARED = ("equal", "differ")  # the outcomes that are a comparison; the rest is never evidence
 
 
-def window(reader: Reader) -> Window:
-    """Read the counters (never writes). A boot is ELIGIBLE when it ended with its clean stop mark,
+def window(reader: Reader, running: int | None = None) -> Window:
+    """Read the counters (never writes). `running`: the boot id of THIS process's own shadow, the
+    one boot that may be unfinished. A boot is ELIGIBLE when it ended with its clean stop mark,
     holds no taint, and compared (equal or differ) something for EACH of the four hooks in that
-    same boot. The window is the run of consecutive eligible boots that ends at the latest finished
-    boot (a boot that is still running is not judged yet); any boot that is not eligible, a
-    crashed one included, ends the run and restarts the window after it. Coverage and failures are
-    counted over that run only."""
+    same boot. The window is the run of consecutive eligible boots that ends at the latest boot
+    before `running`; every other boot without a stop mark (a crash, a failed start, a tainted
+    stop: they look the same) is NOT eligible, ends the run and restarts the window after it. The
+    running boot is not judged for coverage, but a taint or a non-equal answer on it blocks the
+    window too: what is known is never discarded. Coverage and failures count over the run."""
     boots = [
         (int(r["boot_id"]), r["stopped_at"] is not None)
         for r in reader.query(
             "SELECT boot_id, stopped_at FROM builtin_shadow_boots ORDER BY 1 DESC"
         )
+        if running is None or int(r["boot_id"]) != running
     ]
-    if boots and not boots[0][1]:
-        boots = boots[1:]  # the running boot: not finished, so not judged
     tainted = {
         int(r["boot_id"])
         for r in reader.query(
             "SELECT DISTINCT boot_id FROM builtin_shadow_taints WHERE feature_id = 'watchdog-nudge'"
         )
     }
-    hooks_of: dict[int, set[str]] = {}
     marks_ok = ",".join("?" for _ in COMPARED)
+    hooks_of: dict[int, set[str]] = {}
     for r in reader.query(
         "SELECT DISTINCT boot_id, hook FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"  # noqa: S608
         f" AND outcome IN ({marks_ok})",
@@ -308,19 +310,29 @@ def window(reader: Reader) -> Window:
         else:
             break
     every = tuple((h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds)
-    if not run:
-        return Window(None, every)
-    marks = ",".join("?" for _ in run)
+    judged = list(run) + ([running] if running is not None else [])
     seen: set[tuple[str, str]] = set()
     failed: list[tuple[str, str, str]] = []
-    for r in reader.query(
-        "SELECT hook, kind, outcome FROM builtin_shadow WHERE feature_id = 'watchdog-nudge'"  # noqa: S608
-        f" AND boot_id IN ({marks}) GROUP BY hook, kind, outcome ORDER BY hook, kind, outcome",
-        tuple(run),
-    ):
-        pair = (str(r["hook"]), str(r["kind"]))
-        if r["outcome"] in COMPARED:
-            seen.add(pair)
-        if r["outcome"] != "equal":
-            failed.append((*pair, str(r["outcome"])))
-    return Window(min(run), tuple(pair for pair in every if pair not in seen), tuple(failed))
+    if judged:
+        marks = ",".join("?" for _ in judged)
+        for r in reader.query(
+            "SELECT boot_id, hook, kind, outcome FROM builtin_shadow"  # noqa: S608
+            f" WHERE feature_id = 'watchdog-nudge' AND boot_id IN ({marks})"
+            " GROUP BY boot_id, hook, kind, outcome ORDER BY hook, kind, outcome",
+            tuple(judged),
+        ):
+            pair = (str(r["hook"]), str(r["kind"]))
+            if r["outcome"] in COMPARED and int(r["boot_id"]) != running:
+                seen.add(pair)
+            if r["outcome"] != "equal" and (*pair, str(r["outcome"])) not in failed:
+                failed.append((*pair, str(r["outcome"])))
+    if running is not None:
+        for r in reader.query(
+            "SELECT DISTINCT reason FROM builtin_shadow_taints WHERE boot_id = ?"
+            " AND feature_id = 'watchdog-nudge' ORDER BY reason",
+            (running,),
+        ):
+            failed.append(("", "taint", str(r["reason"])))
+    if not run:
+        return Window(None, every, tuple(failed))
+    return Window(min(run), tuple(p for p in every if p not in seen), tuple(failed))

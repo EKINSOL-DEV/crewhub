@@ -828,13 +828,47 @@ def test_the_window_is_a_run_of_clean_boots_that_each_compared_all_four_hooks(db
     assert ev.window(db).start_boot is None and list(ev.window(db).missing) == EVERY
     one = good_boot(db)
     assert ev.window(db).ready and ev.window(db).start_boot == one
-    running = ev.start_boot(db)  # a boot still running is not judged: the run stays
+    running = ev.start_boot(db)  # this process's own boot: it is not judged, the run stays
+    assert ev.window(db, running).ready and ev.window(db, running).start_boot == one
+    assert not ev.window(db).ready  # the same boot seen by a reader that does not know it is ours
     tick_seen(db, running, [("on_observation", "nudge")], "missing")
-    assert ev.window(db).ready and ev.window(db).start_boot == one
+    assert not ev.window(db, running).ready  # what it already lost blocks the window now
     finished(db, running)  # it ends having compared nothing: not eligible, the window restarts
     assert ev.window(db).start_boot is None and not ev.window(db).ready
     two = good_boot(db)
     assert ev.window(db).start_boot == two and ev.window(db).ready
+
+
+def test_a_running_boot_with_a_taint_or_a_differ_blocks_the_window_too(db: Database):
+    good_boot(db)
+    running = ev.start_boot(db)
+    assert ev.window(db, running).ready
+    tick_seen(db, running, [("compose_nudge", "stall")], "differ")
+    got = ev.window(db, running)
+    assert not got.ready and ("compose_nudge", "stall", "differ") in got.failed
+    other = ev.start_boot(db)  # a second running boot id that holds only a taint
+    with write_tx(db) as tx:
+        ev.add_taint(tx, other, "watchdog-nudge", "budget")
+    got = ev.window(db, other)
+    assert not got.ready and ("", "taint", "budget") in got.failed
+
+
+def test_an_unfinished_boot_that_is_not_ours_is_unclean_and_its_evidence_is_never_discarded(
+    db: Database,
+):
+    good_boot(db)
+    crashed = ev.start_boot(db)  # no stop mark: a crash, a failed start and a tainted stop look so
+    tick_seen(db, crashed, EVERY)
+    tick_seen(db, crashed, [("compose_nudge", "stall")], "differ")
+    with write_tx(db) as tx:
+        ev.add_taint(tx, crashed, "watchdog-nudge", "worker_failed")
+    now = ev.window(db, ev.start_boot(db))
+    assert now.start_boot is None and not now.ready  # the crashed boot ended the run
+    assert ev.window(db).start_boot is None
+
+
+def test_the_window_carries_the_owners_limit_as_a_field(db: Database):
+    assert ev.window(db).limit == ev.WINDOW_LIMIT
 
 
 def test_the_window_counts_only_a_comparison_and_lists_what_failed(db: Database):
