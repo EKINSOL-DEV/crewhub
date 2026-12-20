@@ -144,8 +144,11 @@ def create_comment_in_tx(
     extra: CommentHook | None = None,
     route: bool = True,
     held: bool = False,
+    mentions: bool = True,
 ) -> sqlite3.Row:
     """`create_comment` inside the caller's transaction (a grill posts its questions in one).
+    `mentions=False`: the text is routed to the ticket's assignee as always but its `@handles` wake
+    nobody (a text that COPIES other people's words, CL-886: a handle in an answer is inert).
     `held`: the comment answers no wait: it clears no wait and moves no Review ticket (a person's
     answer to a question of a round, kept back; the note of a withdrawn round, CL-813, which is
     still routed)."""
@@ -166,7 +169,7 @@ def create_comment_in_tx(
         ticket_id=str(ticket["id"]),
         payload={"commentId": comment_id, "parentId": parent_id},
     )
-    mentioned = mentioned_parties(tx, body_text, body)
+    mentioned = mentioned_parties(tx, body_text, body) if mentions else []
     actor = require_party(tx, actor_id)
     if actor.kind == "agent":
         if auto_assign_lead(tx, ticket, actor_id, bump_version=True) and is_subtask(ticket):

@@ -170,8 +170,11 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     """(was `agent_id` @mentioned on this ticket, was the search bounded). Evidence is the TEXT
     of the bodies (a mention is plain `@handle` text outside code: there is no mention node and no
     mention table), never the deliveries a mention made. Only comment roads ask (a mention is a
-    comment-only standing). Bounded: the ticket body, and of its newest `MENTION_COMMENTS_WINDOW`
-    comments at most `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`."""
+    comment-only standing). A grill SUMMARY (`grill_summaries`, by comment id and ticket) is never
+    evidence, not even after an edit: it copies others' words (CL-886); a real mention belongs in
+    its own comment. It still COUNTS in the window and the cap, exactly as on develop. Bounded: the
+    ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
+    `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`."""
     from crewhub_loops.domain.routing import extract_mention_handles
 
     needle = "@" + agent_id
@@ -192,11 +195,13 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     for row in reader.query(
         "SELECT n, CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
         " CASE WHEN n > ? THEN NULL ELSE length(body_text) END AS full_length,"
-        " CASE WHEN n <= ? AND length(body_json) <= ? THEN body_json END AS j FROM ("
-        "  SELECT body_text, body_json, row_number() OVER (ORDER BY created_at DESC) AS n"
-        "  FROM (SELECT body_text, body_json, created_at FROM comments"
+        " CASE WHEN n <= ? AND length(body_json) <= ? THEN body_json END AS j,"
+        " EXISTS (SELECT 1 FROM grill_summaries g WHERE g.comment_id = o.id"
+        "         AND g.ticket_id = ?) AS summary FROM ("
+        "  SELECT id, body_text, body_json, row_number() OVER (ORDER BY created_at DESC) AS n"
+        "  FROM (SELECT id, body_text, body_json, created_at FROM comments"
         "        WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
-        "        ORDER BY created_at DESC LIMIT ?))"
+        "        ORDER BY created_at DESC LIMIT ?)) o"
         " WHERE n > ? OR instr(substr(body_text, 1, ?), ?) > 0 LIMIT ?",
         (
             MENTION_COMMENTS_WINDOW,
@@ -204,6 +209,7 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             MENTION_COMMENTS_WINDOW,
             MENTION_COMMENTS_WINDOW,
             MENTION_JSON_MAX,
+            ticket["id"],  # the summary mark
             ticket["id"],
             MENTION_COMMENTS_WINDOW + 1,
             MENTION_COMMENTS_WINDOW,
@@ -221,6 +227,8 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             continue
         if int(row["full_length"]) > MENTION_TEXT_MAX:
             bounded = True
+        if row["summary"]:
+            continue  # a grill summary copies others' words: it counted above, it is no evidence
         candidates.append((str(row["t"]), row["j"]))
     for text, raw in candidates:
         try:

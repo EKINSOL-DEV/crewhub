@@ -321,3 +321,263 @@ def test_a_withdraw_send_moves_a_wait_only_for_one_who_may_take_it_back(client: 
     assert sent.status_code == 200 and sent.json()["grill"]["unsent"] == 0, sent.text
     assert len(_summaries(client, key)) == 1
     assert _waiting_on(client, key) == OWNER_ID
+
+
+# who may ask: the assignee, the project lead (`press-lead`) or an operator (`loop-lead`)
+NEWS = Principal(
+    id="loop-lead",
+    kind="agent",
+    display_name="loop-lead",
+    via="key",
+    agent_role="lead",
+    operator=True,
+)
+
+
+def _summary_told(
+    client: TestClient, key: str, nth: int = 0, of: int = 1
+) -> tuple[list[tuple[str, str]], str]:
+    """(recipient, reason) of every delivery of the ticket's `nth` summary (of `of` of them), sorted,
+    duplicates kept, and its text."""
+    as_(client, PERSON)
+    found = [
+        c
+        for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]
+        if "Answers to the questions" in str(c["body"])
+    ]
+    assert len(found) == of
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        told = sorted(
+            (str(r[0]), str(r[1]))
+            for r in conn.execute(
+                "SELECT recipient_id, reason FROM deliveries WHERE comment_id = ?",
+                (found[nth]["id"],),
+            )
+        )
+    return told, str(found[nth]["body"])
+
+
+def test_a_summary_with_several_askers_tells_each_of_them_once_and_the_wait_goes_to_the_oldest(
+    client: TestClient,
+) -> None:
+    """CL-886: routing wakes the assignee only (reason `comment`, as always); every other asker
+    whose round is in the summary is told once by its own id, also with reason `comment`. The wait
+    after the send is the oldest round's asker (documented)."""
+    # one of the askers is the assignee, and the press lead asks two rounds (woken once)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["One?"])
+    _ask(client, key, CATALOG, ["Two?"])
+    _ask(client, key, PRESS_LEAD, ["Three?"])
+    for position in (1, 2, 3):
+        _answer(client, key, position, "Yes.")
+    told, text = _summary_told(client, key)
+    assert told == [("catalog-lead", "comment"), ("press-lead", "comment")] and "@" not in text
+    assert _waiting_on(client, key) == "press-lead"
+    # two askers who are not the assignee
+    other = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, other, NEWS, ["News?"])
+    _ask(client, other, PRESS_LEAD, ["Press?"])
+    _answer(client, other, 1, "A.")
+    _answer(client, other, 2, "B.")
+    told, _ = _summary_told(client, other)
+    assert told == [
+        ("catalog-lead", "comment"),
+        ("loop-lead", "comment"),
+        ("press-lead", "comment"),
+    ]
+    assert _waiting_on(client, other) == "loop-lead"
+
+
+def _standing(client: TestClient, key: str, handle: str) -> tuple[bool, str]:
+    """What the write boundary's JUDGE says about an agent with no other standing on the ticket,
+    for a comment (the judge reads the stored text of the ticket's comments, not deliveries)."""
+    from crewhub_loops.auth import write_boundary
+    from crewhub_loops.domain.tickets import get_ticket
+
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = get_ticket(db, key)
+    who = Principal(id=handle, kind="agent", display_name=handle, via="key", agent_role="lead")
+    got = write_boundary.judge(db, who, str(ticket["project_id"]), ticket, comment_only=True)
+    return got.allowed, got.leg
+
+
+# a handle INSIDE code (inert in the original), one OUTSIDE it (a mention of THIS comment)
+RICH = "`@outsider-a` thanks, @outsider-b may look"
+
+
+def _rich_answer(client: TestClient, key: str, position: int, markdown: str = RICH) -> None:
+    as_(client, PERSON)
+    saved = client.post(
+        f"/api/tickets/{key}/grill/{position}/answer", json={"bodyMarkdown": markdown}
+    )
+    assert saved.status_code == 200, saved.text
+
+
+def _summary_id(client: TestClient, key: str) -> str:
+    as_(client, PERSON)
+    (found,) = [
+        c
+        for c in client.get(f"/api/tickets/{key}/comments").json()["comments"]
+        if "Answers to the questions" in str(c["body"])
+    ]
+    return str(found["id"])
+
+
+def test_a_summary_never_gives_standing_to_a_handle_in_a_copied_answer(client: TestClient) -> None:
+    """The summary copies the person's words as plain text, so a handle the person set in CODE is
+    live in the stored summary. The write boundary's JUDGE reads stored text, so the summary itself
+    is never evidence (`grill_summaries`), on the reply path and on the path a withdraw sends. The
+    handle OUTSIDE code is a mention in the person's own original comment: its agent has standing
+    from THAT comment, as before. The assignee's delivery is the same recipient and reason."""
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["Who?"])
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    _rich_answer(client, key, 1)
+    told, text = _summary_told(client, key)
+    assert "@outsider-a" in text  # the copied words are in the summary
+    assert told == [("catalog-lead", "comment"), ("press-lead", "comment")]  # no mention delivery
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _standing(client, key, "outsider-b") == (True, "mention")  # its own original comment
+    other = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, other, PRESS_LEAD, ["Who?"])
+    gone = _ask(client, other, NEWS, ["Later?"])
+    _rich_answer(client, other, 1)
+    as_(client, PERSON)
+    assert client.post(f"/api/tickets/{other}/grill/rounds/{gone}/withdraw").status_code == 200
+    told, _ = _summary_told(client, other)
+    assert told == [("catalog-lead", "comment"), ("press-lead", "comment")]
+    assert _standing(client, other, "outsider-a") == (False, "no_standing")
+    assert _standing(client, other, "outsider-b") == (True, "mention")
+
+
+def test_a_summary_too_long_for_the_judges_json_reading_gives_no_standing_either(
+    client: TestClient,
+) -> None:
+    """Above 60,000 characters the judge reads the plain text instead of the doc (which is where
+    a code mark would have been)."""
+    key = _press_ticket(client, assignee="catalog-lead")
+    as_(client, PRESS_LEAD)
+    posted = client.post(
+        f"/api/tickets/{key}/grill", json={"questions": [f"Q{n} " + "q" * 1990 for n in range(9)]}
+    )
+    assert posted.status_code == 201, posted.text
+    for n in range(1, 10):
+        _rich_answer(client, key, n, ("`@outsider-a` " if n == 1 else "") + "a" * 4980)
+    told, text = _summary_told(client, key)
+    assert len(text) > 60_000
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def test_a_summary_edited_as_plain_markdown_still_gives_no_standing(client: TestClient) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["Who?"])
+    _answer(client, key, 1, "Fine.")
+    summary = _summary_id(client, key)
+    as_(client, PERSON)  # the summary is the person's own comment: they may edit it
+    edited = client.patch(
+        f"/api/comments/{summary}",
+        json={"bodyMarkdown": "Answers to the questions: @outsider-e please look"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert _standing(client, key, "outsider-e") == (False, "no_standing")
+
+
+def test_a_handle_in_a_question_is_a_mention_of_the_questions_own_comment_only(
+    client: TestClient,
+) -> None:
+    """The question comment is the agent's own normal comment: a mention there is real and stays.
+    The summary that copies the question adds nothing to it and takes nothing from it."""
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["Should @outsider-q join?"])
+    assert _standing(client, key, "outsider-q") == (True, "mention")
+    _answer(client, key, 1, "Yes.")
+    _summary_id(client, key)
+    assert _standing(client, key, "outsider-q") == (True, "mention")  # from the question comment
+
+
+def test_a_normal_comment_with_a_mention_on_the_same_ticket_still_gives_standing(
+    client: TestClient,
+) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["Who?"])
+    _answer(client, key, 1, "Fine.")  # the ticket has a summary now
+    as_(client, PERSON)
+    said = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": "@outsider-n look"})
+    assert said.status_code == 201, said.text
+    assert _standing(client, key, "outsider-n") == (True, "mention")
+    assert _standing(client, key, "outsider-z") == (False, "no_standing")
+
+
+def test_a_withdrawn_round_and_an_earlier_sent_round_are_not_told_by_a_later_summary(
+    client: TestClient,
+) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["Early?"])
+    _answer(client, key, 1, "Done.")  # summary 1: press-lead's round is sent
+    gone = _ask(client, key, NEWS, ["Gone?"])  # a non-assignee round, withdrawn below
+    _ask(client, key, CATALOG, ["Mine?"])
+    as_(client, PERSON)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{gone}/withdraw").status_code == 200
+    _answer(client, key, 3, "Fine.")  # summary 2: only the assignee's round is in it
+    assert _summary_told(client, key, nth=1, of=2)[0] == [("catalog-lead", "comment")]
+    assert _summary_told(client, key, nth=0, of=2)[0] == [
+        ("catalog-lead", "comment"),
+        ("press-lead", "comment"),
+    ]
+
+
+def test_the_summary_a_withdraw_sends_tells_its_askers_too(client: TestClient) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    _ask(client, key, PRESS_LEAD, ["One?"])
+    _ask(client, key, NEWS, ["Two?"])
+    gone = _ask(client, key, CATALOG, ["Three?"])  # the assignee's own round is withdrawn
+    _answer(client, key, 1, "A.")
+    _answer(client, key, 2, "B.")
+    as_(client, PERSON)
+    assert client.post(f"/api/tickets/{key}/grill/rounds/{gone}/withdraw").status_code == 200
+    told, _ = _summary_told(client, key)
+    assert told == [
+        ("catalog-lead", "comment"),
+        ("loop-lead", "comment"),
+        ("press-lead", "comment"),
+    ]  # catalog by routing, once
+
+
+def _say(client: TestClient, key: str, markdown: str) -> None:
+    as_(client, PERSON)
+    said = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": markdown})
+    assert said.status_code == 201, said.text
+
+
+def test_a_summary_still_counts_in_the_judges_window_so_an_older_mention_does_not_slide_in(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window (the newest comments) runs over ALL comments, a summary included, exactly as on
+    develop: only its evidence drops. A real mention just outside the window stays outside; a
+    filter that ran BEFORE the window's limit would slide it in and grant standing."""
+    from crewhub_loops.auth import write_boundary
+
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_WINDOW", 3)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _say(client, key, "@outsider-w a real mention, the oldest comment")
+    _ask(client, key, PRESS_LEAD, ["Who?"])  # the question comment, the answer, the summary:
+    _answer(client, key, 1, "Fine.")  # the newest three are all NOT the mention
+    assert _standing(client, key, "outsider-w") == (False, "no_standing")
+    _say(client, key, "a plain one")  # (one more comment: it stays outside as well)
+    assert _standing(client, key, "outsider-w") == (False, "no_standing")
+
+
+def test_a_summary_still_counts_toward_the_judges_match_cap_so_an_older_match_is_not_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap of matches also runs over ALL comments: the summary and the answer (both hold the
+    handle as text) are the first two matches, so the older real mention is over the cap and is
+    not read, as on develop."""
+    from crewhub_loops.auth import write_boundary
+
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_MAX", 2)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _say(client, key, "@outsider-x a real mention, the oldest comment")
+    _ask(client, key, PRESS_LEAD, ["Who?"])
+    _rich_answer(client, key, 1, "`@outsider-x` in code")  # the summary copies it as live text
+    assert _standing(client, key, "outsider-x") == (False, "no_standing")

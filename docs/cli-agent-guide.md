@@ -55,6 +55,8 @@ questions are left, their answers are sent at once. The ticket's wait stays unle
 of this ticket put is cleared; a wait on an agent, or one somebody else put, stays. The one who asked (while still a member of the project or the ticket's assignee), the project lead, an operator or an
 admin may do it. Replace a round by asking again and withdrawing the old one.
 
+The answers of the rounds go out in ONE summary comment (the last answer sends it, or a withdraw that leaves only answered questions). Every agent that asked a round in it is told once by a delivery of its own (by its id, never a parsed mention; no comment standing is granted by it, and an asker that lost its standing, or a held ticket, gets none). After the summary the ticket waits on the asker of the OLDEST round in it WHEN the existing wait may move (a wait somebody else put, or a withdraw by a member who may not take it back, stays as it is); every asker is told, only that one can hold the wait. The summary copies the person's words and wakes nobody by an `@handle` in them.
+
 ## The crewhub lead: leads and projects
 
 ```sh
