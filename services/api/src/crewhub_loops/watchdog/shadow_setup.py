@@ -241,9 +241,14 @@ def compose_item(raw: ShadowCompose) -> Item:
 
 
 def planned_kind(raw: ShadowPlanned) -> str:
-    """`planned`: at least one candidate is due. `planned_idle`: none is (an empty pass, or only
-    tickets that have not waited their threshold yet): the built-in must make no notice."""
-    return "planned" if raw.agent or raw.coordinator else "planned_idle"
+    """`planned`: a candidate is due. `planned_idle`: the pass is truly empty (no candidate of any
+    kind). `planned_held`: only tickets below their threshold, none with a free recipient. The
+    kinds `planned_early_agent` / `planned_early_coord` are set by the producer, one per level."""
+    if raw.kind:
+        return raw.kind
+    if raw.agent or raw.coordinator:
+        return "planned"
+    return "planned_held" if raw.early_agent or raw.early_coordinator else "planned_idle"
 
 
 def planned_item(raw: ShadowPlanned) -> Item:

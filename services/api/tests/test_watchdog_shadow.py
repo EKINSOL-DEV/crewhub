@@ -868,12 +868,14 @@ def test_an_unfinished_boot_that_is_not_ours_is_unclean_and_its_evidence_is_neve
 
 
 def test_a_window_needs_the_idle_planned_pass_as_well_as_a_planned_notice(db: Database):
-    only_notices = [p for p in EVERY if p != ("on_planned_scan", "planned_idle")]
-    good_boot(db, only_notices)  # every other case compared, the pass with nothing due never
-    got = ev.window(db)
-    assert not got.ready and got.missing == (("on_planned_scan", "planned_idle"),)
-    good_boot(db)
-    assert ev.window(db).ready
+    for kind in ("planned_idle", "planned_early_agent", "planned_early_coord"):
+        db = Database(":memory:")
+        migrated(db)
+        good_boot(db, [p for p in EVERY if p != ("on_planned_scan", kind)])
+        got = ev.window(db)  # every other case compared, this one never
+        assert not got.ready and got.missing == (("on_planned_scan", kind),)
+        good_boot(db)
+        assert ev.window(db).ready
 
 
 def test_the_window_carries_the_owners_limit_as_a_field(db: Database):
@@ -1103,11 +1105,13 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         watchdog.ShadowPlanned, "__init__", lambda self, **kw: (_ for _ in ()).throw(KeyError("x"))
     )
-    tx = SimpleNamespace()
+    queried: list[str] = []
+    tx = SimpleNamespace(query=lambda sql, params=(): queried.append(sql) or [])  # a working stub
     watchdog._shadow_planned(  # type: ignore[arg-type]
         tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
-        late=[{"key": "CL-1", "since": "s"}], lead="", windows={}, early_late=[], nudging=set(),
+        late=[{"key": "CL-1", "since": "s"}], lead="", windows={}, nudging=set(),
     )  # fmt: skip
+    assert len(queried) == 2  # both early reads ran: the loss comes from the constructor
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
 
 
@@ -1344,9 +1348,13 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
 
 def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
     assert ev.WINDOW_LIMIT == (
-        "the window compares the built-in's answer on the cases core offers, and the Planned pass"
-        " (its 30 and 120 minute thresholds, also for tickets not yet due and for a pass with"
-        " nothing due); the grouping of the notice lines and the stall decisions core does not"
+        "the window compares the built-in's answer on the cases core offers. Of the Planned pass it"
+        " proves the built-in's below-threshold test on the tickets core selects, per level, where"
+        " such tickets occurred with a recipient free to be told (at most 200 per level per pass;"
+        " more taints the boot); the 30 and 120 minutes, the minutes waited, the choice of tickets"
+        " and the told records are core's and are not compared; the one-minute edge is met only"
+        " when a 120 second tick lands on it; a recipient inside its window hides its candidates"
+        " from the test. The grouping of the notice lines and the stall decisions core does not"
         " offer as a case (resume, onset on sight, idle) are not proven in this window."
     )
 

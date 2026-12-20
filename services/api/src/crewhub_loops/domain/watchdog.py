@@ -12,6 +12,7 @@ Everything here reads or is pure; nothing writes and nothing calls herdr. W2b ad
 - `decide`: the decision table (§2.3) as one pure function.
 """
 
+import dataclasses
 import json
 import re
 import sqlite3
@@ -1458,23 +1459,37 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 )
 
 
-# CL-859 W3g-2b: the Planned tickets younger than the COORDINATOR threshold (so each is below one
-# threshold at least), read only for a collecting shadow so the built-in's threshold test is asked
-# about them too; python keeps for each level the ones below that level's threshold. The same
-# filters as `_PLANNED_DUE`, no cut on the told records (python reads those); oldest first, so the
-# ones nearest to their threshold are the ones asked when more than `MAX_EARLY` wait.
+# CL-859 W3g-2b: the Planned tickets BELOW a threshold, read only for a collecting shadow so the
+# built-in's threshold test is asked about them too. One query PER LEVEL, with that level's own
+# eligibility (tellable / not the coordinator's own / not told) in the SQL, so a slot is never spent
+# on a ticket that is no candidate and one band cannot starve the other; oldest first (nearest to
+# its threshold). `MAX_EARLY + 1` rows are fetched: the extra one says "there were more".
 MAX_EARLY = 200
-_PLANNED_EARLY = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
-           {TELLABLE} AS tellable
+_EARLY_BASE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since
     FROM tickets t JOIN projects p ON p.id = t.project_id
     WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
-      AND p.archived_at IS NULL AND t.assignee_id IS NOT NULL AND t.status_changed_at > :late_cut
+      AND p.archived_at IS NULL AND t.assignee_id IS NOT NULL
       AND t.project_id IN (SELECT value FROM json_each(:nudging))
       AND EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
       AND {EXCLUSION} IS NULL
-    ORDER BY t.status_changed_at, t.id LIMIT :most""".replace("{TELLABLE}", _TELLABLE).replace(
-    "{EXCLUSION}", _PLANNED_EXCLUSION
+      AND {LEVEL}
+    ORDER BY t.status_changed_at, t.id LIMIT :most"""
+_PLANNED_EARLY_AGENT = (
+    _EARLY_BASE.replace(
+        "{LEVEL}",
+        """t.status_changed_at > :agent_cut AND {TELLABLE} AND NOT EXISTS (
+        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+        AND n.level = 'agent' AND n.recipient_id = t.assignee_id)""",
+    )
+    .replace("{TELLABLE}", _TELLABLE)
+    .replace("{EXCLUSION}", _PLANNED_EXCLUSION)
 )
+_PLANNED_EARLY_COORD = _EARLY_BASE.replace(
+    "{LEVEL}",
+    """t.status_changed_at > :late_cut AND :lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
+        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+        AND n.level = 'coordinator' AND n.recipient_id = :lead)""",
+).replace("{EXCLUSION}", _PLANNED_EXCLUSION)
 
 
 def planned_pass(
@@ -1535,19 +1550,13 @@ def planned_pass(
     )
     by_agent: dict[str, list[sqlite3.Row]] = {}
     late: list[sqlite3.Row] = []
-    early_late: list[
-        sqlite3.Row
-    ] = []  # due as agent notice, not yet old enough for the coordinator
     told = _planned_told(tx, [str(r["id"]) for r in due])
     for r in due:
         tid, since, who = str(r["id"]), str(r["since"]), str(r["assignee_id"])
         if r["tellable"] and (tid, since, "agent", who) not in told:
             by_agent.setdefault(who, []).append(r)
-        if lead and who != lead and (tid, since, "coordinator", lead) not in told:
-            if since <= cut:
-                late.append(r)
-            elif sink is not None:
-                early_late.append(r)
+        if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
+            late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     # read BEFORE this pass writes its own notices; nothing at all without a shadow
     windows = None if sink is None else _shadow_windows(tx, sink)
@@ -1572,7 +1581,7 @@ def planned_pass(
     if sink is not None and windows is not None and made_parts is not None:
         _shadow_planned(
             tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
-            lead=lead, windows=windows, early_late=early_late, nudging=nudging,
+            lead=lead, windows=windows, nudging=nudging,
         )  # fmt: skip
     return made_agent, made_late
 
@@ -1595,6 +1604,7 @@ class ShadowPlanned:
     # W3g-2b: the candidates BEFORE their threshold, same shape; the built-in must pass them over
     early_agent: tuple[tuple[str, str, str], ...] = ()
     early_coordinator: tuple[tuple[str, str, str], ...] = ()
+    kind: str = ""  # "": the pass's own kind (`planned`, `planned_idle`, `planned_held`)
 
 
 def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
@@ -1625,66 +1635,90 @@ def _shadow_planned(
     late: list[sqlite3.Row],
     lead: str,
     windows: dict[str, tuple[str | None, bool]],
-    early_late: list[sqlite3.Row],
     nudging: set[str],
 ) -> None:
     try:
+        resolved: dict[str, str] = {}  # one alias lookup per distinct person, not per ticket
+
+        def who_is(person: str) -> str:
+            if person not in resolved:
+                resolved[person] = _resolved(tx, person)
+            return resolved[person]
+
         agent = tuple(
-            (str(r["key"]), str(r["since"]), _resolved(tx, who))
+            (str(r["key"]), str(r["since"]), who_is(who))
             for who, items in sorted(by_agent.items())
             for r in items
         )
-        coordinator = _resolved(tx, lead) if lead else ""
-        # not yet due: younger than the agent threshold, plus the due-for-agent ones that are not
-        # yet old enough for the coordinator; an EMPTY pass is offered too (nothing to say, said)
-        young = tx.query(
-            _PLANNED_EARLY,
+        coordinator = who_is(lead) if lead else ""
+        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now), "most": MAX_EARLY + 1}
+        young_agent = tx.query(
+            _PLANNED_EARLY_AGENT,
+            {**shared, "agent_cut": to_iso(now - timedelta(minutes=cfg.planned_agent_min))},
+        )
+        young_coord = tx.query(
+            _PLANNED_EARLY_COORD,
             {
+                **shared,
                 "late_cut": to_iso(now - timedelta(minutes=cfg.planned_coordinator_min)),
-                "nudging": _ids_json(nudging),
-                "park_now": to_iso(now),
-                "most": MAX_EARLY,
+                "lead": lead,
             },
         )
-        told = _planned_told(tx, [str(r["id"]) for r in young])
+        over = len(young_agent) > MAX_EARLY or len(young_coord) > MAX_EARLY
         early_agent = tuple(
-            (str(r["key"]), str(r["since"]), _resolved(tx, str(r["assignee_id"])))
-            for r in young
-            if str(r["since"]) > to_iso(now - timedelta(minutes=cfg.planned_agent_min))
-            and r["tellable"]
-            and (str(r["id"]), str(r["since"]), "agent", str(r["assignee_id"])) not in told
+            (str(r["key"]), str(r["since"]), who_is(str(r["assignee_id"])))
+            for r in young_agent[:MAX_EARLY]
         )
-        seen_late = {str(e["id"]) for e in early_late}
-        early_coordinator = tuple(  # (early_late rows were already checked against `told`)
-            (str(r["key"]), str(r["since"]), coordinator)
-            for r in [
-                *early_late,
-                *(
-                    r
-                    for r in young
-                    if lead
-                    and str(r["id"]) not in seen_late
-                    and str(r["assignee_id"]) != lead
-                    and (str(r["id"]), str(r["since"]), "coordinator", lead) not in told
-                ),
-            ]
+        early_coordinator = tuple(
+            (str(r["key"]), str(r["since"]), coordinator) for r in young_coord[:MAX_EARLY]
         )
-        sink.append(
-            ShadowPlanned(
-                now=now,
-                agent_min=cfg.planned_agent_min,
-                coordinator_min=cfg.planned_coordinator_min,
-                window_min=cfg.planned_window_min,
-                agent=agent,
-                coordinator=tuple((str(r["key"]), str(r["since"]), coordinator) for r in late),
-                windows=windows,
-                made=frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows),
-                early_agent=early_agent,
-                early_coordinator=early_coordinator,
-            )
+        coordinator_due = tuple((str(r["key"]), str(r["since"]), coordinator) for r in late)
+        made = frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows)
+        base = ShadowPlanned(
+            now=now,
+            agent_min=cfg.planned_agent_min,
+            coordinator_min=cfg.planned_coordinator_min,
+            window_min=cfg.planned_window_min,
+            agent=agent,
+            coordinator=coordinator_due,
+            windows=windows,
+            made=made,
+            early_agent=early_agent,
+            early_coordinator=early_coordinator,
         )
+        # the same question under one more kind for each LEVEL that holds an early candidate whose
+        # recipient is free to be told (a blocked recipient hides the threshold from the built-in)
+        sink.append(base)
+        for kind, rows, reserved in (
+            ("planned_early_agent", early_agent, set()),
+            ("planned_early_coord", early_coordinator, {r for _, _, r in agent}),
+        ):
+            if any(_free(r, windows, cfg.planned_window_min, now, reserved) for _, _, r in rows):
+                sink.append(dataclasses.replace(base, kind=kind))
+        if over:  # more than the cap: the comparison is incomplete, so the boot is not clean
+            sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
     except Exception:  # noqa: BLE001 - counted, never raised
         sink.append(ShadowLost("on_planned_scan", "planned"))
+
+
+def _free(
+    recipient: str,
+    windows: dict[str, tuple[str | None, bool]],
+    window_min: int,
+    now: datetime,
+    reserved: set[str],
+) -> bool:
+    """Whether the recipient could be told now: no notice waiting, none inside its window, and (for
+    the coordinator) not just given an agent notice in this pass. Core's own rule, read the same."""
+    if recipient in reserved:
+        return False
+    at, waiting = windows.get(recipient, (None, False))
+    if waiting:
+        return False
+    if at is None:
+        return True
+    age = now - parse_iso(at)
+    return not timedelta(0) <= age < timedelta(minutes=window_min)
 
 
 # ONE query for "the last Planned notice by recipient": the pass's window and the shadow's copy
