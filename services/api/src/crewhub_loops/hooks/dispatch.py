@@ -470,11 +470,8 @@ class Session:
         except BaseException as exc:  # noqa: BLE001 - also a cancelled task, as `_run_guarded`
             if isinstance(exc, KeyboardInterrupt | SystemExit):
                 raise
-            failure = Failure(
-                spec.name, impl.feature_id, project_id, classify(exc), type(exc).__name__
-            )
-            try:
-                d.observation.failure(failure)
+            try:  # counted apart: the legacy `failures` of the shutdown line never move for an ask
+                d.observation.targeted_failure()
             except Exception:  # noqa: BLE001
                 self._noted(spec, "a failure that could not be recorded", exc)
             return self._refused(

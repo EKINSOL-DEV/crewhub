@@ -396,7 +396,7 @@ def test_a_non_decision_hook_of_the_owner_is_not_open_and_its_function_does_not_
     assert ran == []
 
 
-def test_a_cancelled_task_and_a_raise_are_failed_and_counted():
+def test_a_cancelled_task_and_a_raise_are_failed_and_counted_apart_from_the_legacy_failures():
     for error in (asyncio.CancelledError(), RuntimeError("x")):
 
         def boom(error: BaseException = error) -> object:
@@ -405,8 +405,10 @@ def test_a_cancelled_task_and_a_raise_are_failed_and_counted():
         d, session = world({OWNER: {"compose_nudge": decision_impl("compose_nudge", boom)}})
         got = run(session, "compose_nudge")
         assert (got.status, got.reason) == ("failed", "failed")
-        assert d.observation.failure_count == 1
-        assert d.observation.failures[0].error == type(error).__name__
+        # counted APART: the old `failures` of the shutdown line never move for an ask
+        assert d.observation.failure_count == 0 and not d.observation.failures
+        assert d.observation.targeted_failures == 1
+        assert d.report()["failures"] == 0
 
 
 def test_an_installation_hook_takes_no_project():

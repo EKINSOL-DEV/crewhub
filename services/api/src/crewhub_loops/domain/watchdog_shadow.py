@@ -81,6 +81,7 @@ STOP_JOIN_S = 2.0  # the ONE deadline of a stop
 PENDING_MAX = 64  # distinct (hook, kind, day) counts waiting to be written; more share one bucket
 TAINTS_MAX = 16  # distinct (reason, day) taints waiting to be written
 IDLE_POLL_S = 0.25  # an idle worker looks at the abandonment flag this often
+LATE_WRITE_WAIT_S = 0.05  # a loss after the last flush waits this long for the database, no more
 ITEMS_MAX = 200  # items of one tick's list that are queued; the rest is counted skipped
 SAID_MAX = 64  # distinct log lines per process
 
@@ -243,6 +244,8 @@ class Shadow:
         self._said: set[tuple[str, str, str]] = set()
         self._healthy = True  # nothing was lost or failed on this boot, for good once false
         self._clean_pending = False  # the worker is in the write that carries the clean mark
+        self._inflight = 0  # submits between their admission and their hand-over
+        self._final = False  # the worker's last flush took what was waiting: later losses write
         self._abandoned = threading.Event()  # stop gave up on the worker
         self._boot: int | None = None
         self._thread: threading.Thread | None = None
@@ -298,6 +301,7 @@ class Shadow:
         report = StopReport()
         if not self._cond.acquire(timeout=max(0.0, join_s)):
             self._abandoned.set()  # a lock held that long: give up on everything
+            report.ran = self._state in ("running", "closing")  # read without the lock: a hint
             report.worker_alive = self._thread is not None
             report.tainted = True
             return report
@@ -329,7 +333,9 @@ class Shadow:
                 self._cond.release()
         else:
             self._abandoned.set()
-        report.tainted = not self._healthy
+            report.tainted = True  # the lock was not ours: what the boot lost is unknown
+            return report
+        report.tainted = True  # an abandoned worker never leaves a clean boot
         return report
 
     # the tick's side ---------------------------------------------------------------------------
@@ -338,11 +344,23 @@ class Shadow:
         started, closed, full or refused: counted)."""
         if not items:
             return False
-        if self._state == "closing":  # a producer that is later than the stop: counted, not lost
+        with self._cond:  # ADMISSION: running (queue it) or closing (a late producer: count it)
+            state = self._state
+            if state == "running":
+                self._inflight += 1  # the worker waits for a submit that is already in progress
+        if state == "closing":
             self._lose(items, "stopped_early")
             return False
-        if self._state != "running":
+        if state != "running":
             return False
+        try:
+            return self._queue(items)
+        finally:
+            with self._cond:
+                self._inflight -= 1
+                self._cond.notify_all()
+
+    def _queue(self, items: Sequence[Item]) -> bool:
         frozen: list[Item] = []
         refused: list[Item] = []
         for n, one in enumerate(items):
@@ -354,9 +372,12 @@ class Shadow:
                 refused.append(one)
         full: list[Item] = []
         with self._cond:
-            if self._state != "running":
-                return False
-            queued = bool(frozen) and len(self._pending) < self._queue_max
+            # still counted in `_inflight`: a stop that came meanwhile waits for this hand-over
+            if self._abandoned.is_set():
+                full = list(frozen)
+                queued = False
+            else:
+                queued = bool(frozen) and len(self._pending) < self._queue_max
             if queued:
                 self._pending.append(tuple(frozen))
                 self._pending_items += len(frozen)
@@ -366,7 +387,7 @@ class Shadow:
         if refused:
             self._lose(refused, "worker_failed")
         if full:
-            self._lose(full, "queue_full")
+            self._lose(full, "stopped_early" if self._abandoned.is_set() else "queue_full")
         return queued
 
     # state ---------------------------------------------------------------------------------------
@@ -388,7 +409,7 @@ class Shadow:
     def lost(self, hook: str, kind: str) -> None:
         """A comparison the producer could not even build: counted (skipped) and the boot tainted,
         like any other loss. Never raises."""
-        if self._state != "running":
+        if self._state not in ("running", "closing"):
             return
         try:
             self._lose([Item(hook, kind, {}, None)], "worker_failed")
@@ -402,13 +423,50 @@ class Shadow:
         with self._cond:
             self._merge_locked(counts, day)
             self._taint_locked(reason, day)
+            late = self._final
+        if late:
+            self._write_late()
+
+    def taint(self, reason: TaintReason) -> None:
+        """The boot is not trustworthy for a reason only the caller knows (a producer that did not
+        stop in time). Never raises."""
+        try:
+            with self._cond:
+                self._taint_locked(reason)
+                late = self._final
+            if late:
+                self._write_late()
+        except Exception:  # noqa: BLE001, S110 - nothing left to do
+            pass
+
+    def _write_late(self) -> None:
+        """A loss that came after the worker's last flush: it writes itself (best effort, a very
+        short wait for the database), so the boot that stopped clean still carries the taint."""
+        if not self._db.lock.acquire(timeout=LATE_WRITE_WAIT_S):
+            return  # the loss stays in memory; the process is going away
+        try:
+            with self._cond:
+                lost, self._lost = self._lost, Counter()
+                taints, self._taints = self._taints, set()
+                boot = self._boot
+            if boot is None or not (lost or taints):
+                return
+            skipped = [(FEATURE, h, k, d, n) for (h, k, d), n in lost.items()]
+            written = [(FEATURE, reason, day) for reason, day in taints]
+            ev.record_batch(self._db, boot, [], written, skipped, stop=False)
+        except Exception:  # noqa: BLE001, S110 - the database is going away
+            pass
+        finally:
+            self._db.lock.release()
 
     # the worker's side -------------------------------------------------------------------------
     def _run(self) -> None:
         while True:
             with self._cond:
                 while (
-                    not self._pending and self._state == "running" and not self._abandoned.is_set()
+                    not self._pending
+                    and (self._state == "running" or self._inflight > 0)
+                    and not self._abandoned.is_set()
                 ):
                     self._cond.wait(
                         self._poll_s
@@ -444,6 +502,9 @@ class Shadow:
                 outcome, dig = compare(item.core, answer, item.norm)
             except Exception:  # noqa: BLE001 - a built-in that raises is an `error`, never an exception here
                 outcome, dig = "error", ""
+            if outcome in ("missing", "error"):  # counted, and the boot is not a clean one
+                with self._cond:
+                    self._taint_locked("worker_failed", day)
             slow = self._clock() - t0 > self._slow_s
             out.append(Result(FEATURE, item.hook, item.kind, outcome, dig, slow, day))
             self._say(item, outcome)
@@ -481,6 +542,8 @@ class Shadow:
             taints, self._taints = self._taints, set()
             boot = self._boot
             will_mark = final and self._healthy
+            if final:
+                self._final = True  # from here a later loss writes itself
         if not (results or lost or taints or will_mark):
             return
         skipped = [(FEATURE, h, k, d, n) for (h, k, d), n in lost.items()]

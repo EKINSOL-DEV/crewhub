@@ -255,7 +255,8 @@ def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Databas
     shadow = started(db, lambda i: script[i.kind](i))
     assert shadow.submit([item(k) for k in ("same", "same", "diff", "gone", "boom")])
     report = shadow.stop(1.0)
-    assert report == ws.StopReport(ran=True, worker_alive=False, skipped=0, tainted=False)
+    # a `missing` and an `error` are counted AND the boot is not a clean one (never `stopped`)
+    assert report == ws.StopReport(ran=True, worker_alive=False, skipped=0, tainted=True)
     assert counts(db) == {
         ("same", "equal"): 2,
         ("diff", "differ"): 1,
@@ -263,9 +264,8 @@ def test_every_outcome_is_counted_and_only_the_non_equal_make_a_case(db: Databas
         ("boom", "error"): 1,
     }
     assert sorted(r[0] for r in rows(db, "SELECT outcome FROM builtin_shadow_cases")) == ["differ"]
-    assert rows(db, "SELECT stopped_at IS NOT NULL FROM builtin_shadow_boots") == [
-        (1,)
-    ]  # a clean stop
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
 
 
 def test_the_budget_skips_what_it_did_not_reach_and_taints_the_batch(db: Database):
@@ -630,6 +630,7 @@ def test_a_stop_that_cannot_take_the_shadows_lock_still_returns_at_its_deadline(
     began = time.monotonic()
     report = shadow.stop(0.02)
     assert time.monotonic() - began < 1.0 and report.worker_alive and report.tainted
+    assert report.ran  # a running worker whose lock was not ours is `hung`, never `failed`
     let_go.set()
     holder.join(2)
     assert shadow._thread is not None
@@ -1208,9 +1209,9 @@ def test_a_submit_after_the_stop_began_is_counted_and_the_tap_stays_armed_throug
     done: list[ws.StopReport] = []
     stopper = threading.Thread(target=lambda: done.append(shadow.stop(2.0)))
     stopper.start()
-    deadline = time.monotonic() + 2.0
-    while shadow._state != "closing" and time.monotonic() < deadline:  # noqa: SLF001
-        time.sleep(0.001)
+    for _ in range(1_000_000):  # no sleep: look until the stop has closed admission
+        if shadow._state == "closing":  # noqa: SLF001
+            break
     assert shadow.submit([item("alert")]) is False  # the producer was later than the stop
     release.set()
     stopper.join(2.0)
@@ -1291,3 +1292,56 @@ def test_the_evaluator_reaches_the_dispatcher_only_through_run_targeted_for_each
     ]
     assert all(args[1] == "watchdog-nudge" for _, args, _ in reached)
     assert all(kw == {"project_id": "pr_1", "facts": 1} for _, _, kw in reached)
+
+
+# -- fix round 2: a late producer, a late loss and a lock that cannot be taken -----------------------
+
+
+def test_a_loss_after_the_last_flush_writes_itself_and_taints_the_boot_that_stopped_clean(
+    db: Database,
+):
+    shadow = started(db, lambda i: ok(i.core))
+    assert shadow.submit([item("a")])
+    assert shadow.stop(1.0).tainted is False
+    assert rows(db, "SELECT stopped_at IS NOT NULL FROM builtin_shadow_boots") == [(1,)]
+    shadow.lost("compose_nudge", "stall")  # the producer was later than the last flush
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
+    assert ("compose_nudge", "stall", "skipped") in {
+        (r[0], r[1], r[2]) for r in rows(db, "SELECT hook, kind, outcome FROM builtin_shadow")
+    }
+
+
+def test_a_submit_still_freezing_when_the_stop_comes_is_queued_and_asked_not_lost(db: Database):
+    inside, release = threading.Event(), threading.Event()
+    real = ws.freeze_item
+
+    def slow_freeze(one: ws.Item) -> ws.Item:
+        inside.set()
+        release.wait(1.0)
+        return real(one)
+
+    shadow = started(db, lambda i: ok(i.core))
+    ws.freeze_item = slow_freeze  # type: ignore[assignment]
+    try:
+        submitter = threading.Thread(target=lambda: shadow.submit([item("a")]))
+        submitter.start()
+        assert inside.wait(1.0)
+        stopper = threading.Thread(target=lambda: shadow.stop(1.0))
+        stopper.start()
+        for _ in range(1_000_000):  # no sleep: look until the stop has closed admission
+            if shadow._state == "closing":  # noqa: SLF001
+                break
+        release.set()
+        submitter.join(1.0)
+        stopper.join(1.0)
+    finally:
+        ws.freeze_item = real  # type: ignore[assignment]
+    assert counts(db) == {("a", "equal"): 1}
+
+
+def test_a_producer_that_did_not_stop_taints_the_boot(db: Database):
+    shadow = started(db, lambda i: ok(i.core))
+    shadow.taint("stopped_early")
+    assert shadow.stop(1.0).tainted
+    assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("stopped_early",)]
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(1,)]
