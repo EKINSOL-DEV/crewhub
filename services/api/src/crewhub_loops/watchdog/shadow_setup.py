@@ -240,6 +240,17 @@ def compose_item(raw: ShadowCompose) -> Item:
     )
 
 
+def planned_kind(raw: ShadowPlanned) -> str:
+    """`planned`: a candidate is due. `planned_idle`: the pass is truly empty (no candidate of any
+    kind). `planned_held`: only tickets below their threshold, none with a free recipient. The
+    kinds `planned_early_agent` / `planned_early_coord` are set by the producer, one per level."""
+    if raw.kind:
+        return raw.kind
+    if raw.agent or raw.coordinator:
+        return "planned"
+    return "planned_held" if raw.early_agent or raw.early_coordinator else "planned_idle"
+
+
 def planned_item(raw: ShadowPlanned) -> Item:
     """The question `on_planned_scan` is asked for one Planned pass, installation wide, and core's
     own answer: the (ticket, notice) pairs it made a notice for. The candidates are the tickets
@@ -247,8 +258,8 @@ def planned_item(raw: ShadowPlanned) -> Item:
     the built-in decides the threshold, the window and the one-per-recipient reservation."""
     cands: list[v.PlannedCandidate] = []
     for level, rows, threshold in (
-        ("agent", raw.agent, raw.agent_min),
-        ("coordinator", raw.coordinator, raw.coordinator_min),
+        ("agent", (*raw.agent, *raw.early_agent), raw.agent_min),
+        ("coordinator", (*raw.coordinator, *raw.early_coordinator), raw.coordinator_min),
     ):
         for key, since, recipient in rows:
             at, waiting = raw.windows.get(recipient, (None, False))
@@ -271,7 +282,7 @@ def planned_item(raw: ShadowPlanned) -> Item:
     ]
     return Item(
         hook="on_planned_scan",
-        kind="planned",
+        kind=planned_kind(raw),
         facts={"batch": v.PlannedBatch(now=to_iso(raw.now), candidates=tuple(cands))},
         core=v.Eligibility(items=tuple(made)),
     )
@@ -345,7 +356,7 @@ def to_item(
 def _what_of(raw: object) -> tuple[str, str]:
     """(hook, kind) of a raw record, for counting one that could not be built."""
     if isinstance(raw, ShadowPlanned):
-        return "on_planned_scan", "planned"
+        return "on_planned_scan", planned_kind(raw)
     if isinstance(raw, ShadowCompose):
         return "compose_nudge", str(raw.kind)
     if isinstance(raw, ShadowDelivery):

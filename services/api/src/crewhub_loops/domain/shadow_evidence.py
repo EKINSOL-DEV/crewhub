@@ -221,7 +221,7 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
     # `resume`, `onset_attention` and `none` are left out: the built-in answers a bare no to them
     # whatever the facts, and core's side is the same constant, so they can never differ
     "on_observation": ("onset_stalled", "nudge", "escalate"),
-    "on_planned_scan": ("planned",),
+    "on_planned_scan": ("planned", "planned_idle", "planned_early_agent", "planned_early_coord"),
     "delivery_check": (
         "stalled",
         "attention",
@@ -242,12 +242,17 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
-# THE honest limit of this window, in the words the owner's window card prints (W4). It is also the
-# reason the full population is its own slice (W3g): until then the window proves the built-in's
-# ANSWER on the cases core offers, not the rules that decide which cases there are.
+# THE honest limit of this window, in the words the owner's window card prints (W4). It shrinks as
+# the pieces of W3g land (the grouping of the lines is 2c, the stall decisions are 2a).
 WINDOW_LIMIT: Final = (
-    "the window compares the built-in's answer on the cases core offers; the thresholds themselves"
-    " (the 30 and 120 minutes, the grouping) are not proven in this window."
+    "the window compares the built-in's answer on the cases core offers. Of the Planned pass it"
+    " proves the built-in's below-threshold test on the tickets core selects, per level, where such"
+    " tickets occurred with a recipient free to be told (at most 200 per level per pass; more"
+    " taints the boot); the 30 and 120 minutes, the minutes waited, the choice of tickets and the"
+    " told records are core's and are not compared; the one-minute edge is met only when a 120"
+    " second tick lands on it; a recipient inside its window hides its candidates from the test."
+    " The grouping of the notice lines and the stall decisions core does not offer as a case"
+    " (resume, onset on sight, idle) are not proven in this window."
 )
 
 

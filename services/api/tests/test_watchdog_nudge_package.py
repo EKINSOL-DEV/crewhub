@@ -39,6 +39,7 @@ from crewhub_loops.plugins import bundled, hook_load
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
 from crewhub_loops.settings import Settings
+from crewhub_loops.timeutil import to_iso
 from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
 
@@ -1673,6 +1674,147 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
     assert freeze_item(item).core == item.core  # what the shadow's submit would keep
     assert [(i.ticket_key, i.level) for i in item.core.items] == [("CL-3", "agent")]
     assert planned(item.facts["batch"]) == item.core
+
+
+def planned_pass_items(db: Database, minutes: dict[str, int], *, who: dict[str, str] | None = None):
+    """Run the Planned pass over tickets that have waited `minutes` (key: minutes) and return what
+    core made, the shadow's records and the built-in's answer to each."""
+    planned_world(
+        db,
+        *(
+            (k, to_iso(NOW - timedelta(minutes=m)), *([who[k]] if who else []))
+            for k, m in minutes.items()
+        ),
+    )
+    sink: list[Any] = []
+    with write_tx(db, None) as tx:
+        made = watchdog.planned_pass(
+            tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+        )
+    return made, sink
+
+
+def answers(pkg: SimpleNamespace, sink: list[Any]) -> list[Any]:
+    """(kind, did the built-in say what core did) for every record of the pass."""
+    planned = pkg.hooks["on_planned_scan"]
+    out = []
+    for raw in sink:
+        if isinstance(raw, watchdog.ShadowPlanned):
+            item = shadow_setup.planned_item(raw)
+            out.append((item.kind, planned(item.facts["batch"]) == item.core))
+    return out
+
+
+def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_in(
+    pkg: SimpleNamespace,
+):
+    """W3g-2b: the threshold test is the built-in's, so it is asked about tickets BELOW it; each
+    level that holds one has its own required kind; only a truly empty pass is `planned_idle`."""
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(db, {})  # active, nothing in Planned
+    assert made == (0, 0) and answers(pkg, sink) == [("planned_idle", True)]
+    assert shadow_setup.planned_item(sink[0]).facts["batch"].candidates == ()
+    # CL-1: 20 min (below both thresholds), CL-2: 60 min (agent due, coordinator not yet)
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(db, {"CL-1": 20, "CL-2": 60})
+    assert made == (1, 0)
+    got = answers(pkg, sink)
+    assert got == [("planned", True), ("planned_early_agent", True), ("planned_early_coord", True)]
+    batch = shadow_setup.planned_item(sink[0]).facts["batch"]
+    assert {(c.ticket_key, c.level, c.waiting_min, c.threshold_min) for c in batch.candidates} == {
+        ("CL-1", "agent", 20, 30),
+        ("CL-1", "coordinator", 20, 120),
+        ("CL-2", "agent", 60, 30),
+        ("CL-2", "coordinator", 60, 120),
+    }
+    # only tickets below their threshold: not a `planned` pass, and not an idle one either
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(db, {"CL-1": 20})
+    assert made == (0, 0)
+    assert [k for k, _ in answers(pkg, sink)] == [
+        "planned_held",
+        "planned_early_agent",
+        "planned_early_coord",
+    ]
+    # a ticket whose agent notice was said does not come back at agent level, only at coordinator's
+    db = Database(":memory:")
+    migrated(db)
+    planned_pass_items(db, {"CL-2": 60})
+    with write_tx(db, None) as tx:
+        tx.execute("UPDATE notifications SET claimed_at = created_at, sent_at = created_at")
+    sink = []
+    with write_tx(db, None) as tx:
+        watchdog.planned_pass(
+            tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+        )
+    assert sink[0].early_agent == () and [k for k, _, _ in sink[0].early_coordinator] == ["CL-2"]
+
+
+def test_a_recipient_the_pass_already_tells_hides_the_coordinator_threshold_so_it_is_no_evidence(
+    pkg: SimpleNamespace,
+):
+    """The coordinator was just given an agent notice (CL-1 is its own ticket, 60 min): its
+    coordinator notice for CL-2 (20 min) waits for the next window whatever the threshold says, so
+    the pass must not count as a comparison of the coordinator's threshold."""
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(
+        db, {"CL-1": 60, "CL-2": 20}, who={"CL-1": "coord", "CL-2": "other"}
+    )
+    assert made == (1, 0)
+    assert answers(pkg, sink) == [("planned", True), ("planned_early_agent", True)]
+
+
+def test_the_edges_29_30_and_119_120_minutes_are_real_comparisons(pkg: SimpleNamespace):
+    """A `<` that became `<=` in the built-in (or a threshold off by one) is a difference here: core
+    selects by its own SQL cut, the built-in by `waiting_min < threshold_min`."""
+    for minutes, expect in ((29, (0, 0)), (30, (1, 0)), (119, (1, 0)), (120, (1, 1))):
+        db = Database(":memory:")
+        migrated(db)
+        made, sink = planned_pass_items(db, {"CL-1": minutes})
+        assert made == expect, minutes
+        got = answers(pkg, sink)
+        assert got and all(equal for _, equal in got), (minutes, got)
+
+
+def test_a_band_of_told_tickets_cannot_starve_the_young_ones_and_an_overflow_is_a_loss(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    """Fable's case, scaled to a cap of 3: four tickets between 30 and 120 min whose agent notice
+    was already said fill the old single cap; the young ones
+    below 30 min must all still be asked at agent level. The cap is per level; going over it is a
+    counted loss (the boot is tainted)."""
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 3)
+    db = Database(":memory:")
+    migrated(db)
+    band = {f"CL-{n}": 40 + n for n in range(1, 5)}
+    young = {"CL-5": 10, "CL-6": 12}
+    planned_world(
+        db,
+        *((k, to_iso(NOW - timedelta(minutes=m)), "other") for k, m in band.items()),
+        *((k, to_iso(NOW - timedelta(minutes=m)), "lead") for k, m in young.items()),
+    )
+    with write_tx(db, None) as tx:
+        for k, m in band.items():
+            since = to_iso(NOW - timedelta(minutes=m))
+            tx.execute(
+                "INSERT INTO planned_notice (ticket_id, since, level, recipient_id, notification_id,"
+                " created_at) VALUES (?, ?, 'agent', 'other', 'n', ?)",
+                (f"t_{k}", since, since),
+            )
+    sink: list[Any] = []
+    with write_tx(db, None) as tx:
+        watchdog.planned_pass(
+            tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+        )
+    base = sink[0]
+    assert {k for k, _, _ in base.early_agent} == {"CL-5", "CL-6"}  # every young one is asked
+    assert len(base.early_coordinator) == 3  # the cap of the coordinator level
+    assert watchdog.ShadowLost("on_planned_scan", "planned_early_overflow") in sink
+    assert all(equal for _, equal in answers(pkg, sink))
 
 
 PLANNED_STAMP = "2026-12-19T08:00:00Z"
