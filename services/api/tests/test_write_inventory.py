@@ -18,4 +18,3 @@ import write_roads as wr  # noqa: E402
 @pytest.mark.parametrize("case", wr.CASES, ids=[c[0] for c in wr.CASES])
 def test_the_inventory_names_each_planted_miss_and_holds_on_a_clean_tree(case: tuple) -> None:  # type: ignore[type-arg]
     assert wr.run_case(case) == []
-
