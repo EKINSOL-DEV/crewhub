@@ -228,6 +228,8 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
         "stalled_unanswered",
         "planned_stale",
         "planned_stale_late",
+        "uncertain",
+        "unroutable",
     ),
     "compose_nudge": (
         "stall",

@@ -1639,13 +1639,20 @@ def _planned_still_due(tx: Tx, row: sqlite3.Row, cfg: "WatchdogConfig | None") -
     none is left."""
     from crewhub_loops.domain.watchdog import prune_planned_members  # watchdog imports this module
 
-    if cfg is not None and row["ticket_id"]:
-        _shadow_delivery(tx, str(row["ticket_id"]), str(row["code"]), cfg, cfg.mode == "nudge")
-    if cfg is None or cfg.mode != "nudge":
+    allowed = cfg is not None and cfg.mode == "nudge"  # read ONCE: the branch and the shadow's copy
+    code = str(row["code"])
+    if not allowed:
+        if cfg is not None and row["ticket_id"]:  # core says no: the notice's own ticket is asked
+            _shadow_delivery(tx, str(row["ticket_id"]), code, cfg, allowed)
         tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (row["id"],))
         return False
     left = prune_planned_members(tx, str(row["id"]), str(row["recipient_id"]))
-    return left > 0
+    # a summary can name tickets of several projects: the one asked about is a ticket that is
+    # still named (and its own project), else the notice's own
+    ticket = str(left[0]["id"]) if left else row["ticket_id"]
+    if ticket:
+        _shadow_delivery(tx, str(ticket), code, cfg, allowed)
+    return bool(left)
 
 
 def _lane_blocked_still_due(reader: Reader, row: sqlite3.Row) -> bool:

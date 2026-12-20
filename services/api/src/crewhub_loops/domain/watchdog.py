@@ -1711,7 +1711,7 @@ def _prune_planned_notices(tx: Tx) -> None:
 
 
 _PLANNED_MEMBERS = (
-    """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
+    """SELECT t.id, t.key, t.assignee_id, t.project_id, n.since FROM planned_notice n
     JOIN tickets t ON t.id = n.ticket_id JOIN projects p ON p.id = t.project_id
     WHERE n.notification_id = :notification AND t.status = 'planned'
       AND t.status_changed_at = n.since
@@ -1753,16 +1753,17 @@ def planned_members(
     )
 
 
-def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> int:
+def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> list[sqlite3.Row]:
     """At the claim: drop the tickets that no longer qualify from the notice, and with them their
-    records (so a ticket that qualifies again later is reported again). Returns how many remain."""
+    records (so a ticket that qualifies again later is reported again). Returns the ones that remain
+    (each with its own project)."""
     valid = planned_members(tx, notification_id, recipient_id)
     tx.execute(
         "DELETE FROM planned_notice WHERE notification_id = ?"
         " AND ticket_id NOT IN (SELECT value FROM json_each(?))",
         (notification_id, _ids_json(str(r["id"]) for r in valid)),
     )
-    return len(valid)
+    return valid
 
 
 def _reset_continuity(tx: Tx) -> None:

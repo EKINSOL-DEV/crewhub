@@ -1842,6 +1842,52 @@ def test_the_mode_check_of_a_queued_nudge_is_asked_of_the_built_in(pkg: SimpleNa
     assert said[0] is False and len(raws) == 1  # only the Planned notice's mode check
 
 
+def test_the_planned_mode_check_asks_about_a_still_named_ticket_in_its_own_project(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from crewhub_loops.domain import deliveries, shadow_tap, watchdog
+
+    db, row = delivery_world()
+    with write_tx(db, None) as tx:  # a second project holds the ticket the summary still names
+        tx.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_2', 'q', 'QQ', 'Q', 'lead', ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP),
+        )
+        tx.execute(
+            "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
+            " created_by, created_at, updated_at, status_changed_at)"
+            " VALUES ('t_QQ-1', 'QQ-1', 'pr_2', 1, 'T', 'task', 'planned', 'lead', 'lead', ?, ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP, PLANNED_STAMP),
+        )
+    monkeypatch.setattr(watchdog, "prune_planned_members", lambda tx, n, r: [{"id": "t_QQ-1"}])
+    raws: list[Any] = []
+    shadow_tap.arm(raws.append)
+    try:
+        with write_tx(db, None) as tx:
+            assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="nudge")) is True  # type: ignore[arg-type]
+            assert deliveries._planned_still_due(tx, row, WatchdogConfig(mode="observe")) is False  # type: ignore[arg-type]
+    finally:
+        shadow_tap.disarm()
+    asked, refused = raws
+    assert (asked.ticket_key, asked.project_id, asked.core_allowed) == ("QQ-1", "pr_2", True)
+    # core said no on the mode: the branch value and the shadow's copy are the same one
+    assert (refused.ticket_key, refused.project_id, refused.core_allowed) == ("CL-1", "pr_1", False)
+
+
+def test_the_required_delivery_kinds_are_every_reason_core_revalidates():
+    from crewhub_loops.domain import deliveries
+    from crewhub_loops.domain import shadow_evidence as ev
+
+    core_reasons = (
+        {"stalled"}
+        | set(deliveries.WATCHDOG_ALERT_CODES)
+        | set(deliveries.PLANNED_CODES)
+        | {"uncertain", "unroutable"}  # a nudge's own delivery alerts (`_is_nudge_notification`)
+    )
+    assert set(ev.REQUIRED_COVERAGE["delivery_check"]) == core_reasons
+
+
 class Unit:
     """The unit of work of a real dispatcher session in a test: the project's enabled features."""
 
