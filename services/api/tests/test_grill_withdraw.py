@@ -541,3 +541,43 @@ def test_the_summary_a_withdraw_sends_tells_its_askers_too(client: TestClient) -
         ("loop-lead", "comment"),
         ("press-lead", "comment"),
     ]  # catalog by routing, once
+
+
+def _say(client: TestClient, key: str, markdown: str) -> None:
+    as_(client, PERSON)
+    said = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": markdown})
+    assert said.status_code == 201, said.text
+
+
+def test_a_summary_still_counts_in_the_judges_window_so_an_older_mention_does_not_slide_in(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window (the newest comments) runs over ALL comments, a summary included, exactly as on
+    develop: only its evidence drops. A real mention just outside the window stays outside; a
+    filter that ran BEFORE the window's limit would slide it in and grant standing."""
+    from crewhub_loops.auth import write_boundary
+
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_WINDOW", 3)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _say(client, key, "@outsider-w a real mention, the oldest comment")
+    _ask(client, key, PRESS_LEAD, ["Who?"])  # the question comment, the answer, the summary:
+    _answer(client, key, 1, "Fine.")  # the newest three are all NOT the mention
+    assert _standing(client, key, "outsider-w") == (False, "no_standing")
+    _say(client, key, "a plain one")  # (one more comment: it stays outside as well)
+    assert _standing(client, key, "outsider-w") == (False, "no_standing")
+
+
+def test_a_summary_still_counts_toward_the_judges_match_cap_so_an_older_match_is_not_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap of matches also runs over ALL comments: the summary and the answer (both hold the
+    handle as text) are the first two matches, so the older real mention is over the cap and is
+    not read, as on develop."""
+    from crewhub_loops.auth import write_boundary
+
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_MAX", 2)
+    key = _press_ticket(client, assignee="catalog-lead")
+    _say(client, key, "@outsider-x a real mention, the oldest comment")
+    _ask(client, key, PRESS_LEAD, ["Who?"])
+    _rich_answer(client, key, 1, "`@outsider-x` in code")  # the summary copies it as live text
+    assert _standing(client, key, "outsider-x") == (False, "no_standing")
