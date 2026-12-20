@@ -95,14 +95,14 @@ def test_a_busy_decoder_is_signalled_before_waiting_for_its_lock(clock, deadline
 
 
 def test_a_shutdown_during_spawn_kills_the_child_and_prevents_replacement(clock, monkeypatch):
-    worker = decode_worker.DecodeWorker(command=["unused"])
     child = Child()
 
     def spawn(*args, **kwargs):
         worker.close(deadline=clock.now)  # shutdown saw no process while spawn was in progress
         return child
 
-    monkeypatch.setattr(decode_worker, "subprocess", SimpleNamespace(Popen=spawn, PIPE=-1))
+    # the seam, never the module's subprocess (test_decode_worker_seam_guard)
+    worker = decode_worker.DecodeWorker(command=["unused"], spawn=spawn)
     monkeypatch.setattr(decode_worker, "threading", SimpleNamespace())  # no stderr thread
     with worker._lock, pytest.raises(decode_worker.DecodeRefusedError, match="worker_unavailable"):
         worker._spawn()
