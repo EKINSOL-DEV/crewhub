@@ -4,7 +4,8 @@ It is NOT a sixth status. A ticket is *ready for deploy* when it is In progress 
 global `awaiting-deploy` label (migration 012; the watchdog already leaves such a ticket alone, and
 leaving In progress already clears the label with a history row). The board shows those tickets in
 their own column between In progress and Review. A person, or the project's lead, marks and unmarks
-it through one action (not by editing labels), only on a project with the `deploy` feature on."""
+it through one action, only on a project with the `deploy` feature on. Explicit label edits share
+the same actor rule."""
 
 import sqlite3
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain.common import Reader, is_project_lead, load_party
+from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
     AWAITING_DEPLOY_ID,
@@ -21,7 +22,7 @@ from crewhub_loops.domain.labels import (
 )
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.ticket_write import change_ticket
-from crewhub_loops.domain.tickets import get_ticket, require_active
+from crewhub_loops.domain.tickets import get_ticket, require_active, require_may_change_ready
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
 
@@ -72,14 +73,10 @@ def set_ready(
     `version` is 409. Marking a marked ticket (or unmarking one that is not) changes nothing."""
     with write_tx(db, bus) as tx:
         ticket = get_ticket(tx, ref)
-        require_active_project(tx, str(ticket["project_id"]))
+        project = require_active_project(tx, str(ticket["project_id"]))
         require_active(ticket)
         require_feature(tx, str(ticket["project_id"]), DEPLOY)
-        party = load_party(tx, actor_id)
-        if party is None or not (party.kind == "user" or is_project_lead(tx, ticket, actor_id)):
-            raise ApiError(
-                "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
-            )
+        require_may_change_ready(project, load_party(tx, actor_id))
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         if ready and ticket["status"] != "in_progress":
