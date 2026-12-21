@@ -165,3 +165,100 @@ def test_missing_or_inconsistent_facts_are_reported_instead_of_guessing_access()
             (replace(base, proposal=(Grant("person", "missing", "admin"),)),),
             owner_id=None,
         )
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_agent_retention_preserves_existing_work_only_with_its_conditions(right: bool) -> None:
+    team = replace(
+        project(
+            standing(replace(AGENT, id="designated"), right=right),
+            standing(replace(AGENT, id="operator", operator=True), right=right),
+            standing(replace(AGENT, id="router", agent_role="router"), right=right),
+            standing(AGENT, member=True, right=right),
+            standing(replace(AGENT, id="outside"), right=right),
+        ),
+        lead_id="designated",
+    )
+    ordinary = preview("unseeded", (team,), owner_id=None)[0]
+    kept = preview("unseeded", (team,), owner_id=None, retain_agent_work=True)[0]
+    assert kept.basis == "retention" and ordinary.basis == "mapping"
+    for old, new in zip(ordinary.principals, kept.principals, strict=True):
+        assert old.principal_id == new.principal_id and old.proposed == new.proposed
+        assert not old.retained_actions
+        after = rows(new)
+        if new.principal_id == "outside":
+            assert new == old and after["ticket.create"].delta == "loss"
+            continue
+        assert new.retained_actions == tuple(
+            r.id for r in old.actions if not r.planned and r.delta == "loss"
+        )
+        assert all(r.delta == "same" for r in after.values() if not r.planned)
+        assert after["ticket.reopen"].proposed == "conditional"
+        assert after["move:done>review:rejected:omitted:same"].proposed == "deny"
+        assert after["project.configure"].proposed == ("conditional" if right else "deny")
+        assert after["milestone.admin"].current == ("conditional" if right else "deny")
+        assert after["ticket.close"].proposed == "deny"
+        assert after["ready"].proposed == ("allow" if new.principal_id == "designated" else "deny")
+        assert after["intake:admit_planned"].proposed == "deny"
+    worker = rows(kept.principals[-1])
+    assert worker["card.ask"].proposed == worker["card.withdraw"].proposed == "conditional"
+    assert worker["release.edit"].proposed == worker["release.publish"].proposed == "conditional"
+
+
+def test_retention_does_not_assign_work_to_credential_kinds_or_bypass_explicit_policy() -> None:
+    team = project(
+        standing(replace(AGENT, id="key", key_scope="admin"), member=True),
+        standing(replace(AGENT, id="reader", reader=True), member=True),
+        standing(replace(AGENT, id="probe", agent_role="probe"), member=True),
+        standing(replace(AGENT, id="build", builder_reader=True), member=True),
+        standing(PERSON),
+        standing(ADMIN),
+        replace(standing(AGENT, member=True), enabled=False),
+    )
+    kept = preview("unseeded", (team,), owner_id="admin", retain_agent_work=True)[0]
+    assert all(not actor.retained_actions for actor in kept.principals)
+    with pytest.raises(ValueError, match="unseeded"):
+        preview("seeded", (replace(team, live_roles=()),), owner_id=None, retain_agent_work=True)
+    with pytest.raises(ValueError, match="proposal"):
+        preview("unseeded", (replace(team, proposal=()),), owner_id=None, retain_agent_work=True)
+
+
+def test_an_external_member_cannot_propose_an_automation() -> None:
+    team = project(replace(standing(AGENT, member=True), external=True))
+    worker = preview("unseeded", (team,), owner_id=None, retain_agent_work=True)[0].principals[0]
+    assert rows(worker)["automation.propose"].current == "deny"
+    assert "automation.propose" not in worker.retained_actions
+
+
+def test_installation_lead_preserves_raw_right_without_substituting_it_for_delegation() -> None:
+    lead = replace(AGENT, operator=True)
+    without = replace(standing(lead), installation_lead=True)
+    with_right = replace(without, admin_right=True)
+    views = [
+        preview("unseeded", (project(who),), owner_id=None, retain_agent_work=True)[0].principals[0]
+        for who in (without, with_right)
+    ]
+    first, second = views
+    assert not first.admin_right and second.admin_right
+    assert first.proposed == second.proposed
+    assert "project_admin" not in {g.role for g in second.proposed}
+    assert rows(first)["project.configure"] == rows(second)["project.configure"]
+    assert rows(second)["project.configure"].current == "conditional"
+    assert "project.configure" not in second.retained_actions
+
+
+def test_standing_and_explicit_grants_remain_local_to_each_project_and_snapshot() -> None:
+    worker = standing(AGENT, member=True)
+    also = replace(worker, principal=replace(AGENT, id="second"))
+    alpha = project(also, worker)
+    beta = replace(alpha, project_id="z", standings=(worker,), archived=True)
+    one, two = preview("unseeded", (alpha, beta), owner_id=None)
+    other, member = one.principals
+    assert {g.principal_id for g in other.proposed} == {"second"}
+    assert {g.principal_id for g in member.proposed} == {"worker"}
+    assert rows(member)["ticket.create"].proposed == "allow"
+    assert rows(two.principals[0])["ticket.create"].proposed == "deny"
+    cleared = replace(alpha, proposal=(Grant("second", "contributor", "admin"),))
+    new = preview("unseeded", (cleared,), owner_id=None)[0]
+    assert rows(new.principals[0])["ticket.create"].proposed == "allow"
+    assert rows(new.principals[1])["ticket.create"].proposed == "deny"
