@@ -5,8 +5,10 @@ The threat model: honest mistakes (a copy, a half-changed package, a second id a
 generic way to call plugin code appearing), not a hostile edit of core."""
 
 import asyncio
+import gc
 import inspect
 import logging
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +19,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from crewhub_loops.contracts.plugins import PluginManifest
-from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry, dispatch, hookimpl
+from crewhub_loops.hooks import (
+    Dispatcher,
+    Mode,
+    Registration,
+    Registry,
+    dispatch,
+    hookimpl,
+    nudge_views,
+)
 from crewhub_loops.hooks.dispatch import Targeted
 from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.nudge_views import (
@@ -52,6 +62,7 @@ def test_the_owners_of_the_decision_hooks_are_exactly_one_and_a_bundled_built_in
     assert DECISION_OWNERS == frozenset({"watchdog-nudge"})  # a second id is the coordinator's word
     assert DECISION_OWNERS <= bundled.BUNDLED_BUILT_INS
     assert DECISION_HOOKS == frozenset(ANSWERS)
+    assert nudge_views.DECISION_OWNER_BY_HOOK == dict.fromkeys(ANSWERS, OWNER)
 
 
 def manifest_of(plugin_id: str) -> PluginManifest:
@@ -97,6 +108,14 @@ def test_collect_takes_a_decision_hook_only_for_the_owner_and_refuses_it_otherwi
         with pytest.raises(PluginError, match="not open to plugins yet") as refused:
             hook_load.collect(manifest, module_marking(hook), bare(manifest), 0, **kwargs)
         assert refused.value.reason == "hooks_invalid"
+
+
+@pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
+def test_a_loader_exemption_alone_never_grants_a_hook_to_a_different_builtin(hook: str):
+    manifest = manifest_of("release-report")
+    with pytest.raises(PluginError, match="not open to plugins yet") as refused:
+        hook_load.collect(manifest, module_marking(hook), bare(manifest), 0, decision_owner=True)
+    assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", manifest.id)
 
 
 def prepare_with(
@@ -226,6 +245,50 @@ def test_session_call_never_runs_a_decision_hook_in_any_mode(hook: str, mode: Mo
     assert ran == []
 
 
+def test_a_mixed_registration_needs_every_pair_even_when_the_builtin_is_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(nudge_views, "DECISION_OWNER_BY_HOOK", {"compose_nudge": OWNER})
+
+    def register(ctx: Any) -> None:
+        ctx.hooks.register(marked("compose_nudge"))
+        ctx.hooks.register(marked("delivery_check"))
+
+    def fail_after_register(ctx: Any) -> None:
+        register(ctx)
+        raise ValueError("unavailable")
+
+    for fn in (register, fail_after_register):
+        with pytest.raises(PluginError, match="delivery_check is not open") as refused:
+            prepare_with(OWNER, {OWNER}, module=module_calling(fn))
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", OWNER)
+
+
+def test_an_unowned_decision_stays_closed_even_with_a_published_implementation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(nudge_views, "DECISION_OWNER_BY_HOOK", {"compose_nudge": OWNER})
+    ran: list[str] = []
+
+    def answer() -> Allow:
+        ran.append("delivery_check")
+        return Allow()
+
+    _, session = world(
+        {
+            OWNER: {
+                "compose_nudge": decision_impl("compose_nudge"),
+                "delivery_check": decision_impl("delivery_check", answer),
+            }
+        }
+    )
+    assert run(session, "compose_nudge").status == "ok"
+    assert run(session, "delivery_check") == Targeted("missing", reason="not_open")
+    with pytest.raises(HookError, match="only through run_targeted"):
+        session.call("delivery_check", project_id="p1", facts=object())
+    assert ran == []
+
+
 def test_run_targeted_runs_nobody_else_and_reads_no_graph():
     """An implementation of another feature (planted straight into the registry, which the loader
     would refuse) is never run, whatever its rank or order; a non-decision hook is not reachable."""
@@ -331,14 +394,33 @@ def test_an_unreadable_removal_table_is_told_from_an_empty_one():
     assert bundled.live_removals(BrokenDb()) == {}  # type: ignore[arg-type]  # R1a's start is unchanged
 
 
+@pytest.fixture
+def answer_subclass() -> Iterator[Callable[[str, type], type]]:
+    """Keep test classes out of the next reader of the real views' __subclasses__()."""
+    created: list[weakref.ReferenceType[type]] = []
+
+    def make_subclass(name: str, base: type) -> type:
+        cls = type(name, (base,), {})
+        created.append(weakref.ref(cls))
+        return cls
+
+    yield make_subclass
+    # Each class refers to itself through its MRO. Automatic collection is off during tests,
+    # so these cycles are still young when the test frame has released its references.
+    gc.collect(0)
+    assert all(ref() is None for ref in created)
+
+
 @pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
-def test_only_the_exact_answer_classes_are_ok(hook: str):
+def test_only_the_exact_answer_classes_are_ok(
+    hook: str, answer_subclass: Callable[[str, type], type]
+):
     assert set(ANSWER_TYPES) == DECISION_HOOKS
     base = {"on_observation": ObservationAnswer, "delivery_check": DeliveryAnswer}.get(hook)
     foreign: list[Callable[[], object]] = []
     if base is not None:  # the two hooks whose result class is a base
-        foreign = [lambda: base(), lambda: type("Hold", (base,), {})()]
-    sub = type("Sub", (type(ANSWERS[hook]()),), {})  # a subclass of a real answer class
+        foreign = [lambda: base(), lambda: answer_subclass("Hold", base)()]
+    sub = answer_subclass("Sub", type(ANSWERS[hook]()))  # a subclass of a real answer class
     foreign.append(lambda: sub.__new__(sub))
     for build in foreign:
         _, session = world({OWNER: {hook: decision_impl(hook, build)}})
