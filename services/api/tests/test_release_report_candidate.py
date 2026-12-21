@@ -1,17 +1,21 @@
 """Compare the dormant composer with the report written for a synthetic published release."""
 
+import json
+import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import reports
+from crewhub_loops.domain import report_archive, reports
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.features import RELEASES
-from crewhub_loops.domain.tx import dumps
+from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.watchdog_shadow import compare, digest
 from crewhub_loops.hooks.dispatch import Targeted
 from release_report_candidate.compose import Report, compose
@@ -69,7 +73,9 @@ def matches_saved(db: Database, release_id: str, report: Report, bullets: tuple[
     body, _ = reports.facts_body(list(report.lines), list(bullets))
     assert saved["body_json"] == dumps(body)
     assert saved["body_text"] == "\n".join((*report.lines, *bullets))
-    assert len(db.query("SELECT seq FROM events WHERE type = 'report.created'")) == 1
+    (event,) = db.query("SELECT payload FROM events WHERE type = 'report.created'")
+    (audit,) = db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+    assert json.loads(event["payload"])["reportId"] == audit["target_id"] == saved["id"]
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 50, 51])
@@ -122,13 +128,17 @@ def test_the_saved_title_is_trimmed_when_cleaning_removes_the_entire_label(db: D
     matches_saved(db, release, copy, copy.bullets)
 
 
-def refuse_full_text_once(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def refuse_full_text_once(
+    monkeypatch: pytest.MonkeyPatch, *, after_write: bool = False
+) -> list[str]:
     create = reports.create_report_in_tx
     attempts: list[str] = []
 
     def refuse_titles_once(*args, **kwargs):
         attempts.append(kwargs["body_text"])
         if len(attempts) == 1:
+            if after_write:
+                create(*args, **kwargs)
             raise ApiError("validation_error", detail={"reason": "key_like"})
         return create(*args, **kwargs)
 
@@ -136,15 +146,154 @@ def refuse_full_text_once(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return attempts
 
 
-def test_the_keys_only_retry_matches_the_real_writer(db: Database, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("after_write", [False, True])
+def test_the_keys_only_retry_matches_the_real_writer(
+    db: Database, monkeypatch: pytest.MonkeyPatch, after_write: bool
+):
     release = _published_release(db, 1, "1.2.3", ["First", "Second"])
     copy = candidate(db, release)
-    attempts = refuse_full_text_once(monkeypatch)
+    attempts = refuse_full_text_once(monkeypatch, after_write=after_write)
+    _report_after(db, release)
+    matches_saved(db, release, copy, copy.keys_only)
     _report_after(db, release)
     assert attempts == [
         "\n".join((*copy.lines, *items)) for items in (copy.bullets, copy.keys_only)
     ]
     matches_saved(db, release, copy, copy.keys_only)
+
+
+@pytest.mark.parametrize("state", ["saved", "archived", "deleted"])
+def test_a_saved_report_never_reaches_the_writer_again(db: Database, state: str):
+    release = _published_release(db, 1, "1.2.3", ["First"])
+    copy = candidate(db, release)
+    _report_after(db, release)
+    if state == "archived":
+        report_archive.archive_report(db, None, "demo", 1, actor_id="system", is_admin=False)
+    elif state == "deleted":
+        reports.delete_report(db, None, "demo", 1, actor_id="system", is_admin=False)
+    before = db.query("SELECT * FROM reports")
+    with patch.object(reports, "create_report_in_tx", wraps=reports.create_report_in_tx) as writer:
+        _report_after(db, release)
+    writer.assert_not_called()
+    assert db.query("SELECT * FROM reports") == before
+    matches_saved(db, release, copy, copy.bullets)
+
+
+def test_another_source_with_the_same_reference_does_not_suppress_the_release(db: Database):
+    release = _published_release(db, 1, "1.2.3", ["First"])
+    reports.create_report(
+        db,
+        None,
+        "demo",
+        actor_id="system",
+        title="Other",
+        summary="Other work",
+        body=None,
+        source="automation",
+        source_ref=release,
+    )
+    _report_after(db, release)
+    _report_after(db, release)
+    rows = db.query("SELECT source FROM reports WHERE source_ref = ? ORDER BY number", (release,))
+    assert [row["source"] for row in rows] == ["automation", "release"]
+
+
+def emit_publication(tx: Tx, release: str) -> None:
+    (row,) = tx.query("SELECT ticket_id FROM releases WHERE id = ?", (release,))
+    tx.emit(
+        "release.published",
+        actor_id="lead",
+        ticket_id=row["ticket_id"],
+        payload={"releaseId": release},
+    )
+
+
+@pytest.mark.parametrize("published_event", [False, True])
+def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
+    db: Database, monkeypatch: pytest.MonkeyPatch, published_event: bool
+):
+    release = _published_release(db, 1, "1.2.3", ["First"])
+    copy = candidate(db, release)
+    bus = Bus()
+    create = reports.create_report_in_tx
+    attempts: list[str] = []
+
+    def fail_after_write(*args, **kwargs):
+        create(*args, **kwargs)
+        attempts.append(kwargs["body_text"])
+        raise ApiError("validation_error", detail={"reason": "other"})
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(reports, "create_report_in_tx", fail_after_write)
+        with write_tx(db, bus) as tx:
+            if published_event:
+                emit_publication(tx, release)
+            committed_seq = tx.max_seq
+            reports.release_report_after_publish(tx, release)
+    assert attempts == ["\n".join((*copy.lines, *copy.bullets))]
+    assert not db.query("SELECT id FROM reports")
+    assert not db.query("SELECT seq FROM events WHERE type = 'report.created'")
+    assert not db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+    published = db.query("SELECT seq FROM events WHERE type = 'release.published'")
+    assert [row["seq"] for row in published] == ([committed_seq] if published_event else [])
+    assert (bus.version, bus.last_seq) == (int(published_event), committed_seq)
+    _report_after(db, release)
+    matches_saved(db, release, copy, copy.bullets)
+
+
+@pytest.mark.parametrize(
+    ("failure", "refuse_after_write"),
+    [
+        ("BEGIN", False),
+        ("ROLLBACK", True),
+        ("RELEASE", False),
+        ("RELEASE", True),
+        ("lost_transaction", False),
+    ],
+)
+def test_savepoint_failure_aborts_the_whole_transaction_before_notification(
+    db: Database, monkeypatch: pytest.MonkeyPatch, failure: str, refuse_after_write: bool
+):
+    release = _published_release(db, 1, "1.2.3", ["First"])
+    bus = Bus()
+    create = reports.create_report_in_tx
+    written: list[str] = []
+
+    def after_write(tx: Tx, *args, **kwargs):
+        row = create(tx, *args, **kwargs)
+        written.append(row["id"])
+        if refuse_after_write:
+            raise ApiError("validation_error", detail={"reason": "key_like"})
+        if failure == "lost_transaction":
+            # A duplicate key with OR ROLLBACK ends the transaction, including its savepoint.
+            tx.execute(
+                "INSERT OR ROLLBACK INTO reports SELECT * FROM reports WHERE id = ?", (row["id"],)
+            )
+        return row
+
+    def refuse_step(action, operation, *_):
+        if action == sqlite3.SQLITE_SAVEPOINT and operation == failure:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    monkeypatch.setattr(reports, "create_report_in_tx", after_write)
+    with pytest.raises(sqlite3.DatabaseError) as error:
+        with write_tx(db, bus) as tx:
+            emit_publication(tx, release)
+            with db.authorizing(refuse_step):
+                reports.release_report_after_publish(tx, release)
+            pytest.fail("The publisher continued after a savepoint failure")
+    if failure == "lost_transaction":
+        assert "no such savepoint" in str(error.value)
+    else:
+        assert error.value.sqlite_errorcode == sqlite3.SQLITE_AUTH
+    assert len(written) == (0 if failure == "BEGIN" else 1)
+    assert not db.query("SELECT id FROM reports")
+    assert not db.query(
+        "SELECT seq FROM events WHERE type IN ('release.published', 'report.created')"
+    )
+    assert not db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+    assert (bus.version, bus.last_seq) == (0, 0)
 
 
 def test_the_composer_refuses_a_truncated_preview_without_a_matching_count():
