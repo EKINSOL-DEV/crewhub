@@ -15,6 +15,7 @@ WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) compares the governed writers wit
 no write scope covers, as pairs (writer, table), and the tables of other database files against
 their pins (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS (B3b) compares
 the closed automation actions with their declared governed effects, through helpers and triggers.
+REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import ast
 import dataclasses
 import sqlite3
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,9 +34,8 @@ sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 import check_write_sites as cws  # noqa: E402
 import write_roads as roads  # noqa: E402
 import write_scan as ws  # noqa: E402
-
 from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
-from crewhub_loops.db.migrate import migrate  # noqa: E402
+from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate, statements  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
 PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
@@ -154,6 +155,95 @@ def check_governed_tables(
                 problems.append(
                     f"{table}: the primary key column {col} is neither the object nor the key"
                 )
+    return problems
+
+
+# Pin the names independently of the current application constants. A new vocabulary
+# entry needs review even when the code and the rows in a new migration already agree.
+_HISTORY = "106_history_fields_delivery_reasons.sql"
+REFERENCE_SEEDS = {
+    "automation_when_types": (
+        "075_automation_when_types.sql",
+        "created assigned moved archived release_published quiet",
+    ),
+    "owner_request_operations": (
+        "098_owner_request_operations.sql",
+        (
+            "project.lead lead.new lead.key lane.set agent.remove remote.add remote.remove "
+            "project.checkout"
+        ),
+    ),
+    "ticket_history_fields": (
+        _HISTORY,
+        (
+            "status assignee waiting_on title priority kind labels body project comment.edited "
+            "comment.deleted link.added link.removed attachment.added archived release milestone "
+            "held relation resolution subtask parked park_kept"
+        ),
+    ),
+    "delivery_reasons": (
+        _HISTORY,
+        (
+            "new_ticket assigned comment mention quick_ask planned release stalled unblocked "
+            "dm lane report_comment scheduled"
+        ),
+    ),
+}
+
+
+def reference_migrations() -> Iterable[tuple[str, str]]:
+    """Qualify plugin paths so only the named core migrations can supply seed statements."""
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        yield path.name, path.read_text(encoding="utf-8")
+    for path in sorted((ROOT / "plugins").glob("*/migrations/*.sql")):
+        yield str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")
+
+
+def check_reference_tables(
+    conn: sqlite3.Connection, scanner: ws.Scanner, migrations: Iterable[tuple[str, str]]
+) -> list[str]:
+    """Require one literal seed per table and no other path to write it.
+
+    WRITE_INVENTORY separately rejects unreadable SQL and unpinned generic executors.
+    Check every inbound trigger here even if its own table has no known caller.
+    """
+    problems = []
+    tables = frozenset(REFERENCE_SEEDS)
+    for writer, hits in sorted(cws.governed_sites(scanner, tables, {}).items()):
+        for table in sorted(hits):
+            problems.append(f"{table}: application writer {writer}")
+    for source, hits in sorted(cws.trigger_closure(conn, tables).items()):
+        for table in sorted(hits):
+            problems.append(f"{table}: trigger write from {source}")
+
+    writes: dict[str, list[tuple[str, str]]] = {name: [] for name in tables}
+    for path, script in migrations:
+        for sql in statements(script):
+            for _, table in ws.write_targets(sql):
+                if table in tables:
+                    writes[table].append((path, " ".join(ws.strip_comments(sql).split())))
+
+    for table, (path, names) in REFERENCE_SEEDS.items():
+        if table not in cat.EXEMPT or cat.EXEMPT[table].columns != ("id",):
+            problems.append(f"{table}: missing id-only reference exemption")
+        ids = names.split()
+        values = ", ".join(f"('{name}')" for name in ids)
+        seed = f"INSERT INTO {table} (id) VALUES {values};"  # noqa: S608
+        if writes[table] != [(path, seed)]:
+            problems.append(f"{table}: expected only the original seed in {path}")
+        # A foreign-key action writes the CHILD table when its parent changes.
+        for fk in conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (table,)):
+            if any(action not in ("NO ACTION", "RESTRICT") for action in (fk[5], fk[6])):
+                problems.append(f"{table}: mutating foreign key from {fk[2]}")
+        columns = conn.execute(
+            "SELECT name, type, pk, hidden FROM pragma_table_xinfo(?, 'main')", (table,)
+        )
+        if [tuple(row) for row in columns] != [("id", "TEXT", 1, 0)]:
+            problems.append(f"{table}: expected only the id text primary key")
+            continue
+        rows = conn.execute(f'SELECT id FROM main."{table}" ORDER BY id')  # noqa: S608
+        if [row[0] for row in rows] != sorted(ids):
+            problems.append(f"{table}: rows differ from the original seed")
     return problems
 
 
@@ -571,6 +661,7 @@ def main() -> int:
     runs = {
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
         "WRITE_INVENTORY": inventory(conn, scanner),
+        "REFERENCE_TABLES": check_reference_tables(conn, scanner, reference_migrations()),
         "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
         "BITES": _bites(conn, core, owner) + roads.bites(),
     }

@@ -103,6 +103,13 @@ Like the observer, the write journal only WATCHES. It records which rows of the 
 changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
 sees changes. It lives in the connection's TEMP schema, never in the database file.
 
+**Fixed names used by foreign keys.** Migrations 075, 098 and 106 populate `automation_when_types`,
+`owner_request_operations`, `ticket_history_fields` and `delivery_reasons`. These four tables
+hold names only. The inventory checks their exact seed statements, rows and single `id` key.
+It rejects application writers, writes through triggers and foreign key actions that could
+change a name. Any new name or writer requires a fresh review. This exemption covers only
+the names. Operations such as creating an owner request keep their own checks.
+
 **Turning it off (no new image).** Set `CHL_WRITE_JOURNAL=off` for the API (`compose.yaml` passes it on: put it in the env file or the shell
 that starts compose, then recreate the api service). Any other value, or none, leaves it on. It is read at every write, but a running container
 keeps the environment it was created with, so in practice it takes effect at the **next start** of the api container.

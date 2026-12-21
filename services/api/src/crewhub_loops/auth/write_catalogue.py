@@ -3,8 +3,8 @@
 DORMANT AND OBSERVING: nothing here refuses a write. `domain/write_journal.py` journals the rows of
 the GOVERNED tables and, at COMMIT, only LOGS the rows no authorized scope covers (observe mode).
 The lists below are checked against the migrated schema (the plugins' migrations included) by
-`scripts/check_write_inventory.py` (GOVERNED_TABLES, with its bites). The two code-reading checks
-(WRITE_INVENTORY, SYSTEM_ACTIONS) are a later PR.
+`scripts/check_write_inventory.py`. It also checks application writers, system actions and
+the reference tables populated only by migrations.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ GOVERNED: dict[str, Governed] = {
     "ticket_labels": Governed("ticket_id", "label_id", None),
 }
 
-# Not governed, with the reason (the event log and the rows derived from it, §2.7 item 7).
+# Exemptions with reasons and exact columns, checked against the migrated schema.
 EXEMPT: dict[str, Exempt] = {
     "builtin_shadow_boots": Exempt(
         "CL-859 W3e: a built-in shadow's evidence; only `domain/shadow_evidence.py` writes it",
@@ -125,6 +125,19 @@ EXEMPT: dict[str, Exempt] = {
             "attempted_session", "dm_message_id", "lane_alert_id", "report_id",
             "report_comment_id", "scheduled_run_id",
         ),
+    ),
+    # REFERENCE_TABLES checks all four for their sole migration seed and no product writers.
+    "automation_when_types": Exempt(
+        "Migration 075 seeds the fixed automation trigger names", ("id",)
+    ),
+    "owner_request_operations": Exempt(
+        "Migration 098 seeds the operation names, including two retired names", ("id",)
+    ),
+    "ticket_history_fields": Exempt(
+        "Migration 106 seeds the names accepted by the ticket history foreign key", ("id",)
+    ),
+    "delivery_reasons": Exempt(
+        "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)
     ),
 }  # fmt: skip
 
@@ -239,7 +252,6 @@ PENDING: frozenset[str] = frozenset(
         "automation_revisions",
         "automation_runs",
         "automation_settings",
-        "automation_when_types",
         "automations",
         "bundled_removals",
         "claude_account_checks",
@@ -249,7 +261,6 @@ PENDING: frozenset[str] = frozenset(
         "cli_logins",
         "comments",
         "delegations",
-        "delivery_reasons",
         "deploy_tickets",
         "deploys",
         "dm_messages",
@@ -284,7 +295,6 @@ PENDING: frozenset[str] = frozenset(
         "nameplate_entries",
         "notifications",
         "onboarding_steps",
-        "owner_request_operations",
         "owner_requests",
         "planned_notice",
         "plugin_schema",
@@ -323,7 +333,6 @@ PENDING: frozenset[str] = frozenset(
         "ticket_checklist_items",
         "ticket_checklists",
         "ticket_grill",
-        "ticket_history_fields",
         "ticket_progress",
         "ticket_reads",
         "ticket_relations",
