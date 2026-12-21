@@ -676,6 +676,43 @@ def test_a_trigger_comment_cannot_hide_a_governed_target() -> None:
         ]
 
 
+def test_an_audit_trigger_can_record_a_verb_as_a_value_and_keep_a_quoted_target() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(
+            "CREATE TABLE notes(id); CREATE TABLE log(kind); CREATE TABLE 'update'(id);"
+            "CREATE TRIGGER audit AFTER UPDATE ON notes BEGIN "
+            "INSERT INTO log(kind) VALUES ('update'); END;"
+            "CREATE TRIGGER mirror AFTER INSERT ON log BEGIN "
+            "UPDATE 'update' SET id = 1; END;"
+        )
+        assert cws.trigger_problems(conn) == []
+        assert cws.trigger_closure(conn, frozenset({"update"})) == {
+            "notes": {"update"},
+            "log": {"update"},
+        }
+
+
+def test_an_unreadable_trigger_write_seen_only_by_the_second_reading_is_refused() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        # The first reading stops at the -- inside the bracketed name.
+        sql = (
+            "CREATE TRIGGER mirror AFTER INSERT ON notes BEGIN "
+            "SELECT 1 AS [note--header]; UPDATE [two words] SET id = 'update'; END"
+        )
+        conn.executescript("CREATE TABLE notes(id); CREATE TABLE [two words](id);")
+        conn.execute(sql)
+        assert "UPDATE" not in ws.strip_comments(sql)
+        assert cws.trigger_problems(conn) == [
+            "trigger mirror: a write whose target table cannot be read"
+        ]
+
+
 def test_sql_findings_include_the_previous_reading_even_for_ambiguous_names() -> None:
     sql = "UPDATE main . tickets SET id=2; DELETE FROM notes; UPDATE main.tickets SET id=1"
     old = {

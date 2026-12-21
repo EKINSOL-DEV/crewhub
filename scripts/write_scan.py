@@ -139,6 +139,25 @@ _SQL_TOKEN = re.compile(
 )
 
 
+def trigger_readings(text: str) -> tuple[str, str]:
+    """Keep both target checks, but don't count a quoted verb like 'update' as a statement.
+
+    Quote boundaries are still known here. The second reading normalises single quotes
+    to double quotes. Keep a readable word in case SQLite uses it as a table name.
+    Trigger reachability reads the original names through write_targets. Preserve
+    the first reading's existing refusals for longer strings such as 'x update'.
+    """
+
+    def mask(match: re.Match[str]) -> str:
+        token = match[0]
+        if token.startswith("'") and token[1:-1].upper() in WRITE_VERBS:
+            return "'value'"
+        return token
+
+    masked = _SQL_TOKEN.sub(mask, text)
+    return strip_comments(masked), sqlite_words(masked)
+
+
 def sqlite_words(text: str) -> str:
     """Keep identifier-shaped quoted tokens. Nothing inside a literal is a verb or comment."""
     words = []
