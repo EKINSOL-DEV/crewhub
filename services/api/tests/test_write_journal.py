@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops.domain import features, ready_for_deploy
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from test_park_kept_every_writer import world
 
 READY = "lb_awaiting_deploy"
@@ -112,6 +113,57 @@ def test_a_move_that_drops_ready_is_covered_by_its_own_footprint() -> None:
         ("tickets", "update", "covered"): 1,
         ("ticket_labels", "delete", "covered"): 1,
     }
+
+
+def test_a_ready_change_covers_its_label_and_version_only_once() -> None:
+    db, _ = world()
+    features.set_feature(db, None, "demo", features.DEPLOY, True, revision=0, actor_id="nick")
+    ticket = ready_ticket(db)
+    tid = str(ticket["id"])
+    events = "SELECT seq FROM events WHERE ticket_id = ? AND type = 'ticket.updated'"
+    for ready, actor, op in [(False, "nick", "delete"), (True, "lead", "insert")]:
+        wj.reset_process_state()
+        version = int(ticket["version"])
+        before = len(db.query(events, (tid,)))
+        ticket = ready_for_deploy.set_ready(
+            db, None, tid, actor_id=actor, version=version, ready=ready
+        )
+        assert ticket["version"] == version + 1
+        assert ready_for_deploy.is_ready(db, ticket) is ready
+        repeated = ready_for_deploy.set_ready(
+            db, None, tid, actor_id=actor, version=version + 1, ready=ready
+        )
+        assert repeated["version"] == ticket["version"]
+        assert len(db.query(events, (tid,))) == before + 1
+        assert wj.counts() == {
+            ("ticket_labels", op, "covered"): 1,
+            ("tickets", "update", "covered"): 1,
+        }
+
+
+def test_ready_bookkeeping_excludes_other_tickets_and_unrelated_columns(
+    monkeypatch: pytest.MonkeyPatch, strict_on: None
+) -> None:
+    db, _ = world()
+    features.set_feature(db, None, "demo", features.DEPLOY, True, revision=0, actor_id="nick")
+    other = create_ticket(db, None, actor_id="nick", project="demo", title="other")
+    ticket = ready_ticket(db)
+    wj.sandbox(db)  # Deliberately plant two writes outside the expected footprint.
+    bump = ready_for_deploy.change_ticket
+
+    def also_edit(tx: Tx, ticket_id: str) -> None:
+        bump(tx, ticket_id)
+        bump(tx, str(other["id"]))
+        tx.execute("UPDATE tickets SET title = 'unrelated' WHERE id = ?", (ticket_id,))
+
+    monkeypatch.setattr(ready_for_deploy, "change_ticket", also_edit)
+    ready_for_deploy.set_ready(
+        db, None, str(ticket["id"]), actor_id="nick", version=int(ticket["version"]), ready=False
+    )
+    rows, off = wj.sandbox_take()
+    assert not off
+    assert sorted(obj for _, _, obj, _ in rows) == sorted([other["id"], ticket["id"]])
+    assert wj.counts()[("tickets", "update", "covered")] == 1
 
 
 def test_an_ordinary_label_edit_on_a_ready_ticket_journals_no_ready_row() -> None:

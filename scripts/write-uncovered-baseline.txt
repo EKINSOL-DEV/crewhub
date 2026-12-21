@@ -33,7 +33,6 @@ domain/milestone_members.py::create_held_ticket > domain/tickets.py::create_tick
 domain/milestone_members.py::detach_tickets > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/park.py::park > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/park.py::unpark > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
-domain/ready_for_deploy.py::set_ready > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/relations.py::add_block > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/relations.py::remove_block > domain/ticket_write.py::change_ticket tickets update | S4b: not scoped yet
 domain/release_actions.py::patch_release > domain/release_actions.py::_sync_carrier tickets update | S4b: not scoped yet

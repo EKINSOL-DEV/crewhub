@@ -89,16 +89,17 @@ def set_ready(
                 status=409,
             )
         ticket_id = str(ticket["id"])
+        actions = ("ticket.mark_ready",)
         with authorize(  # CL-853 S4: an explicit Ready change is `ticket.mark_ready`'s alone (§2.7)
             tx,
-            ("ticket.mark_ready",),
+            actions,
             (
                 Entry(
                     "ticket_labels",
                     "insert" if ready else "delete",
                     ticket_id,
                     key=AWAITING_DEPLOY_ID,
-                    actions=("ticket.mark_ready",),
+                    actions=actions,
                 ),
             ),
         ):
@@ -109,7 +110,11 @@ def set_ready(
             )
         if not changed:
             return ticket
-        change_ticket(tx, ticket_id)
+        bookkeeping = Entry(
+            "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
+        )
+        with authorize(tx, actions, (bookkeeping,)):
+            change_ticket(tx, ticket_id)
         payload: dict[str, Any] = {"changed": ["labels"], "readyForDeploy": ready}
         tx.emit("ticket.updated", actor_id=actor_id, ticket_id=ticket_id, payload=payload)
         return get_ticket(tx, ticket_id)
