@@ -286,6 +286,7 @@ DIRECT_ACTIONS = {
 }
 RULES = "domain/automations.py"
 APPLY = "domain/automation_run.py::_apply"
+TX_METHOD = "domain/tx.py::Tx."
 
 
 def _action_types(scanner: ws.Scanner) -> set[str]:
@@ -399,7 +400,14 @@ def _transaction_names(scanner: ws.Scanner, fn: ws.Fn, parameter: str) -> set[st
             if use.id not in names:
                 continue
             parent = scanner.parent_of.get(id(use))
-            if isinstance(parent, ast.Attribute | ast.Call | ast.keyword):
+            if isinstance(parent, ast.Attribute):
+                # Reading a field is fine. A bound method can only be followed at its call.
+                if TX_METHOD + parent.attr in scanner.funcs:
+                    call = scanner.parent_of.get(id(parent))
+                    if not isinstance(call, ast.Call) or call.func is not parent:
+                        return None
+                continue
+            if isinstance(parent, ast.Call | ast.keyword):
                 continue
             if not isinstance(parent, ast.Assign | ast.AnnAssign) or parent.value is not use:
                 return None
@@ -410,6 +418,14 @@ def _transaction_names(scanner: ws.Scanner, fn: ws.Fn, parameter: str) -> set[st
                 names.add(target.id)
         if len(names) == before:
             return names
+
+
+def _shadowed_helper(fn: ws.Fn, name: str) -> bool:
+    """A local import is tied by the scanner. A rebinding can hide the actual callee."""
+    if name in ws.params_of(fn.nodes[0]):
+        return True
+    bindings = roads.Roads._bindings(fn, name)
+    return bool(bindings) and not (len(bindings) == 1 and isinstance(bindings[0], ast.alias))
 
 
 def _action_effects(
@@ -445,8 +461,7 @@ def _action_effects(
                 for arg in [*call.args, *(k.value for k in call.keywords)]
                 if isinstance(arg, ast.Name) and arg.id in names
             ]
-            if passed and isinstance(call.func, ast.Name) and rec.bare in ws.params_of(fn.nodes[0]):
-                # A callback parameter shadows any module helper of the same name.
+            if passed and isinstance(call.func, ast.Name) and _shadowed_helper(fn, rec.bare):
                 unknown.append(rec)
                 continue
             if rec.target:
@@ -463,9 +478,10 @@ def _action_effects(
                 receiver = call.func.value.id
                 if receiver in names:
                     if rec.bare not in ws.CALL_NAMES:
-                        target = f"domain/tx.py::Tx.{rec.bare}"
-                        if target in scanner.funcs:
-                            pending.add((target, "tx"))
+                        target = TX_METHOD + rec.bare
+                        method = scanner.funcs.get(target)
+                        if method and (params := ws.params_of(method.nodes[0])):
+                            pending.add((target, params[0]))
                         else:
                             unknown.append(rec)
                     continue

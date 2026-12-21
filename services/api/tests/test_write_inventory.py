@@ -132,6 +132,7 @@ def _actions(
     types: str = "('edit', 'watch')",
     run: str = ACTION_RUN,
     helper: str = HELPER,
+    tx: str = TX,
     triggers: str = "",
     declared: dict[str, frozenset[str]] = ACTIONS,
     direct: dict[str, frozenset[str]] = ACTIONS,
@@ -146,7 +147,7 @@ def _actions(
             "domain/automations": f"ACTION_TYPES = {types}",
             "domain/automation_run": run,
             "domain/helper": helper,
-            "domain/tx": TX,
+            "domain/tx": tx,
         }
     )
     with closing(sqlite3.connect(":memory:")) as conn:
@@ -242,6 +243,40 @@ def test_system_actions_name_changed_effects_through_imports_and_a_recursive_hel
         "edit: stale effect tickets",
         "edit: undeclared direct effect ticket_labels",
         "edit: stale direct effect tickets",
+    ]
+
+
+@pytest.mark.parametrize("use", ["send = tx.emit\n    return send()", "return send(tx.emit)"])
+def test_bound_transaction_methods_must_be_called_where_the_inventory_can_follow_them(
+    use: str,
+) -> None:
+    run = ACTION_RUN.replace("return tx.emit()", use)
+    assert _actions(run=run) == [
+        "watch: unresolved transaction reference in domain/automation_run.py::_apply_watch"
+    ]
+
+
+@pytest.mark.parametrize("receiver", ["self", "writer"])
+def test_the_receiver_of_a_transaction_method_is_the_transaction(receiver: str) -> None:
+    tx = TX.replace(
+        "self.execute", "connection = self\n        unknown(connection)\n        self.execute"
+    )
+    assert _actions(tx=tx.replace("self", receiver)) == [
+        "watch: unresolved transaction call domain/tx.py::Tx.emit -> unknown"
+    ]
+
+
+def test_a_local_binding_cannot_hide_a_write_behind_a_module_helper() -> None:
+    run = ACTION_RUN.replace("return tx.emit()", "read = edit\n    return read(tx)")
+    run += "\ndef read(tx): pass"
+    assert _actions(run=run) == [
+        "watch: unresolved transaction call domain/automation_run.py::_apply_watch -> read"
+    ]
+    # A single local import is tied to its source, so its writes are known.
+    imported = run.replace("read = edit", "from crewhub_loops.domain.helper import save as read")
+    assert _actions(run=imported) == [
+        "watch: undeclared effect tickets",
+        "watch: undeclared direct effect tickets",
     ]
 
 
