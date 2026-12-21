@@ -71,9 +71,18 @@ from permission_parity_world import (
     proxy_keys,
 )
 
-# The people kinds and the agent kinds a probe sends as. A builder, a reader and a service credential are
-# refused by the central dependencies before any route code: one test sends all of them to every road.
-PROBED = ("member", "admin", "agent", "designated_lead", "operator", "router")
+# Only the door kinds are checked separately, through the real current_principal. The scoped
+# credentials reach their own guards AFTER the principal override and run every action probe.
+PROBED = (
+    "member",
+    "admin",
+    "agent",
+    "designated_lead",
+    "operator",
+    "router",
+    "admin_key",
+    "service",
+)
 
 
 def test_framework_aliases_only_hide_frames_in_the_standard_library() -> None:
@@ -457,6 +466,20 @@ def _create_override(w: World, who: Any, state: str | None) -> Any:
 
 
 # -- comments and cards ---------------------------------------------------------------------------
+def setup_author(who: Principal, own: bool = True) -> Principal:
+    """Only for creating the target. An admin key cannot author it, but the same agent's
+    ordinary key can. A service cannot author it at all, so it acts on two other authors'
+    objects. The request being judged always carries the original scoped principal."""
+    if not own:
+        return WHO["admin"] if who is not WHO["admin"] else WHO["member"]
+    if who is WHO["admin_key"]:
+        assert WHO["operator"].id == who.id
+        return WHO["operator"]
+    if who is WHO["service"]:
+        return WHO["operator"]
+    return who
+
+
 def comment_by(w: World, author: Any, key: str) -> str:
     made = w.send(author, "POST", f"/api/tickets/{key}/comments", json={"bodyMarkdown": "hello"})
     assert made.status_code == 201, made.text
@@ -478,7 +501,7 @@ def _comment(w: World, who: Any, state: str | None) -> Any:
 def _comment_edit(w: World, who: Any, state: str | None) -> Any:
     good = state == "author"
     key = w.ticket()
-    author = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
+    author = setup_author(who, good)
     if who.kind == "agent" and good:
         give(w, key, who)
     cid = comment_by(w, author, key)
@@ -493,7 +516,7 @@ def _comment_edit(w: World, who: Any, state: str | None) -> Any:
 def _comment_delete(w: World, who: Any, state: str | None) -> Any:
     good = state == "author"
     key = w.ticket()
-    author = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
+    author = setup_author(who, good)
     cid = comment_by(w, author, key)
     return w.send(who, "DELETE", f"/api/comments/{cid}")
 
@@ -866,7 +889,7 @@ def _attachment_delete(w: World, who: Any, state: str | None) -> Any:
     """A BOUND attachment: the uploader binds it to a ticket (a comment), then `who` deletes it. The
     draft is seeded as the upload road stores it (its row; no file: the delete reads only the row)."""
     good = state == "uploader"
-    uploader = who if good else (WHO["admin"] if who is not WHO["admin"] else WHO["member"])
+    uploader = setup_author(who, good)
     key = w.ticket()
     if uploader.kind == "agent":
         give(w, key, uploader)
@@ -1382,17 +1405,20 @@ def _repo_admin(w: World, who: Any, state: str | None) -> Any:
     """Retiring a repo of its own, in a project of its own (never a release target); a retirement is undone, the
     unretire sent before any assertion so it cannot hide the first failure.
 
-    An agent holds a live right on that project, and first shows it live: its `project.repos` change of another
-    repo of the project must be allowed. The retire road's own check (`require_admin_or_lead`) refuses an ordinary
-    agent before any right is read, so the row is an HTTP refusal despite a valid right, not a proof that a right
-    does not reach the road."""
+    An ordinary agent holds a live right on that project and first shows it by changing another repo
+    through `project.repos`. A probe must be refused even with that right. The retire road's own check
+    (`require_admin_or_lead`) refuses an ordinary agent before any right is read. The refusal shows the
+    route's behaviour even when a valid right exists."""
     slug = new_project(w)["slug"]
     repo = new_repo(w, slug)
     base = f"/api/projects/{slug}/repos/{repo['id']}"
     with project_admin_right(w, who, slug):
         if who.kind == "agent" and who.key_scope != "admin":
             shown = change_repo(w, who, slug, new_repo(w, slug))
-            assert shown.status_code == 200, shown.text  # the right is live on this project
+            if who is WHO["service"]:  # even a live grant cannot get the probe past its scope
+                assert classify(shown, "project.repos", "service") == "refused", shown.text
+            else:
+                assert shown.status_code == 200, shown.text  # the right is live on this project
         got = sent_by(
             w,
             who,
@@ -1614,7 +1640,7 @@ def _card_withdraw(w: World, who: Any, state: str | None) -> Any:
     the caller the ticket's assignee: the round is the project lead's, so being the assignee is not enough."""
     good = state == "round_asker"
     key = w.ticket()
-    asker = who if good and who.kind == "agent" else WHO["designated_lead"]
+    asker = setup_author(who) if good and who.kind == "agent" else WHO["designated_lead"]
     give(w, key, who if who.kind == "agent" else asker)
     asked = w.send(asker, "POST", f"/api/tickets/{key}/grill", json={"questions": ["Why?"]})
     assert asked.status_code == 201, asked.text
@@ -1736,6 +1762,9 @@ def _automations(w: World, who: Any, state: str | None) -> Any:
 
 @probe("project.create_setup", roads=(("POST", "/api/projects"),))
 def _create_setup(w: World, who: Any, state: str | None) -> Any:
+    # Reach the installDrafts guard itself. An ordinary admin key stops at require_admin_or_lead.
+    if who.key_scope == "admin":
+        who = CREWHUB_LEAD
     kinds = {t["id"] for t in w.admin("GET", "/api/project-types").json()["types"]}
     assert "development" in kinds, sorted(kinds)
     n = next(COUNTER)
@@ -1761,16 +1790,27 @@ def member_of(w: World, agent: str, slug: str) -> bool:
     return found is not None
 
 
+def archive_membership_project(w: World, project: dict[str, Any]) -> None:
+    """Retire the one-use membership fixtures. The order probe must send every active
+    project, and the real order request accepts at most 200."""
+    archived = w.admin(
+        "POST", f"/api/projects/{project['slug']}/archive", json={"revision": project["revision"]}
+    )
+    assert archived.status_code == 200, archived.text
+
+
 @probe("project.members_remove", states=("delegation",))
 def _members_remove(w: World, who: Any, state: str | None) -> Any:
     """An ordinary agent's membership of a new project (made by the admin) ends: an allowed request removes it."""
-    slug = new_project(w)["slug"]
+    project = new_project(w)
+    slug = project["slug"]
     added = w.admin("PUT", f"/api/agents/{OTHER_AGENT}/projects/{slug}")
     assert added.status_code == 200 and member_of(w, OTHER_AGENT, slug), added.text
     got = sent_by(
         w, who, state == "delegation", "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{slug}"
     )
     wrote(got, lambda _: not member_of(w, OTHER_AGENT, slug))
+    archive_membership_project(w, project)
     return got
 
 
@@ -1804,6 +1844,7 @@ def _members_add(w: World, who: Any, state: str | None) -> Any:
         w, who, state == "delegation", "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}"
     )
     wrote(got, lambda _: member_of(w, OTHER_AGENT, p["slug"]))
+    archive_membership_project(w, p)
     return got
 
 
@@ -1828,7 +1869,7 @@ def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
     """The same report (the owner's) and the same caller in both states: only the comment's author changes."""
     number = report_by(w, WHO["admin"])
     base = f"/api/projects/{PROJECT}/reports/{number}/comments"
-    author = who if state == "author" else someone_else(who)
+    author = setup_author(who) if state == "author" else someone_else(who)
     made = w.send(author, "POST", base, json={"bodyMarkdown": "hello"})
     assert made.status_code == 201, made.text
     cid = made.json()["comment"]["id"]
@@ -1843,7 +1884,7 @@ def _report_comment_edit(w: World, who: Any, state: str | None) -> Any:
 )
 def _reports_change(w: World, who: Any, state: str | None) -> Any:
     """Authorship only: the other author is of the caller's own sort, so the report's source is the same."""
-    number = report_by(w, who if state == "author" else someone_else(who))
+    number = report_by(w, setup_author(who) if state == "author" else someone_else(who))
     return w.send(
         who, "PATCH", f"/api/projects/{PROJECT}/reports/{number}", json={"title": "Changed"}
     )
@@ -1882,6 +1923,7 @@ def letter(action_id: str, kind: str) -> str:
 def test_every_world_principal_is_the_kind_it_stands_for() -> None:
     for kind in WHO:
         assert principal_kinds(kind) == (kind,), kind
+    assert permission_check.caller_kinds(CREWHUB_LEAD) == ("admin_key",)
 
 
 Road = tuple[str, str]
@@ -1953,10 +1995,7 @@ DELEGATED_ACTIONS = (
     "project.members_add",
     "project.members_remove",
 )
-ROW_CELLS = sorted(
-    [(a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED]
-    + [(a, "admin_key") for a in ("project.lead", *DELEGATED_ACTIONS)]
-)
+ROW_CELLS = sorted((a, k) for a in PROBES for k in PROBED if (a, k) not in SKIPPED)
 
 
 def declared_roads(action_id: str) -> tuple[tuple[str, str], ...]:
@@ -2462,10 +2501,9 @@ def test_the_boundary_standing_is_what_the_fixture_says(world: World, who: str, 
     assert has_standing(world, MODE_WHO[who], slug) is FIXTURE_STANDING[(who, slug)]
 
 
-# -- the credentials no route lets in: service and the admin key (smoke checks, not verification) ---------------------------
-# `reader` is judged inside `current_principal` (the authentication layer: an exact table of routes), which this
-# test replaces by a principal; its cells are in the not-yet-probed list, and the real-door tests of the suite
-# (`door_checks`) cover it.
+# -- supplemental first-road checks for service and admin keys ------------------------------------
+# The first road can differ from the action probe's road. Keep its smoke check, but derive
+# verification exclusively from ROW_CELLS, with a real target, body and pinned refusal.
 CENTRAL = (
     "service",
     "admin_key",
@@ -2495,10 +2533,8 @@ CENTRAL_CELLS = sorted(
 def test_a_credential_that_only_reads_or_serves_is_refused(
     world: World, action_id: str, kind: str
 ) -> None:
-    """A refusal-only SMOKE check: one request, no favourable state, the catalogue's own letter as the expectation. It is
-    NOT a verification: these cells stay in the not-yet-probed list, and enforcement waits for them."""
-    import re
-
+    """Each smoke check needs a separate real action probe for this caller."""
+    assert (action_id, kind) in ROW_CELLS
     method, template = first_road(action_id) or ("", "")
     response = world.send(WHO[kind], method, re.sub(r"\{[^}]+\}", "x", template), json={})
     code = response.json().get("error", {}).get("code") if response.content else None
@@ -2557,9 +2593,7 @@ MUST_COVER_KINDS: dict[str, tuple[str, ...]] = {
     "project.features": ("admin_key",),
     "project.create_archive": ("admin_key",),
 }
-KIND_LISTED: dict[tuple[str, str], str] = {
-    ("project.links", "admin_key"): "smoke",  # its letter is -: one refused request (CENTRAL_CELLS)
-}
+KIND_LISTED: dict[tuple[str, str], str] = {}
 
 
 def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
@@ -2834,7 +2868,7 @@ DOOR_KINDS = ("reader", "builder", "intake_person")
 
 
 def probed_cells() -> set[tuple[str, str]]:
-    return set(ROW_CELLS)  # the smoke cells of CENTRAL_CELLS are NOT verification and stay listed
+    return set(ROW_CELLS)
 
 
 def why_unprobed(action_id: str, kind: str) -> str:

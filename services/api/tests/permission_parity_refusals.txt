@@ -1,129 +1,174 @@
+attachment.delete admin_key | 403 forbidden | This route is outside the admin key scope
 attachment.delete agent | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete designated_lead | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete member | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete operator | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete router | 403 forbidden | Only the uploader or an admin can delete this
+attachment.delete service | 403 forbidden | The probe key may only write the team snapshot
 automation.propose admin | 403 forbidden | Only a lead of this project proposes automations
+automation.propose admin_key | 403 forbidden | This route is outside the admin key scope
 automation.propose agent | 403 forbidden | Only a lead of this project proposes automations
 automation.propose member | 403 forbidden | Only a lead of this project proposes automations
 automation.propose operator | 403 forbidden | Only a lead of this project proposes automations
 automation.propose router | 403 forbidden | Only a lead of this project proposes automations
+automation.propose service | 403 forbidden | The probe key may only write the team snapshot
+card.answer admin_key | 403 forbidden | This route is outside the admin key scope
 card.answer agent | 403 forbidden | Only a person answers a grill
 card.answer designated_lead | 403 forbidden | Only a person answers a grill
 card.answer operator | 403 forbidden | Only a person answers a grill
 card.answer router | 403 forbidden | Only a person answers a grill
+card.answer service | 403 forbidden | The probe key may only write the team snapshot
 card.ask admin | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.ask admin_key | 403 forbidden | This route is outside the admin key scope
 card.ask agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask member | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
 card.ask router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask questions
+card.ask service | 403 forbidden | The probe key may only write the team snapshot
+card.withdraw admin_key | 403 forbidden | This route is outside the admin key scope
 card.withdraw agent | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
 card.withdraw member | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
 card.withdraw router | 403 forbidden | Only the one who asked, the project lead, an operator or an admin may withdraw a round
+card.withdraw service | 403 forbidden | The probe key may only write the team snapshot
+comment.create admin_key | 403 forbidden | This route is outside the admin key scope
+comment.create service | 403 forbidden | The probe key may only write the team snapshot
+comment.delete admin_key | 403 forbidden | This route is outside the admin key scope
 comment.delete agent | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete designated_lead | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete member | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete operator | 403 forbidden | Only the author or an admin can delete a comment
 comment.delete router | 403 forbidden | Only the author or an admin can delete a comment
+comment.delete service | 403 forbidden | The probe key may only write the team snapshot
 comment.edit_own admin | 403 forbidden | Only the author can edit a comment
+comment.edit_own admin_key | 403 forbidden | This route is outside the admin key scope
 comment.edit_own agent | 403 forbidden | Only the author can edit a comment
 comment.edit_own designated_lead | 403 forbidden | Only the author can edit a comment
 comment.edit_own member | 403 forbidden | Only the author can edit a comment
 comment.edit_own operator | 403 forbidden | Only the author can edit a comment
 comment.edit_own router | 403 forbidden | Only the author can edit a comment
+comment.edit_own service | 403 forbidden | The probe key may only write the team snapshot
 deploy.manage admin | 403 owner_only | Only the owner does this
+deploy.manage admin_key | 403 forbidden | This route is outside the admin key scope
 deploy.manage agent | 403 forbidden | Humans only
 deploy.manage designated_lead | 403 forbidden | Humans only
 deploy.manage member | 403 owner_only | Only the owner does this
 deploy.manage operator | 403 forbidden | Humans only
 deploy.manage router | 403 forbidden | Humans only
+deploy.manage service | 403 forbidden | The probe key may only write the team snapshot
 milestone.admin admin_key | 403 delegation_invalid | A request message is required
 milestone.admin agent | 403 forbidden | Project administration right required
 milestone.admin designated_lead | 403 forbidden | Project administration right required
 milestone.admin operator | 403 forbidden | Project administration right required
 milestone.admin router | 403 forbidden | Project administration right required
+milestone.admin service | 403 forbidden | The probe key may only write the team snapshot
+milestone.delete admin_key | 403 forbidden | This route is outside the admin key scope
 milestone.delete agent | 403 forbidden | Humans only
 milestone.delete designated_lead | 403 forbidden | Humans only
 milestone.delete operator | 403 forbidden | Humans only
 milestone.delete router | 403 forbidden | Humans only
+milestone.delete service | 403 forbidden | The probe key may only write the team snapshot
+milestone.handoff admin_key | 403 forbidden | This route is outside the admin key scope
 milestone.handoff agent | 403 forbidden | Humans only
 milestone.handoff designated_lead | 403 forbidden | Humans only
 milestone.handoff operator | 403 forbidden | Humans only
 milestone.handoff router | 403 forbidden | Humans only
+milestone.handoff service | 403 forbidden | The probe key may only write the team snapshot
+milestone.members admin_key | 403 forbidden | This route is outside the admin key scope
 milestone.members agent | 403 forbidden | You may not organise this milestone
 milestone.members operator | 403 forbidden | You may not organise this milestone
 milestone.members router | 403 forbidden | Only a person or a lead agent can do this
+milestone.members service | 403 forbidden | The probe key may only write the team snapshot
+plugin.secrets admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.secrets agent | 403 forbidden | Humans only
 plugin.secrets designated_lead | 403 forbidden | Humans only
 plugin.secrets member | 403 forbidden | Admin only
 plugin.secrets operator | 403 forbidden | Humans only
 plugin.secrets router | 403 forbidden | Humans only
+plugin.secrets service | 403 forbidden | The probe key may only write the team snapshot
+plugin.switch admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.switch agent | 403 forbidden | Humans only
 plugin.switch designated_lead | 403 forbidden | Humans only
 plugin.switch member | 403 forbidden | Admin only
 plugin.switch operator | 403 forbidden | Humans only
 plugin.switch router | 403 forbidden | Humans only
+plugin.switch service | 403 forbidden | The probe key may only write the team snapshot
 project.admin_fields admin_key | 403 delegation_invalid | A request message is required
 project.admin_fields agent | 403 forbidden | Admin only
 project.admin_fields designated_lead | 403 forbidden | Admin only
 project.admin_fields member | 403 forbidden | Admin only
 project.admin_fields operator | 403 forbidden | Admin only
 project.admin_fields router | 403 forbidden | Admin only
+project.admin_fields service | 403 forbidden | The probe key may only write the team snapshot
+project.automations admin_key | 403 forbidden | This route is outside the admin key scope
 project.automations agent | 403 forbidden | Admin only
 project.automations designated_lead | 403 forbidden | Admin only
 project.automations member | 403 forbidden | Admin only
 project.automations operator | 403 forbidden | Admin only
 project.automations router | 403 forbidden | Admin only
+project.automations service | 403 forbidden | The probe key may only write the team snapshot
 project.configure admin_key | 403 delegation_invalid | A request message is required
 project.configure agent | 403 forbidden | Project administration right required
 project.configure designated_lead | 403 forbidden | Project administration right required
 project.configure member | 403 forbidden | Admin only
 project.configure operator | 403 forbidden | Project administration right required
 project.configure router | 403 forbidden | Project administration right required
+project.configure service | 403 forbidden | The probe key may only write the team snapshot
 project.create_archive admin_key | 403 delegation_invalid | A request message is required
 project.create_archive agent | 403 forbidden | Admin only
 project.create_archive designated_lead | 403 forbidden | Admin only
 project.create_archive member | 403 forbidden | Admin only
 project.create_archive operator | 403 forbidden | Admin only
 project.create_archive router | 403 forbidden | Admin only
+project.create_archive service | 403 forbidden | The probe key may only write the team snapshot
+project.create_setup admin_key | 403 forbidden | Only an admin installs the type's draft rules
 project.create_setup agent | 403 forbidden | Admin only
 project.create_setup designated_lead | 403 forbidden | Admin only
 project.create_setup member | 403 forbidden | Admin only
 project.create_setup operator | 403 forbidden | Admin only
 project.create_setup router | 403 forbidden | Admin only
+project.create_setup service | 403 forbidden | The probe key may only write the team snapshot
+project.feature_switch admin_key | 403 forbidden | This route is outside the admin key scope
 project.feature_switch agent | 403 forbidden | Humans only
 project.feature_switch designated_lead | 403 forbidden | Humans only
 project.feature_switch member | 403 forbidden | Admin only
 project.feature_switch operator | 403 forbidden | Humans only
 project.feature_switch router | 403 forbidden | Humans only
+project.feature_switch service | 403 forbidden | The probe key may only write the team snapshot
 project.features admin_key | 403 delegation_invalid | A request message is required
 project.features agent | 403 forbidden | Admin only
 project.features designated_lead | 403 forbidden | Admin only
 project.features member | 403 forbidden | Admin only
 project.features operator | 403 forbidden | Admin only
 project.features router | 403 forbidden | Admin only
+project.features service | 403 forbidden | The probe key may only write the team snapshot
 project.image admin | 403 owner_only | Only the owner may do this
+project.image admin_key | 403 forbidden | This route is outside the admin key scope
 project.image agent | 403 forbidden | Admin only
 project.image designated_lead | 403 forbidden | Admin only
 project.image member | 403 forbidden | Admin only
 project.image operator | 403 forbidden | Admin only
 project.image router | 403 forbidden | Admin only
+project.image service | 403 forbidden | The probe key may only write the team snapshot
 project.labels admin_key | 403 delegation_invalid | A request message is required
 project.labels agent | 403 forbidden | Project administration right required
 project.labels designated_lead | 403 forbidden | Project administration right required
 project.labels member | 403 forbidden | Admin only
 project.labels operator | 403 forbidden | Project administration right required
 project.labels router | 403 forbidden | Project administration right required
+project.labels service | 403 forbidden | The probe key may only write the team snapshot
 project.lead admin_key | 403 owner_only | Only the owner or crewhub lead may do this
 project.lead agent | 403 forbidden | Admin only
 project.lead designated_lead | 403 forbidden | Admin only
 project.lead member | 403 forbidden | Admin only
 project.lead operator | 403 forbidden | Admin only
 project.lead router | 403 forbidden | Admin only
+project.lead service | 403 forbidden | The probe key may only write the team snapshot
 project.links admin | 403 owner_only | Only the signed-in owner may do this
+project.links admin_key | 403 forbidden | This route is outside the admin key scope
 project.links agent | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links member | 403 owner_only | Only the signed-in owner may do this
 project.links operator | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links router | 403 forbidden | Only the owner or the project's own lead may change its links
+project.links service | 403 forbidden | The probe key may only write the team snapshot
 project.members_add admin | 403 owner_only | Only the owner may do this
 project.members_add admin_key | 403 delegation_invalid | A request message is required
 project.members_add agent | 403 forbidden | Admin only
@@ -131,183 +176,279 @@ project.members_add designated_lead | 403 forbidden | Admin only
 project.members_add member | 403 forbidden | Admin only
 project.members_add operator | 403 forbidden | Admin only
 project.members_add router | 403 forbidden | Admin only
+project.members_add service | 403 forbidden | The probe key may only write the team snapshot
 project.members_remove admin_key | 403 delegation_invalid | A request message is required
 project.members_remove agent | 403 forbidden | Admin only
 project.members_remove designated_lead | 403 forbidden | Admin only
 project.members_remove member | 403 forbidden | Admin only
 project.members_remove operator | 403 forbidden | Admin only
 project.members_remove router | 403 forbidden | Admin only
+project.members_remove service | 403 forbidden | The probe key may only write the team snapshot
 project.repo_admin admin_key | 403 delegation_invalid | A request message is required
 project.repo_admin agent | 403 forbidden | Admin only
 project.repo_admin designated_lead | 403 forbidden | Admin only
 project.repo_admin member | 403 forbidden | Admin only
 project.repo_admin operator | 403 forbidden | Admin only
 project.repo_admin router | 403 forbidden | Admin only
+project.repo_admin service | 403 forbidden | The probe key may only write the team snapshot
 project.report_comment_edit admin | 403 forbidden | Only the author can edit a comment
+project.report_comment_edit admin_key | 403 forbidden | This route is outside the admin key scope
 project.report_comment_edit agent | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit designated_lead | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit member | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit operator | 403 forbidden | Only the author can edit a comment
 project.report_comment_edit router | 403 forbidden | Only the author can edit a comment
+project.report_comment_edit service | 403 forbidden | The probe key may only write the team snapshot
+project.reports admin_key | 403 forbidden | This route is outside the admin key scope
+project.reports service | 403 forbidden | The probe key may only write the team snapshot
+project.reports_bulk admin_key | 403 forbidden | This route is outside the admin key scope
 project.reports_bulk agent | 403 forbidden | Only an admin archives reports in bulk
 project.reports_bulk designated_lead | 403 forbidden | Only an admin archives reports in bulk
 project.reports_bulk member | 403 forbidden | Only an admin archives reports in bulk
 project.reports_bulk operator | 403 forbidden | Only an admin archives reports in bulk
 project.reports_bulk router | 403 forbidden | Only an admin archives reports in bulk
+project.reports_bulk service | 403 forbidden | The probe key may only write the team snapshot
+project.reports_change admin_key | 403 forbidden | This route is outside the admin key scope
 project.reports_change agent | 403 forbidden | Only the author or an admin can change a report
 project.reports_change designated_lead | 403 forbidden | Only the author or an admin can change a report
 project.reports_change member | 403 forbidden | Only the author or an admin can change a report
 project.reports_change operator | 403 forbidden | Only the author or an admin can change a report
 project.reports_change router | 403 forbidden | Only the author or an admin can change a report
+project.reports_change service | 403 forbidden | The probe key may only write the team snapshot
+project.reports_export admin_key | 403 forbidden | This route is outside the admin key scope
 project.reports_export agent | 404 not_found | Project not found
 project.reports_export router | 404 not_found | Project not found
+project.reports_export service | 403 forbidden | The probe key may only write the team snapshot
 project.repos admin_key | 403 delegation_invalid | A request message is required
 project.repos agent | 403 forbidden | Project administration right required
 project.repos designated_lead | 403 forbidden | Project administration right required
 project.repos member | 403 forbidden | Admin only
 project.repos operator | 403 forbidden | Project administration right required
 project.repos router | 403 forbidden | Project administration right required
+project.repos service | 403 forbidden | The probe key may only write the team snapshot
+project.rules admin_key | 403 forbidden | This route is outside the admin key scope
 project.rules agent | 403 forbidden | Admin only
 project.rules designated_lead | 403 forbidden | Admin only
 project.rules member | 403 forbidden | Admin only
 project.rules operator | 403 forbidden | Admin only
 project.rules router | 403 forbidden | Admin only
+project.rules service | 403 forbidden | The probe key may only write the team snapshot
+release.app_note admin_key | 403 forbidden | This route is outside the admin key scope
 release.app_note agent | 403 forbidden | Only the project lead can record it
 release.app_note member | 403 forbidden | Only an admin or the project lead can record it
 release.app_note operator | 403 forbidden | Only the project lead can record it
 release.app_note router | 403 forbidden | Only a person or a lead agent can do this
+release.app_note service | 403 forbidden | The probe key may only write the team snapshot
+release.delete admin_key | 403 forbidden | This route is outside the admin key scope
 release.delete agent | 403 forbidden | Humans only
 release.delete designated_lead | 403 forbidden | Humans only
 release.delete member | 403 forbidden | Only an admin can delete a tagged release
 release.delete operator | 403 forbidden | Humans only
 release.delete router | 403 forbidden | Humans only
+release.delete service | 403 forbidden | The probe key may only write the team snapshot
+release.draft admin_key | 403 forbidden | This route is outside the admin key scope
 release.draft agent | 403 forbidden | Humans only
 release.draft designated_lead | 403 forbidden | Humans only
 release.draft operator | 403 forbidden | Humans only
 release.draft router | 403 forbidden | Humans only
+release.draft service | 403 forbidden | The probe key may only write the team snapshot
+release.edit admin_key | 403 forbidden | This route is outside the admin key scope
 release.edit agent | 403 forbidden | Only the requested lead can edit this release
 release.edit designated_lead | 403 forbidden | A lead agent cannot change members or the lead
 release.edit member | 403 forbidden | Only an admin can reassign the lead
 release.edit operator | 403 forbidden | Only the requested lead can edit this release
 release.edit router | 403 forbidden | Only a person or a lead agent can do this
+release.edit service | 403 forbidden | The probe key may only write the team snapshot
+release.publish admin_key | 403 forbidden | This route is outside the admin key scope
 release.publish agent | 403 forbidden | Only the requested lead can publish this release
 release.publish designated_lead | 403 publish_not_requested | No person has asked for this publish
 release.publish member | 403 publish_not_requested | Ask the lead to publish (publish request); only an admin can force it
 release.publish operator | 403 forbidden | Only the requested lead can publish this release
 release.publish router | 403 forbidden | Only a person or a lead agent can do this
+release.publish service | 403 forbidden | The probe key may only write the team snapshot
+release.tag admin_key | 403 forbidden | This route is outside the admin key scope
 release.tag agent | 403 forbidden | Only the project lead can record a tag
 release.tag designated_lead | 403 publish_not_requested | No person has asked for this publish
 release.tag member | 403 forbidden | Only an admin or the project lead can record a tag
 release.tag operator | 403 forbidden | Only the project lead can record a tag
 release.tag router | 403 forbidden | Only a person or a lead agent can do this
+release.tag service | 403 forbidden | The probe key may only write the team snapshot
 settings.assistant admin | 403 owner_only | Only the owner may do this
+settings.assistant admin_key | 403 forbidden | This route is outside the admin key scope
 settings.assistant agent | 403 forbidden | Admin only
 settings.assistant designated_lead | 403 forbidden | Admin only
 settings.assistant member | 403 forbidden | Admin only
 settings.assistant operator | 403 forbidden | Admin only
 settings.assistant router | 403 forbidden | Admin only
+settings.assistant service | 403 forbidden | The probe key may only write the team snapshot
 settings.global_feature admin | 403 owner_only | Only the owner may do this
+settings.global_feature admin_key | 403 forbidden | This route is outside the admin key scope
 settings.global_feature agent | 403 forbidden | Admin only
 settings.global_feature designated_lead | 403 forbidden | Admin only
 settings.global_feature member | 403 forbidden | Admin only
 settings.global_feature operator | 403 forbidden | Admin only
 settings.global_feature router | 403 forbidden | Admin only
+settings.global_feature service | 403 forbidden | The probe key may only write the team snapshot
 settings.instance_brand admin | 403 owner_only | only the owner may name this crewhub
+settings.instance_brand admin_key | 403 forbidden | This route is outside the admin key scope
 settings.instance_brand agent | 403 owner_only | only the owner may name this crewhub
 settings.instance_brand designated_lead | 403 owner_only | only the owner may name this crewhub
 settings.instance_brand member | 403 owner_only | only the owner may name this crewhub
 settings.instance_brand operator | 403 owner_only | only the owner may name this crewhub
 settings.instance_brand router | 403 owner_only | only the owner may name this crewhub
+settings.instance_brand service | 403 forbidden | The probe key may only write the team snapshot
+settings.project_order admin_key | 403 forbidden | This route is outside the admin key scope
 settings.project_order agent | 403 forbidden | Admin only
 settings.project_order designated_lead | 403 forbidden | Admin only
 settings.project_order member | 403 forbidden | Admin only
 settings.project_order operator | 403 forbidden | Admin only
 settings.project_order router | 403 forbidden | Admin only
+settings.project_order service | 403 forbidden | The probe key may only write the team snapshot
+settings.templates admin_key | 403 forbidden | This route is outside the admin key scope
 settings.templates agent | 403 forbidden | Admin only
 settings.templates designated_lead | 403 forbidden | Admin only
 settings.templates member | 403 forbidden | Admin only
 settings.templates operator | 403 forbidden | Admin only
 settings.templates router | 403 forbidden | Admin only
+settings.templates service | 403 forbidden | The probe key may only write the team snapshot
+settings.users admin_key | 403 forbidden | This route is outside the admin key scope
 settings.users agent | 403 forbidden | Admin only
 settings.users designated_lead | 403 forbidden | Admin only
 settings.users member | 403 forbidden | Admin only
 settings.users operator | 403 forbidden | Admin only
 settings.users router | 403 forbidden | Admin only
+settings.users service | 403 forbidden | The probe key may only write the team snapshot
 settings.users_admin admin | 403 owner_only | Only the owner may do this
+settings.users_admin admin_key | 403 forbidden | This route is outside the admin key scope
 settings.users_admin agent | 403 forbidden | Admin only
 settings.users_admin designated_lead | 403 forbidden | Admin only
 settings.users_admin member | 403 forbidden | Admin only
 settings.users_admin operator | 403 forbidden | Admin only
 settings.users_admin router | 403 forbidden | Admin only
+settings.users_admin service | 403 forbidden | The probe key may only write the team snapshot
+ticket.archive admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.archive agent | 403 forbidden | Humans only
 ticket.archive designated_lead | 403 forbidden | Humans only
 ticket.archive operator | 403 forbidden | Humans only
 ticket.archive router | 403 forbidden | Humans only
+ticket.archive service | 403 forbidden | The probe key may only write the team snapshot
+ticket.assign admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.assign service | 403 forbidden | The probe key may only write the team snapshot
+ticket.checklist admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.checklist agent | 403 forbidden | Humans only
 ticket.checklist designated_lead | 403 forbidden | Humans only
 ticket.checklist operator | 403 forbidden | Humans only
 ticket.checklist router | 403 forbidden | Humans only
+ticket.checklist service | 403 forbidden | The probe key may only write the team snapshot
+ticket.close admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.close agent | 403 human_only_done | Only a person can set a ticket to Done
 ticket.close designated_lead | 403 human_only_done | Only a person can set a ticket to Done
 ticket.close operator | 403 human_only_done | Only a person can set a ticket to Done
 ticket.close router | 403 human_only_done | Only a person can set a ticket to Done
+ticket.close service | 403 forbidden | The probe key may only write the team snapshot
+ticket.create admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.create service | 403 forbidden | The probe key may only write the team snapshot
+ticket.create_done admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.create_done agent | 403 human_only_done | Only a person can set a ticket to Done
 ticket.create_done designated_lead | 403 human_only_done | Only a person can set a ticket to Done
 ticket.create_done operator | 403 human_only_done | Only a person can set a ticket to Done
 ticket.create_done router | 403 human_only_done | Only a person can set a ticket to Done
+ticket.create_done service | 403 forbidden | The probe key may only write the team snapshot
+ticket.create_override_rules admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.create_override_rules agent | 403 overrides_people_only | Only a person can override the rules of a ticket
 ticket.create_override_rules designated_lead | 403 overrides_people_only | Only a person can override the rules of a ticket
 ticket.create_override_rules operator | 403 overrides_people_only | Only a person can override the rules of a ticket
 ticket.create_override_rules router | 403 overrides_people_only | Only a person can override the rules of a ticket
+ticket.create_override_rules service | 403 forbidden | The probe key may only write the team snapshot
+ticket.edit_text admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.edit_text agent | 403 forbidden | Only the ticket's creator, its assignee, the project's lead or an operator may change its
 ticket.edit_text router | 403 forbidden | Only the ticket's creator, its assignee, the project's lead or an operator may change its
+ticket.edit_text service | 403 forbidden | The probe key may only write the team snapshot
+ticket.link admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.link service | 403 forbidden | The probe key may only write the team snapshot
+ticket.mark_ready admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
 ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
+ticket.mark_ready service | 403 forbidden | The probe key may only write the team snapshot
+ticket.milestone admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.milestone agent | 403 forbidden | You may not organise this milestone
 ticket.milestone operator | 403 forbidden | You may not organise this milestone
 ticket.milestone router | 403 forbidden | You may not organise this milestone
+ticket.milestone service | 403 forbidden | The probe key may only write the team snapshot
+ticket.move_plan admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.move_plan service | 403 forbidden | The probe key may only write the team snapshot
+ticket.move_work admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.move_work service | 403 forbidden | The probe key may only write the team snapshot
+ticket.override_rules admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.override_rules agent | 403 forbidden | Admin only
 ticket.override_rules designated_lead | 403 forbidden | Admin only
 ticket.override_rules member | 403 forbidden | Admin only
 ticket.override_rules operator | 403 forbidden | Admin only
 ticket.override_rules router | 403 forbidden | Admin only
+ticket.override_rules service | 403 forbidden | The probe key may only write the team snapshot
+ticket.park admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.park agent | 403 park_by_assignee | The assignee cannot park its own ticket: a person or another lead does
 ticket.park designated_lead | 403 park_by_assignee | The assignee cannot park its own ticket: a person or another lead does
 ticket.park operator | 403 park_by_assignee | The assignee cannot park its own ticket: a person or another lead does
 ticket.park router | 403 forbidden | Only a person or a lead agent parks a ticket
+ticket.park service | 403 forbidden | The probe key may only write the team snapshot
 ticket.progress admin | 403 forbidden | Agent role required
+ticket.progress admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.progress agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may ask a person
 ticket.progress member | 403 forbidden | Agent role required
 ticket.progress router | 403 forbidden | Agent role required
+ticket.progress service | 403 forbidden | The probe key may only write the team snapshot
+ticket.quick_ask admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.quick_ask agent | 403 forbidden | Humans only
 ticket.quick_ask designated_lead | 403 forbidden | Humans only
 ticket.quick_ask operator | 403 forbidden | Humans only
 ticket.quick_ask router | 403 forbidden | Humans only
+ticket.quick_ask service | 403 forbidden | The probe key may only write the team snapshot
+ticket.reject admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.reject agent | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reject designated_lead | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reject operator | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reject router | 403 human_only_done | Only a person can set a ticket to Done
+ticket.reject service | 403 forbidden | The probe key may only write the team snapshot
+ticket.release_held admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.release_held agent | 403 forbidden | Only a person releases a prepared ticket
 ticket.release_held designated_lead | 403 forbidden | Only a person releases a prepared ticket
 ticket.release_held operator | 403 forbidden | Only a person releases a prepared ticket
 ticket.release_held router | 403 forbidden | Only a person releases a prepared ticket
+ticket.release_held service | 403 forbidden | The probe key may only write the team snapshot
+ticket.reopen admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.reopen agent | 403 human_only_done | Only a person can take back a rejection
 ticket.reopen designated_lead | 403 human_only_done | Only a person can take back a rejection
 ticket.reopen operator | 403 human_only_done | Only a person can take back a rejection
 ticket.reopen router | 403 human_only_done | Only a person can take back a rejection
+ticket.reopen service | 403 forbidden | The probe key may only write the team snapshot
+ticket.reorder admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.reorder agent | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reorder designated_lead | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reorder operator | 403 human_only_done | Only a person can set a ticket to Done
 ticket.reorder router | 403 human_only_done | Only a person can set a ticket to Done
+ticket.reorder service | 403 forbidden | The probe key may only write the team snapshot
+ticket.set_fields admin_key | 403 forbidden | This route is outside the admin key scope
+ticket.set_fields service | 403 forbidden | The probe key may only write the team snapshot
+ticket.set_wait admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.set_wait agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may wait on a person
 ticket.set_wait router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may wait on a person
+ticket.set_wait service | 403 forbidden | The probe key may only write the team snapshot
+ticket.subtask admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.subtask agent | 403 forbidden | Only a person, the ticket's assignee, the project lead or an operator may add subtasks
 ticket.subtask router | 403 forbidden | Only a person, the ticket's assignee, the project lead or an operator may add subtasks
+ticket.subtask service | 403 forbidden | The probe key may only write the team snapshot
+ticket.unarchive admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.unarchive agent | 403 forbidden | Only a person or the project lead can unarchive
 ticket.unarchive operator | 403 forbidden | Only a person or the project lead can unarchive
 ticket.unarchive router | 403 forbidden | Only a person or the project lead can unarchive
+ticket.unarchive service | 403 forbidden | The probe key may only write the team snapshot
+ticket.unpark admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.unpark router | 403 forbidden | Only a person or a lead agent unparks a ticket
+ticket.unpark service | 403 forbidden | The probe key may only write the team snapshot
+ticket.withdraw_wait admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.withdraw_wait agent | 403 forbidden | Only the one who asked, the project lead, an operator, an admin or the person asked may ta
 ticket.withdraw_wait member | 403 forbidden | Only the one who asked, the project lead, an operator, an admin or the person asked may ta
 ticket.withdraw_wait router | 403 forbidden | Only the one who asked, the project lead, an operator, an admin or the person asked may ta
+ticket.withdraw_wait service | 403 forbidden | The probe key may only write the team snapshot
