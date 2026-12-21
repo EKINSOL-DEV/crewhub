@@ -1,16 +1,22 @@
 """Compare the dormant composer with the report written for a synthetic published release."""
 
 from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import reports
+from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.tx import dumps
+from crewhub_loops.domain.watchdog_shadow import compare, digest
+from crewhub_loops.hooks.dispatch import Targeted
 from release_report_candidate.compose import Report, compose
 from test_report_system import _published_release, _report_after, _world
+from world_db import migrated
 
 STAMP = "2026-03-01T23:59:59.999Z"
 
@@ -116,11 +122,9 @@ def test_the_saved_title_is_trimmed_when_cleaning_removes_the_entire_label(db: D
     matches_saved(db, release, copy, copy.bullets)
 
 
-def test_the_keys_only_retry_matches_the_real_writer(db: Database, monkeypatch: pytest.MonkeyPatch):
-    release = _published_release(db, 1, "1.2.3", ["First", "Second"])
-    copy = candidate(db, release)
+def refuse_full_text_once(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     create = reports.create_report_in_tx
-    attempts = []
+    attempts: list[str] = []
 
     def refuse_titles_once(*args, **kwargs):
         attempts.append(kwargs["body_text"])
@@ -129,6 +133,13 @@ def test_the_keys_only_retry_matches_the_real_writer(db: Database, monkeypatch: 
         return create(*args, **kwargs)
 
     monkeypatch.setattr(reports, "create_report_in_tx", refuse_titles_once)
+    return attempts
+
+
+def test_the_keys_only_retry_matches_the_real_writer(db: Database, monkeypatch: pytest.MonkeyPatch):
+    release = _published_release(db, 1, "1.2.3", ["First", "Second"])
+    copy = candidate(db, release)
+    attempts = refuse_full_text_once(monkeypatch)
     _report_after(db, release)
     assert attempts == [
         "\n".join((*copy.lines, *items)) for items in (copy.bullets, copy.keys_only)
@@ -139,3 +150,67 @@ def test_the_keys_only_retry_matches_the_real_writer(db: Database, monkeypatch: 
 def test_the_composer_refuses_a_truncated_preview_without_a_matching_count():
     with pytest.raises(ValueError):
         compose(label="1.2.3", day=STAMP[:10], count=2, members=(("DM-1", "First"),))
+
+
+@pytest.mark.parametrize("kind", ["full", "keys_only"])
+def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
+    db: Database, monkeypatch: pytest.MonkeyPatch, kind: str
+):
+    release = _published_release(db, 1, "1.2.3", ["First", "Second"])
+    copy = candidate(db, release)
+    if kind == "keys_only":
+        refuse_full_text_once(monkeypatch)
+    _report_after(db, release)
+    (saved,) = db.query(
+        "SELECT title, summary, body_json, body_text FROM reports"
+        " WHERE source = 'release' AND source_ref = ?",
+        (release,),
+    )
+    core = tuple(saved)
+
+    def payload(value: object) -> tuple[str, str, str, str]:
+        if not isinstance(value, Report):
+            raise TypeError("Expected a release report")
+        items = value.keys_only if kind == "keys_only" else value.bullets
+        body, text = reports.facts_body(list(value.lines), list(items))
+        return value.title, value.summary, dumps(body), text
+
+    changed = (
+        replace(copy, keys_only=copy.keys_only[::-1])
+        if kind == "keys_only"
+        else replace(copy, bullets=copy.bullets[::-1])
+    )
+    answers = (
+        (Targeted("ok", copy), "equal"),
+        (Targeted("ok", changed), "differ"),
+        (Targeted("missing"), "missing"),
+        (Targeted("failed"), "error"),
+        (Targeted("ok", object()), "error"),
+    )
+    results = []
+    for answer, expected in answers:
+        outcome, case = compare(core, answer, payload)
+        assert outcome == expected
+        results.append(ev.Result("release-report", "offline_replay", kind, outcome, case))
+
+    # Disposable evidence, separate from the source and from any watchdog boot.
+    with closing(Database(":memory:")) as ledger:
+        migrated(ledger)
+        boot = ev.start_boot(ledger)
+        ev.record_batch(ledger, boot, results, stop=True)
+        counters = ledger.query(
+            "SELECT feature_id, hook, kind, boot_id, outcome, count FROM builtin_shadow ORDER BY outcome"
+        )
+        key = ("release-report", "offline_replay", kind, boot)
+        assert [tuple(row) for row in counters] == [
+            (*key, "differ", 1),
+            (*key, "equal", 1),
+            (*key, "error", 2),
+            (*key, "missing", 1),
+        ]
+        (case_row,) = ledger.query(
+            "SELECT feature_id, hook, kind, boot_id, outcome, slow, digest FROM builtin_shadow_cases"
+        )
+        assert tuple(case_row) == (*key, "differ", 0, digest(core, payload(changed)))
+    assert not db.query("SELECT boot_id FROM builtin_shadow_boots")
+    matches_saved(db, release, copy, copy.keys_only if kind == "keys_only" else copy.bullets)

@@ -228,6 +228,15 @@ def test_the_comparison_is_canonical_and_never_raises():
     assert ws.canonical(Say("a")) != ws.canonical(Say("b"))
 
 
+def test_an_unreadable_status_is_a_comparison_error_without_a_digest():
+    class Unreadable:
+        @property
+        def status(self) -> str:
+            raise RuntimeError("unavailable")
+
+    assert ws.compare(Say("x"), Unreadable()) == ("error", "")
+
+
 def test_the_case_digest_records_the_bytes_that_actually_differed():
     class ChangingList(list[str]):
         def __iter__(self) -> Iterator[str]:
