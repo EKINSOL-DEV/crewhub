@@ -8,6 +8,7 @@ from crewhub_loops.contracts.common import Request, Response
 
 Outcome = Literal["allow", "conditional", "deny"]
 Delta = Literal["gain", "loss", "same"]
+BoundaryMode = Literal["off", "log", "on"]
 
 
 class PermissionPreviewRequest(Request):
@@ -47,6 +48,9 @@ class PermissionPreviewResponse(Response):
     state: Literal["unseeded", "seeded", "active"]
     basis: Literal["mapping", "stored"]
     retain_agent_work: bool
+    agent_write_boundary: BoundaryMode
+    agent_write_boundary_revision: int = Field(ge=0)
+    catalogue_ceilings_only: Literal[True] = True
     verified: Literal[False] = False
     version: str
     total: int

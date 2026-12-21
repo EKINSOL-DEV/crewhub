@@ -1,6 +1,7 @@
 """Owner-only comparison on a synthetic app with the real router and session guards."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from crewhub_loops.api.security import HostOriginGuard
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import features
 from crewhub_loops.settings import Settings
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
@@ -123,6 +125,49 @@ def test_follow_up_pages_need_the_same_version_and_mode(project_db: Database) ->
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
 
 
+def test_boundary_change_and_return_to_original_mode_both_stale_the_preview(
+    project_db: Database,
+) -> None:
+    own = client(project_db)
+    request = {"retainAgentWork": True}
+    first = own.post(URL, headers=ORIGIN, json={**request, "limit": 1}).json()
+    after = {**request, "offset": first["nextOffset"], "version": first["version"]}
+    for revision, mode in enumerate(("on", "log")):
+        features.set_global_feature(
+            project_db,
+            None,
+            features.AGENT_WRITE_BOUNDARY,
+            mode,
+            revision=revision,
+            actor_id=OWNER.id,
+            owner_user_id=OWNER.id,
+        )
+        stale = own.post(URL, headers=ORIGIN, json=after)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
+        assert "items" not in stale.json()
+        fresh = own.post(URL, headers=ORIGIN, json={**request, "limit": 1}).json()
+        assert fresh["agentWriteBoundary"] == mode
+        assert fresh["agentWriteBoundaryRevision"] == revision + 1
+        assert fresh["version"] != first["version"]
+        assert fresh["catalogueCeilingsOnly"] is True and fresh["verified"] is False
+        assert fresh["items"] == first["items"]
+
+
+def test_effective_mode_is_bound_even_if_the_stored_revision_is_unchanged(
+    project_db: Database,
+) -> None:
+    own = client(project_db)
+    original = own.post(URL, headers=ORIGIN, json={}).json()
+    # Isolate the effective mode input. No feature or project record changes here.
+    with patch.object(features, "global_feature_mode", return_value="off"):
+        changed = own.post(URL, headers=ORIGIN, json={}).json()
+        stale = own.post(URL, headers=ORIGIN, json={"offset": 1, "version": original["version"]})
+    assert changed["agentWriteBoundary"] == "off"
+    assert changed["agentWriteBoundaryRevision"] == original["agentWriteBoundaryRevision"]
+    assert changed["items"] == original["items"]
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
+
+
 def test_invalid_pages_or_proposals_are_rejected(project_db: Database) -> None:
     own = client(project_db)
     invalid_requests: tuple[dict[str, object], ...] = (
@@ -179,6 +224,34 @@ def test_page_boundary_preserves_archived_projects_and_empty_results(project_db:
     assert row["archived"] and row["project"] == "beta"
     assert row["principalId"] == "leader" and not row["enabled"]
     assert row["changes"] == row["plannedChanges"] == []
+    whole = own.post(URL, headers=ORIGIN, json={}).json()
+    assert first["items"] + last["items"] == whole["items"]
+    for page in (first, last, whole):
+        assert page["agentWriteBoundary"] == "log" and page["agentWriteBoundaryRevision"] == 0
+        assert page["catalogueCeilingsOnly"] is True and page["verified"] is False
+        assert page["version"] == whole["version"] and page["total"] == 4
+
+
+def test_a_change_in_a_later_project_invalidates_the_first_projects_page(
+    project_db: Database,
+) -> None:
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
+            " VALUES ('pr_2','beta','BE','Beta','leader','t','t')"
+        )
+    own = client(project_db)
+    request = {"limit": 2, "retainAgentWork": True}
+    first = own.post(URL, headers=ORIGIN, json=request).json()
+    assert first["nextOffset"] == 2 and {r["project"] for r in first["items"]} == {"alpha"}
+    after = {**request, "offset": first["nextOffset"], "version": first["version"]}
+    last = own.post(URL, headers=ORIGIN, json=after).json()
+    assert last["nextOffset"] is None and {r["project"] for r in last["items"]} == {"beta"}
+    assert last["items"][1]["changes"] == first["items"][1]["changes"]
+    with project_db.write() as conn:
+        conn.execute("UPDATE projects SET archived_at='t',archived_by='ada' WHERE id='pr_2'")
+    stale = own.post(URL, headers=ORIGIN, json=after)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
 
 
 def test_empty_installation_has_an_empty_first_page(project_db: Database) -> None:

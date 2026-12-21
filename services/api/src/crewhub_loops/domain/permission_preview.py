@@ -34,7 +34,14 @@ def _version(ordinary: standing.Report, retained: standing.Report | None) -> str
     for report in (ordinary, retained):
         if report is None:
             continue
-        add((report.state, report.last_restriction_seq))
+        add(
+            (
+                report.state,
+                report.last_restriction_seq,
+                report.boundary_mode,
+                report.boundary_revision,
+            )
+        )
         for project in report.projects:
             view = project.comparison
             add((project.slug, view.project_id, project.revision, view.archived, view.basis))
@@ -119,6 +126,8 @@ def preview_page(
         state=ordinary.state,
         basis="mapping" if ordinary.state == "unseeded" else "stored",
         retain_agent_work=request.retain_agent_work,
+        agent_write_boundary=ordinary.boundary_mode,
+        agent_write_boundary_revision=ordinary.boundary_revision,
         version=version,
         total=total,
         next_offset=end if end < total else None,

@@ -8,11 +8,12 @@ An agent's ordinary standing says nothing about separately delegated credentials
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, get_args
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import agent_access
+from crewhub_loops.contracts.permission_preview import BoundaryMode
+from crewhub_loops.domain import agent_access, features
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
@@ -33,6 +34,8 @@ class ProjectReport:
 class Report:
     state: access.State
     last_restriction_seq: int
+    boundary_mode: BoundaryMode
+    boundary_revision: int
     projects: tuple[ProjectReport, ...]
 
 
@@ -46,6 +49,8 @@ class ComparisonReports:
 class _Snapshot:
     state: access.State
     last_restriction_seq: int
+    boundary_mode: BoundaryMode
+    boundary_revision: int
     owner: str
     projects: tuple[model.Project, ...]
     details: dict[str, tuple[str, int | None, str | None]]
@@ -57,6 +62,8 @@ class _Snapshot:
         return Report(
             self.state,
             self.last_restriction_seq,
+            self.boundary_mode,
+            self.boundary_revision,
             tuple(ProjectReport(*self.details[p.project_id], p) for p in comparisons),
         )
 
@@ -203,8 +210,15 @@ def _snapshot(app: AppState, caller: Principal) -> _Snapshot:
             raise ApiError("owner_only", "A restricted account cannot preview project access")
         state = access.access_state(reader)
         seq = access.last_restriction_seq(reader)
+        # Use the same effective setting as the write boundary. A change back to the
+        # original mode still advances the revision and invalidates earlier pages.
+        key = features.AGENT_WRITE_BOUNDARY
+        mode = features.global_feature_mode(reader, key, owner_user_id=owner)
+        revision = features.get_global_feature(reader, key).revision
+        if mode not in get_args(BoundaryMode) or revision < 0:
+            raise ValueError("Invalid agent write boundary setting")
         projects, details = _projects(reader, state)
-    return _Snapshot(state, seq, owner, projects, details)
+    return _Snapshot(state, seq, cast(BoundaryMode, mode), revision, owner, projects, details)
 
 
 def preview_stored(app: AppState, caller: Principal, *, retain_agent_work: bool = False) -> Report:

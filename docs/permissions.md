@@ -32,8 +32,16 @@ It checks ownership again in the same read as the project data. The POST require
 Origin check. CrewHub stores no report and returns `Cache-Control: no-store`. This operation
 cannot grant roles, edit policy or activate enforcement.
 
-Every response has `verified: false`. Treat the results as estimates. In the `unseeded`
-state the preview compares catalogue ceilings with the standard role mapping (`basis: mapping`).
+Every response has `catalogueCeilingsOnly: true` and `verified: false`. The comparison
+shows upper bounds on access. The existing guards decide each actual request.
+`agentWriteBoundary` gives the effective mode (`off`, `log` or `on`) and
+`agentWriteBoundaryRevision` gives the setting's revision (zero before the first save).
+When the mode is `on`, the write boundary also checks the agent's standing in the project
+or on the specific ticket. The comparison does not simulate that check. A reported loss
+can include work the write boundary already prevents.
+
+In the `unseeded` state the preview compares catalogue ceilings with the standard role
+mapping (`basis: mapping`).
 After seeding it uses stored roles (`basis: stored`). In the `active` state stored roles form
 both sides of the comparison. The preview never attempts an action as the subject or tests
 a separate delegation.
@@ -57,7 +65,9 @@ a separate delegation.
 Set `limit` to 1–5 pairs per request (default 5). `total` counts all rows. To continue, send
 the previous `nextOffset` as `offset` together with the returned `version` and the same
 `retainAgentWork` setting. Stop when `nextOffset` is null. A missing version on a continuation
-returns 400. Each page recomputes the comparison. On 409 `stale`, discard previous pages
+returns 400. Each page recomputes the comparison. The version covers every project,
+the effective write boundary mode and its revision. Saving the setting again invalidates
+earlier pages even if the mode returns to its former value. On 409 `stale`, discard previous pages
 and start again at offset zero without a version. A 409 `conflict` means the policy data
 is inconsistent or the requested comparison is unavailable in this state.
 
