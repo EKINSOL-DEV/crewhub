@@ -220,7 +220,8 @@ class ArchiveProjectRequest(Request):
 
 class ReorderProjectsRequest(Request):
     order_revision: Annotated[int, Field(ge=1)]
-    slugs: Annotated[list[ProjectSlug], Field(min_length=1, max_length=200)]
+    # The transaction checks the exact length against the active project set.
+    slugs: Annotated[list[ProjectSlug], Field(min_length=1)]
 
 
 class ReorderProjectsResponse(Response):
