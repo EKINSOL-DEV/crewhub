@@ -448,3 +448,83 @@ def test_tutorial_setup_stops_if_the_label_lookup_loses_the_transaction(
         tutorial.start(db, None, actor_id="nick", config_dir=Path("unused"))
     assert not db.query("SELECT id FROM tickets")
     assert not db.query("SELECT label_id FROM ticket_labels")
+
+
+@pytest.mark.parametrize(
+    ("status", "move"),
+    [
+        ("planned", "ticket.move_plan"),
+        ("in_progress", "ticket.move_work"),
+        ("review", "ticket.move_work"),
+    ],
+)
+def test_initial_wait_needs_both_creation_and_wait_but_gives_no_withdrawal_claim(
+    db: Database, creations: list[wj.Scope], status: str, move: str
+) -> None:
+    ticket = create_ticket(
+        db,
+        None,
+        actor_id="a1",
+        project="demo",
+        title="Ask",
+        assignee_id="a1",
+        waiting_on_id="nick",
+        status=status,
+    )
+    assert ticket["waiting_on_id"] == "nick" and ticket["waiting_asker_id"] is None
+    (scope,) = creations
+    assert scope.actions == ("ticket.create", move, "ticket.set_wait")
+    (insert,) = scope.footprint
+    assert insert.required_actions == ("ticket.create", "ticket.set_wait")
+    for action in scope.actions:
+        assert not insert.permits(wj.Scope((action,), scope.footprint))
+    assert not insert.permits(wj.Scope(("ticket.create", move), scope.footprint))
+    assert not insert.permits(wj.Scope(scope.actions, scope.footprint, own_state=True))
+    assert wj.counts() == {("tickets", "insert", "covered"): 1}
+
+
+def test_initial_person_wait_rejects_another_assignee_before_spending_a_number(
+    db: Database, creations: list[wj.Scope]
+) -> None:
+    with pytest.raises(ApiError) as denied:
+        create_ticket(
+            db,
+            None,
+            actor_id="a1",
+            project="demo",
+            title="Ask",
+            assignee_id="a2",
+            waiting_on_id="nick",
+        )
+    assert denied.value.code == "forbidden"
+    with db.write() as conn:
+        conn.execute("UPDATE users SET disabled = 1 WHERE principal_id = 'nick'")
+    with pytest.raises(ApiError) as disabled:
+        create_ticket(db, None, actor_id="lead", project="demo", title="Ask", waiting_on_id="nick")
+    assert disabled.value.code == "validation_error"
+    assert not creations and not db.query("SELECT id FROM tickets")
+    other = create_ticket(
+        db,
+        None,
+        actor_id="a1",
+        project="demo",
+        title="Agent",
+        waiting_on_id="a2",
+    )
+    assert other["key"] == "DM-1" and other["waiting_on_id"] == "a2"
+    assert other["waiting_asker_id"] is None
+    assert creations[0].actions == ("ticket.create", "ticket.set_wait")
+
+
+def test_done_creation_ignores_initial_wait(db: Database, creations: list[wj.Scope]) -> None:
+    ticket = create_ticket(
+        db,
+        None,
+        actor_id="nick",
+        project="demo",
+        title="Finished",
+        waiting_on_id="a1",
+        status="done",
+    )
+    assert ticket["waiting_on_id"] is ticket["waiting_asker_id"] is None
+    assert creations[0].actions == ("ticket.create_done",)

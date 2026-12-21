@@ -59,21 +59,9 @@ REASONS = {
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
-    "ticket.create:fields-assignee-wait-links": (
-        "creation with fields, an assignee, a wait and a link is tested against ticket.create. "
-        "Standing to set a wait during creation has not been verified independently."
-    ),
-    "ticket.mark_ready:generic-patch-label": (
-        "the in-memory permission check for the Ready label disagrees with the catalogue. "
-        "Keep this variant open until both paths agree."
-    ),
     "comment.create:plugin-hello-say-hello-person-only": (
-        "the hello plugin's say-hello route creates a comment behind its own human-only guard "
-        "(plugins/hello/plugin.py, ctx.person); the core comment road is open to agents"
-    ),
-    "settings.users_admin:promote-disable-password": (
-        "promotion and disabling are covered through PATCH. The own-password redirect is "
-        "checked only at the domain rule, outside the route."
+        "paired requests confirm that only people can use Hello while agents can post core "
+        "comments. The catalogue has no separate action for the plugin's stricter guard."
     ),
 }
 

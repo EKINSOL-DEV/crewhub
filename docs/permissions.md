@@ -202,12 +202,22 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   The lead's admin key also needs a confirmed delegation when naming the lead during project creation. A later change of just
   the lead has its own check. For transfers, the tests remove authority over the source and the destination separately, then
   read the ticket back. They also check a prior asker's rights after reassignment and whether a refused wait cancels a move.
+  Ready checks cover the label at creation and both adding and removing it on the edit form. Each change uses the Ready ceiling.
+  A refusal must leave the ticket and its version unchanged, or leave no ticket after a refused creation.
   Deployment checks use a synthetic operator and advance the clock only after proving the live lease still blocks release.
   Release tests distinguish draft removal from a published release's tombstone and check that its tickets stay archived.
   Image tests upload a real multipart file and verify replacement and removal with an in-memory store and a fake decoder.
-  The Hello plugin accepts comments only from people. Core comments also allow agents, so the variant stays open.
-  Partial proof leaves the variant open. Creation with a wait checks the create ceiling alone. The redirect to change one's own
-  password is checked at the domain rule alone. Open variants block enforcement.
+  The Hello test compares the plugin and the core comment form for the same caller on the same ticket. It also checks
+  the mounted person-only dependency. People can post through both routes, agents through the core form alone.
+  The variant stays open until the catalogue can represent the plugin's separate action.
+  The account form test covers the owner, a second administrator and every other caller kind outside the door checks.
+  Both administrators can change their own display name. A request to change their own password here must direct them to
+  the dedicated form and leave the account and credential version unchanged. The service requests a digest before the
+  transaction checks this rule. The test substitutes an inert value at that point and never hashes the example form input.
+  The validation message is checked separately from permission refusals.
+  At creation, the wait checks use the proposed assignee. Only that agent, the designated lead or an operator may
+  ask an enabled person. Initial waits preserve the empty asker field. The tests compare the creation and wait rules
+  separately and check the saved ticket. An open variant still blocks enforcement.
 - **Refusal sweeps.** For actions in `SWEPT_BY`, the test derives the other roads from `ROADS`. It includes every road of it that is neither sent nor named, so a new
   road of a swept action is swept and checked at once. A swept road is sent by every
   refused caller kind of the action, with dummy path values and an empty body, and must give the guard's real pinned refusal there (a
