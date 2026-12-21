@@ -5,11 +5,16 @@ attachment.delete member | 403 forbidden | Only the uploader or an admin can del
 attachment.delete operator | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete router | 403 forbidden | Only the uploader or an admin can delete this
 attachment.delete service | 403 forbidden | The probe key may only write the team snapshot
+automation.propose admin POST /api/projects/{slug}/scheduled-tasks/proposals | 403 forbidden | Only a lead of this project proposes scheduled tasks
 automation.propose admin | 403 forbidden | Only a lead of this project proposes automations
 automation.propose admin_key | 403 forbidden | This route is outside the admin key scope
+automation.propose agent POST /api/projects/{slug}/scheduled-tasks/proposals | 403 forbidden | Only a lead of this project proposes scheduled tasks
 automation.propose agent | 403 forbidden | Only a lead of this project proposes automations
+automation.propose member POST /api/projects/{slug}/scheduled-tasks/proposals | 403 forbidden | Only a lead of this project proposes scheduled tasks
 automation.propose member | 403 forbidden | Only a lead of this project proposes automations
+automation.propose operator POST /api/projects/{slug}/scheduled-tasks/proposals | 403 forbidden | Only a lead of this project proposes scheduled tasks
 automation.propose operator | 403 forbidden | Only a lead of this project proposes automations
+automation.propose router POST /api/projects/{slug}/scheduled-tasks/proposals | 403 forbidden | Only a lead of this project proposes scheduled tasks
 automation.propose router | 403 forbidden | Only a lead of this project proposes automations
 automation.propose service | 403 forbidden | The probe key may only write the team snapshot
 card.answer admin_key | 403 forbidden | This route is outside the admin key scope
@@ -126,6 +131,7 @@ project.create_setup member | 403 forbidden | Admin only
 project.create_setup operator | 403 forbidden | Admin only
 project.create_setup router | 403 forbidden | Admin only
 project.create_setup service | 403 forbidden | The probe key may only write the team snapshot
+project.create_setup:start-from-repo admin_key POST /api/projects | 403 forbidden | Only an admin starts a project from a repo
 project.feature_switch admin_key | 403 forbidden | This route is outside the admin key scope
 project.feature_switch agent | 403 forbidden | Humans only
 project.feature_switch designated_lead | 403 forbidden | Humans only
@@ -202,17 +208,37 @@ project.report_comment_edit service | 403 forbidden | The probe key may only wri
 project.reports admin_key | 403 forbidden | This route is outside the admin key scope
 project.reports service | 403 forbidden | The probe key may only write the team snapshot
 project.reports_bulk admin_key | 403 forbidden | This route is outside the admin key scope
+project.reports_bulk agent POST /api/projects/{slug}/reports/archive/{batch}/undo | 403 forbidden | Only an admin restores a batch
 project.reports_bulk agent | 403 forbidden | Only an admin archives reports in bulk
+project.reports_bulk designated_lead POST /api/projects/{slug}/reports/archive/{batch}/undo | 403 forbidden | Only an admin restores a batch
 project.reports_bulk designated_lead | 403 forbidden | Only an admin archives reports in bulk
+project.reports_bulk member POST /api/projects/{slug}/reports/archive/{batch}/undo | 403 forbidden | Only an admin restores a batch
 project.reports_bulk member | 403 forbidden | Only an admin archives reports in bulk
+project.reports_bulk operator POST /api/projects/{slug}/reports/archive/{batch}/undo | 403 forbidden | Only an admin restores a batch
 project.reports_bulk operator | 403 forbidden | Only an admin archives reports in bulk
+project.reports_bulk router POST /api/projects/{slug}/reports/archive/{batch}/undo | 403 forbidden | Only an admin restores a batch
 project.reports_bulk router | 403 forbidden | Only an admin archives reports in bulk
 project.reports_bulk service | 403 forbidden | The probe key may only write the team snapshot
 project.reports_change admin_key | 403 forbidden | This route is outside the admin key scope
+project.reports_change agent DELETE /api/projects/{slug}/reports/{number}/comments/{comment_id} | 403 forbidden | Only the author or an admin can delete a comment
+project.reports_change agent POST /api/projects/{slug}/reports/{number}/archive | 403 forbidden | Only the author or an admin can archive or restore a report
+project.reports_change agent POST /api/projects/{slug}/reports/{number}/restore | 403 forbidden | Only the author or an admin can archive or restore a report
 project.reports_change agent | 403 forbidden | Only the author or an admin can change a report
+project.reports_change designated_lead DELETE /api/projects/{slug}/reports/{number}/comments/{comment_id} | 403 forbidden | Only the author or an admin can delete a comment
+project.reports_change designated_lead POST /api/projects/{slug}/reports/{number}/archive | 403 forbidden | Only the author or an admin can archive or restore a report
+project.reports_change designated_lead POST /api/projects/{slug}/reports/{number}/restore | 403 forbidden | Only the author or an admin can archive or restore a report
 project.reports_change designated_lead | 403 forbidden | Only the author or an admin can change a report
+project.reports_change member DELETE /api/projects/{slug}/reports/{number}/comments/{comment_id} | 403 forbidden | Only the author or an admin can delete a comment
+project.reports_change member POST /api/projects/{slug}/reports/{number}/archive | 403 forbidden | Only the author or an admin can archive or restore a report
+project.reports_change member POST /api/projects/{slug}/reports/{number}/restore | 403 forbidden | Only the author or an admin can archive or restore a report
 project.reports_change member | 403 forbidden | Only the author or an admin can change a report
+project.reports_change operator DELETE /api/projects/{slug}/reports/{number}/comments/{comment_id} | 403 forbidden | Only the author or an admin can delete a comment
+project.reports_change operator POST /api/projects/{slug}/reports/{number}/archive | 403 forbidden | Only the author or an admin can archive or restore a report
+project.reports_change operator POST /api/projects/{slug}/reports/{number}/restore | 403 forbidden | Only the author or an admin can archive or restore a report
 project.reports_change operator | 403 forbidden | Only the author or an admin can change a report
+project.reports_change router DELETE /api/projects/{slug}/reports/{number}/comments/{comment_id} | 403 forbidden | Only the author or an admin can delete a comment
+project.reports_change router POST /api/projects/{slug}/reports/{number}/archive | 403 forbidden | Only the author or an admin can archive or restore a report
+project.reports_change router POST /api/projects/{slug}/reports/{number}/restore | 403 forbidden | Only the author or an admin can archive or restore a report
 project.reports_change router | 403 forbidden | Only the author or an admin can change a report
 project.reports_change service | 403 forbidden | The probe key may only write the team snapshot
 project.reports_export admin_key | 403 forbidden | This route is outside the admin key scope

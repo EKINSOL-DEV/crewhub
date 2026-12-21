@@ -194,9 +194,14 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   refusal is inconclusive and fails.
   Several guards share a sentence ("Admin only" is said by `require_admin`, `require_admin_or_lead`, `require_human_admin` and the
   feature door), so a pin shows that the refusal is a real guard's, not which of those guards gave it.
-- **Refused on every road, allowed on one.** Every road of a probed action that its probe does not send is covered in the test's
-  `ROAD_COVERAGE` by a named variant (listed with its reason; it keeps the gate shut), or, for an action the test sweeps (`SWEPT_BY`), by
-  the **sweep**: its swept roads are not written out but read from `ROADS`, every road of it that is neither sent nor named, so a new
+- **Alternate requests.** Each variant in `ROAD_COVERAGE` or `IN_ROAD_VARIANTS` has either a probe or a reason it remains open.
+  A probe must reach every listed road for every caller kind outside the door checks, with the same states as the primary request.
+  The tests check the effect of successful writes and pin each refusal to the right road. A missing caller, an omitted road or a variant
+  marked both open and verified fails the coverage check. When two branches share a route, the variant name selects the exact
+  refusal for that branch. For example, project creation checks starting from a repository and installing draft rules separately.
+  The lead's admin key also needs a confirmed delegation when naming the lead during project creation. A later change of just
+  the lead has its own check. Open variants block enforcement.
+- **Refusal sweeps.** For actions in `SWEPT_BY`, the test derives the other roads from `ROADS`. It includes every road of it that is neither sent nor named, so a new
   road of a swept action is swept and checked at once. A swept road is sent by every
   refused caller kind of the action, with dummy path values and an empty body, and must give the guard's real pinned refusal there (a
   pin line may name the road; otherwise the cell's own pin applies). That works only where the guard is a FastAPI dependency, which
@@ -219,6 +224,6 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
     builder key) has no catalogue action.
   - `smoke_only`: one refused request, not a verification. `unprobed`: no probe yet, with the reason.
   **Enforcement never starts while a cell of an existing action is `unprobed` or `smoke_only`.** An independent must-cover set (every action the CL-847 reviews doubted, plus the project-administration rows) is
-  asserted: each is probed or listed with a reason, and for the doubted caller kinds per kind. Alternate paths of an action (creation-time fields, replacing a person's wait, a generic PATCH
-  setting Ready, milestone hand-off, ...) are named variants, each listed with why it is not probed yet; listed variants block enforcement like listed cells.
+  asserted: each is probed or listed with a reason, and for the doubted caller kinds per kind. The same rule applies
+  to open variants, including individual fields in a request that shares a route with another action.
 - `reader` and `builder` are judged in the authentication layer, which the in-memory test replaces by a principal: the three tests named above send fresh requests through `deps.current_principal` over the routes of the built app.

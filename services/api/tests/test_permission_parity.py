@@ -233,7 +233,7 @@ STANDINGS: dict[str, str] = {
     "project_lead": "the project's own lead agent",
     "project_admin": (
         "an agent with a live project_admin right scoped to the target's project (a right for every "
-        "project, project NULL, is a second way to hold it and is not shown)"
+        "project, project NULL, is shown on global labels)"
     ),
     "project_member": "a member of the project",
     "requested_lead": "the release's requested lead",
@@ -817,6 +817,22 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
             )
 
 
+@contextlib.contextmanager
+def proposal_membership(w: World, who: Principal, good: bool) -> Iterator[None]:
+    ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
+    if ordinary:
+        membership(
+            w, who.id, good
+        )  # the project's lead or a member proposes; the operator flag alone does not
+    try:
+        yield
+    finally:
+        if who.id == WHO["agent"].id:
+            membership(w, who.id, True)  # catalog-lead is a member of PROJECT in every other probe
+        elif who.id == WHO["operator"].id:
+            membership(w, who.id, False)
+
+
 @probe(
     "automation.propose",
     roads=(("POST", "/api/projects/{slug}/automations/proposals"),),
@@ -824,13 +840,7 @@ def membership(w: World, agent_id: str, yes: bool) -> None:
 )
 def _propose(w: World, who: Any, state: str | None) -> Any:
     w.label("board")  # the rule's label
-    good = state == "project_member"
-    ordinary = who.kind == "agent" and who.id in (WHO["agent"].id, WHO["operator"].id)
-    if ordinary:
-        membership(
-            w, who.id, good
-        )  # the project's lead or a member proposes; the operator flag alone does not
-    try:
+    with proposal_membership(w, who, state == "project_member"):
         return w.send(
             who,
             "POST",
@@ -844,11 +854,6 @@ def _propose(w: World, who: Any, state: str | None) -> Any:
                 },
             },
         )
-    finally:
-        if who.id == WHO["agent"].id:
-            membership(w, who.id, True)  # catalog-lead is a member of PROJECT in every other probe
-        elif who.id == WHO["operator"].id:
-            membership(w, who.id, False)
 
 
 def draft_attachment(w: World, uploader: Any) -> str:
@@ -992,15 +997,11 @@ def _checklist(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
-@probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),))
-def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
-    """Each request on a project of its own with exactly ONE report, made 30 days old: the preview (7 days) lists it,
-    the caller confirms it, and an allowed archive takes exactly that one; the batch is undone after."""
+def archive_report_batch(w: World, slug: str, who: Principal) -> Any:
     from datetime import timedelta
 
     from crewhub_loops.timeutil import to_iso, utcnow
 
-    slug = new_project(w)["slug"]
     base = f"/api/projects/{slug}/reports"
     made = w.admin("POST", base, json={"title": "Old", "summary": "s"})
     assert made.status_code == 201, made.text
@@ -1014,13 +1015,23 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
     preview = w.admin("GET", f"{base}/archive/preview", params={"olderThanDays": 7}).json()
     assert preview["count"] == 1, preview
     reports = [{"number": r["number"], "version": r["version"]} for r in preview["reports"]]
-    got = w.send(who, "POST", f"{base}/archive", json={"olderThanDays": 7, "reports": reports})
+    return w.send(who, "POST", f"{base}/archive", json={"olderThanDays": 7, "reports": reports})
+
+
+@probe("project.reports_bulk", roads=(("POST", "/api/projects/{slug}/reports/archive"),))
+def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
+    """Each request on a project of its own with exactly ONE report, made 30 days old: the preview (7 days) lists it,
+    the caller confirms it, and an allowed archive takes exactly that one; the batch is undone after."""
+    project = new_project(w)
+    base = f"/api/projects/{project['slug']}/reports"
+    got = archive_report_batch(w, project["slug"], who)
     if got.status_code < 300:
         body = got.json()
         undone = w.admin("POST", f"{base}/archive/{body['batch']}/undo")  # before any assertion
         assert got.status_code == 200, got.text
         assert (body["count"], body["changed"], body["added"]) == (1, [], []), body
         assert undone.status_code == 200, undone.text
+    archive_fixture_project(w, project)
     return got
 
 
@@ -1218,7 +1229,7 @@ def project_id(w: World, slug: str) -> str:
 
 
 @contextlib.contextmanager
-def project_admin_right(w: World, who: Any, slug: str) -> Iterator[None]:
+def project_admin_right(w: World, who: Any, slug: str | None) -> Iterator[None]:
     """While open, an agent caller holds a LIVE project_admin right on the project `slug`: granted by the owner
     through `POST /api/agent-rights` with the project's ID, the answer checked to be that right on that project with
     `revokedAt` null, and revoked after. A person, or an admin-scope key (its standing is a delegation, S3), is
@@ -1231,7 +1242,9 @@ def project_admin_right(w: World, who: Any, slug: str) -> Iterator[None]:
     if who.kind != "agent" or who.key_scope == "admin":
         yield
         return
-    target = project_id(w, slug)
+    target = (
+        project_id(w, slug) if slug is not None else None
+    )  # global labels require a global grant
     made = w.admin(
         "POST",
         "/api/agent-rights",
@@ -1790,8 +1803,8 @@ def member_of(w: World, agent: str, slug: str) -> bool:
     return found is not None
 
 
-def archive_membership_project(w: World, project: dict[str, Any]) -> None:
-    """Retire the one-use membership fixtures. The order probe must send every active
+def archive_fixture_project(w: World, project: dict[str, Any]) -> None:
+    """Retire one-use project fixtures. The order probe must send every active
     project, and the real order request accepts at most 200."""
     archived = w.admin(
         "POST", f"/api/projects/{project['slug']}/archive", json={"revision": project["revision"]}
@@ -1810,14 +1823,14 @@ def _members_remove(w: World, who: Any, state: str | None) -> Any:
         w, who, state == "delegation", "DELETE", f"/api/agents/{OTHER_AGENT}/projects/{slug}"
     )
     wrote(got, lambda _: not member_of(w, OTHER_AGENT, slug))
-    archive_membership_project(w, project)
+    archive_fixture_project(w, project)
     return got
 
 
 @probe("project.feature_switch")
 def _feature_switch(w: World, who: Any, state: str | None) -> Any:
     # a built-in feature (deploy, on in the world, unchanged): the door's admin check decides the features,
-    # automations and scheduled-tasks systems; a plugin's switch is the plugin service's (a listed variant)
+    # automations and scheduled-tasks systems; the plugin branch is exercised separately
     got = w.admin("GET", f"/api/projects/{PROJECT}/feature-states").json()["entries"]
     deploy = next(f for f in got if f["id"] == "deploy")
     return w.send(
@@ -1844,13 +1857,13 @@ def _members_add(w: World, who: Any, state: str | None) -> Any:
         w, who, state == "delegation", "PUT", f"/api/agents/{OTHER_AGENT}/projects/{p['slug']}"
     )
     wrote(got, lambda _: member_of(w, OTHER_AGENT, p["slug"]))
-    archive_membership_project(w, p)
+    archive_fixture_project(w, p)
     return got
 
 
-def report_by(w: World, author: Any) -> int:
+def report_by(w: World, author: Any, project: str = PROJECT) -> int:
     made = w.send(
-        author, "POST", f"/api/projects/{PROJECT}/reports", json={"title": "R", "summary": "s"}
+        author, "POST", f"/api/projects/{project}/reports", json={"title": "R", "summary": "s"}
     )
     assert made.status_code == 201, made.text
     return int(made.json()["report"]["number"])
@@ -1931,8 +1944,8 @@ Road = tuple[str, str]
 
 def load_refusals() -> dict[tuple[str, str, Road | None], tuple[str, str]]:
     """The ONE refusal each (action, caller kind) cell must give: status, code and the guard's own sentence (a prefix).
-    A line that also names a road (`action kind METHOD template`) pins that road's refusal; any other road of the
-    cell, a swept road included, must give the cell's own pin."""
+    A line naming a road (`action kind METHOD template`) pins that route. For two branches of the same
+    route, `action:variant kind METHOD template` pins the alternate branch. Otherwise the cell pin applies."""
     out: dict[tuple[str, str, Road | None], tuple[str, str]] = {}
     for line in REFUSALS_FILE.read_text().splitlines():
         cell, status_code, sentence = (x.strip() for x in line.split(" | ", 2))
@@ -1948,14 +1961,24 @@ REFUSALS_FILE = Path(__file__).with_name("permission_parity_refusals.txt")
 REFUSALS = load_refusals()
 
 
-def classify(response: Any, action_id: str, kind: str, road: Road | None = None) -> str:
+def classify(
+    response: Any,
+    action_id: str,
+    kind: str,
+    road: Road | None = None,
+    *,
+    variant: str | None = None,
+) -> str:
     """allowed, refused (exactly the pinned refusal of this cell, or of this road of it: status, code, the guard's
     sentence) or inconclusive."""
     if response.status_code < 300:
         return "allowed"
     error = response.json().get("error", {}) if response.content else {}
     got = (f"{response.status_code} {error.get('code')}", str(error.get("message", "")))
-    pinned = REFUSALS.get((action_id, kind, road)) or REFUSALS.get((action_id, kind, None))
+    # A branch of one route can have its own exact guard sentence.
+    pinned = REFUSALS.get((variant, kind, road)) if variant else None
+    if pinned is None:
+        pinned = REFUSALS.get((action_id, kind, road)) or REFUSALS.get((action_id, kind, None))
     if pinned and got[0] == pinned[0] and got[1].startswith(pinned[1]):
         return "refused"
     return f"inconclusive {got[0]} {got[1][:60]}"
@@ -2611,11 +2634,10 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # Split an action only where its guard differs AND the variant is probed; until then it is listed here.
 # The variants inside one road (`IN_ROAD_VARIANTS`) are written out independently; the road variants' names are read
 # from `ROAD_COVERAGE`, so a road variant dropped from the table and the module together is caught by the road equality.
-# Every road of a probed action that its probe does not send, and what covers it: a named variant (listed with its
-# reason in the module, which keeps the gate shut and the preview honest), unless its action is swept (`SWEPT_BY`): a
+# Every other road of a probed action belongs to a named variant or a sweep (`SWEPT_BY`). A
 # swept action's other roads are read from `ROADS` and every refused kind is sent there (the allowed kinds are then
 # `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review, candidate B): the names of the road
-# variants are read from it, so a road variant is written here and in the module.
+# variants are read from it. Each variant is either probed on every named road or listed in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
@@ -2766,6 +2788,432 @@ REQUIRED_VARIANTS = IN_ROAD_VARIANTS | {
 VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview reads them too
 
 
+# A variant has its own probe. Each request must reach the exact alternate route, and
+# its caller and state use the same catalogue letter and refusal rules as the primary row.
+VariantProbe = Callable[[World, Principal, str | None, Road], Any]
+
+
+def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    made = _plugin_secret(w, WHO["admin"], None)
+    assert made.status_code == 200 and made.json()["secrets"][0]["state"] == "present"
+    got = w.send(who, "DELETE", f"/api/plugins/{VAULT}/secrets/token")
+    wrote(got, lambda b: b["secrets"][0]["state"] == "missing")
+    plugins = w.admin("GET", "/api/plugins").json()["plugins"]
+    vault = next(p for p in plugins if p["id"] == VAULT)
+    assert vault["secrets"][0]["state"] == ("missing" if got.status_code == 200 else "present")
+    return got
+
+
+def _plugin_feature(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    base = f"/api/projects/{PROJECT}"
+    entries = w.admin("GET", f"{base}/feature-states").json()["entries"]
+    entry = next(e for e in entries if e["system"] == "plugins" and e["key"] == "hello")
+    url = f"{base}/features/{entry['id']}"
+    enabled = not entry["value"]
+    got = w.send(who, "PUT", url, json={"enabled": enabled, "revision": entry["revision"]})
+    wrote(got, lambda b: b["system"] == "plugins" and b["key"] == "hello" and b["value"] is enabled)
+    plugins = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
+    saved = next(p for p in plugins if p["id"] == "hello")
+    assert saved["enabled"] is (enabled if got.status_code == 200 else entry["value"])
+    if got.status_code == 200:
+        back = w.admin("PUT", url, json={"enabled": entry["value"], "revision": saved["revision"]})
+        assert back.status_code == 200 and back.json()["value"] == entry["value"]
+    return got
+
+
+def _scheduled_proposal(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # A proposal only. No task is activated or scheduled.
+    url = f"/api/projects/{PROJECT}/scheduled-tasks"
+    task = {
+        "name": f"Proposal {next(COUNTER)}",
+        "agent": "@lead",
+        "instruction": "Summarize the board.",
+        "schedule": {"kind": "every_hours", "n": 6},
+    }
+    with proposal_membership(w, who, state == "project_member"):
+        got = w.send(
+            who, "POST", f"{url}/proposals", json={"task": task, "reason": "Weekly review"}
+        )
+    wrote(got, lambda b: b["task"]["state"] == "proposed" and b["task"]["nextRunAt"] is None, 201)
+    listed = w.admin("GET", url).json()["proposals"]
+    assert [p["proposedBy"] for p in listed if p["name"] == task["name"]] == (
+        [who.id] if got.status_code == 201 else []
+    )
+    return got
+
+
+def _send_answers(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    key = w.ticket()
+    give(w, key, WHO["agent"])
+    url = f"/api/tickets/{key}/grill"
+    asked = w.send(WHO["agent"], "POST", url, json={"questions": ["Where?", "When?"]})
+    assert asked.status_code == 201, asked.text
+    # Answer only the first question. The last answer would already send the round.
+    one = w.admin("POST", f"{url}/1/answer", json={"text": "Here"})
+    assert one.status_code == 200 and one.json()["grill"]["unsent"] == 1, one.text
+    got = w.send(who, "POST", f"{url}/send")
+    wrote(got, lambda b: b["grill"]["unsent"] == 0 and b["grill"]["questions"][0]["sent"])
+    return got
+
+
+def _change_project_link(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    base = f"/api/projects/{PROJECT}/links"
+    made = _project_links(w, WHO["admin"], None)
+    assert made.status_code == 201, made.text
+    link = made.json()["link"]
+    url = f"{base}/{link['id']}"
+    if road[0] == "PATCH":
+        got = w.send(who, "PATCH", url, json={"label": "Updated"})
+        wrote(got, lambda b: b["link"]["label"] == "Updated")
+    else:
+        got = w.send(who, "DELETE", url)
+        if got.status_code < 300:
+            assert got.status_code == 204
+    links = w.admin("GET", base).json()["links"]
+    labels = [r["label"] for r in links if r["id"] == link["id"]]
+    expected = {200: ["Updated"], 204: []}.get(got.status_code, [link["label"]])
+    assert labels == expected
+    if labels:  # each test gives back its slot in the project's shared list
+        assert w.admin("DELETE", url).status_code == 204
+    return got
+
+
+def _report_comment(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    number = report_by(w, WHO["admin"])
+    url = f"/api/projects/{PROJECT}/reports/{number}/comments"
+    got = w.send(who, "POST", url, json={"bodyMarkdown": "New comment"})
+    wrote(got, lambda b: b["comment"]["author"]["id"] == who.id, 201)
+    comments = w.admin("GET", url).json()["comments"]
+    assert [c["author"]["id"] for c in comments] == ([who.id] if got.status_code == 201 else [])
+    return got
+
+
+def _change_report(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    author = setup_author(who) if state == "author" else someone_else(who)
+    comment = road[1].endswith("/comments/{comment_id}")
+    # Keep each road within the project's daily publication cap without making and
+    # retiring a project on every request. Each request still gets its own fresh report.
+    if road not in w.report_projects:
+        w.report_projects[road] = new_project(w)["slug"]
+    slug = w.report_projects[road]
+    number = report_by(w, WHO["admin"] if comment else author, slug)
+    url = f"/api/projects/{slug}/reports/{number}"
+    if comment:
+        made = w.send(author, "POST", f"{url}/comments", json={"bodyMarkdown": "Remove me"})
+        assert made.status_code == 201, made.text
+        cid = made.json()["comment"]["id"]
+        got = w.send(who, "DELETE", f"{url}/comments/{cid}")
+        saved = w.admin("GET", f"{url}/comments").json()["comments"]
+        assert len(saved) == 1 and saved[0]["id"] == cid
+        assert bool(saved[0]["deletedAt"]) == (got.status_code == 204)
+    elif road[0] == "DELETE":
+        got = w.send(who, "DELETE", url)
+        assert w.admin("GET", url).status_code == (404 if got.status_code == 204 else 200)
+    else:
+        operation = road[1].rsplit("/", 1)[1]
+        restore = operation == "restore"
+        if restore:
+            archived = w.admin("POST", f"{url}/archive")
+            assert archived.status_code == 200 and archived.json()["report"]["archivedAt"]
+        got = w.send(who, "POST", f"{url}/{operation}")
+        wrote(got, lambda b: bool(b["report"]["archivedAt"]) != restore)
+        report = w.admin("GET", url).json()["report"]
+        assert bool(report["archivedAt"]) == (restore != (got.status_code == 200))
+    if road[0] == "DELETE" and got.status_code < 300:
+        assert got.status_code == 204
+    return got
+
+
+def _undo_reports(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    project = new_project(w)
+    base = f"/api/projects/{project['slug']}/reports"
+    archived = archive_report_batch(w, project["slug"], WHO["admin"])
+    assert archived.status_code == 200 and archived.json()["count"] == 1
+    batch = archived.json()["batch"]
+    got = w.send(who, "POST", f"{base}/archive/{batch}/undo")
+    wrote(got, lambda b: b["batch"] == batch and b["count"] == 1)
+    assert w.admin("GET", base).json()["archivedCount"] == (0 if got.status_code == 200 else 1)
+    archive_fixture_project(w, project)
+    return got
+
+
+def _label_variant(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    method, template = road
+    scope = PROJECT if "{slug}" in template else None
+    base = f"/api/projects/{PROJECT}/labels" if scope else "/api/labels"
+    name = f"Label {next(COUNTER)}"
+    body = {"name": name, "color": "coral"}
+    url, options = base, {"json": body}
+    if method != "POST":
+        made = w.admin("POST", base, json=body)
+        assert made.status_code == 201, made.text
+        target = made.json()["label"]
+        url = f"{base}/{target['id']}"
+        if method == "DELETE":
+            url += f"?revision={target['revision']}"
+            options = {}
+        else:
+            assert method == "PATCH"
+            options = {"json": {"revision": target["revision"], "name": f"{name} edited"}}
+    # A project grant, even one on the caller's own project, cannot change a global label.
+    wrong = OTHER if scope else PROJECT
+    with project_admin_right(w, who, scope if state == "project_admin" else wrong):
+        got = sent_by(w, who, state == "delegation", method, url, **options)
+    labels = w.admin("GET", base).json()["labels"]
+    if method == "POST":
+        wrote(got, lambda b: b["label"]["name"] == name, 201)
+        assert any(row["name"] == name for row in labels) == (got.status_code == 201)
+    else:
+        matches = [row["name"] for row in labels if row["id"] == target["id"]]
+        expected = [name]
+        if got.status_code < 300:
+            assert got.status_code == (204 if method == "DELETE" else 200)
+            expected = [] if method == "DELETE" else [f"{name} edited"]
+        assert matches == expected
+    return got
+
+
+def _create_repo(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    url = f"/api/projects/{PROJECT}/repos"
+    name = f"repo{next(COUNTER)}"
+    with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
+        got = sent_by(
+            w, who, state == "delegation", "POST", url, json={"owner": "acme", "name": name}
+        )
+    wrote(got, lambda b: b["repo"]["fullName"] == f"acme/{name}", 201)
+    assert any(r["name"] == name for r in w.admin("GET", url).json()["repos"]) == (
+        got.status_code == 201
+    )
+    return got
+
+
+def _restore_or_target(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    project = new_project(w)
+    slug = project["slug"]
+    repo = new_repo(w, slug)
+    url = f"/api/projects/{slug}"
+    with project_admin_right(w, who, slug):
+        if road[0] == "POST":
+            base = f"{url}/repos/{repo['id']}"
+            retired = w.admin("POST", f"{base}/retire", json={"revision": repo["revision"]})
+            assert retired.status_code == 200 and retired.json()["repo"]["retiredAt"]
+            got = sent_by(
+                w,
+                who,
+                state == "delegation",
+                "POST",
+                f"{base}/unretire",
+                json={"revision": retired.json()["repo"]["revision"]},
+            )
+            wrote(got, lambda b: b["repo"]["retiredAt"] is None)
+        else:
+            got = sent_by(
+                w,
+                who,
+                state == "delegation",
+                "PUT",
+                f"{url}/release-target",
+                json={"projectRevision": project["revision"], "repoId": repo["id"]},
+            )
+            wrote(
+                got,
+                lambda b: b["repos"][0]["id"] == repo["id"] and b["repos"][0]["isReleaseTarget"],
+            )
+    after = w.admin("GET", f"{url}/repos?includeRetired=true").json()
+    saved = next(r for r in after["repos"] if r["id"] == repo["id"])
+    if road[0] == "POST":
+        assert bool(saved["retiredAt"]) == (got.status_code != 200)
+    else:
+        assert saved["isReleaseTarget"] == (got.status_code == 200)
+    archive_fixture_project(w, {**project, "revision": after["projectRevision"]})
+    return got
+
+
+def _archive_or_restore(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    project = new_project(w)
+    url = f"/api/projects/{project['slug']}"
+    op = road[1].rsplit("/", 1)[1]
+    if op == "restore":
+        archive_fixture_project(w, project)
+        project = w.admin("GET", url).json()["project"]
+        assert project["archivedAt"]
+    got = sent_by(
+        w, who, state == "delegation", "POST", f"{url}/{op}", json={"revision": project["revision"]}
+    )
+    wrote(got, lambda b: bool(b["project"]["archivedAt"]) == (op == "archive"))
+    after = w.admin("GET", url).json()["project"]
+    assert bool(after["archivedAt"]) == ((op == "archive") == (got.status_code == 200))
+    if not after["archivedAt"]:
+        archive_fixture_project(w, after)
+    return got
+
+
+def _project_with_lead(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # Creation includes a lead and requires the creation delegation as well. Unlike a
+    # lead-only PATCH, a request by the lead without a confirmed message must fail.
+    n = next(COUNTER)
+    slug = f"lead{n}"
+    key = "L" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    body = {"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD}
+    if who.key_scope == "admin" and state == "crewhub_lead":
+        alone = w.send(CREWHUB_LEAD, "POST", "/api/projects", json=body)
+        assert classify(alone, "project.create_archive", "admin_key") == "refused", alone.text
+        got = delegated(w, "POST", "/api/projects", json=body)
+    else:
+        got = w.send(who, "POST", "/api/projects", json=body)
+    wrote(got, lambda b: b["project"]["lead"]["id"] == PROJECT_LEAD, 201)
+    if got.status_code == 201:
+        archive_fixture_project(w, got.json()["project"])
+    return got
+
+
+def _project_from_repo(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # Only a pending start is created. There is no clone, filesystem access or host command.
+    n = next(COUNTER)
+    slug = f"setup{n}"
+    key = "F" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
+    got = w.send(
+        CREWHUB_LEAD if who.key_scope == "admin" else who,
+        "POST",
+        "/api/projects",
+        json={
+            "slug": slug,
+            "key": key,
+            "name": slug,
+            "leadId": PROJECT_LEAD,
+            "rootFolder": f"/work/{slug}",
+            "startFrom": {"repo": "acme/site", "branch": "main"},
+        },
+    )
+    wrote(got, lambda b: b["project"]["repoCount"] == 1, 201)
+    if got.status_code == 201:
+        start = w.admin("GET", f"/api/projects/{slug}/start").json()["start"]
+        assert (start["state"], start["owner"], start["repo"], start["branch"]) == (
+            "pending",
+            "acme",
+            "site",
+            "main",
+        )
+        archive_fixture_project(w, got.json()["project"])
+    return got
+
+
+def _milestone_variant(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    milestones_on(w)
+    op = road[1].rsplit("/", 1)[1]
+    body: dict[str, Any]
+    if op == "milestones":
+        url = f"/api/projects/{PROJECT}/milestones"
+        body = {"title": f"Milestone {next(COUNTER)}"}
+    else:
+        if op == "move":
+            milestone(w)  # put another milestone before the one being moved to the top
+        target = milestone(w)
+        base = f"/api/milestones/{target['key']}"
+        if op in ("archive", "restore"):
+            closed = w.admin(
+                "PATCH", base, json={"revision": target["revision"], "state": "cancelled"}
+            )
+            assert closed.status_code == 200, closed.text
+            target = closed.json()["milestone"]
+            if op == "restore":
+                archived = w.admin("POST", f"{base}/archive", json={"revision": target["revision"]})
+                assert archived.status_code == 200 and archived.json()["milestone"]["archivedAt"]
+                target = archived.json()["milestone"]
+        url = f"{base}/{op}"
+        body = {"revision": target["revision"]}
+        if op == "move":
+            body["afterId"] = None
+    with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
+        got = sent_by(w, who, state == "delegation", "POST", url, json=body)
+    if op == "milestones":
+        wrote(got, lambda b: b["milestone"]["title"] == body["title"], 201)
+    elif op == "move":
+        wrote(got, lambda b: b["milestone"]["position"] < target["position"])
+    else:
+        wrote(got, lambda b: bool(b["milestone"]["archivedAt"]) == (op == "archive"))
+    return got
+
+
+VARIANT_PROBES: dict[str, VariantProbe] = {
+    "automation.propose:scheduled-task-road": _scheduled_proposal,
+    "card.answer:send-road": _send_answers,
+    "milestone.admin:archive-move-restore-create": _milestone_variant,
+    "plugin.secrets:delete-road": _remove_plugin_value,
+    "project.create_archive:archive-and-restore": _archive_or_restore,
+    "project.create_setup:start-from-repo": _project_from_repo,
+    "project.feature_switch:plugin-system": _plugin_feature,
+    "project.labels:create-and-delete": _label_variant,
+    "project.labels:global-labels": _label_variant,
+    "project.lead:create-road": _project_with_lead,
+    "project.links:change-and-delete-roads": _change_project_link,
+    "project.repo_admin:unretire-and-release-target": _restore_or_target,
+    "project.reports:comment-road": _report_comment,
+    "project.reports_bulk:undo-road": _undo_reports,
+    "project.reports_change:delete-archive-restore-comment-roads": _change_report,
+    "project.repos:create-road": _create_repo,
+}
+
+
+def variant_roads(name: str) -> set[Road]:
+    action = name.split(":")[0]
+    if name in IN_ROAD_VARIANTS:
+        return set(declared_roads(action))
+    return {r for r, group in ROAD_COVERAGE[action].items() if group == name}
+
+
+VariantCase = tuple[str, Road, str]
+VARIANT_CELLS = sorted(
+    (name, road, kind) for name in VARIANT_PROBES for road in variant_roads(name) for kind in PROBED
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "road", "kind"),
+    VARIANT_CELLS,
+    ids=[f"{name}-{road[0]}-{road[1]}-{kind}" for name, road, kind in VARIANT_CELLS],
+)
+def test_a_variant_against_its_guard(world: World, name: str, road: Road, kind: str) -> None:
+    assert world.mode == "log"
+    action = name.split(":")[0]
+    seen = []
+    for who, state in requests_of(action, kind):
+        response = VARIANT_PROBES[name](world, who, state, road)
+        assert sent_road(world.client.app, response) == road
+        seen.append(classify(response, action, kind, road, variant=name))
+    assert observed_letter(seen[:-1] or seen, seen[-1], META[action]) == letter(action, kind), seen
+
+
+def variants_complete(pending: set[str], cells: list[VariantCase]) -> bool:
+    """Derive coverage independently of the parameter list. A variant on several roads
+    needs each road, and an in-road variant needs the primary road, for every caller."""
+    done = set(VARIANT_PROBES)
+    if pending & done or pending | done != REQUIRED_VARIANTS:
+        return False
+    expected = {
+        (name, road, kind)
+        for roads in ROAD_COVERAGE.values()
+        for road, name in roads.items()
+        if name in done
+        for kind in ALL_KINDS
+        if kind not in DOOR_KINDS
+    }
+    for name in IN_ROAD_VARIANTS & done:
+        action = name.split(":")[0]
+        for road in declared_roads(action):
+            expected.update((name, road, k) for k in ALL_KINDS if k not in DOOR_KINDS)
+    return len(cells) == len(expected) and set(cells) == expected
+
+
+def test_a_partial_probe_cannot_clear_a_variant() -> None:
+    pending = set(VARIANTS_LISTED)
+    assert not variants_complete(pending, VARIANT_CELLS[1:])
+    assert not variants_complete(pending | set(VARIANT_PROBES), VARIANT_CELLS)
+    assert not variants_complete(
+        pending, [case for case in VARIANT_CELLS if case[1][0] != "DELETE"]
+    )
+
+
 def test_every_road_of_a_probed_action_is_sent_by_its_probe_or_covered() -> None:
     """A cell counts as verified through ONE road of its action; every other road of that action (its mounted plugin
     write roads included) is in `ROAD_COVERAGE`, under a variant of that action or swept, so a road no probe sends is
@@ -2830,15 +3278,23 @@ def test_the_cells_allowed_on_one_road_are_exactly_the_marked_ones() -> None:
 
 def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
     """A pin is read only where a row expects a refusal: a cell pin on a cell whose unfavourable request is refused
-    (`C`, `O` or `-`), a road pin on the probe's own road of such a cell or on a swept road of a `-` cell. A pin for a
-    request no row sends (another kind, a variant's road, a `Y` cell) would pin nothing, and so would a cell pin
-    whose every road (the probe's own, and the swept ones of a `-` cell) has its own road pin: each pin line is the one
+    (`C`, `O` or `-`), a road pin on a probed road of such a cell or on a swept road of a `-` cell. A pin for a
+    request no row sends (another kind, an open variant, a `Y` cell) would pin nothing, and so would a cell pin
+    whose every probed or swept road has its own road pin: each pin line is the one
     compared for some request. A validation error is never a guard's refusal: an empty or wrong body must not pass
     as one."""
-    for (a, k, road), (status_code, _) in REFUSALS.items():
-        refused = (a, k) in set(ROW_CELLS) and letter(a, k) in "CO-"
+    rows = set(ROW_CELLS)
+    alternates: dict[tuple[str, str], set[Road]] = {}
+    for name, route, kind in VARIANT_CELLS:
+        alternates.setdefault((name.split(":")[0], kind), set()).add(route)
+    for (name, k, road), (status_code, _) in REFUSALS.items():
+        a = name.split(":")[0]
+        if name != a:
+            assert name in IN_ROAD_VARIANTS and (name, road, k) in VARIANT_CELLS
+        refused = (a, k) in rows and letter(a, k) in "CO-"
         assert refused, (a, k, road)
         reached = set(declared_roads(a)) | (set(swept_roads(a)) if letter(a, k) == "-" else set())
+        reached.update(alternates.get((a, k), set()))
         if road is not None:
             assert road in reached, (a, k, road)
         else:  # the cell pin applies on the roads without a pin of their own: at least one
@@ -2850,8 +3306,8 @@ def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
         )
 
 
-def test_every_required_variant_is_listed_with_a_reason() -> None:
-    assert set(VARIANTS_LISTED) == REQUIRED_VARIANTS  # no variant is probed yet: each one is listed
+def test_every_required_variant_is_fully_probed_or_listed_with_a_reason() -> None:
+    assert variants_complete(set(VARIANTS_LISTED), VARIANT_CELLS)
     for name, why in VARIANTS_LISTED.items():
         assert name.split(":")[0] in {a.id for a in cat.ACTIONS} or name.startswith("milestone."), (
             name
