@@ -262,6 +262,7 @@ def test_arguments_are_checked_before_any_request_and_an_api_refusal_is_its_own_
         mcp, mcp.ApiRefused("forbidden: This key reads tickets, comments and rules only", 403)
     )
     refused = failing.call("comment", SAMPLES["comment"])
+    assert failing.calls == [("POST", "/api/tickets/CL-314/comments", {"bodyMarkdown": "hello"})]
     assert (
         refused["isError"]
         and refused["content"][0]["text"]
@@ -270,6 +271,37 @@ def test_arguments_are_checked_before_any_request_and_an_api_refusal_is_its_own_
     assert failing.lines and all(
         "hello" not in x and "CL-314" not in x for x in failing.lines
     )  # the log names the tool and the status, never the arguments
+
+
+def test_mcp_discovery_succeeds_even_when_the_shared_api_is_unreachable(mcp: Any) -> None:
+    fake = Fake(mcp, mcp.ApiRefused("cannot reach the API"))
+    listing = fake.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert [t["name"] for t in listing["result"]["tools"]] == [name for name, _, _ in EXPECTED]
+    assert fake.calls == []
+
+    result = fake.call("me", {})
+    assert result["isError"] and result["content"][0]["text"] == "cannot reach the API"
+    assert fake.calls == [("GET", "/api/auth/me", None)]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "status"),
+    [
+        ("the API connection failed: ConnectionResetError", None),
+        ("version_conflict: The ticket was changed by someone else", 409),
+    ],
+)
+def test_mcp_returns_a_failed_write_once_without_retry_or_local_fallback(
+    mcp: Any, sentence: str, status: int | None
+) -> None:
+    fake = Fake(mcp, mcp.ApiRefused(sentence, status))
+    result = fake.call("move_ticket", SAMPLES["move_ticket"])
+    assert fake.calls == [
+        ("POST", "/api/tickets/CL-314/move", {"version": 3, "status": "review", "afterId": None})
+    ]
+    assert result["isError"] is True
+    expected = sentence if status is None else f"{sentence} (HTTP {status})"
+    assert result["content"][0]["text"] == expected
 
 
 def test_ticket_text_comes_after_the_data_notice_and_the_protocol_is_clean(mcp: Any) -> None:

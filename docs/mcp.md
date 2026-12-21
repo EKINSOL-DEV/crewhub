@@ -5,31 +5,79 @@
 Claude Code or Codex can use crewhub through this small local server: it offers crewhub's tools and acts as one of your agents, with that agent's own key, never yours.
 Every crewhub rule applies as it does for the agent itself.
 
-`crewhub mcp` is a small stdio MCP server (standard library only, `clients/crewhub_mcp.py`). An MCP client such as
-Claude Code or Codex starts it and gets a closed list of crewhub tools. It holds no rights of its own: every tool call
-is ONE API request made with the agent's own key, so every API rule applies unchanged (never Done by an agent, no owner
-confirm, project membership, the API's own 403/404/409 sentences). A read-only key (CL-313) works too: its write tools
-come back with the API's own refusal.
-
-It reaches the API the way the CLI does (the Unix socket, or the Mac loopback port), so it runs on the machine that runs
-the stack. A client elsewhere in the tailnet is a later step. It opens no port and adds no API route.
+`crewhub mcp` runs beside the stack. It speaks MCP over standard input and output using the standard library
+(`clients/crewhub_mcp.py`). It calls the same local API as the CLI over the Unix socket or the checked macOS
+loopback connection. It opens no listener and adds no API route. A reader can see write tools in the catalogue
+even though the API will refuse those writes.
 
 ## Client lines
 
-```
+Use these examples only when the intended stack runs on the same machine as the client.
+
+```sh
 claude mcp add crewhub -- crewhub mcp
 ```
 
-Codex, in its MCP config:
+Codex uses the following MCP entry.
 
-```
+```toml
 [mcp_servers.crewhub]
 command = "crewhub"
 args = ["mcp"]
 ```
 
-Set `CREWHUB_AGENT` to the agent's name in the client's environment (as for the CLI). `crewhub mcp --list-tools` prints
-the tool table and exits.
+Set `CREWHUB_AGENT` to the designated agent's name in the environment of the process that runs `crewhub mcp`.
+
+## Mac client with a shared stack
+
+Use this arrangement only after the owner has authorized the device and the operator has provisioned access.
+The client starts a private tailnet transport on the Mac. The other end runs one fixed command, `crewhub mcp`,
+beside the shared stack with the operator-selected agent and instance. It carries stdio only. It must offer no
+interactive shell, arbitrary commands, job execution, port or socket forwarding. Reserve stdout for MCP messages.
+Keep the agent settings and credentials on the stack machine. Do not copy them to either Mac.
+
+The operator supplies a local executable alias for this transport. Replace the placeholder below with that alias.
+CrewHub does not install it. A shared client needs only this entry and no local CrewHub instance.
+
+```toml
+[mcp_servers.crewhub_shared]
+command = "operator-provided-stdio-alias"
+```
+
+### Verify the connection with reads
+
+1. Select the shared entry. `crewhub mcp --list-tools` prints the bundled catalogue and exits. MCP `tools/list`
+   discovers tools over stdio. Neither contacts the API or verifies which stack will answer.
+2. Call `me` and compare `principal.id`, `principal.kind` and `principal.role` with the designated agent. Stop
+   on a mismatch. The role alone does not establish write access.
+3. Discover tickets with `list_tickets` using the agreed project slug as `project`. Use `list_projects` only
+   if the identity allows it. A reader can read tickets in a member project without access to the project list.
+4. Call `show_ticket` and `ticket_comments` with the same known shared ticket key as `ref`. Check the project,
+   ticket, version and a known ordinary comment against the shared instance. Pick a short thread because
+   `ticket_comments` returns the first page and readers may see fewer comments.
+
+### Writes and failures
+
+Stay read-only unless the owner has authorized specific writes and the operator has provisioned the intended
+writer. Repeat the read checks after any identity change. On a designated test ticket, use only the authorized
+tool. For example, verify a permitted `comment` by reading the thread back and checking the author's agent ID.
+An agent's comment cannot convey owner consent. For `move_ticket`, `assign_ticket` or `set_waiting_on`, use the
+current `version` from `show_ticket`. On `version_conflict` (HTTP 409), reread the ticket and reassess the change
+before submitting a new request.
+
+Each valid tool call makes one API request. The CLI may wait for the same socket to become available before a
+request reaches the API. MCP does not replay a failed request. On a 403 or 404, report the API's refusal and stop.
+If the transport disconnects, never switch to a local stack or replay a write automatically. Its outcome may
+be unknown. Restore the shared connection, repeat the read checks and inspect the thread or `ticket_history`
+before deciding whether any action remains.
+
+### Move or retire a client
+
+For a dedicated Mac mini, have the operator provision that device separately. Reuse the client entry with its
+provisioned alias, leave all CrewHub credentials in place on the stack machine and repeat the read checks.
+When retiring a device, disconnect its session, remove its client entry and have the operator revoke its
+transport access. The operator revokes an unused agent credential or rotates it on the stack machine if needed.
+After rotation, verify the expected identity again with `me`.
 
 ## The key
 
