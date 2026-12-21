@@ -369,15 +369,23 @@ def record_explicit(
     return result
 
 
-def rate_limited(wait: int, *, asked: str | None = None) -> ApiError:
-    """429 `progress_rate`; `asked` (a question card) names the person the ticket now waits on: the
-    line was not stored, the question was asked."""
-    note = f"; the question was asked: the ticket waits on {asked}" if asked else ""
+def rate_limited(
+    wait: int, *, waiting_on: str | None = None, wait_changed: bool = False
+) -> ApiError:
+    """The line was not stored. Only a new wait confirms an ask, even for the same recipient."""
+    detail: dict[str, Any] = {"retryAfter": wait}
+    note = ""
+    if waiting_on is not None:
+        detail.update(asked=wait_changed, waitingOn=waiting_on)
+        if wait_changed:
+            note = f"; the question was asked: the ticket waits on {waiting_on}"
+        else:
+            note = f". No new question was recorded. The ticket still waits on {waiting_on}."
     return ApiError(
         "progress_rate",
         f"One progress update per ticket every {RATE_SECONDS // 60} minutes "
         f"(a done or question of a new kind: every minute){note}",
-        {"retryAfter": wait, **({"asked": True, "waitingOn": asked} if asked else {})},
+        detail,
         headers={"Retry-After": str(wait)},
     )
 
