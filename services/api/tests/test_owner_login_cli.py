@@ -20,6 +20,12 @@ def ends(minutes: int = 30) -> str:
     return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
 
 
+@pytest.fixture
+def login_tmp(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Keep the CLI's 200-character export limit independent of the test name."""
+    return tmp_path_factory.mktemp("cli")
+
+
 class World:
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -86,9 +92,9 @@ class World:
 
 
 def test_login_keeps_the_token_in_a_private_file_and_prints_only_the_export_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    login_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    w = World(tmp_path, monkeypatch)
+    w = World(login_tmp, monkeypatch)
     line = w.login(capsys)
     path = Path(line.split("=", 1)[1])
     assert (
@@ -127,9 +133,9 @@ def test_login_keeps_the_token_in_a_private_file_and_prints_only_the_export_line
 
 
 def test_a_login_that_cannot_be_used_stops_with_one_sentence_and_never_falls_back_to_the_admin_road(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    login_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    w = World(tmp_path, monkeypatch)
+    w = World(login_tmp, monkeypatch)
     cli = w.cli
     monkeypatch.setenv(
         "CREWHUB_ADMIN", "boss"
@@ -146,7 +152,7 @@ def test_a_login_that_cannot_be_used_stops_with_one_sentence_and_never_falls_bac
             path.write_text(json.dumps({**json.loads(good), "api": "elsewhere"})),
             path.chmod(0o600),
         ),
-        "link": lambda: (path.unlink(missing_ok=True), path.symlink_to(tmp_path / "target")),
+        "link": lambda: (path.unlink(missing_ok=True), path.symlink_to(login_tmp / "target")),
         "naive expiry": lambda: (
             path.write_text(json.dumps({**json.loads(good), "expiresAt": "2099-01-01T00:00:00"})),
             path.chmod(0o600),
@@ -176,15 +182,17 @@ def test_a_login_that_cannot_be_used_stops_with_one_sentence_and_never_falls_bac
     monkeypatch.delenv("CREWHUB_AGENT")
     with pytest.raises(cli.CliError, match="not supported with a login yet"):
         cli.admin_name()  # every other admin command stops here while the login is active
-    monkeypatch.setenv("CREWHUB_LOGIN", str(tmp_path / "elsewhere" / "login-0123456789abcdef.json"))
+    monkeypatch.setenv(
+        "CREWHUB_LOGIN", str(login_tmp / "elsewhere" / "login-0123456789abcdef.json")
+    )
     with pytest.raises(cli.CliError, match="does not name a login file"):
         cli.cmd_project_assign_lead(None, args)
 
 
 def test_assign_lead_submits_then_waits_for_the_card_then_executes_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    login_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    w = World(tmp_path, monkeypatch)
+    w = World(login_tmp, monkeypatch)
     w.login(capsys)
     states = iter(["pending", "pending", "approved"])
     request = {
@@ -245,9 +253,9 @@ def test_assign_lead_submits_then_waits_for_the_card_then_executes_once(
 
 
 def test_every_refusal_of_the_contract_is_one_sentence_and_an_exit_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    login_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    w = World(tmp_path, monkeypatch)
+    w = World(login_tmp, monkeypatch)
     cli = w.cli
     w.login(capsys)
     pending = {"request": {"id": "or_1", "state": "pending", "card": {"title": "t"}}}
