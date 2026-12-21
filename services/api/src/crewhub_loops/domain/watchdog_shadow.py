@@ -23,8 +23,8 @@ is the whole mechanism, so that the slice that wires it (W3e-2) only has to hand
   slower than `SLOW_S` (50 ms) is flagged `slow`.
 * Memory is bounded whatever happens: what waits to be written is a count per (hook, kind, day)
   with at most `PENDING_MAX` entries (more share one bucket and taint the boot) and at most
-  `TAINTS_MAX` (reason, day) taints; a tick's list is cut at `ITEMS_MAX` items and the queue holds
-  `queue_max` lists. A boot that lost anything stays unhealthy for good: it is never marked clean.
+  `TAINTS_MAX` (reason, day) taints. The queue holds `queue_max` lists of at most `ITEMS_MAX`
+  ordinary questions plus one per grouping kind. A boot that lost anything is never marked clean.
 * The WORKER writes, and only it (the caller of `stop` never touches the database). It takes the
   PROCESS lock of the database without waiting: if that is busy, the batch is lost and tainted
   (`write_busy`). The SQLite write lock is another matter: `write_tx` waits for it as every
@@ -82,7 +82,7 @@ PENDING_MAX = 64  # distinct (hook, kind, day) counts waiting to be written; mor
 TAINTS_MAX = 16  # distinct (reason, day) taints waiting to be written
 IDLE_POLL_S = 0.25  # an idle worker looks at the abandonment flag this often
 LATE_WRITE_WAIT_S = 0.05  # a loss after the last flush waits this long for the database, no more
-ITEMS_MAX = 200  # items of one tick's list that are queued; the rest is counted skipped
+ITEMS_MAX = 200  # ordinary questions per tick, independent of the grouping comparisons
 SAID_MAX = 64  # distinct log lines per process
 
 
@@ -368,10 +368,20 @@ class Shadow:
     def _queue(self, items: Sequence[Item]) -> bool:
         frozen: list[Item] = []
         refused: list[Item] = []
-        for n, one in enumerate(items):
+        ordinary = 0
+        grouped: set[str] = set()
+        for one in items:
             try:
-                if n >= ITEMS_MAX:
-                    raise Refused("too many")
+                # Grouping questions can precede the Planned scan. Keep its place in the
+                # original allowance without changing the order or the worker's time budget.
+                if one.hook == "compose_nudge" and one.kind in ev.GROUPING_KINDS:
+                    if one.kind in grouped:
+                        raise Refused("duplicate grouping")
+                    grouped.add(one.kind)
+                else:
+                    ordinary += 1
+                    if ordinary > ITEMS_MAX:
+                        raise Refused("too many")
                 frozen.append(freeze_item(one))
             except Exception:  # noqa: BLE001 - an item that cannot be snapshotted is a counted refusal
                 refused.append(one)

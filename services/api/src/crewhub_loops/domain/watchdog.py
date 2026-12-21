@@ -1111,6 +1111,47 @@ class ShadowRaw:
     gate: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class ShadowGrouping:
+    """A tick's flat candidates before partitioning and the ordered groups core formed.
+    No transaction, rows or send operation travels with this comparison."""
+
+    kind: str
+    now: datetime
+    recipient: str  # coordinator role for coordinator notices, otherwise per member
+    members: tuple[tuple[str, str, str | None, str | None], ...]  # key, lead, project, delivery
+    groups: tuple[tuple[str, tuple[str, ...]], ...]  # recipient and ordered keys, including repeats
+
+
+def _shadow_grouping(
+    sink: list[Any],
+    now: datetime,
+    kind: str,
+    recipient: str,
+    rows: list[tuple[sqlite3.Row, str | None]],
+    groups: Iterable[tuple[str, Iterable[sqlite3.Row]]],
+) -> None:
+    """Only multi-ticket batches exercise grouping. Compare at the queue boundary, before
+    dispatch, notification deduplication or Planned windows can suppress a group. The line
+    comparison remains separate and uses the tickets still live when the line is rendered."""
+    if len(rows) < 2:
+        return
+    try:
+        members = tuple(
+            (
+                str(r["key"]),
+                str(r["assignee_id"]),
+                None if kind.startswith("planned_") else str(r["project_id"]),
+                delivery,
+            )
+            for r, delivery in rows
+        )
+        answer = tuple((who, tuple(str(r["key"]) for r in part)) for who, part in groups)
+        sink.append(ShadowGrouping(kind, now, recipient, members, answer))
+    except Exception:  # noqa: BLE001 - count a lost comparison, never fail the tick
+        sink.append(ShadowLost("compose_nudge", f"group_{kind}"))
+
+
 def _shadow_observation(
     sink: list[Any], t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
 ) -> None:
@@ -1234,6 +1275,10 @@ def _tick(
     nudge_chars: dict[tuple[str, str], int] = {}  # characters of keys in each group so far
     attention_groups: dict[tuple[str, str], list[_Ctx]] = {}
     escalations: dict[str, list[_Ctx]] = {}  # by delivery: its tickets that reach rule 9 together
+    # Keep the actual visit order, before setdefault can bring interleaved tickets together.
+    stall_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    attention_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    unanswered_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
 
     def waiting_since(ticket_id: str) -> tuple[str, int, str]:
         return _waiting_key(watch.get(ticket_id), str(tickets[ticket_id]["key"]), to_iso(now))
@@ -1353,16 +1398,22 @@ def _tick(
             opened, seq = _onset(ctx, "stalled", nudge=bool(routes))
             result.opened += opened
             if opened and routes and seq is not None:  # the nudge shares the onset event
+                if stall_rows is not None:
+                    stall_rows.append((t, None))
                 _queue_nudge(nudge_groups, nudge_chars, _Nudge(ctx, episode + 1, routes, seq))
         elif decision.action == "onset_attention":
             opened = _onset(ctx, "attention")[0]
             result.opened += opened
             if opened and cfg.mode == "nudge":
+                if attention_rows is not None:
+                    attention_rows.append((t, None))
                 attention_groups.setdefault((str(lead), str(t["project_id"])), []).append(
                     replace(ctx, episode=episode + 1)
                 )
         elif decision.action == "escalate" and ESCALATION:
             if w is not None and _escalation_due(ctx, delivery):
+                if unanswered_rows is not None:
+                    unanswered_rows.append((t, str(w["delivery_id"])))
                 escalations.setdefault(str(w["delivery_id"]), []).append(ctx)
         elif (
             ESCALATION
@@ -1373,14 +1424,47 @@ def _tick(
         elif decision.action == "nudge":
             routes = _stall_routes(ctx)
             if routes:
+                if stall_rows is not None:
+                    stall_rows.append((t, None))
                 _queue_nudge(nudge_groups, nudge_chars, _Nudge(ctx, episode, routes))
 
+    chunks: list[list[_Ctx]] | None = [] if sink is not None else None
     for nudges in nudge_groups.values():
         result.nudged += _send_group_nudge(tx, nudges)
     for members in attention_groups.values():
-        _notify_attention(tx, members)
+        _notify_attention(tx, members, chunks)
     for members in escalations.values():
         result.escalated += _notify_unanswered(tx, members)
+    if sink is not None and stall_rows:
+        _shadow_grouping(
+            sink,
+            now,
+            "stall",
+            "",
+            stall_rows,
+            (
+                (part[0].routes[0].recipient_id, (n.ctx.ticket for n in part))
+                for part in nudge_groups.values()
+            ),
+        )
+    if sink is not None and attention_rows and chunks is not None:
+        _shadow_grouping(
+            sink,
+            now,
+            "attention",
+            "coordinator",
+            attention_rows,
+            (("coordinator", (c.ticket for c in chunk)) for chunk in chunks),
+        )
+    if sink is not None and unanswered_rows:
+        _shadow_grouping(
+            sink,
+            now,
+            "unanswered",
+            "coordinator",
+            unanswered_rows,
+            (("coordinator", (c.ticket for c in part)) for part in escalations.values()),
+        )
     if not reset and not grace:
         result.planned_agent, result.planned_coordinator = planned_pass(
             tx, now=now, cfg=base_cfg, nudging=nudging, sink=sink
@@ -1549,12 +1633,18 @@ def planned_pass(
     )
     by_agent: dict[str, list[sqlite3.Row]] = {}
     late: list[sqlite3.Row] = []
+    agent_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    late_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
     told = _planned_told(tx, [str(r["id"]) for r in due])
     for r in due:
         tid, since, who = str(r["id"]), str(r["since"]), str(r["assignee_id"])
         if r["tellable"] and (tid, since, "agent", who) not in told:
+            if agent_rows is not None:
+                agent_rows.append((r, None))
             by_agent.setdefault(who, []).append(r)
         if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
+            if late_rows is not None:
+                late_rows.append((r, None))
             late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     # read BEFORE this pass writes its own notices; nothing at all without a shadow
@@ -1562,7 +1652,8 @@ def planned_pass(
     made_agent = 0
     # (level, the tickets) of each notice core made: references only, the shadow reads them
     made_parts: list[tuple[str, list[Any]]] | None = None if sink is None else []
-    for who, items in sorted(by_agent.items()):
+    agent_groups = sorted(by_agent.items())
+    for who, items in agent_groups:
         stored = _resolved(tx, who)
         if stored not in recent:
             made = _planned_notice(tx, now, who, PLANNED_AGENT_CODE, "agent", items)
@@ -1582,6 +1673,10 @@ def planned_pass(
             tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
             lead=lead, windows=windows, nudging=nudging,
         )  # fmt: skip
+    if sink is not None and agent_rows:
+        _shadow_grouping(sink, now, "planned_agent", "", agent_rows, agent_groups)
+    if sink is not None and late_rows:
+        _shadow_grouping(sink, now, "planned_coordinator", lead, late_rows, [(lead, late)])
     return made_agent, made_late
 
 
@@ -2116,13 +2211,15 @@ def _make_group_delivery(tx: Tx, won: list[tuple[_Nudge, int]]) -> int:
     return 1
 
 
-def _notify_attention(tx: Tx, members: list[_Ctx]) -> None:
+def _notify_attention(tx: Tx, members: list[_Ctx], chunks: list[list[_Ctx]] | None = None) -> None:
     """The coordinator's notices for the attention episodes one lead opened in this tick (CL-76):
     one per `KEYS_BUDGET` of keys. A notice sits on its first ticket; every ticket of it points at
     it through `ticket_watch.escalation_notification_id`, which is what the line lists. Every tick
     makes its own: the line is built when the drain lists the notice, so a ticket must never join
     one that may have been listed already."""
     for chunk in _pack(members, lambda c: str(c.ticket["key"])):
+        if chunks is not None:
+            chunks.append(chunk)
         first = chunk[0]
         tid = str(first.ticket["id"])
         note = notify_coordinator(

@@ -673,6 +673,10 @@
           "required": false,
           "type": "bool"
         },
+        "grouping_only": {
+          "required": false,
+          "type": "bool"
+        },
         "holders": {
           "required": true,
           "type": "tuple[str, ...]"
@@ -741,7 +745,8 @@
         "created_at",
         "blocked_names",
         "episode_valid",
-        "stalled_delivery"
+        "stalled_delivery",
+        "grouping_only"
       ]
     },
     "ComposedGroup": {
@@ -899,6 +904,10 @@
           "required": false,
           "type": "tuple[str, ...]"
         },
+        "delivery_id": {
+          "required": false,
+          "type": "str | None"
+        },
         "project": {
           "required": false,
           "type": "str | None"
@@ -937,7 +946,8 @@
         "recipient",
         "project",
         "blocked_names",
-        "who"
+        "who",
+        "delivery_id"
       ]
     },
     "ObservationFacts": {

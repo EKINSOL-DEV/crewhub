@@ -1705,6 +1705,142 @@ def answers(pkg: SimpleNamespace, sink: list[Any]) -> list[Any]:
     return out
 
 
+def assert_grouping(
+    pkg: SimpleNamespace,
+    sink: list[Any],
+    kind: str,
+    flat: tuple[str, ...],
+    expected: list[tuple[str, tuple[str, ...]]],
+) -> v.ComposeInput:
+    from crewhub_loops.domain.watchdog_shadow import compare
+
+    items = shadow_setup.items_of(sink, WatchdogConfig(mode="nudge"))
+    (item,) = [freeze_item(i) for i in items if i.kind == f"group_{kind}"]
+    assert item.hook == "compose_nudge"
+    view = item.facts["input"]
+    assert view.kind == kind and view.grouping_only
+    assert tuple(m.ticket_key for m in view.members) == flat  # before core grouped anything
+    assert [(g.recipient, g.ticket_keys) for g in item.core.groups] == expected
+    answer = pkg.hooks[item.hook](view)
+    assert answer == item.core
+    # A duplicate, a different recipient or changed order must reach the evidence as a difference.
+    first, *rest = answer.groups
+    for changed in (
+        (*answer.groups, first),
+        (dataclasses.replace(first, recipient="wrong"), *rest),
+        (dataclasses.replace(first, ticket_keys=first.ticket_keys[::-1]), *rest),
+    ):
+        bad = SimpleNamespace(status="ok", value=v.Composition(groups=changed))
+        assert compare(item.core, bad, item.norm)[0] == "differ"
+    return view
+
+
+def grouping_world(monkeypatch: pytest.MonkeyPatch) -> Database:
+    db = Database(":memory:")
+    migrated(db)
+    planned_world(
+        db,
+        *(
+            (key, PLANNED_STAMP, "other" if key == "CL-2" else "lead")
+            for key in ("CL-1", "CL-2", "CL-3", "CL-4", "QQ-1")
+        ),
+    )
+    with write_tx(db, None) as tx:
+        tx.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('pr_2', 'q', 'QQ', 'Q', 'lead', ?, ?)",
+            (PLANNED_STAMP, PLANNED_STAMP),
+        )
+        tx.execute("UPDATE tickets SET project_id = 'pr_2' WHERE key = 'QQ-1'")
+        tx.execute("UPDATE tickets SET status = 'in_progress'")
+    monkeypatch.setattr(watchdog.nudge_switch, "intervening_projects", lambda tx: {"pr_1", "pr_2"})
+    return db
+
+
+def test_stalls_group_by_lead_and_project_then_unanswered_by_delivery_without_duplicates(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(watchdog, "KEYS_BUDGET", 10)
+    monkeypatch.setattr(shadow_setup, "KEYS_BUDGET", 10)
+    db = grouping_world(monkeypatch)
+    cfg = WatchdogConfig(mode="nudge")
+    flat = ("CL-1", "CL-2", "CL-3", "QQ-1")
+    parts = [("CL-1", "CL-3"), ("CL-2",), ("QQ-1",)]
+    sink: list[Any] = []
+    monkeypatch.setattr(
+        watchdog, "decide", lambda f: watchdog.Decision("onset_stalled", nudge=not f.send_blocked)
+    )
+    result = watchdog.tick(db, None, now=NOW, cfg=cfg, sink=sink)
+    assert result.nudged == len(db.query("SELECT id FROM deliveries")) == 3
+    assert_grouping(
+        pkg, sink, "stall", flat, list(zip(("lead", "other", "lead"), parts, strict=True))
+    )
+    # CL-4 did not fit. It gets a second delivery to the same lead in the same project next
+    # tick. Unanswered notices must keep the two deliveries separate.
+    monkeypatch.setattr(
+        watchdog,
+        "decide",
+        lambda f: watchdog.NONE if f.send_blocked else watchdog.Decision("nudge"),
+    )
+    later = watchdog.tick(db, None, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert later.nudged == 1
+    sink.clear()
+    monkeypatch.setattr(watchdog, "decide", lambda f: watchdog.Decision("escalate"))
+    monkeypatch.setattr(watchdog, "_escalation_due", lambda ctx, delivery: True)
+    result = watchdog.tick(db, None, now=NOW + timedelta(minutes=4), cfg=cfg, sink=sink)
+    assert result.escalated == len(db.query("SELECT id FROM notifications")) == 4
+    view = assert_grouping(
+        pkg, sink, "unanswered", (*flat, "CL-4"), [("coordinator", p) for p in (*parts, ("CL-4",))]
+    )
+    assert len({m.delivery_id for m in view.members}) == 4
+
+
+def test_attention_splits_after_the_exact_budget_without_an_extra_notification(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+):
+    # Two four-character keys plus separators fit exactly. Only the next key starts a notice.
+    monkeypatch.setattr(watchdog, "KEYS_BUDGET", 10)
+    monkeypatch.setattr(shadow_setup, "KEYS_BUDGET", 10)
+    monkeypatch.setattr(watchdog, "decide", lambda f: watchdog.Decision("onset_attention"))
+    sink: list[Any] = []
+    for into in (None, sink):
+        db = grouping_world(monkeypatch)
+        watchdog.tick(db, None, now=NOW, cfg=WatchdogConfig(mode="nudge"), sink=into)
+        assert [
+            tuple(r)
+            for r in db.query(
+                "SELECT recipient_id, ticket_id FROM notifications ORDER BY ticket_id"
+            )
+        ] == [("coord", f"t_{key}") for key in ("CL-1", "CL-2", "CL-4", "QQ-1")]
+    assert_grouping(
+        pkg,
+        sink,
+        "attention",
+        ("CL-1", "CL-2", "CL-3", "CL-4", "QQ-1"),
+        [("coordinator", p) for p in (("CL-1", "CL-3"), ("CL-4",), ("CL-2",), ("QQ-1",))],
+    )
+
+
+def test_planned_groups_in_recipient_order_but_keeps_age_order_inside_each_summary(
+    pkg: SimpleNamespace,
+):
+    db = Database(":memory:")
+    migrated(db)
+    made, sink = planned_pass_items(
+        db,
+        {"CL-4": 180, "CL-3": 170, "CL-2": 160, "CL-1": 150},
+        who={"CL-4": "other", "CL-3": "lead", "CL-2": "other", "CL-1": "lead"},
+    )
+    assert made == (2, 1)
+    assert len(db.query("SELECT id FROM notifications")) == 3
+    assert len([r for r in sink if isinstance(r, watchdog.ShadowPlanned)]) == 1
+    flat = ("CL-4", "CL-3", "CL-2", "CL-1")
+    assert_grouping(
+        pkg, sink, "planned_agent", flat, [("lead", ("CL-3", "CL-1")), ("other", ("CL-4", "CL-2"))]
+    )
+    assert_grouping(pkg, sink, "planned_coordinator", flat, [("coord", flat)])
+
+
 @pytest.mark.parametrize(
     ("candidates", "kind", "old_kinds"),
     [

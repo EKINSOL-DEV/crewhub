@@ -434,6 +434,53 @@ def test_a_tick_list_is_cut_at_its_bound(db: Database):
     shadow.stop(2.0)
 
 
+def test_grouping_does_not_displace_a_planned_comparison_from_a_full_tick(db: Database):
+    shadow = ws.Shadow(db, lambda i: ok(i.core), clock=Clock())
+    shadow._state = "running"  # submit and evaluate synchronously, without a worker
+    observations = [item("nudge", hook="on_observation")] * (ws.ITEMS_MAX - 1)
+    batch = [
+        *observations,
+        item("group_stall"),
+        item("group_attention"),
+        item("group_unanswered"),
+        item("planned_idle", hook="on_planned_scan"),
+        item("group_planned_agent"),
+        item("group_planned_coordinator"),
+    ]
+    assert shadow.submit(batch)
+    assert shadow._healthy and not shadow._lost
+    results = shadow._ask(shadow._pending[0])
+    assert [(r.hook, r.kind, r.outcome) for r in results] == [
+        (i.hook, i.kind, "equal") for i in batch
+    ]
+
+
+def test_only_one_question_per_grouping_kind_has_a_reserved_place(db: Database):
+    shadow = ws.Shadow(db, lambda i: ok(i.core), clock=Clock(), today=lambda: "2026-12-21")
+    shadow._state = "running"
+    ordinary = [item("nudge", hook="on_observation")] * ws.ITEMS_MAX
+    group = item("group_stall")
+    assert shadow.submit(
+        [
+            group,
+            group,
+            *ordinary,
+            item("stall"),
+            item("group_alert"),
+            item("group_attention", hook="delivery_check"),
+            item("group_attention"),
+        ]
+    )
+    assert shadow._pending[0] == (group, *ordinary, item("group_attention"))
+    assert not shadow._healthy
+    assert shadow._lost == {
+        ("compose_nudge", "group_stall", "2026-12-21"): 1,
+        ("compose_nudge", "stall", "2026-12-21"): 1,
+        ("compose_nudge", "group_alert", "2026-12-21"): 1,
+        ("delivery_check", "group_attention", "2026-12-21"): 1,
+    }
+
+
 def test_a_shadow_is_single_use_and_a_surviving_worker_cannot_meet_a_later_one(db: Database):
     hang = Blocked()
     shadow = started(db, hang)
@@ -1018,7 +1065,12 @@ def test_the_required_coverage_names_every_kind_the_views_can_carry():
     from crewhub_loops.hooks import nudge_views as v
 
     hints = typing.get_type_hints(v.ComposeInput)
-    assert set(ev.REQUIRED_COVERAGE["compose_nudge"]) == set(typing.get_args(hints["kind"]))
+    lines = set(typing.get_args(hints["kind"]))
+    # An alert is already about a single delivery. Every other kind has a grouping question
+    # distinct from the question about its rendered line.
+    assert set(ev.REQUIRED_COVERAGE["compose_nudge"]) == lines | {
+        f"group_{kind}" for kind in lines - {"alert"}
+    }
     observed = set(typing.get_args(typing.get_type_hints(v.ObservationFacts)["observed"]))
     # what the built-in decides from the facts: the other kinds answer a constant, on both sides
     constant = {"none", "resume", "onset_attention"}
@@ -1446,8 +1498,11 @@ def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
         " more taints the boot); the 30 and 120 minutes, the minutes waited, the choice of tickets"
         " and the told records are core's and are not compared; the one-minute edge is met only"
         " when a 120 second tick lands on it; a recipient inside its window hides its candidates"
-        " from the test. The grouping of the notice lines and the stall decisions core does not"
-        " offer as a case (resume, onset on sight, idle) are not proven in this window."
+        " from the test. Grouping compares recipients and ordered ticket keys from multi-ticket"
+        " batches before dispatch and Planned windows. It covers the partitions and attention"
+        " splits encountered, with the coordinator as a role for attention and unanswered notices."
+        " Stall overflow is already deferred. It does not prove delivery or the stall decisions"
+        " core does not offer as a case (resume, onset on sight, idle)."
     )
 
 
