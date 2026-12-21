@@ -832,7 +832,7 @@ def reorder_projects(
         active = [
             str(r["slug"]) for r in tx.query("SELECT slug FROM projects WHERE archived_at IS NULL")
         ]
-        if len(set(slugs)) != len(slugs) or set(slugs) != set(active):
+        if len(slugs) != len(active) or set(slugs) != set(active):
             raise ApiError(
                 "validation_error", "Send every active project exactly once", {"field": "slugs"}
             )

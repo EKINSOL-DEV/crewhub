@@ -2724,6 +2724,7 @@ export interface ArchiveProjectRequest {
 
 export interface ReorderProjectsRequest {
   orderRevision: number
+  /** The transaction checks the exact length against the active project set. */
   slugs: string[]
 }
 
