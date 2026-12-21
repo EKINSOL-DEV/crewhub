@@ -2,7 +2,6 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -169,19 +168,22 @@ async def login(
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         ]
         raise RequestValidationError(errors) from None
+    user_agent = request.headers.get("user-agent")
     # 429 here, before any Argon2 work
     ticket = service.admit_login(body.id, device_token=request.cookies.get(DEVICE_COOKIE_NAME))
+
+    def verify() -> tuple[PrincipalOut, str]:
+        user, token = service.login(
+            body.id,
+            body.password,
+            user_agent=user_agent,
+            ticket=ticket,
+        )
+        return _user_out(user, state), token  # the account view also reads the database
+
     try:
         pool = _TRUSTED_POOL if ticket.trusted else _LOGIN_POOL
-        future = pool.submit(
-            partial(
-                service.login,
-                body.id,
-                body.password,
-                user_agent=request.headers.get("user-agent"),
-                ticket=ticket,
-            )
-        )
+        future = state.db.workers.submit(pool, verify)
     except BaseException:
         service.release_login(ticket)
         raise
@@ -190,7 +192,7 @@ async def login(
     future.add_done_callback(lambda _f: service.release_login(ticket))
     user, token = await asyncio.wrap_future(future)
     secure = cookie_secure(request, state.settings.cookie_secure)
-    response = JSONResponse(LoginResponse(user=_user_out(user, state)).dump())
+    response = JSONResponse(LoginResponse(user=user).dump())
     response.set_cookie(
         SESSION_COOKIE,
         token,

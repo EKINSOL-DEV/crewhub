@@ -11,7 +11,6 @@ import re
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.state import StateDep
@@ -281,7 +280,7 @@ async def put_account(
     """The owner: the label and the directory of an account. 409 `authority_files` until the
     cutover (MODELS.md is the source of the accounts until then)."""
     body = await parse_capped(request, PutClaudeAccountRequest, MAX_BODY_BYTES)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         agent_service.update_account,
         state.db,
         state.bus,
@@ -311,7 +310,7 @@ async def put_global_feature(
 ) -> GlobalFeatureResponse:
     """The owner sets a flag. Compare-and-swap on `revision` (409 `version_conflict`)."""
     body = await parse_capped(request, PutGlobalFeatureRequest, MAX_BODY_BYTES)
-    feature = await run_in_threadpool(
+    feature = await state.db.workers.run_in_threadpool(
         feature_service.set_global_feature,
         state.db,
         state.bus,

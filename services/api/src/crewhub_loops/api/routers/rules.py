@@ -10,7 +10,6 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import JsonValue
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.state import StateDep
@@ -123,7 +122,7 @@ async def put_rules(
 ) -> RulesResponse:
     """Admin, a person: a batch of changes, all or nothing, each a compare-and-swap (409)."""
     body = await parse_capped(request, PutRulesRequest, MAX_RULES_BODY_BYTES)
-    await run_in_threadpool(
+    await state.db.workers.run_in_threadpool(
         rule_service.set_rules,
         state.db,
         state.bus,
@@ -149,7 +148,7 @@ async def put_ticket_rules(
 ) -> TicketRulesResponse:
     """Admin, a person: replace the overrides (empty clears), compare-and-swap on `revision`."""
     body = await parse_capped(request, PutTicketRulesRequest, MAX_RULES_BODY_BYTES)
-    await run_in_threadpool(
+    await state.db.workers.run_in_threadpool(
         rule_service.set_ticket_overrides,
         state.db,
         state.bus,

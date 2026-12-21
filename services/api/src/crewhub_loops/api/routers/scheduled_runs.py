@@ -12,7 +12,6 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import read_capped_body
 from crewhub_loops.api.errors import ApiError
@@ -61,7 +60,7 @@ def _label(request: Request) -> str | None:
 async def start_run(
     run_id: str, request: Request, principal: AgentDep, state: StateDep
 ) -> ScheduledRunBriefResponse:
-    brief = await run_in_threadpool(
+    brief = await state.db.workers.run_in_threadpool(
         service.start_run,
         state.db,
         state.bus,
@@ -83,7 +82,7 @@ async def finish_run(
         raise ApiError("validation_error", "The body is not JSON") from None
     if not isinstance(body, dict) or set(body) - {"result", "summary"}:
         raise ApiError("validation_error", "Send {result, summary?}")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         service.finish_run,
         state.db,
         state.bus,

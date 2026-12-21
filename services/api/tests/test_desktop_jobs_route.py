@@ -357,25 +357,25 @@ class SetupProgram:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, answer: str, steps: list[dict]) -> None:
         import subprocess
-        from functools import partial
         from types import SimpleNamespace
 
+        from crewhub_loops import shutdown
         from crewhub_loops.domain import desktop_assistant as da
 
         self.pending: list[Callable[[], None]] = []
         self.command: list[str] = []
 
-        def thread(*, target: Callable, args: tuple, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(start=lambda: self.pending.append(partial(target, *args)))
+        def thread(*, target: Callable, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(start=lambda: self.pending.append(target))
 
         def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
             self.command.extend(command)
             stdout = json.dumps({"answer": answer, "steps": steps}).encode()
             return subprocess.CompletedProcess(command, 0, stdout, b"")
 
-        # Replace only the setup module's references. The HTTP client uses threading too.
+        # Replace only the job launcher's reference. The HTTP client uses threading too.
         monkeypatch.setattr(
-            da, "threading", SimpleNamespace(Thread=thread, get_ident=da.threading.get_ident)
+            shutdown, "threading", SimpleNamespace(Thread=thread, Lock=shutdown.threading.Lock)
         )
         monkeypatch.setattr(
             da,

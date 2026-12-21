@@ -29,6 +29,7 @@ import uvicorn
 from starlette.types import ASGIApp
 
 from crewhub_loops.serve import AbortingHttpProtocol, bind_tcp
+from crewhub_loops.shutdown import DatabaseWorkers, run_daemon
 
 log = logging.getLogger(__name__)
 LIMIT_CONCURRENCY = 64
@@ -63,9 +64,11 @@ class SharingPort:
         *,
         bind: Callable[[str, int], socket.socket] = bind_tcp,
         make_server: Callable[[uvicorn.Config], uvicorn.Server] = SharingServer,
+        workers: DatabaseWorkers | None = None,
     ) -> None:
         self.app, self.host, self.port = app, host, port
         self._bind, self._make_server = bind, make_server
+        self._workers = workers
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task[None] | None = None
         self._sock: socket.socket | None = None
@@ -84,7 +87,10 @@ class SharingPort:
             if self._closing:
                 await self._close()
                 return
-            wanted = await asyncio.to_thread(want)
+            if self._workers is None:
+                wanted = await run_daemon(want)
+            else:
+                wanted = await self._workers.offload(want)
             if self._closing:  # the engine began to stop while the database was read
                 await self._close()
                 return

@@ -98,7 +98,7 @@ async def open_view(
     await anyio.to_thread.run_sync(
         require_owner, state.db, principal.id, state.settings.owner_user_id
     )
-    lease = await anyio.to_thread.run_sync(
+    lease = await state.db.workers.run_sync(
         pane_service.open_view,
         state,
         principal.id,
@@ -125,7 +125,7 @@ async def read_view(
     state: StateDep,
 ) -> ReadOut:
     response.headers.update(NO_STORE)
-    found, input_on = await anyio.to_thread.run_sync(
+    found, input_on = await state.db.workers.run_sync(
         pane_service.read_view, state, _session_of(request), name, lease
     )
     return ReadOut(
@@ -137,7 +137,7 @@ async def read_view(
 async def heartbeat_view(
     name: str, lease: str, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.touch_view, state, _session_of(request), name, lease, False
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -147,7 +147,7 @@ async def heartbeat_view(
 async def activity_view(
     name: str, lease: str, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.touch_view, state, _session_of(request), name, lease, True
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -158,7 +158,7 @@ async def enable_input(
     name: str, lease: str, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
     """The owner's ONE "Enable input" tap for this view session (logged)."""
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.enable_input, state, principal.id, _session_of(request), name, lease
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -168,7 +168,7 @@ async def enable_input(
 async def send_key(
     name: str, lease: str, body: KeyIn, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.send, state, _session_of(request), name, lease, "key", body.key
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -178,7 +178,7 @@ async def send_key(
 async def send_text(
     name: str, lease: str, body: TextIn, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.send, state, _session_of(request), name, lease, "text", body.text
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -191,7 +191,7 @@ async def answer_trust(
     """The closed `trust` item (CL-532 slice E): the owner's ONE click on the folder-trust question.
     No body: the key sequence is the host's (the merged `answer_trust`), never the page's. Refused
     unless input is on and the host's last read said the question is on the screen."""
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.send, state, _session_of(request), name, lease, "trust", ""
     )
     return Response(status_code=204, headers=NO_STORE)
@@ -201,7 +201,7 @@ async def answer_trust(
 async def close_view(
     name: str, lease: str, request: Request, principal: OwnerDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.close_view, state, _session_of(request), name, lease
     )
     return Response(status_code=204, headers=NO_STORE)

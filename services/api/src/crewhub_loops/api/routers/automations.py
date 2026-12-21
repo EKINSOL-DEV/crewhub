@@ -27,7 +27,6 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import read_capped_body
 from crewhub_loops.api.errors import ApiError
@@ -142,7 +141,7 @@ def get_drafts(slug: str, _: UserDep, state: StateDep) -> DraftsResponse:
 async def post_install_drafts(
     slug: str, principal: AdminDep, state: StateDep
 ) -> InstallDraftsResponse:
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         drafts.install,
         state.db,
         state.bus,
@@ -174,7 +173,7 @@ async def put_settings(
     version = body.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 0:
         raise _body_invalid("version", "version is the number you read (0 when never set)")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         service.put_settings,
         state.db,
         state.bus,
@@ -205,7 +204,7 @@ async def put_layout(
     version = body.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 0:
         raise _body_invalid("version", "version is the number you read (0 when never set)")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         layouts.put_layout,
         state.db,
         state.bus,
@@ -256,7 +255,7 @@ async def post_proposal(
         raise _body_invalid("", "The body is not JSON") from None
     if not isinstance(body, dict) or set(body) - {"automation", "reason", "changeOf"}:
         raise _body_invalid("", "Send {automation, reason, changeOf?}")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.propose,
         state.db,
         state.bus,
@@ -276,7 +275,7 @@ async def open_proposal(
 ) -> AutomationResponse:
     """S5: a PERSON turns a proposal into a DRAFT (never `on`)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.open_proposal,
         state.db,
         state.bus,
@@ -294,7 +293,7 @@ async def decline_proposal(
 ) -> AutomationResponse:
     """S5: a PERSON declines a proposal (kept as history, never listed)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.decline_proposal,
         state.db,
         state.bus,
@@ -364,7 +363,7 @@ async def post_automation(
     slug: str, request: Request, principal: AdminDep, state: StateDep
 ) -> AutomationResponse:
     raw = await _json_body(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.create_automation,
         state.db,
         state.bus,
@@ -384,7 +383,7 @@ async def put_automation(
     version = raw.get("version") if isinstance(raw, dict) else None
     if isinstance(version, bool) or not isinstance(version, int):
         raise _body_invalid("version", "version is required: the number you read")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.update_automation,
         state.db,
         state.bus,

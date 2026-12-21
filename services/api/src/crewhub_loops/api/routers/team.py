@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
@@ -84,7 +83,9 @@ async def put_team_snapshot(
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         ]
         raise RequestValidationError(errors) from None
-    await run_in_threadpool(store_snapshot, state.db, state.bus, principal.id, snapshot)
+    await state.db.workers.run_in_threadpool(
+        store_snapshot, state.db, state.bus, principal.id, snapshot
+    )
     return Response(status_code=204)
 
 
@@ -104,7 +105,9 @@ async def put_team_inputs(
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         ]
         raise RequestValidationError(errors) from None
-    await run_in_threadpool(store_inputs, state.db, state.bus, principal.id, payload)
+    await state.db.workers.run_in_threadpool(
+        store_inputs, state.db, state.bus, principal.id, payload
+    )
     return Response(status_code=204)
 
 
@@ -120,7 +123,7 @@ async def put_team_runtime(
     except RequestValidationError:
         # Unknown property names in ValidationError.loc are attacker-controlled and may be secrets.
         raise ApiError("validation_error", "Invalid runtime observation payload") from None
-    await run_in_threadpool(
+    await state.db.workers.run_in_threadpool(
         runtime.store_runtime,
         state.db,
         state.bus,

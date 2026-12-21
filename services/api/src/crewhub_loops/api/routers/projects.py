@@ -4,7 +4,6 @@ import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
@@ -297,7 +296,7 @@ async def report_project_start(
     login or the owner's web session; no agent key, no admin key. At most 512 bytes, ONE closed
     word."""
     body = await parse_capped(request, StartReportRequest, MAX_START_REPORT_BYTES)
-    stored = await run_in_threadpool(
+    stored = await state.db.workers.run_in_threadpool(
         project_starts.report,
         state.db,
         state.bus,
@@ -321,7 +320,7 @@ async def clone_project_now(
     `git.clone` host task for the computer that holds the project's root folder, with the values of
     the project's start row (there is no request body). A start that is pending, stopped or failed;
     a second click while one is waiting is 409."""
-    stored = await run_in_threadpool(
+    stored = await state.db.workers.run_in_threadpool(
         project_starts.start_clone,
         state.db,
         state.bus,
@@ -522,7 +521,7 @@ async def put_feature(
 
     The body is a few bytes: capped at 8 KiB before it is parsed (413), declared or streamed."""
     body = await parse_capped(request, PutFeatureRequest, MAX_FEATURE_BODY_BYTES)
-    await run_in_threadpool(
+    await state.db.workers.run_in_threadpool(
         feature_service.set_feature,
         state.db,
         state.bus,

@@ -12,12 +12,14 @@ from pathlib import Path
 import anyio.to_thread
 import yaml
 from fastapi import APIRouter, FastAPI
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from crewhub_loops import __version__, backup_gate, desktop_proof, service_keys, service_provision
 from crewhub_loops.api import routers as routers_package
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.declare import router_modules
-from crewhub_loops.api.errors import ApiError, install_error_handlers
+from crewhub_loops.api.errors import ApiError, error_body, install_error_handlers
 from crewhub_loops.api.permission_observer_mw import PermissionObserver
 from crewhub_loops.api.refusals import RefusedWriteLog
 from crewhub_loops.api.routers import desktop_sharing as desktop_sharing_router
@@ -38,6 +40,7 @@ from crewhub_loops.api.security import (
     assert_viewer_routes,
     freeze_routes,
     install_security,
+    is_api_path,
     iter_api_routes,
 )
 from crewhub_loops.api.state import AppState
@@ -72,7 +75,7 @@ from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
-from crewhub_loops.shutdown import ShutdownClock
+from crewhub_loops.shutdown import ShutdownClock, run_daemon
 from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
@@ -194,7 +197,7 @@ async def _pane_sweeper(state: AppState) -> None:
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
         try:
-            await anyio.to_thread.run_sync(pane_service.sweep, state)
+            await state.db.workers.run_sync(pane_service.sweep, state)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the pane channel sweep failed", exc_info=True)
 
@@ -220,9 +223,35 @@ def assert_route_checks(app: FastAPI) -> None:
     assert_route_kinds_known(app)  # CL-615: after every other check, so each keeps its refusal
 
 
+class _RequestWorkers:
+    """Cover the workers FastAPI dispatches on behalf of an API request."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Before startup and in the route inventory there is no shared database.
+        state = getattr(scope["app"].state, "chl", None) if scope["type"] == "http" else None
+        db = getattr(state, "db", None)
+        if db is None or not is_api_path(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        with db.workers.request() as admitted:
+            if not admitted:
+                response = JSONResponse(
+                    error_body("internal_error", "Server is stopping"), status_code=503
+                )
+                await response(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+
+
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
-    # A cancelled request can still own the lock. Never block on it for the final flush.
-    if not safe or not db.lock.acquire(blocking=False):
+    # A cancelled request can still own the lock, even on this thread (the lock reenters).
+    acquired = safe and not db.lock_held() and db.lock.acquire(blocking=False)
+    if not acquired or not db.workers.seal_if_idle():
+        if acquired:
+            db.lock.release()
         reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=False)
         return
@@ -276,7 +305,7 @@ def create_app(
         sharing = None
         if desktop_sharing.available(settings):
             port = desktop_sharing.port_for(settings.port)
-            sharing = SharingPort(app, settings.host, port or 0)
+            sharing = SharingPort(app, settings.host, port or 0, workers=state.db.workers)
             if port is not None:
                 try:
                     await sharing.reconcile(partial(desktop_sharing.wanted, state.db))
@@ -298,13 +327,13 @@ def create_app(
             # from here on, before the first request is served; the install command asks for the
             # one code that is valid for THIS start. Then the API makes its own keys
             # (service_provision.py: the only writer is this process)
-            await anyio.to_thread.run_sync(setup_token.revoke, state.db)
+            await state.db.workers.run_sync(setup_token.revoke, state.db)
             # the readiness file belongs to THIS run: dropped here, synchronously, before the
             # lifespan ends (so before a request is served and before anything can see this API
             # as started); the launcher drops it before the process exists
-            await asyncio.to_thread(service_provision.clear_ready, settings.socket_path.parent)
+            await run_daemon(service_provision.clear_ready, settings.socket_path.parent)
             # CL-762: the same for the keys on attention; a notice: a failure never stops the start
-            await asyncio.to_thread(
+            await run_daemon(
                 service_provision.clear_attention_at_start, settings.socket_path.parent
             )
             provisioner = asyncio.create_task(_provision(state, provision_work))
@@ -391,6 +420,7 @@ def create_app(
         openapi_url=None,
     )
     install_error_handlers(app)
+    app.add_middleware(_RequestWorkers)
     install_security(app, settings)
     install_upload_gate(app, settings)  # innermost: after auth, before the handler
     install_web(

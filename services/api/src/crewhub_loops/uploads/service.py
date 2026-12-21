@@ -1,6 +1,5 @@
 """The uploads service: intake result → sniff → decode → files + row; reads, deletes, rate."""
 
-import asyncio
 import logging
 import os
 import sqlite3
@@ -8,6 +7,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,12 +140,15 @@ class UploadService:
         """Sniff, decode (images), move into place and insert the row. Always consumes the temp
         file: on success it becomes the stored file, on any failure it is removed."""
         try:
-            return await self._store(principal, received)
+            write = await self._prepare(principal, received)
         except BaseException:
             store.discard(received.tmp)
             raise
+        return await self.commit_file(received.tmp, write, undo=self._forget)
 
-    async def _store(self, principal: Principal, received: Received) -> AttachmentRow:
+    async def _prepare(
+        self, principal: Principal, received: Received
+    ) -> Callable[[], AttachmentRow]:
         if received.size == 0:
             raise ApiError("validation_error", "The file is empty")
         filename = clean_filename(received.filename)
@@ -169,27 +173,62 @@ class UploadService:
                 ) from None
             width, height = result.width, result.height
         at_id = new_id(PREFIXES["attachment"])
-        # Rename and row insert are ONE unit of work in a worker thread. A cancellation (client
-        # gone, shutdown) does not interrupt it: we wait for the thread, and only then, if the
-        # request was cancelled meanwhile, remove what it made (nobody can learn the id). Either
-        # both file and row exist, or neither does; a file without a row is never left behind.
-        unit = asyncio.ensure_future(
-            anyio.to_thread.run_sync(
-                self._finalize, principal, received, at_id, filename, mime, width, height
-            )
-        )
-        cancelled = False
-        while not unit.done():
+        return lambda: self._finalize(principal, received, at_id, filename, mime, width, height)
+
+    async def commit_file[T](
+        self, tmp: Path, write: Callable[[], T], *, undo: Callable[[T], None] | None = None
+    ) -> T:
+        """One worker owns the rename and row. A disconnected request must not race it
+        to unlink the temporary file, or let shutdown close the database before cleanup.
+        For an attachment, undo a successful commit whose id the caller never received.
+        """
+        unit: Future[T] = Future()
+        try:
+            finish = self.db.workers.reserve()
+        except BaseException:
+            store.discard(tmp)
+            raise
+
+        def commit() -> None:
+            if not unit.set_running_or_notify_cancel():
+                return
             try:
-                await asyncio.shield(unit)
-            except asyncio.CancelledError:
-                cancelled = True
-            except Exception:
-                break  # the unit failed (and cleaned up after itself); `unit.result()` re-raises
-        if cancelled:
-            if unit.exception() is None:
-                self._forget(unit.result())
-            raise asyncio.CancelledError
+                unit.set_result(write())
+            except BaseException as exc:
+                try:
+                    store.discard(tmp)
+                finally:
+                    unit.set_exception(exc)
+
+        def abandoned(job: Future[T]) -> None:
+            try:
+                if undo is not None and job.exception() is None:
+                    # The callback can run on the event loop if the worker has already
+                    # finished. Transfer the reservation before releasing our own.
+                    context = copy_context()
+                    try:
+                        self.db.workers.start_daemon(
+                            "upload-cleanup", lambda: context.run(undo, job.result())
+                        )
+                    except (RuntimeError, OSError):
+                        # Do not retry SQLite on the event loop. The draft stays unbound
+                        # and the existing janitor removes it after the usual expiry.
+                        log.warning(
+                            "Upload cleanup worker could not start, leaving draft to janitor"
+                        )
+            finally:
+                finish()
+
+        try:
+            await anyio.to_thread.run_sync(commit)
+        except BaseException:
+            if unit.cancel():
+                finish()
+                store.discard(tmp)
+            else:
+                unit.add_done_callback(abandoned)
+            raise
+        finish()
         return unit.result()
 
     def _forget(self, row: AttachmentRow) -> None:

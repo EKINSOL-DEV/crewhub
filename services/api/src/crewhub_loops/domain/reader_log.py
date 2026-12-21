@@ -17,6 +17,7 @@ from typing import Any
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.shutdown import WorkersClosedError
 from crewhub_loops.timeutil import iso_after, now_iso
 
 log = logging.getLogger(__name__)
@@ -42,6 +43,10 @@ def record(
     each hour also runs `prune` (only paced rows reach here, so a flood cannot make it run
     more than once an hour)."""
     try:
+        finish = db.workers.reserve()
+    except WorkersClosedError:
+        return
+    try:
         if aggregate:
             _count(db, agent_id, fingerprint[:12], method, route[:200], project, status)
             return
@@ -55,6 +60,8 @@ def record(
             )
     except Exception:  # noqa: BLE001
         log.exception("reader read log: a row was not written")
+    finally:
+        finish()
 
 
 # A VIEWER key (F4) is counted in memory per (key, method, route, status, minute) and flushed
@@ -66,6 +73,7 @@ def record(
 # for a diagnostic log); the owner's page may lag it.
 FLUSH_EVERY_S = 60.0
 _counts: dict[tuple[str, str, str, str, int, str], list[Any]] = {}  # key -> [hits, project]
+_writing: dict[int, int] = {}  # batches the timer has taken but has not committed
 _lock = threading.Lock()
 _flushed_at = time.monotonic()
 _timer: threading.Timer | None = None
@@ -103,7 +111,13 @@ def _maybe_prune(db: Database) -> None:
 def warn_unflushed() -> None:
     """Report the pending viewer hits when shutdown cannot safely flush them."""
     # Snapshot the batch without waiting for the timer lock or consuming any rows.
-    hits = sum(entry[0] for entry in _counts.copy().values())
+    if not _lock.acquire(blocking=False):
+        log.warning("Shutdown skipped the final viewer log flush (batch busy)")
+        return
+    try:
+        hits = sum(entry[0] for entry in _counts.values()) + sum(_writing.values())
+    finally:
+        _lock.release()
     if hits:
         log.warning(
             "Shutdown skipped the final viewer log flush (%d pending %s)",
@@ -117,6 +131,21 @@ def flush(db: Database, *, force: bool = False) -> None:
     API's stop). Also the hourly pruning: it runs here whatever the minute guard says, so the
     retention holds with the watchdog off and only viewer traffic. Never raises; what could not
     be written is dropped (a lost minute), never kept to grow."""
+    if force:
+        # The coordinator already excluded all workers and owns the database lock.
+        _flush(db, force=True)
+        return
+    try:
+        finish = db.workers.reserve()
+    except WorkersClosedError:
+        return  # a late timer lost the race to shutdown, which owns the remaining batch
+    try:
+        _flush(db, force=False)
+    finally:
+        finish()
+
+
+def _flush(db: Database, *, force: bool) -> None:
     global _flushed_at, _timer  # noqa: PLW0603
     try:
         _maybe_prune(db)
@@ -129,6 +158,7 @@ def flush(db: Database, *, force: bool = False) -> None:
             return
         _flushed_at = time.monotonic()
         taken = dict(_counts)
+        _writing[id(taken)] = sum(entry[0] for entry in taken.values())
         _counts.clear()
         if _timer is not None:
             _timer.cancel()
@@ -148,6 +178,9 @@ def flush(db: Database, *, force: bool = False) -> None:
             )
     except Exception:  # noqa: BLE001
         log.exception("viewer read log: %d counted rows were not written", len(taken))
+    finally:
+        with _lock:
+            del _writing[id(taken)]
 
 
 def prune(db: Database) -> int:
