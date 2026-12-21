@@ -21,6 +21,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,7 @@ from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -230,6 +232,23 @@ def _tell_subtask_leads(tx: Tx, parent_id: str, seq: int, recipient_id: str) -> 
         create_deliveries(tx, seq, str(child["id"]), [Route(lead, "assigned")])
 
 
+def _handoff_scope(
+    tx: Tx, ticket_id: str, *, changes_assignee: bool, held: bool, restoring: bool
+) -> AbstractContextManager[None]:
+    """Only Backlog tickets qualify. The board owns the move to Planned and its version bump.
+    Withdrawal restores the saved Backlog position and bumps the version itself."""
+    actions = ("milestone.handoff",)
+    groups = {"move", "position", "bookkeeping"} if restoring else set()
+    if changes_assignee:
+        groups.add("assign")
+    if held:
+        groups.add("structure")  # held_at
+    entry = Entry(
+        "tickets", "update", ticket_id, columns=frozenset(groups), value="backlog", actions=actions
+    )
+    return authorize(tx, actions, (entry,))
+
+
 def _hand_off_ticket(
     tx: Tx,
     ticket: sqlite3.Row,
@@ -243,10 +262,17 @@ def _hand_off_ticket(
     """One ticket: the recipient's, no longer held, into Planned below `after_id`, one `planned`
     delivery, and the row an undo restores from. One version bump (the move's)."""
     ticket_id = str(ticket["id"])
-    tx.execute(
-        "UPDATE tickets SET assignee_id = ?, held_at = NULL WHERE id = ?",
-        (recipient_id, ticket_id),
-    )
+    with _handoff_scope(
+        tx,
+        ticket_id,
+        changes_assignee=ticket["assignee_id"] is None,
+        held=ticket["held_at"] is not None,
+        restoring=False,
+    ):
+        tx.execute(
+            "UPDATE tickets SET assignee_id = ?, held_at = NULL WHERE id = ?",
+            (recipient_id, ticket_id),
+        )
     if ticket["assignee_id"] is None:
         tx.add_history(ticket_id, actor_id, "assignee", None, recipient_id)
     if ticket["held_at"] is not None:
@@ -492,18 +518,25 @@ def _restore_ticket(
     version (never a rewind), with the history and the events of the change."""
     ticket_id = str(entry["ticket_id"])
     now = now_iso()
-    change_ticket(
+    with _handoff_scope(
         tx,
         ticket_id,
-        {
-            "status": entry["status_before"],
-            "position": entry["position_before"],
-            "assignee_id": entry["assignee_before"],
-            "held_at": entry["held_before"],
-            "status_changed_at": now,
-        },
-        now=now,
-    )
+        changes_assignee=entry["assignee_before"] != recipient_id,
+        held=entry["held_before"] is not None,
+        restoring=True,
+    ):
+        change_ticket(
+            tx,
+            ticket_id,
+            {
+                "status": entry["status_before"],
+                "position": entry["position_before"],
+                "assignee_id": entry["assignee_before"],
+                "held_at": entry["held_before"],
+                "status_changed_at": now,
+            },
+            now=now,
+        )
     tx.add_history(ticket_id, actor_id, "status", "planned", entry["status_before"])
     changed: list[str] = []
     if entry["assignee_before"] != recipient_id:

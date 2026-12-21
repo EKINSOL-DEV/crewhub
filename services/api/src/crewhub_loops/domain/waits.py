@@ -21,8 +21,10 @@ a move to Done. A person's own comment never asks (v1).
 import json
 import re
 import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain.activity import excerpt
@@ -32,6 +34,7 @@ from crewhub_loops.domain.routing import MENTION_RE
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 
 # `@a @b VRAAG ...`, `@a, QUESTION: ...`, `@a Q: ...`: mentions first, then the marker.
 _QUESTION_LINE = re.compile(
@@ -180,6 +183,33 @@ def _is_open(ticket: sqlite3.Row) -> bool:
     )
 
 
+def _wait_scope(
+    tx: Tx,
+    ticket_id: str,
+    action: Literal["ticket.withdraw_wait", "ticket.progress", "ticket.set_wait"],
+    *,
+    bookkeeping: bool = False,
+) -> AbstractContextManager[None]:
+    """The asker update and migration 046 affect the wait. Only a version bump needs bookkeeping."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = (action,)
+    columns = frozenset({"wait", "bookkeeping"}) if bookkeeping else frozenset({"wait"})
+    entry = Entry("tickets", "update", ticket_id, columns=columns, actions=actions)
+    return authorize(tx, actions, (entry,))
+
+
+def park_for_progress(tx: Tx, ticket: sqlite3.Row, actor_id: str, person_id: str) -> bool:
+    """Only explicit progress questions carry the progress action into the shared wait path."""
+    return park_on(
+        tx,
+        ticket,
+        actor_id,
+        person_id,
+        scope_for=lambda tid, bump: _wait_scope(tx, tid, "ticket.progress", bookkeeping=bump),
+    )
+
+
 def park_on(
     tx: Tx,
     ticket: sqlite3.Row,
@@ -187,6 +217,7 @@ def park_on(
     person_id: str,
     *,
     flag: dict[str, Any] | None = None,
+    scope_for: Callable[[str, bool], AbstractContextManager[None]] | None = None,
 ) -> bool:
     """Set the wait on `person_id`; True when it changed. Nothing when the ticket is not open,
     already waits on that person, or waits on another person. `flag` (an automation's) goes into
@@ -196,8 +227,10 @@ def park_on(
     if is_person(tx, ticket["waiting_on_id"]):
         return False  # another person's wait, enabled or not: a person decides
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": person_id})
-    record_asker(tx, ticket_id, actor_id)
+    with scope_for(ticket_id, True) if scope_for is not None else nullcontext():
+        change_ticket(tx, ticket_id, {"waiting_on_id": person_id})
+    with scope_for(ticket_id, False) if scope_for is not None else nullcontext():
+        record_asker(tx, ticket_id, actor_id)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], person_id)
     tx.emit(
         "ticket.updated",
@@ -341,14 +374,22 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
-    return clear_withdrawn(tx, ticket, actor_id)
+    return clear_withdrawn(tx, ticket, actor_id, explicit=True)
 
 
-def clear_withdrawn(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> sqlite3.Row:
+def clear_withdrawn(
+    tx: Tx, ticket: sqlite3.Row, actor_id: str, *, explicit: bool = False
+) -> sqlite3.Row:
     """The ticket waits on nobody because a question was taken back: the wait, its history row and
     a `ticket.updated` with `reason: "withdrawn"`. The caller decided that `actor_id` may."""
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    # Question rounds share the clear operation, but have their own catalogue action.
+    with (
+        _wait_scope(tx, ticket_id, "ticket.withdraw_wait", bookkeeping=True)
+        if explicit
+        else nullcontext()
+    ):
+        change_ticket(tx, ticket_id, {"waiting_on_id": None})
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.emit(
         "ticket.updated",
@@ -503,7 +544,13 @@ def latest_questions(
 
 
 def set_wait(
-    tx: Tx, ticket: sqlite3.Row, actor_id: str, new_id: str | None, put_on_record: bool
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    new_id: str | None,
+    put_on_record: bool,
+    *,
+    explicit_move: bool = False,
 ) -> sqlite3.Row:
     """Write a wait that `check_agent_wait_change` already allowed, inside the caller's
     transaction (the move of `ticket done`): the row, history, one `ticket.updated`, and the asker
@@ -511,9 +558,12 @@ def set_wait(
     if ticket["waiting_on_id"] == new_id:
         return ticket
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)  # the caller's move bumps
-    if put_on_record:
-        record_asker(tx, ticket_id, actor_id)
+    # Only an explicit board wait has ticket.set_wait authority. Grill also uses this helper.
+    # The move already bumped the version. The asker and its reset trigger only touch wait.
+    with _wait_scope(tx, ticket_id, "ticket.set_wait") if explicit_move else nullcontext():
+        change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)
+        if put_on_record:
+            record_asker(tx, ticket_id, actor_id)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], new_id)
     tx.emit(
         "ticket.updated",

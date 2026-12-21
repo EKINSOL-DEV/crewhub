@@ -9,8 +9,10 @@ clears `waiting_on_id`, bumps the version and writes no delivery and no status c
 
 import sqlite3
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
@@ -35,6 +37,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -106,6 +109,19 @@ def archive_preview(
     return Preview(rows, older)
 
 
+def _archive_scope(
+    tx: Tx, ticket_id: str, action: Literal["ticket.archive", "ticket.unarchive"]
+) -> AbstractContextManager[None]:
+    """One ticket, including each subtask in turn. Archiving clears the wait and its asker
+    (migration 046), while restoring sets the ticket's position in its column."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = (action,)
+    groups = {"bookkeeping", "structure", "wait" if action == "ticket.archive" else "position"}
+    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
+    return authorize(tx, actions, (entry,))
+
+
 def archive_ticket_tx(
     tx: Tx,
     ticket: sqlite3.Row,
@@ -122,7 +138,12 @@ def archive_ticket_tx(
     `batch_size` is the whole batch, so a client with part of it can still say how big it is."""
     ticket_id = str(ticket["id"])
     now = now_iso()
-    with releasing(tx, ticket, actor_id):  # an archived blocker counts as Done (T64)
+    # Release and tutorial operations share this helper but have their own authority.
+    explicit = release_id is None and reason in ("single", "archive_all")
+    with (
+        releasing(tx, ticket, actor_id),  # an archived blocker counts as Done (T64)
+        _archive_scope(tx, ticket_id, "ticket.archive") if explicit else nullcontext(),
+    ):
         change_ticket(tx, ticket_id, {"archived_at": now, "waiting_on_id": None}, now=now)
     if ticket["waiting_on_id"] is not None:
         tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
@@ -253,7 +274,8 @@ def unarchive(
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()
         position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-        change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
+        with _archive_scope(tx, ticket_id, "ticket.unarchive"):
+            change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
         tx.add_history(ticket_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",
@@ -287,7 +309,12 @@ def restore_subtasks(
     ):
         child_id = str(child["id"])
         position = top_position(tx, str(child["project_id"]), str(child["status"]), parent_id)
-        change_ticket(tx, child_id, {"archived_at": None, "position": position}, now=now)
+        with (
+            _archive_scope(tx, child_id, "ticket.unarchive")
+            if release_id is None
+            else nullcontext()
+        ):
+            change_ticket(tx, child_id, {"archived_at": None, "position": position}, now=now)
         tx.add_history(child_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",
