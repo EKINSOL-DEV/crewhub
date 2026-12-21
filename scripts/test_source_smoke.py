@@ -161,6 +161,21 @@ class ServiceLockTests(unittest.TestCase):
                 self.assertNotIn(("open", self.claim), self.events)
         self.run.assert_not_called()
 
+    def test_a_stale_claim_explains_how_to_retry_without_touching_the_service(self):
+        folder = SimpleNamespace(st_mode=0o40700, st_uid=os.getuid())
+        with (
+            patch.object(Path, "resolve", lambda path: path),
+            patch.object(Path, "lstat", return_value=folder),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "is_symlink", return_value=False),
+            patch.object(Path, "exists", lambda path: path.name == ".service-claim"),
+            self.assertRaises(smoke.SmokeFailure) as failure,
+        ):
+            smoke.require_fresh(self.root, service=True)
+        self.assertIn("retry with a fresh disposable installation", str(failure.exception))
+        self.assertNotIn("/", str(failure.exception))
+        self.run.assert_not_called()
+
     def test_a_service_that_appears_before_the_locks_are_taken_blocks_the_smoke(self):
         # The first preflight already passed. Now the ordinary install has left an
         # orphan record, a plist, or a service log, even if its job isn't loaded.
