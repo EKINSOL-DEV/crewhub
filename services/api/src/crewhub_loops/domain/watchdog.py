@@ -1298,7 +1298,8 @@ def _tick(
         t, w = tickets[ticket_id], watch.get(ticket_id)
         # CHL_WATCHDOG_MODE=nudge acts only for a project that switched `watchdog_nudge` on. Every
         # other project behaves as observe (states visible, nothing sent), also mid-episode.
-        cfg = base_cfg if str(t["project_id"]) in nudging else observe_only
+        enabled = str(t["project_id"]) in nudging
+        cfg = base_cfg if enabled else observe_only
         lead = None if t["assignee_id"] is None else str(t["assignee_id"])
         why = excluded.get(ticket_id)
         group = groups.get(lead) if lead is not None and why is None else None
@@ -1343,7 +1344,9 @@ def _tick(
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
         gate: dict[str, Any] | None = None
-        if sink is None:  # no shadow: the call as it always was, nothing built for anyone else
+        # on_observation is project-scoped. Use this tick's switch snapshot: a project that
+        # opted out has no hook to compare, but a missing hook for an enabled project must count.
+        if sink is None or not enabled:
             blocked = bool(
                 send_block_reasons(
                     open_delivery=ticket_id in with_delivery,

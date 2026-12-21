@@ -2444,6 +2444,69 @@ class Unit:
         return nullcontext()
 
 
+@pytest.mark.parametrize("registered", [True, False])
+def test_off_project_stalls_do_not_taint_the_enabled_projects_evidence(
+    pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, registered: bool
+):
+    from crewhub_loops.domain import watchdog_shadow as ws
+    from crewhub_loops.domain.feature_enablement import Graph, ReaderContext
+    from crewhub_loops.domain.feature_states import FeatureStateStore
+    from crewhub_loops.hooks import Dispatcher, Registration, Registry
+    from crewhub_loops.hooks.specs import SPECS
+    from test_watchdog_shadow import Clock, reasons, seeded
+
+    # Both projects have a stall and overdue Planned work. Only CL opted in.
+    db = seeded()
+    try:
+        planned_world(db, *((key, PLANNED_STAMP) for key in ("CL-2", "CL-3", "QQ-1", "QQ-2")))
+        with write_tx(db, None) as tx:
+            tx.execute(
+                "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+                " VALUES ('pr_2', 'q', 'QQ', 'Q', 'lead', ?, ?)",
+                (PLANNED_STAMP, PLANNED_STAMP),
+            )
+            tx.execute("UPDATE tickets SET project_id = 'pr_2' WHERE key IN ('QQ-1', 'QQ-2')")
+            tx.execute("UPDATE tickets SET status = 'in_progress' WHERE key = 'QQ-1'")
+            tx.execute(
+                "INSERT INTO ticket_watch (ticket_id, state, detected_at, updated_at)"
+                " VALUES ('t_QQ-1', 'stalled', ?, ?)",
+                (PLANNED_STAMP, PLANNED_STAMP),
+            )
+        monkeypatch.setattr(watchdog, "exclusions", lambda *args, **kwargs: {})
+        monkeypatch.setattr(
+            watchdog, "observe_groups", lambda *args, **kwargs: {"lead": watchdog.Group("lead")}
+        )
+        monkeypatch.setattr(watchdog, "open_delivery_tickets", lambda tx, ids: set(ids))
+        sink: list[Any] = []
+        cfg = WatchdogConfig(mode="nudge")
+        tick = watchdog.tick(db, None, now=NOW, cfg=cfg, sink=sink)
+        assert tick.stalled == 2 and tick.nudged == 0
+        items = [freeze_item(i) for i in shadow_setup.items_of(sink, cfg)]
+
+        registry = Registry(SPECS)
+        hooks = tuple(f for name, f in pkg.hooks.items() if registered or name != "on_observation")
+        registry.publish([Registration("watchdog-nudge", hooks, rank=0)])
+        reader = ReaderContext(db, FeatureStateStore(), Graph({}))
+        session = Dispatcher(registry).session(reader)
+        shadow = ws.Shadow(db, shadow_setup.evaluator(lambda: session), clock=Clock())
+        results = shadow._ask(items)
+        assert [(r.kind, r.outcome) for r in results] == [
+            ("stalled_held", "equal" if registered else "missing"),
+            ("planned", "equal"),
+            ("group_planned_agent", "equal"),
+            ("group_planned_coordinator", "equal"),
+        ]
+        assert shadow._healthy is registered
+        assert reasons(shadow) == (set() if registered else {"worker_failed"})
+        observation, planned, *groups = items
+        assert observation.project_id == "pr_1"
+        assert {c.ticket_key for c in planned.facts["batch"].candidates} == {"CL-2", "CL-3"}
+        for group in groups:
+            assert [m.ticket_key for m in group.facts["input"].members] == ["CL-2", "CL-3"]
+    finally:
+        db.close()
+
+
 def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_with(
     pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):

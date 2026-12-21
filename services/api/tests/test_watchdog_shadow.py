@@ -758,7 +758,7 @@ STAMP = "2026-12-19T11:00:00Z"
 
 
 def seeded() -> Database:
-    """A migrated database with one In-progress ticket and an open stalled episode on it."""
+    """One enabled project with an In-progress ticket and an open stalled episode on it."""
     db = Database(":memory:")
     migrated(db)
     with write_tx(db, None) as tx:
@@ -771,6 +771,11 @@ def seeded() -> Database:
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
             " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
             (STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO project_features (project_id, key, value, revision, updated_at, updated_by)"
+            " VALUES ('pr_1', 'watchdog_nudge', 'true', 1, ?, 'lead')",
+            (STAMP,),
         )
         tx.execute(
             "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
@@ -805,7 +810,8 @@ def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
 def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow():
     from crewhub_loops.domain import watchdog
 
-    cfg = watchdog.WatchdogConfig(mode="nudge")
+    # An enabled project's observation still counts when the installation only observes.
+    cfg = watchdog.WatchdogConfig(mode="observe")
     sink: list[Any] = []
     plain, shadowed = seeded(), seeded()
     for db, into in ((plain, None), (shadowed, sink)):
@@ -823,7 +829,6 @@ def test_tick_offers_a_held_open_stall_once_without_sending_or_changing_the_live
     from crewhub_loops.hooks import nudge_views as v
 
     cfg = watchdog.WatchdogConfig(mode="nudge")
-    monkeypatch.setattr(watchdog.nudge_switch, "intervening_projects", lambda tx: {"pr_1"})
     monkeypatch.setattr(watchdog, "exclusions", lambda *args, **kwargs: {})
     monkeypatch.setattr(
         watchdog, "observe_groups", lambda *args, **kwargs: {"lead": watchdog.Group("lead")}
@@ -1761,7 +1766,7 @@ def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_p
     guarded = [
         branch
         for node in ast.walk(tick)
-        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None"
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None or not enabled"
         for branch in node.orelse
     ]
     copies = [
@@ -1772,7 +1777,7 @@ def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_p
         and any(k.arg == "open_delivery" for k in c.keywords)
     ]
     inside = [c for c in copies if any(c in list(ast.walk(b)) for b in guarded)]
-    assert copies and inside == copies  # every gate copy sits in the `else` of `sink is None`
+    assert copies and inside == copies  # a sink and an enabled project are both required
 
     built: list[str] = []
     for name in ("_shadow_windows", "_shadow_planned"):
