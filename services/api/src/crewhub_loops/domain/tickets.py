@@ -35,6 +35,7 @@ from crewhub_loops.domain.features import MILESTONES, require_feature
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID, resolve_labels, ticket_label_rows
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.routing import (
+    Party,
     extract_mention_handles,
     route_assignment,
     route_ticket_created,
@@ -179,6 +180,16 @@ class _Creation:
             )
         )
 
+    def feature_seed(self, actor: str | None) -> bool:
+        return (
+            self.road == "feature_seed"
+            and self.system_seed(actor)
+            and not self.has_extra
+            and self.status in STATUSES
+            and isinstance(self.seed_id, str)
+            and re.fullmatch(FEATURE_SEED_PATTERN, self.seed_id) is not None
+        )
+
     def base_action(
         self, actor: str | None, project: sqlite3.Row, labels: list[sqlite3.Row]
     ) -> str | None:
@@ -300,15 +311,7 @@ def _creation_scope(
         return nullcontext()
     tutorial = is_tutorial_project(project)
     actor = _ticket_actor_kind(tx, creation.actor_id)
-    if (
-        not tutorial
-        and creation.road == "feature_seed"
-        and creation.system_seed(actor)
-        and not creation.has_extra
-        and creation.status in STATUSES
-        and isinstance(creation.seed_id, str)
-        and re.fullmatch(FEATURE_SEED_PATTERN, creation.seed_id)
-    ):
+    if not tutorial and creation.feature_seed(actor):
         seed_actions, seed_entries = _feature_seed_effects(ticket_id, creation.status, labels)
         return authorize(tx, seed_actions, seed_entries)
     own = tutorial and not labels and creation.road == "tutorial" and creation.system_seed(actor)
@@ -329,6 +332,16 @@ def _creation_scope(
             actions += label_actions
         entries.append(Entry("ticket_labels", "insert", ticket_id, key=key, actions=label_actions))
     return authorize(tx, actions, tuple(entries), own_state=own)
+
+
+def require_may_change_ready(project: sqlite3.Row, actor: Party | None) -> None:
+    """An explicit change of the Ready label needs a person or the designated project lead."""
+    if actor is None or not (
+        actor.kind == "user" or (actor.kind == "agent" and actor.id == project["lead_id"])
+    ):
+        raise ApiError(
+            "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
+        )
 
 
 def create_ticket_in_tx(
@@ -407,6 +420,25 @@ def create_ticket_in_tx(
             tx, actor_id, project_row, milestone_id, held, status
         )
         route = False  # a held ticket wakes nobody: no delivery from its creation
+    creation = _Creation(
+        actor_id=actor_id,
+        status=status,
+        road=creation_road,
+        kind=kind,
+        assignee=assignee_id,
+        routed=route,
+        quick=quick_ask,
+        subtask=parent_row is not None,
+        held=held_under is not None,
+        overrides=bool(rule_overrides),
+        seed_id=seed_id,
+        has_extra=extra is not None or milestone_id is not None or held is not None,
+        has_template_or_wait=template is not None or waiting_on_id is not None,
+    )
+    if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
+        actor = load_party(tx, actor_id)
+        if not creation.feature_seed(actor.kind if actor else None):
+            require_may_change_ready(project_row, actor)
     sub_number: int | None = None
     if (
         parent_row is not None
@@ -426,21 +458,6 @@ def create_ticket_in_tx(
     # a plain ticket leaves the two subtask columns out (NULL): it works before migration 042 too
     subtask_columns = "" if parent_row is None else ", parent_id, sub_number"
     subtask_marks = "" if parent_row is None else ", ?, ?"
-    creation = _Creation(
-        actor_id=actor_id,
-        status=status,
-        road=creation_road,
-        kind=kind,
-        assignee=assignee_id,
-        routed=route,
-        quick=quick_ask,
-        subtask=parent_row is not None,
-        held=held_under is not None,
-        overrides=bool(rule_overrides),
-        seed_id=seed_id,
-        has_extra=extra is not None or milestone_id is not None or held is not None,
-        has_template_or_wait=template is not None or waiting_on_id is not None,
-    )
     with _creation_scope(tx, ticket_id, project_row, labels, creation):
         tx.execute(
             "INSERT INTO tickets (id, key, project_id, number, title, body_json, body_text, kind,"  # noqa: S608
@@ -772,7 +789,7 @@ def update_ticket(
         _check_title(str(changes["title"]))
     with write_tx(db, bus) as tx, judged_last(check_typed):
         ticket = get_ticket(tx, ref)
-        require_active_project(tx, str(ticket["project_id"]))
+        project_row = require_active_project(tx, str(ticket["project_id"]))
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         ticket_id = str(ticket["id"])
@@ -851,18 +868,22 @@ def update_ticket(
         if "labels" in changes and changes["labels"] is not None:
             wanted = resolve_labels(tx, str(ticket["project_id"]), changes["labels"])
             current = ticket_label_rows(tx, ticket_id)
+            wanted_ids = {str(r["id"]) for r in wanted}
             if any(
                 str(r["name"]).casefold() == "tutorial" for r in current
             ):  # a tutorial ticket (O8a)
-                kept = {str(r["id"]) for r in wanted}
                 if any(
-                    str(r["name"]).casefold() in ("smoke", "tutorial") and str(r["id"]) not in kept
+                    str(r["name"]).casefold() in ("smoke", "tutorial")
+                    and str(r["id"]) not in wanted_ids
                     for r in current
                 ):
                     raise ApiError(
                         "tutorial_locked", "A tutorial ticket keeps its smoke and tutorial labels"
                     )
-            if {r["id"] for r in wanted} != {r["id"] for r in current}:
+            changed_ids = wanted_ids ^ {str(r["id"]) for r in current}
+            if AWAITING_DEPLOY_ID in changed_ids:
+                require_may_change_ready(project_row, load_party(tx, actor_id))
+            if changed_ids:
                 label_change = wanted
                 history.append(
                     (
