@@ -54,7 +54,12 @@ def comment_create(call: Any, *, ref: str, text: str) -> Any:
     write_boundary.enforce_comment_write(call.tx, call.actor, ticket, call.owner_user_id)
     body, body_text = comments.plugin_text_envelope(text)
     return comments.create_comment_in_tx(
-        call.tx, ref, actor_id=call.actor.id, body=body, body_text=body_text
+        call.tx,
+        ref,
+        timestamp_action="comment.create",
+        actor_id=call.actor.id,
+        body=body,
+        body_text=body_text,
     )
 
 

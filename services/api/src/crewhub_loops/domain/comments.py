@@ -3,7 +3,8 @@
 import json
 import sqlite3
 from collections.abc import Callable
-from typing import Any
+from contextlib import AbstractContextManager
+from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -33,10 +34,12 @@ from crewhub_loops.domain.subtasks import is_subtask, note_change
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
 CommentHook = Callable[[Tx, sqlite3.Row], None]
+CommentAction = Literal["comment.create", "card.ask", "card.answer", "card.withdraw"]
 
 
 def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
@@ -142,6 +145,7 @@ def create_comment(
         return create_comment_in_tx(
             tx,
             ref,
+            timestamp_action="comment.create",
             actor_id=actor_id,
             body=body,
             body_text=body_text,
@@ -151,10 +155,27 @@ def create_comment(
         )
 
 
+def _ticket_scope(
+    tx: Tx,
+    ticket_id: str,
+    action: CommentAction,
+    columns: set[str],
+    *,
+    status: str | None = None,
+) -> AbstractContextManager[None]:
+    """One effect of the checked comment or card action, ending before events and callbacks."""
+    actions = (action,)
+    entry = Entry(
+        "tickets", "update", ticket_id, columns=frozenset(columns), value=status, actions=actions
+    )
+    return authorize(tx, actions, (entry,))
+
+
 def create_comment_in_tx(
     tx: Tx,
     ref: str,
     *,
+    timestamp_action: CommentAction,
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
@@ -183,7 +204,9 @@ def create_comment_in_tx(
         " body_text, created_at) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?)",
         (comment_id, ticket["id"], parent_id, root_id, actor_id, dumps(body), body_text, now),
     )
-    tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
+    # The timestamp, any lead claim and the reply have separate, statement-sized scopes.
+    with _ticket_scope(tx, str(ticket["id"]), timestamp_action, {"bookkeeping"}):
+        tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
     seq = tx.emit(
         "comment.created",
         actor_id=actor_id,
@@ -193,7 +216,15 @@ def create_comment_in_tx(
     mentioned = mentioned_parties(tx, body_text, body) if mentions else []
     actor = require_party(tx, actor_id)
     if actor.kind == "agent":
-        if auto_assign_lead(tx, ticket, actor_id, bump_version=True) and is_subtask(ticket):
+
+        def claim_scope(tid: str, touches_park: bool) -> AbstractContextManager[None]:
+            groups = {"assign", "bookkeeping"}
+            if touches_park:
+                groups.add("park")
+            return _ticket_scope(tx, tid, timestamp_action, groups)
+
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=True, scope_for=claim_scope)
+        if claimed and is_subtask(ticket):
             note_change(
                 tx,
                 actor_id,
@@ -211,8 +242,8 @@ def create_comment_in_tx(
         actor.kind == "user" and route and not held
     ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
         # stays on the person until the round is told (the comment `grill._send` posts is the reply)
-        _review_reply(tx, ticket, actor_id)
-        _in_progress_reply(tx, ticket, actor_id)
+        _review_reply(tx, ticket, actor_id, timestamp_action)
+        _in_progress_reply(tx, ticket, actor_id, timestamp_action)
     ticket = get_ticket(tx, str(ticket["id"]))
     if (
         route and ticket["held_at"] is None
@@ -235,7 +266,7 @@ def _project_lead_id(tx: Tx, ticket: sqlite3.Row) -> str | None:
     return None if row is None else str(row["lead_id"])
 
 
-def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> None:
     """The person a Review ticket waits on answers: back to In progress (top), wait cleared."""
     if (
         ticket["status"] != "review"
@@ -246,18 +277,22 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     ticket_id = str(ticket["id"])
     now = now_iso()
     position = top_position(tx, str(ticket["project_id"]), "in_progress", ticket["parent_id"])
-    change_ticket(
-        tx,
-        ticket_id,
-        {
-            "status": "in_progress",
-            "waiting_on_id": None,
-            "position": position,
-            "status_changed_at": now,
-            "closed_at": None,
-        },
-        now=now,
-    )
+    groups = {"move", "position", "wait", "bookkeeping"}
+    if tx.write_journal_on and ticket["parked_until"] is not None:
+        groups.add("park")  # migration 109 clears a park on a status change
+    with _ticket_scope(tx, ticket_id, action, groups, status="in_progress"):
+        change_ticket(
+            tx,
+            ticket_id,
+            {
+                "status": "in_progress",
+                "waiting_on_id": None,
+                "position": position,
+                "status_changed_at": now,
+                "closed_at": None,
+            },
+            now=now,
+        )
     tx.add_history(ticket_id, actor_id, "status", "review", "in_progress")
     tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
     tx.emit(
@@ -283,7 +318,7 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
         )
 
 
-def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> None:
     """The person an open ticket (any column but Review and Done) waits on answers: the wait is
     cleared and the ticket stays where it is (CL-134: a question can park a Backlog or Planned
     one). Without this an answered question would stay "waiting on a human" for ever, and the
@@ -296,7 +331,8 @@ def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     ):
         return
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    with _ticket_scope(tx, ticket_id, action, {"wait", "bookkeeping"}):
+        change_ticket(tx, ticket_id, {"waiting_on_id": None})
     tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
     tx.emit(
         "ticket.updated",

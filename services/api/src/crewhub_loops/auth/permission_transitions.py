@@ -1,7 +1,7 @@
 """CL-853 S1 (§2.3): every status change today's API accepts, mapped to the action it needs.
 
-DORMANT: nothing calls `actions_for_move` or `actions_for_create` from a request. They are the
-table step 8 enforces (§2.7) and the per-transition preview reads (§2.10).
+The write journal reads `actions_for_move` and `actions_for_create` to observe coverage.
+Permission enforcement remains dormant until step 8 (§2.7). The preview uses the same table (§2.10).
 
 `EDGE_TABLE` is GENERATED: every status pair (`STATUSES` x `STATUSES`) x the STORED resolution x
 the REQUESTED resolution (left out, explicit null, or a contract value) x whether the reason

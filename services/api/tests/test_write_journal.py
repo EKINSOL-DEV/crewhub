@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops.auth.permission_transitions import CREATIONS
 from crewhub_loops.domain import features, ready_for_deploy
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
@@ -62,7 +63,7 @@ def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
         expected = {f"wj_{table}_{op}": table for table in wj.GOVERNED for op in "iud"}
         expected["wj_seq"] = "write_journal"
         assert {row["name"]: row["tbl_name"] for row in installed} == expected
-    assert wj.counts()[("tickets", "insert", "uncovered")] == 1  # it really ran on that write
+    assert wj.counts()[("tickets", "insert", "covered")] == 1  # it really ran on that write
 
 
 def test_off_installs_nothing_and_the_write_is_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -90,15 +91,20 @@ def test_off_says_so_once_in_the_log(
 
 
 def test_a_write_outside_a_scope_is_logged_once_per_table_with_no_row_values(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, strict_on: None
 ) -> None:
     db, _ = world()
+    wj.sandbox(db)  # Deliberately remove the creation mapping for these two writes.
+    monkeypatch.delitem(CREATIONS, "backlog")
     wj.reset_process_state()
     with caplog.at_level(logging.WARNING, logger=wj.log.name):
         create_ticket(db, None, actor_id="nick", project="demo", title="secret title")
         create_ticket(db, None, actor_id="nick", project="demo", title="secret title 2")
     lines = [r.getMessage() for r in caplog.records]
-    assert lines == ["write journal: table tickets, insert: 1 row(s) outside an authorized scope"]
+    assert lines == [
+        "write journal: a write the permission table has no row for (ticket creation)",
+        "write journal: table tickets, insert: 1 row(s) outside an authorized scope",
+    ]
     assert wj.counts()[("tickets", "insert", "uncovered")] == 2
 
 
@@ -241,9 +247,11 @@ def test_a_failing_journal_never_fails_the_write_and_switches_itself_off_once(
 
 
 def test_a_log_handler_that_raises_does_not_reach_the_write(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, strict_on: None
 ) -> None:
     db, _ = world()
+    wj.sandbox(db)  # Force the uncovered-row warning the handler rejects.
+    monkeypatch.delitem(CREATIONS, "backlog")
 
     def broken(*_args: object, **_kw: object) -> None:
         raise RuntimeError("handler")
@@ -253,6 +261,7 @@ def test_a_log_handler_that_raises_does_not_reach_the_write(
         db, None, actor_id="nick", project="demo", title="t"
     )  # logs an uncovered row
     assert created["title"] == "t"
+    assert not wj.enabled()
 
 
 def test_a_declaration_that_does_not_fit_the_schema_installs_nothing_and_fails_closed(
@@ -285,6 +294,37 @@ def test_a_scope_with_the_wrong_action_does_not_cover_a_row_that_names_another()
         ):  # no action at all
             tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (t["id"],))
     assert wj.counts() == {("tickets", "update", "uncovered"): 2}
+
+
+def test_a_mixed_ticket_edit_needs_every_action_on_the_same_row() -> None:
+    required = ("ticket.edit_text", "ticket.set_fields")
+    entry = wj.Entry(
+        "tickets", "update", "t", columns=frozenset({"text"}), required_actions=required
+    )
+    scope = wj.Scope(required, (entry,))
+    assert wj._covered(scope, "tickets", "update", "t", "", "text,", None)
+    assert not wj._covered(scope, "tickets", "update", "other", "", "text,", None)
+    assert not wj._covered(scope, "tickets", "update", "t", "", "text,wait,", None)
+    for action in required:
+        partial = wj.Scope((action,), (entry,))
+        assert not wj._covered(partial, "tickets", "update", "t", "", "text,", None)
+    own = wj.Scope(required, (entry,), own_state=True)
+    assert not wj._covered(own, "tickets", "update", "t", "", "text,", None)
+
+
+def test_required_actions_and_alternatives_must_both_match() -> None:
+    alternatives = ("ticket.mark_ready", "ticket.set_fields")
+    required = ("ticket.edit_text",)
+    entry = wj.Entry("tickets", "update", "t", actions=alternatives, required_actions=required)
+    for actions in (alternatives, required):
+        scope = wj.Scope(actions, (entry,))
+        assert not wj._covered(scope, "tickets", "update", "t", "", "bookkeeping,", None)
+    for action in alternatives:
+        scope = wj.Scope((action, *required), (entry,))
+        assert wj._covered(scope, "tickets", "update", "t", "", "bookkeeping,", None)
+    empty = wj.Entry("tickets", "update", "t", actions=alternatives, required_actions=())
+    scope = wj.Scope(alternatives, (empty,))
+    assert not wj._covered(scope, "tickets", "update", "t", "", "bookkeeping,", None)
 
 
 def test_a_no_op_delegated_write_inside_a_scope_still_passes_the_consume_guard() -> None:
@@ -584,7 +624,7 @@ def test_a_failed_statement_after_a_journal_row_does_not_look_like_a_change() ->
 
 
 def test_a_cancellation_raised_by_a_log_filter_never_reaches_the_write(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, strict_on: None
 ) -> None:
     import asyncio
 
@@ -593,6 +633,8 @@ def test_a_cancellation_raised_by_a_log_filter_never_reaches_the_write(
             raise asyncio.CancelledError("a broken log filter")
 
     db, _ = world()
+    wj.sandbox(db)  # Force the uncovered-row warning the filter rejects.
+    monkeypatch.delitem(CREATIONS, "backlog")
     broken = Broken()
     wj.log.addFilter(broken)
     try:
@@ -772,7 +814,7 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
 
 
 def test_strict_mode_names_the_opener_and_the_issuer_of_an_uncovered_write(
-    strict_on: None,
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """THE RULE: the key is `opener > issuer`. The issuer is the product function that ran the
     statement; the opener is the product function that opened the transaction, or `test-entry:`
@@ -781,22 +823,26 @@ def test_strict_mode_names_the_opener_and_the_issuer_of_an_uncovered_write(
     from crewhub_loops.domain.tickets import create_ticket_in_tx
 
     db, _ = world()
+    wj.sandbox(db)  # Both product paths below deliberately lack their creation mapping.
+    monkeypatch.delitem(CREATIONS, "backlog")
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
     tid = str(t["id"])
-    assert {r[3] for r in wj.strict_take()} == {
+    assert {r[3] for r in wj.sandbox_take()[0]} == {
         "domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx"
     }  # a product opener names itself
     with write_tx(db, None) as tx:  # opened by this TEST
         create_ticket_in_tx(tx, actor_id="nick", project="demo", title="product write")
     entry = "test-entry:domain/tickets.py::create_ticket_in_tx"
-    assert {r[3] for r in wj.strict_take()} == {f"{entry} > domain/tickets.py::create_ticket_in_tx"}
+    assert {r[3] for r in wj.sandbox_take()[0]} == {
+        f"{entry} > domain/tickets.py::create_ticket_in_tx"
+    }
     with write_tx(db, None) as tx:  # the test's own raw SQL: no product frame
         tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (tid,))
-    assert [(r[0], r[1], r[2], r[3]) for r in wj.strict_take()] == [("tickets", "update", tid, "")]
+    assert wj.sandbox_take() == ([("tickets", "update", tid, "")], [])
     with write_tx(db, None) as tx:  # the same raw write inside its scope
         with wj.authorize(tx, ("ticket.set_fields",), (wj.Entry("tickets", "update", tid),)):
             tx.execute("UPDATE tickets SET title = 'y' WHERE id = ?", (tid,))
-    assert wj.strict_take() == []
+    assert wj.sandbox_take() == ([], [])
 
 
 def test_a_rolled_back_savepoint_does_not_lend_its_group_to_the_next_statement(
@@ -914,7 +960,7 @@ def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_no
     assert wj.counts().get(("tickets", "update", "covered"), 0) > 0  # a scoped (covered) write
     wj.reset_process_state()  # a reset never takes the seen issuers away
     assert set(wj.seen_issuers()) == {
-        "domain/tickets.py::create_ticket_in_tx",  # uncovered in its tests
+        "domain/tickets.py::create_ticket_in_tx",  # covered
         "domain/board.py::_apply_move",  # covered
         "domain/labels.py::clear_awaiting_deploy",  # covered
     }

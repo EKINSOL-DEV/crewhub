@@ -20,6 +20,8 @@ from crewhub_loops.domain import table_sort, ticket_kind
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
+    ReleaseRestoreAction,
+    _archive_scope,
     archive_ticket_tx,
     eligible_clauses,
     new_batch_id,
@@ -42,7 +44,13 @@ from crewhub_loops.domain.features import RELEASES, require_feature
 from crewhub_loops.domain.projects import get_project, release_target, require_active_project
 from crewhub_loops.domain.routing import SMOKE_LABEL, Route, route_release
 from crewhub_loops.domain.ticket_write import change_ticket
-from crewhub_loops.domain.tickets import create_ticket_in_tx, get_ticket, plain_doc, top_position
+from crewhub_loops.domain.tickets import (
+    _ticket_actor_kind,
+    create_ticket_in_tx,
+    get_ticket,
+    plain_doc,
+    top_position,
+)
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
@@ -228,6 +236,7 @@ def create_release(
             status="in_progress",
             assignee_id=lead_id,
             label_ids=[_release_label(tx, actor_id)],
+            creation_road="release.draft",
             route=False,  # exactly one `release` delivery below, no `new_ticket`
         )
         tx.execute(
@@ -253,6 +262,9 @@ def create_release(
         )
         label = {"id": release_id, "label": _member_label(number, version)}
         batch_id = new_batch_id()
+        # A draft is a human action. Direct internal calls from other principals
+        # must leave the member updates uncovered as well as the carrier insert.
+        human_draft = tx.write_journal_on and _ticket_actor_kind(tx, actor_id) == "user"
         for position, member in enumerate(members, start=1):
             tx.execute(
                 "INSERT INTO release_tickets (release_id, ticket_id, position, key, title, kind,"
@@ -274,6 +286,7 @@ def create_release(
                 reason="release",
                 batch_id=batch_id,
                 batch_size=len(members),
+                release_action="release.draft" if human_draft else None,
                 release_id=release_id,
             )
             tx.add_history(str(member["id"]), actor_id, "release", None, label)
@@ -467,12 +480,19 @@ def list_releases(
 
 
 def _unarchive_member(
-    tx: Tx, ticket_id: str, actor_id: str, release: sqlite3.Row, label: dict[str, str]
+    tx: Tx,
+    ticket_id: str,
+    actor_id: str,
+    release: sqlite3.Row,
+    label: dict[str, str],
+    *,
+    action: ReleaseRestoreAction,
 ) -> None:
     ticket = get_ticket(tx, ticket_id)
     now = now_iso()
     position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-    change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
+    with _archive_scope(tx, ticket_id, action, restoring=True):
+        change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
     tx.add_history(ticket_id, actor_id, "archived", True, False)
     tx.add_history(ticket_id, actor_id, "release", label, None)
     tx.emit(
@@ -481,7 +501,9 @@ def _unarchive_member(
         ticket_id=ticket_id,
         payload={"batchId": None, "releaseId": release["id"]},
     )
-    restore_subtasks(tx, ticket, actor_id, now, release_id=str(release["id"]))  # CL-111
+    restore_subtasks(
+        tx, ticket, actor_id, now, release_id=str(release["id"]), release_action=action
+    )  # CL-111
 
 
 def delete_release(
@@ -552,14 +574,21 @@ def delete_release(
             (release_id,),
         )
         for member in members:
-            _unarchive_member(tx, str(member["ticket_id"]), actor_id, release, label)
+            _unarchive_member(
+                tx, str(member["ticket_id"]), actor_id, release, label, action="release.delete"
+            )
         withdraw_release_deliveries(tx, carrier_id, actor_id)
         tx.execute("DELETE FROM release_tickets WHERE release_id = ?", (release_id,))
         tx.execute("DELETE FROM releases WHERE id = ?", (release_id,))
         carrier = get_ticket(tx, carrier_id)
         if carrier["archived_at"] is None:
             archive_ticket_tx(
-                tx, carrier, actor_id, reason="release_deleted", release_id=release_id
+                tx,
+                carrier,
+                actor_id,
+                reason="release_deleted",
+                release_id=release_id,
+                release_action="release.delete",
             )
         payload: dict[str, Any] = {"releaseId": release_id, "tombstone": False}
         if tagged:  # the audit of a tagged draft; who and when are the event's actor and time

@@ -117,17 +117,23 @@ def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_on
     any other database reach the session's log whatever a sandboxed test does meanwhile."""
     from crewhub_loops.domain import write_journal as wj
     from crewhub_loops.domain.tickets import create_ticket
+    from crewhub_loops.domain.tx import write_tx
     from test_write_journal import world
 
     sandboxed, _ = world()
     real, _ = world()
     wj.sandbox(sandboxed)
     before = len(wj._strict_log)
-    create_ticket(sandboxed, None, actor_id="nick", project="demo", title="synthetic")
+    # Ticket creation is scoped. A test's raw update is still recorded on each connection.
+    first = create_ticket(sandboxed, None, actor_id="nick", project="demo", title="synthetic")
+    with write_tx(sandboxed) as tx:
+        tx.execute("UPDATE tickets SET title = 'one' WHERE id = ?", (first["id"],))
     assert len(wj._strict_log) == before  # the sandbox's rows never reached the session log
-    assert wj.sandbox_take()[0]  # ... they are in the sandbox
-    create_ticket(real, None, actor_id="nick", project="demo", title="a real write")
-    assert len(wj._strict_log) > before  # every other database reaches the session judge
+    assert wj.sandbox_take() == ([("tickets", "update", first["id"], "")], [])
+    second = create_ticket(real, None, actor_id="nick", project="demo", title="a real write")
+    with write_tx(real) as tx:
+        tx.execute("UPDATE tickets SET title = 'two' WHERE id = ?", (second["id"],))
+    assert wj._strict_log[before:] == [("tickets", "update", second["id"], "")]
 
 
 def _session(mode: str = "full", seen: str = "", args: Any = None, **option: Any) -> Any:
@@ -466,12 +472,13 @@ def test_the_off_tests_list_has_a_reason_per_line_and_every_test_exists() -> Non
 
 
 def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
-    strict_on: None,
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bite of the one rule: a product function writing a governed table inside a transaction a
     TEST opened is judged by its own group (`test-entry:... > issuer`), so without its line in the
     baseline the fixture fails the test; a test's own raw SQL is no group."""
     from conftest import wj_unknown
+    from crewhub_loops.auth.permission_transitions import CREATIONS
     from crewhub_loops.domain import write_journal as wj
     from crewhub_loops.domain.tickets import create_ticket_in_tx
     from crewhub_loops.domain.tx import write_tx
@@ -479,6 +486,7 @@ def test_a_product_write_inside_a_test_opened_tx_is_judged_by_its_own_group(
 
     db, _ = world()
     wj.sandbox(db)  # the group below is judged by the assertion, not by the session
+    monkeypatch.delitem(CREATIONS, "backlog")  # deliberately leave this creation uncovered
     with write_tx(db, None) as tx:  # opened by this test
         create_ticket_in_tx(tx, actor_id="nick", project="demo", title="a product write")
         tx.execute("UPDATE tickets SET title = 'raw' WHERE title = 'a product write'")

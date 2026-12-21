@@ -10,7 +10,7 @@ writes:
 
 Every journal row is stamped with the innermost open scope. At the end of the body, before COMMIT,
 `observe` judges each row: it must lie in the footprint of the scope that wrote it, and the scope
-must hold an action the entry names (or be declared own state). The rows that do not are only
+must meet the matching entry's action requirements. The rows that do not are only
 COUNTED and logged: once per table per process, with the table, the operation and the count, never a
 row value or a name. The counts (`counts()`) are the observation window S6 reads.
 
@@ -21,8 +21,9 @@ transaction sets and clears), so a bare `Database.write` on the same connection 
 
 OBSERVING NEVER BREAKS A WRITE. Every step of the journal, the log lines included, runs in a guard.
 A failure switches the journal off for the rest of the process, once, with one line (and drops the
-connection's triggers), and the write goes on exactly as it would without the journal. An install
-whose declaration does not fit the schema is such a failure: it creates nothing.
+connection's triggers), and the write goes on if its transaction is still open. When SQLite rolls
+back the transaction itself, the original error must reach the caller before any further write.
+A declaration that does not fit the schema creates nothing.
 `CHL_WRITE_JOURNAL=off` skips the installation altogether (default on), so a host can switch the
 journal off without a new image; `write_tx` then does exactly what it did.
 """
@@ -173,22 +174,30 @@ def _temp_only(sql: str, generated: frozenset[str] = frozenset()) -> None:
     _accepted.add(sql)
 
 
+@contextmanager
+def _journal_statement(
+    conn: sqlite3.Connection, sql: str, generated: frozenset[str] = frozenset()
+) -> Iterator[None]:
+    """Check one journal statement and count only its changes, even when execution raises."""
+    _temp_only(sql, generated)
+    own = own_changes(conn)
+    before = conn.total_changes
+    try:
+        yield
+    finally:
+        total = conn.total_changes
+        _own[id(conn)] = (own + total - before, total)
+
+
 def _run(
     conn: sqlite3.Connection,
     sql: str,
     params: tuple[object, ...] = (),
     generated: frozenset[str] = frozenset(),
 ) -> None:
-    """One statement of the journal's own (temp-only, checked), its row changes counted as the
-    journal's."""
-    _temp_only(sql, generated)
-    own = own_changes(conn)
-    before = conn.total_changes
-    try:
+    """Run one statement for journal installation or cleanup."""
+    with _journal_statement(conn, sql, generated):
         conn.execute(sql, params)
-    finally:
-        total = conn.total_changes
-        _own[id(conn)] = (own + total - before, total)
 
 
 _unsupported: set[str] = set()
@@ -231,7 +240,7 @@ def _drop(conn: sqlite3.Connection) -> None:
 
 
 def _fail(tx: Tx, what: str) -> None:
-    """The journal failed: off for the process, once, one line; never an error for the write."""
+    """Disable the journal once. Cleanup must leave the write transaction intact."""
     conn = tx.conn
     with _lock:
         first = not _dead
@@ -247,14 +256,18 @@ def _fail(tx: Tx, what: str) -> None:
         _off_log(tx).append(f"failed ({what})")
     if first:
         _say("write journal: switched off for this process (%s)", what)
+    if not conn.in_transaction:
+        raise sqlite3.OperationalError("Write transaction ended during journal cleanup")
 
 
 @dataclass(frozen=True)
 class Entry:
     """One row a scope may write: the table, the operation, the object (None: any object of the
     table, for a named maintenance sweep), and, when given, the row key, the column GROUPS that may
-    change (`Governed.groups`), the new value of the table's value column and the actions that
-    permit THIS row (one of them must be among the scope's own)."""
+    change (`Governed.groups`) and the new value of the table's value column.
+
+    A scope needs one of `actions` and every one of `required_actions` when supplied. An omitted
+    list imposes no condition. An explicitly empty list never matches."""
 
     table: str
     operation: str
@@ -263,6 +276,18 @@ class Entry:
     columns: frozenset[str] | None = None
     value: str | None = None
     actions: tuple[str, ...] | None = None
+    required_actions: tuple[str, ...] | None = None
+
+    def permits(self, scope: Scope) -> bool:
+        if self.actions is not None and not any(a in scope.actions for a in self.actions):
+            return False
+        if self.required_actions is None:
+            return True
+        return (
+            not scope.own_state
+            and bool(self.required_actions)
+            and all(a in scope.actions for a in self.required_actions)
+        )
 
 
 @dataclass(frozen=True)
@@ -354,6 +379,8 @@ def install(conn: sqlite3.Connection) -> bool:
         for sql in statements:
             _run(conn, sql, generated=generated)
     except (sqlite3.Error, ValueError):
+        if not conn.in_transaction:
+            raise
         _drop(conn)
         for name in ("write_journal", "write_scope_open"):
             conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
@@ -364,7 +391,8 @@ def install(conn: sqlite3.Connection) -> bool:
 def begin(tx: Tx) -> None:
     """At the start of a write transaction: install on first use, start from empty tables so
     nothing left by an earlier transaction is ever judged, and let the triggers record. Does
-    nothing when the switch is off. Never raises."""
+    nothing when the switch is off. A diagnostic error is recoverable only inside a live
+    transaction. After a rollback, the next statement would commit on its own."""
     tx.write_journal_on = False
     try:
         if not enabled():
@@ -383,6 +411,8 @@ def begin(tx: Tx) -> None:
         except (
             sqlite3.OperationalError
         ):  # the first write of this connection, or a rolled-back install
+            if not conn.in_transaction:
+                raise
             if not install(conn):
                 _fail(tx, "the declaration does not fit the schema")
                 return
@@ -395,6 +425,9 @@ def begin(tx: Tx) -> None:
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
         tx.write_journal_on = False
+        if not tx.conn.in_transaction:
+            end(tx)
+            raise
         _fail(tx, "start")
 
 
@@ -407,8 +440,8 @@ def authorize(
     own_state: bool = False,
 ) -> Iterator[None]:
     """A scope: the rows written inside carry its id. Nested scopes stamp the innermost one; on exit
-    the scope closes, so later writes can never reuse it. A no-op when the journal is off, and when
-    the journal fails the write goes on without it."""
+    the scope closes, so later writes can never reuse it. A no-op when the journal is off.
+    After a journal failure the write can continue only if its transaction is still open."""
     if not tx.write_journal_on:
         yield
         return
@@ -418,10 +451,14 @@ def authorize(
         scope_id = len(scopes) + 1
         scopes[scope_id] = Scope(actions, footprint, own_state)
         # ids rise with nesting, so the innermost open scope is the highest id
-        _run(tx.conn, "INSERT INTO temp.write_scope_open VALUES (?)", (scope_id,))
+        open_sql = "INSERT INTO temp.write_scope_open VALUES (?)"
+        with _journal_statement(tx.conn, open_sql):
+            tx.conn.execute(open_sql, (scope_id,))
     except BaseException as exc:  # noqa: BLE001
         _let_through(exc)
         tx.write_journal_on = False
+        if not tx.conn.in_transaction:
+            raise
         _fail(tx, "scope")
         scope_id = 0
     try:
@@ -430,12 +467,14 @@ def authorize(
         if scope_id:
             try:
                 if tx.conn.in_transaction:  # a rollback has emptied the temp rows with the rest
-                    _run(
-                        tx.conn, "DELETE FROM temp.write_scope_open WHERE scope_id = ?", (scope_id,)
-                    )
+                    close_sql = "DELETE FROM temp.write_scope_open WHERE scope_id = ?"
+                    with _journal_statement(tx.conn, close_sql):
+                        tx.conn.execute(close_sql, (scope_id,))
             except BaseException as exc:  # noqa: BLE001
                 _let_through(exc)
                 tx.write_journal_on = False
+                if not tx.conn.in_transaction:
+                    raise
                 _fail(tx, "scope")
 
 
@@ -460,7 +499,7 @@ def _covered(
             and (e.key is None or e.key == key)
             and (e.columns is None or (not whole and written <= e.columns))
             and (e.value is None or e.value == val)
-            and (e.actions is None or any(a in scope.actions for a in e.actions))
+            and e.permits(scope)
         ):
             return True
     return False
@@ -468,7 +507,7 @@ def _covered(
 
 def observe(tx: Tx) -> None:
     """Before COMMIT: count the journal rows no scope covers and log each table once; stop the
-    triggers recording. Never raises."""
+    triggers recording. A journal failure is recoverable while the transaction remains open."""
     if not tx.write_journal_on:
         return
     try:
@@ -511,6 +550,8 @@ def observe(tx: Tx) -> None:
                 )
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches
         _let_through(exc)
+        if not tx.conn.in_transaction:
+            raise
         _fail(tx, "observation")
 
 

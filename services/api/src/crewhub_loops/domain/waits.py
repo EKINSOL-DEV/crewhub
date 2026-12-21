@@ -186,7 +186,15 @@ def _is_open(ticket: sqlite3.Row) -> bool:
 def _wait_scope(
     tx: Tx,
     ticket_id: str,
-    action: Literal["ticket.withdraw_wait", "ticket.progress", "ticket.set_wait"],
+    action: Literal[
+        "ticket.withdraw_wait",
+        "ticket.progress",
+        "ticket.set_wait",
+        "comment.create",
+        "card.ask",
+        "card.answer",
+        "card.withdraw",
+    ],
     *,
     bookkeeping: bool = False,
 ) -> AbstractContextManager[None]:
@@ -199,15 +207,26 @@ def _wait_scope(
     return authorize(tx, actions, (entry,))
 
 
-def park_for_progress(tx: Tx, ticket: sqlite3.Row, actor_id: str, person_id: str) -> bool:
-    """Only explicit progress questions carry the progress action into the shared wait path."""
+def park_for_question(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    person_id: str,
+    *,
+    action: Literal["comment.create", "card.ask", "ticket.progress"],
+) -> bool:
+    """Only the wait change bumps the version. An automation uses park_on independently."""
     return park_on(
         tx,
         ticket,
         actor_id,
         person_id,
-        scope_for=lambda tid, bump: _wait_scope(tx, tid, "ticket.progress", bookkeeping=bump),
+        scope_for=lambda tid, bump: _wait_scope(tx, tid, action, bookkeeping=bump),
     )
+
+
+def park_for_progress(tx: Tx, ticket: sqlite3.Row, actor_id: str, person_id: str) -> bool:
+    return park_for_question(tx, ticket, actor_id, person_id, action="ticket.progress")
 
 
 def park_on(
@@ -287,7 +306,9 @@ def ask_in_comment(
     if not may_ask(tx, actor_id, ticket):
         return False
     person = addressee_of_comment(tx, actor_id, body_text, doc)
-    return person is not None and park_on(tx, ticket, actor_id, person)
+    return person is not None and park_for_question(
+        tx, ticket, actor_id, person, action="comment.create"
+    )
 
 
 def card_addressee(reader: Reader, ticket: sqlite3.Row, addressee: str | None) -> str:
@@ -374,21 +395,21 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
-    return clear_withdrawn(tx, ticket, actor_id, explicit=True)
+    return clear_withdrawn(tx, ticket, actor_id, action="ticket.withdraw_wait")
 
 
 def clear_withdrawn(
-    tx: Tx, ticket: sqlite3.Row, actor_id: str, *, explicit: bool = False
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    *,
+    action: Literal["ticket.withdraw_wait", "card.withdraw"],
 ) -> sqlite3.Row:
     """The ticket waits on nobody because a question was taken back: the wait, its history row and
     a `ticket.updated` with `reason: "withdrawn"`. The caller decided that `actor_id` may."""
     ticket_id = str(ticket["id"])
     # Question rounds share the clear operation, but have their own catalogue action.
-    with (
-        _wait_scope(tx, ticket_id, "ticket.withdraw_wait", bookkeeping=True)
-        if explicit
-        else nullcontext()
-    ):
+    with _wait_scope(tx, ticket_id, action, bookkeeping=True):
         change_ticket(tx, ticket_id, {"waiting_on_id": None})
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.emit(
@@ -553,6 +574,7 @@ def set_wait(
     put_on_record: bool,
     *,
     explicit_move: bool = False,
+    card_action: Literal["card.answer", "card.withdraw"] | None = None,
 ) -> sqlite3.Row:
     """Write a wait that `check_agent_wait_change` already allowed, inside the caller's
     transaction (the move of `ticket done`): the row, history, one `ticket.updated`, and the asker
@@ -560,9 +582,15 @@ def set_wait(
     if ticket["waiting_on_id"] == new_id:
         return ticket
     ticket_id = str(ticket["id"])
-    # Only an explicit board wait has ticket.set_wait authority. Grill also uses this helper.
-    # The move already bumped the version. The asker and its reset trigger only touch wait.
-    with _wait_scope(tx, ticket_id, "ticket.set_wait") if explicit_move else nullcontext():
+    # A card hands the wait back to its asking agent without a version bump or a new asker.
+    # Only an explicit board wait can also put an asker on record here.
+    if explicit_move:
+        scope = _wait_scope(tx, ticket_id, "ticket.set_wait")
+    elif card_action is not None and not put_on_record:
+        scope = _wait_scope(tx, ticket_id, card_action)
+    else:
+        scope = nullcontext()
+    with scope:
         change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)
         if put_on_record:
             record_asker(tx, ticket_id, actor_id)
