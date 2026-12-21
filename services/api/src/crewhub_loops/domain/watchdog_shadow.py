@@ -218,12 +218,12 @@ def compare(
     core: object, answer: Any, norm: Callable[[object], object] | None = None
 ) -> tuple[Outcome, str]:
     """(outcome, digest) of one question. Never raises."""
-    status = getattr(answer, "status", None)
-    if status == "missing":
-        return "missing", ""
-    if status != "ok":
-        return "error", ""
     try:
+        status = getattr(answer, "status", None)
+        if status == "missing":
+            return "missing", ""
+        if status != "ok":
+            return "error", ""
         value = answer.value if norm is None else norm(answer.value)
         left, right = canonical(core), canonical(value)
         return ("equal" if left == right else "differ"), _digest_bytes(left, right)
