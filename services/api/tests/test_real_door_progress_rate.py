@@ -60,3 +60,16 @@ def test_a_rate_limited_question_that_starts_a_wait_still_confirms_it(real_door:
     assert current["waiting_on_id"] == "mira" and current["waiting_asker_id"] == PROJECT_LEAD
     assert current["version"] == ticket["version"] + 1
     assert lead.get(url).json()["progress"] == [started.json()["progress"]]
+
+    repeated = lead.post(url, json={"kind": "question", "text": "Which colour?"})
+    assert repeated.status_code == 429
+    assert repeated.json()["error"]["detail"]["asked"] is False
+    assert get_ticket(real_door.db, ticket["id"]) == current
+    assert history(real_door.db, ticket["id"], "waiting_on") == [(PROJECT_LEAD, None, "mira")]
+
+    inferred = lead.post(url, json={"text": "Which size?"})
+    assert inferred.status_code == 429
+    assert inferred.json()["error"]["detail"] == {
+        "retryAfter": int(inferred.headers["Retry-After"])
+    }
+    assert get_ticket(real_door.db, ticket["id"]) == current

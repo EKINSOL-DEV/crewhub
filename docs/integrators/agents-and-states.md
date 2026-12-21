@@ -137,9 +137,11 @@ It is the agent's own claim: nothing checks it.
   `question` after a different kind. Repeating the last text returns the stored line with HTTP 200. A different line sent
   too soon gets HTTP 429 `progress_rate`. The API gives the delay in seconds in `Retry-After` and `error.detail.retryAfter`.
   The CLI prints a note and exits 0.
-- A rate-limited question stores no new progress line. In the 429 response, `error.detail.waitingOn` names the person the ticket
+- A rate-limited explicit question card (`kind: question`) stores no new progress line. In the 429 response,
+  `error.detail.waitingOn` names the person the ticket
   now waits on. `error.detail.asked` is true only when this request started that wait. It is false when the ticket kept an existing
-  wait, even if the request named the same person.
+  wait, even if the request named the same person. A question inferred from the text alone never starts a wait
+  and has no `asked` or `waitingOn` fields in its rate-limit response.
 - Every stored line is activity for the watchdog and ends a `stalled` episode.
 - Read them with `GET /api/tickets/{ref}/progress` (newest first, pages of 50, max 100):
   `{progress: [{id, agent, kind, text, worker, source, createdAt}], nextCursor}`, or follow `ticket.progress`
