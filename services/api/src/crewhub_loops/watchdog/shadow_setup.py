@@ -19,7 +19,13 @@ from crewhub_loops.domain import shadow_tap
 from crewhub_loops.domain.feature_enablement import ReaderContext
 from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
-from crewhub_loops.domain.watchdog import KEYS_BUDGET, ShadowPlanned, ShadowRaw, WatchdogConfig
+from crewhub_loops.domain.watchdog import (
+    KEYS_BUDGET,
+    ShadowGrouping,
+    ShadowPlanned,
+    ShadowRaw,
+    WatchdogConfig,
+)
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.dispatch import Dispatcher, Session
@@ -244,6 +250,49 @@ def compose_item(raw: ShadowCompose) -> Item:
     )
 
 
+def grouping_item(raw: ShadowGrouping) -> Item:
+    """Ask once about the entire unpartitioned batch. At this boundary neither side has
+    rendered a line. Keep the exact group count, recipients, order and multiplicity."""
+    view = v.ComposeInput(
+        kind=raw.kind,  # type: ignore[arg-type]
+        now=to_iso(raw.now),
+        prefix="",
+        link="",
+        recipient=raw.recipient,
+        members=tuple(
+            v.NoticeMember(
+                ticket_key=key,
+                reminder=0,
+                quiet_since=None,
+                subtasks=None,
+                recipient=lead,
+                project=project,
+                delivery_id=delivery,
+            )
+            for key, lead, project, delivery in raw.members
+        ),
+        who="",
+        delivery_id=None,
+        code=None,
+        detail=None,
+        minutes=0,
+        threshold_min=0,
+        holders=(),
+        max_keys_chars=KEYS_BUDGET,
+        grouping_only=True,
+    )
+    groups = tuple(
+        v.ComposedGroup(recipient=recipient, ticket_keys=keys, text="")
+        for recipient, keys in raw.groups
+    )
+    return Item(
+        hook="compose_nudge",
+        kind=f"group_{raw.kind}",
+        facts={"input": view},
+        core=v.Composition(groups=groups),
+    )
+
+
 class UnknownPlannedKindError(ValueError):
     """The pass cannot be compared under a known set of coverage levels."""
 
@@ -298,7 +347,8 @@ def planned_item(raw: ShadowPlanned) -> Item:
 
 
 def to_item(
-    raw: ShadowRaw | ShadowPlanned | ShadowCompose | ShadowDelivery, cfg: WatchdogConfig
+    raw: ShadowRaw | ShadowPlanned | ShadowCompose | ShadowGrouping | ShadowDelivery,
+    cfg: WatchdogConfig,
 ) -> Item:
     """The question `on_observation` is asked for one ticket, and core's own answer.
 
@@ -311,6 +361,8 @@ def to_item(
         return planned_item(raw)
     if isinstance(raw, ShadowCompose):
         return compose_item(raw)
+    if isinstance(raw, ShadowGrouping):
+        return grouping_item(raw)
     if isinstance(raw, ShadowDelivery):
         return delivery_item(raw)
     f, g, action = raw.facts, raw.gate, raw.decision.action
@@ -371,6 +423,8 @@ def _what_of(raw: object) -> tuple[str, str]:
             return "on_planned_scan", "planned_unknown"
     if isinstance(raw, ShadowCompose):
         return "compose_nudge", str(raw.kind)
+    if isinstance(raw, ShadowGrouping):
+        return "compose_nudge", f"group_{raw.kind}"
     if isinstance(raw, ShadowDelivery):
         return "delivery_check", str(raw.reason)
     action = getattr(getattr(raw, "decision", None), "action", "other")

@@ -222,6 +222,34 @@ def _count(members: Sequence[NoticeMember]) -> int:
     return n if 0 <= n < 100 else 0
 
 
+def _parts(i: ComposeInput) -> list[tuple[str, Sequence[NoticeMember]]]:
+    """Partition in input order. A Planned pass visits agents in recipient order instead.
+    The stall gate already deferred excess tickets. Only attention splits a partition."""
+    if not i.members:
+        return []
+    if i.kind == "planned_agent":
+        agents: dict[str, list[NoticeMember]] = {}
+        for m in i.members:
+            agents.setdefault(m.recipient or i.recipient, []).append(m)
+        return [(who, agents[who]) for who in sorted(agents)]
+    if i.kind == "unanswered":
+        deliveries: dict[str | None, list[NoticeMember]] = {}
+        for m in i.members:
+            deliveries.setdefault(m.delivery_id, []).append(m)
+        return [(i.recipient, part) for part in deliveries.values()]
+    if i.kind not in ("stall", "attention"):
+        return [(i.recipient, i.members)]
+    places: dict[tuple[str | None, str | None], list[NoticeMember]] = {}
+    for m in i.members:
+        lead = (m.recipient or i.recipient) if i.kind == "stall" else m.recipient
+        places.setdefault((lead, m.project), []).append(m)
+    if i.kind == "stall":
+        return [(lead or i.recipient, part) for (lead, _), part in places.items()]
+    return [
+        (i.recipient, chunk) for part in places.values() for chunk in _pack(part, i.max_keys_chars)
+    ]
+
+
 def _stall(i: ComposeInput) -> tuple[ComposedGroup, ...]:
     """The message of ONE delivery's tickets (core hands the members it still carries and has
     already kept the message within the keys budget: the excess waited, `group_full`). One message
@@ -230,11 +258,8 @@ def _stall(i: ComposeInput) -> tuple[ComposedGroup, ...]:
     its first ticket and the quiet time is counted from its own tickets."""
     own = i.link.rsplit("/", 1)[-1]
     base = i.link.rsplit("/", 1)[0]
-    by_place: dict[tuple[str, str | None], list[NoticeMember]] = {}
-    for m in i.members:
-        by_place.setdefault((m.recipient or i.recipient, m.project), []).append(m)
     groups: list[ComposedGroup] = []
-    for (recipient, _project), chunk in by_place.items():
+    for recipient, chunk in _parts(i):
         keys = [one_line(m.ticket_key) for m in chunk]
         reminder = max(m.reminder for m in chunk)
         if len(chunk) == 1 and keys[0] == own:
@@ -277,18 +302,24 @@ def compose(i: ComposeInput) -> Composition:
     """The words and the grouping; an empty `groups` says nothing (what core's lines call "no
     notice": a Planned notice of no tickets, an unanswered or alert notice without a usable quiet
     time, or one without a delivery)."""
+    if getattr(i, "grouping_only", False):  # older callers only ask for rendered lines
+        return Composition(
+            groups=tuple(
+                ComposedGroup(
+                    recipient=recipient, ticket_keys=tuple(m.ticket_key for m in part), text=""
+                )
+                for recipient, part in _parts(i)
+            )
+        )
     if i.kind == "stall":
         return Composition(groups=_stall(i))
     if i.kind == "attention":
         if not i.episode_valid or not i.members:
             return Composition(groups=())
-        parts: dict[tuple[str | None, str | None], list[NoticeMember]] = {}
-        for m in i.members:  # one message never mixes two leads or two projects
-            parts.setdefault((m.recipient, m.project), []).append(m)
         return Composition(
             groups=tuple(
                 ComposedGroup(
-                    recipient=i.recipient,
+                    recipient=recipient,
                     ticket_keys=tuple(m.ticket_key for m in chunk),
                     text=text.attention_line(
                         tickets=compress_keys([safe(m.ticket_key) for m in chunk]),
@@ -296,8 +327,7 @@ def compose(i: ComposeInput) -> Composition:
                         minutes=i.minutes,
                     ),
                 )
-                for part in parts.values()
-                for chunk in _pack(part, i.max_keys_chars)
+                for recipient, chunk in _parts(i)
             )
         )
     keys = [safe(m.ticket_key) for m in i.members]

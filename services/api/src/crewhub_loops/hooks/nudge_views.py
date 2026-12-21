@@ -177,6 +177,7 @@ class NoticeMember:
     # lanes' names, and the agent when none is blocked; unset: the input's own
     blocked_names: tuple[str, ...] = ()
     who: str | None = None
+    delivery_id: str | None = None  # unanswered notices are grouped by their original delivery
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,9 @@ class ComposeInput:
     # of a delivery that is not a stall's
     episode_valid: bool = True
     stalled_delivery: bool = True
+    # Before rendering, group the flat candidates and return recipients and ordered keys with
+    # empty text. The ordinary rendering question still compares every word of each line.
+    grouping_only: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

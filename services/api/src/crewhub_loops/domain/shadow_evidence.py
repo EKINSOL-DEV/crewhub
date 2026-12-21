@@ -225,6 +225,15 @@ PLANNED_KINDS: Final[dict[tuple[str, ...], str]] = {
 }
 _PLANNED_COVERAGE: Final = {kind: covers for covers, kind in PLANNED_KINDS.items()}
 
+# Only flat multi-ticket batches count. A tick can offer one batch of each kind.
+GROUPING_KINDS: Final = (
+    "group_stall",
+    "group_attention",
+    "group_unanswered",
+    "group_planned_agent",
+    "group_planned_coordinator",
+)
+
 # What the shadow must have SEEN before a comparison window means anything (CL-859 W3e-2): every
 # hook, and for each every decision type and reason the built-in decides. A piece of W3e-2 may be
 # deployed alone; the window counts only from the moment all four hooks are live. This table is
@@ -250,12 +259,13 @@ REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
         "alert",
         "planned_agent",
         "planned_coordinator",
+        *GROUPING_KINDS,
     ),
 }
 
 
 # THE honest limit of this window, in the words the owner's window card prints (W4). It shrinks as
-# the pieces of W3g land (the grouping of the lines is 2c, the stall decisions are 2a).
+# the pieces of W3g land.
 WINDOW_LIMIT: Final = (
     "the window compares the built-in's answer on the cases core offers. Of the Planned pass it"
     " proves the built-in's below-threshold test on the tickets core selects, per level, where such"
@@ -263,8 +273,11 @@ WINDOW_LIMIT: Final = (
     " taints the boot); the 30 and 120 minutes, the minutes waited, the choice of tickets and the"
     " told records are core's and are not compared; the one-minute edge is met only when a 120"
     " second tick lands on it; a recipient inside its window hides its candidates from the test."
-    " The grouping of the notice lines and the stall decisions core does not offer as a case"
-    " (resume, onset on sight, idle) are not proven in this window."
+    " Grouping compares recipients and ordered ticket keys from multi-ticket batches before"
+    " dispatch and Planned windows. It covers the partitions and attention splits encountered,"
+    " with the coordinator as a role for attention and unanswered notices. Stall overflow is"
+    " already deferred. It does not prove delivery or the stall decisions core does not offer"
+    " as a case (resume, onset on sight, idle)."
 )
 
 
