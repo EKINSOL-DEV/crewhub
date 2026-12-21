@@ -758,7 +758,7 @@ STAMP = "2026-12-19T11:00:00Z"
 
 
 def seeded() -> Database:
-    """A migrated database with one In-progress ticket and an open stalled episode on it."""
+    """One enabled project with an In-progress ticket and an open stalled episode on it."""
     db = Database(":memory:")
     migrated(db)
     with write_tx(db, None) as tx:
@@ -771,6 +771,11 @@ def seeded() -> Database:
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
             " VALUES ('pr_1', 'p', 'CL', 'P', 'lead', ?, ?)",
             (STAMP, STAMP),
+        )
+        tx.execute(
+            "INSERT INTO project_features (project_id, key, value, revision, updated_at, updated_by)"
+            " VALUES ('pr_1', 'watchdog_nudge', 'true', 1, ?, 'lead')",
+            (STAMP,),
         )
         tx.execute(
             "INSERT INTO tickets (id, key, project_id, number, title, kind, status, assignee_id,"
@@ -805,7 +810,8 @@ def dump(db: Database) -> dict[str, list[tuple[Any, ...]]]:
 def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_shadow():
     from crewhub_loops.domain import watchdog
 
-    cfg = watchdog.WatchdogConfig(mode="nudge")
+    # An enabled project's observation still counts when the installation only observes.
+    cfg = watchdog.WatchdogConfig(mode="observe")
     sink: list[Any] = []
     plain, shadowed = seeded(), seeded()
     for db, into in ((plain, None), (shadowed, sink)):
@@ -816,6 +822,40 @@ def test_identity_on_observation_a_tick_writes_the_same_with_and_without_the_sha
         assert ws.freeze_item(built).core == built.core  # none is refused at the submit
     assert [(i.hook, i.project_id) for i in items] == [("on_observation", "pr_1")] * len(sink)
     assert dump(plain) == dump(shadowed)  # every table, every column
+
+
+def test_tick_offers_a_held_open_stall_once_without_sending_or_changing_the_live_tick(monkeypatch):
+    from crewhub_loops.domain import watchdog
+    from crewhub_loops.hooks import nudge_views as v
+
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    monkeypatch.setattr(watchdog, "exclusions", lambda *args, **kwargs: {})
+    monkeypatch.setattr(
+        watchdog, "observe_groups", lambda *args, **kwargs: {"lead": watchdog.Group("lead")}
+    )
+    monkeypatch.setattr(watchdog, "open_delivery_tickets", lambda tx, ids: {"t_1"})
+    plain, shadowed = seeded(), seeded()
+    sink: list[Any] = []
+    try:
+        for db, into in ((plain, None), (shadowed, sink)):
+            result = watchdog.tick(db, None, now=NOW, cfg=cfg, sink=into)
+            assert result.nudged == result.escalated == 0
+        assert dump(plain) == dump(shadowed)
+        items = shadow_setup.items_of(sink, cfg)
+        (held,) = [item for item in items if item.hook == "on_observation"]
+        assert [item.kind for item in items if item.hook == "on_planned_scan"] == ["planned_idle"]
+        assert (held.hook, held.kind, held.project_id) == ("on_observation", "stalled_held", "pr_1")
+        assert held.facts["facts"].gate.open_delivery
+        assert isinstance(held.core, v.Decline)
+        # A failed conversion is still a loss of this specific evidence.
+        (raw,) = [entry for entry in sink if isinstance(entry, watchdog.ShadowRaw)]
+        raw.gate.clear()
+        lost = []
+        assert not shadow_setup.items_of([raw], cfg, lambda *pair: lost.append(pair))
+        assert lost == [("on_observation", "stalled_held")]
+    finally:
+        plain.close()
+        shadowed.close()
 
 
 def test_the_normaliser_drops_only_the_listed_fields_and_everything_else_still_differs():
@@ -1003,6 +1043,18 @@ def test_the_window_carries_the_owners_limit_as_a_field(db: Database):
     assert ev.window(db).limit == ev.WINDOW_LIMIT
 
 
+def test_legacy_no_action_counts_do_not_cover_an_independent_held_stall(db: Database):
+    held = ("on_observation", "stalled_held")
+    good_boot(db, [p for p in EVERY if p != held] + [("on_observation", "none")])
+    assert ev.window(db).missing == (held,)
+    assert not ev.window(db).ready
+    good_boot(db, [*ONE_EACH, held])
+    assert ev.window(db).ready
+    running = ev.start_boot(db)
+    tick_seen(db, running, [held], "differ")
+    assert not ev.window(db, running).ready
+
+
 def test_the_window_counts_only_a_comparison_and_lists_what_failed(db: Database):
     for outcome in ("missing", "error", "skipped"):  # none of these is a comparison
         boot = ev.start_boot(db)
@@ -1072,9 +1124,9 @@ def test_the_required_coverage_names_every_kind_the_views_can_carry():
         f"group_{kind}" for kind in lines - {"alert"}
     }
     observed = set(typing.get_args(typing.get_type_hints(v.ObservationFacts)["observed"]))
-    # what the built-in decides from the facts: the other kinds answer a constant, on both sides
+    # A decision of none reaches several paths, only stalled_held tests rules 8 and 9.
     constant = {"none", "resume", "onset_attention"}
-    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == observed - constant
+    assert set(ev.REQUIRED_COVERAGE["on_observation"]) == (observed - constant) | {"stalled_held"}
 
 
 # -- A5: a shadow that did not start is said so ----------------------------------------------------
@@ -1501,8 +1553,10 @@ def test_the_window_says_what_it_does_not_prove_in_the_owners_words():
         " from the test. Grouping compares recipients and ordered ticket keys from multi-ticket"
         " batches before dispatch and Planned windows. It covers the partitions and attention"
         " splits encountered, with the coordinator as a role for attention and unanswered notices."
-        " Stall overflow is already deferred. It does not prove delivery or the stall decisions"
-        " core does not offer as a case (resume, onset on sight, idle)."
+        " Stall overflow is already deferred. For open stalls in nudge mode with an unattended"
+        " or blocked lane, the built-in decides independently whether to hold, nudge or escalate."
+        " This covers the cases encountered before dispatch. It does not prove delivery, detection,"
+        " resolution, attention on sight or idle tickets without an open episode."
     )
 
 
@@ -1712,7 +1766,7 @@ def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_p
     guarded = [
         branch
         for node in ast.walk(tick)
-        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None"
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "sink is None or not enabled"
         for branch in node.orelse
     ]
     copies = [
@@ -1723,7 +1777,7 @@ def test_the_gate_copy_is_built_only_on_the_branch_where_a_sink_exists_and_the_p
         and any(k.arg == "open_delivery" for k in c.keywords)
     ]
     inside = [c for c in copies if any(c in list(ast.walk(b)) for b in guarded)]
-    assert copies and inside == copies  # every gate copy sits in the `else` of `sink is None`
+    assert copies and inside == copies  # a sink and an enabled project are both required
 
     built: list[str] = []
     for name in ("_shadow_windows", "_shadow_planned"):

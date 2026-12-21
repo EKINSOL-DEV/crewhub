@@ -25,6 +25,7 @@ from crewhub_loops.domain.watchdog import (
     ShadowPlanned,
     ShadowRaw,
     WatchdogConfig,
+    shadow_observation_kind,
 )
 from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
 from crewhub_loops.hooks import nudge_views as v
@@ -352,9 +353,8 @@ def to_item(
 ) -> Item:
     """The question `on_observation` is asked for one ticket, and core's own answer.
 
-    The built-in is asked what it would do given what core CLAIMED (`observed` = core's action),
-    and core's answer is the intervention core made (a nudge, an escalation, or the nudge that
-    shares an onset) or a decline. `onset_attention` is its own case: core opens the attention
+    An open stall has the same question whether core held, nudged or escalated. Only the
+    comparison sees core's answer. `onset_attention` is its own case: core opens the attention
     state and, in mode nudge, tells the coordinator whatever `may_nudge` says, so the answer to
     compare is a decline; the notice's words are `compose_nudge`'s case (W3e-2c)."""
     if isinstance(raw, ShadowPlanned):
@@ -372,15 +372,15 @@ def to_item(
         last_stall_nudge_at=None if last is None else to_iso(last),
         agent_nudges_last_hour=g["agent_nudges_last_hour"],
         tick_nudges=g["tick_nudges"],
-        agent_cap_per_hour=cfg.agent_cap_per_hour,
-        tick_cap=cfg.tick_cap,
+        agent_cap_per_hour=f.cfg.agent_cap_per_hour,
+        tick_cap=f.cfg.tick_cap,
         joins_group=g["joins_group"],
         group_full=g["group_full"],
     )
     view = v.ObservationFacts(
         ticket_key=raw.ticket_key,
         now=to_iso(f.now),
-        observed=action,
+        observed="none" if action in ("nudge", "escalate") else action,
         mode=f.cfg.mode,
         state=f.state,
         verdict=f.verdict.kind,
@@ -406,7 +406,7 @@ def to_item(
         core = v.Decline(reason="")
     return Item(
         hook=HOOK_OBSERVATION,
-        kind=action,
+        kind=shadow_observation_kind(f, action),
         facts={"facts": view},
         core=core,
         project_id=raw.project_id,
@@ -416,6 +416,8 @@ def to_item(
 
 def _what_of(raw: object) -> tuple[str, str]:
     """(hook, kind) of a raw record, for counting one that could not be built."""
+    if isinstance(raw, ShadowRaw):
+        return HOOK_OBSERVATION, shadow_observation_kind(raw.facts, raw.decision.action)
     if isinstance(raw, ShadowPlanned):
         try:
             return "on_planned_scan", planned_kind(raw)

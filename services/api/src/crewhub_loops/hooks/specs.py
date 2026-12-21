@@ -32,7 +32,8 @@ ON_OBSERVATION = HookSpec(
     result=views.ObservationAnswer,
     declared_only=True,
     doc=(
-        "An observed watchdog decision for one ticket: intervene (nudge, escalate) or not."
+        "Choose whether to nudge or escalate for one ticket. For an ongoing stall, observed"
+        " is none so the decision uses the episode and send gate without the server's answer."
         " The server will ask one named implementation, and a failure is a refusal."
     ),
 )

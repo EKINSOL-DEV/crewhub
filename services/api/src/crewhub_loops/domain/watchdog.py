@@ -1152,19 +1152,30 @@ def _shadow_grouping(
         sink.append(ShadowLost("compose_nudge", f"group_{kind}"))
 
 
+def shadow_observation_kind(facts: Facts, action: Action) -> str:
+    """Only a live pass through rules 8 and 9 can prove a held intervention.
+    Older `none` counts also include observe-only projects and missing observations."""
+    if (
+        action == "none"
+        and facts.state == "stalled"
+        and facts.cfg.mode == "nudge"
+        and facts.verdict.kind in ("unattended", "attention")
+    ):
+        return "stalled_held"
+    return action
+
+
 def _shadow_observation(
     sink: list[Any], t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
 ) -> None:
-    """Append what `on_observation` would be asked for this ticket. Only a decision that tells (or
-    resolves, or opens a notice) is asked: a ticket nothing happened to (no action, no open state)
-    has the built-in decline by construction, and asking for every candidate would cost every tick
-    for nothing. Never raises: the shadow is never worth a tick."""
+    """Keep the original gate even when an open episode gets no intervention.
+    Skip idle candidates with no open state. A lost comparison never fails the tick."""
     if decision.action == "none" and facts.state is None:
         return
     try:
         sink.append(ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)))
     except Exception:  # noqa: BLE001 - never a tick's problem, but never silent: a counted loss
-        sink.append(ShadowLost("on_observation", decision.action))
+        sink.append(ShadowLost("on_observation", shadow_observation_kind(facts, decision.action)))
 
 
 def reset_detected(
@@ -1287,7 +1298,8 @@ def _tick(
         t, w = tickets[ticket_id], watch.get(ticket_id)
         # CHL_WATCHDOG_MODE=nudge acts only for a project that switched `watchdog_nudge` on. Every
         # other project behaves as observe (states visible, nothing sent), also mid-episode.
-        cfg = base_cfg if str(t["project_id"]) in nudging else observe_only
+        enabled = str(t["project_id"]) in nudging
+        cfg = base_cfg if enabled else observe_only
         lead = None if t["assignee_id"] is None else str(t["assignee_id"])
         why = excluded.get(ticket_id)
         group = groups.get(lead) if lead is not None and why is None else None
@@ -1332,7 +1344,9 @@ def _tick(
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
         gate: dict[str, Any] | None = None
-        if sink is None:  # no shadow: the call as it always was, nothing built for anyone else
+        # on_observation is project-scoped. Use this tick's switch snapshot: a project that
+        # opted out has no hook to compare, but a missing hook for an enabled project must count.
+        if sink is None or not enabled:
             blocked = bool(
                 send_block_reasons(
                     open_delivery=ticket_id in with_delivery,
