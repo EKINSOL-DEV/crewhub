@@ -204,7 +204,11 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   and every caller kind of a swept action is probed, at least one refused. The allowed cells of such an action are shown on one road
   only and are marked in `auth/permission_verification.py` (`ALLOW_ONE_ROAD`). A mounted plugin write road of an action is one of its
   roads too. A pin is only for a refusal a row checks, and a validation error (`400 validation_error`, any `422`) is never one.
-- The service and admin-key cells that only read or serve are one refusal-only smoke request each (`smoke_only`): they are **not** verification.
+- Service and admin keys run the same action probes and refusal sweeps. The in-memory principal override leaves the key scope check
+  in place. For an authorship test, the admin key's agent creates the target under its ordinary key. The service cannot create such a
+  target, so the two requests concern objects created by two different authors. The scoped credential always sends the request under
+  test. For project creation with draft rules, the lead's admin key reaches the specific install check. A separate smoke request on
+  each refused cell's first road adds no verification by itself.
 - The agent-open rows are also probed per agent kind (an ordinary member, an ordinary NON-member, a router, the designated lead, an operator) under
   the boundary modes `off`, `log` and `on`, against the catalogue and the write boundary's own standing rule. The letters describe `off` and `log`.
 - Every cell that no probe verified is listed in `auth/permission_verification.py` with ONE status and a reason, and the parity test asserts the
