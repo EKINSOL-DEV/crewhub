@@ -5,6 +5,7 @@ probe, users (they get the dashboard), system comments, imports (system actors).
 """
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -206,14 +207,14 @@ def route_report_comment(
     return routes
 
 
-def _collect(node: object, out: list[str], mentions: list[str]) -> None:
-    """Plain text of a TipTap node without `code` marks and `codeBlock` nodes, plus mentions."""
+def _collect(node: object, out: list[str], mentions: list[str], skip_quotes: bool) -> None:
+    """Collect handles and text outside code, skipping quoted replies on ticket comments."""
     if isinstance(node, list):
         for child in node:
-            _collect(child, out, mentions)
+            _collect(child, out, mentions, skip_quotes)
     elif isinstance(node, dict):
         kind = node.get("type")
-        if kind == "codeBlock":
+        if kind == "codeBlock" or (skip_quotes and kind == "blockquote"):
             out.append("\n")
         elif kind == "text":
             marks = node.get("marks")
@@ -227,22 +228,63 @@ def _collect(node: object, out: list[str], mentions: list[str]) -> None:
                 mentions.append(attrs["id"])
             out.append(" ")
         else:
-            _collect(node.get("content"), out, mentions)
+            _collect(node.get("content"), out, mentions, skip_quotes)
             out.append("\n")
 
 
-def extract_mention_handles(body_text: str, doc: object = None) -> list[str]:
+def _mention_occurrences(body_text: str, doc: object, *, skip_quotes: bool) -> list[str]:
+    if isinstance(doc, dict):
+        out: list[str] = []
+        mentions: list[str] = []
+        _collect(doc, out, mentions, skip_quotes)
+        text = "".join(out)
+    else:
+        text, mentions = body_text, []
+    return [m.group(1) for m in MENTION_RE.finditer(text)] + mentions
+
+
+def extract_mention_handles(
+    body_text: str, doc: object = None, *, skip_quotes: bool = False
+) -> list[str]:
     """`@handle` tokens and TipTap `mention` nodes, in order, without duplicates.
 
     With a TipTap `doc` only its text outside `code` marks and `codeBlock` nodes is scanned; the
     plain `body_text` is the fallback when there is no doc.
     """
-    if isinstance(doc, dict):
-        out: list[str] = []
-        mentions: list[str] = []
-        _collect(doc, out, mentions)
-        text = "".join(out)
-    else:
-        text, mentions = body_text, []
-    handles = [m.group(1) for m in MENTION_RE.finditer(text)] + mentions
-    return list(dict.fromkeys(handles))
+    return list(dict.fromkeys(_mention_occurrences(body_text, doc, skip_quotes=skip_quotes)))
+
+
+def mark_copied_handles(body: dict[str, object], authored_doc: object = None) -> None:
+    """Keep one entry per copied occurrence, even if the author names the same person.
+
+    The marker lives outside the rendered document in the server's stored envelope. The input
+    sanitiser rebuilds that envelope, so callers cannot set the marker on an ordinary comment.
+    """
+    copied = Counter(_mention_occurrences("", body.get("doc"), skip_quotes=True))
+    copied -= Counter(_mention_occurrences("", authored_doc, skip_quotes=True))
+    if copied:
+        body["copiedHandles"] = sorted(copied.elements())
+
+
+def retain_copied_handles(body: dict[str, object], previous: object) -> None:
+    """An editor receives no copy metadata. Retain up to the original number of copies
+    so adding and removing a mention never turns an unchanged label into a mention."""
+    if not isinstance(previous, dict) or not isinstance(
+        copied := previous.get("copiedHandles"), list
+    ):
+        return
+    after = Counter(_mention_occurrences("", body.get("doc"), skip_quotes=True))
+    kept = Counter(h for h in copied if isinstance(h, str)) & after
+    if kept:
+        body["copiedHandles"] = sorted(kept.elements())
+
+
+def comment_mention_handles(body_text: str, body: object) -> list[str]:
+    """The same authored handles for ticket comment delivery, standing and notifications."""
+    doc = body.get("doc") if isinstance(body, dict) else None
+    copied = body.get("copiedHandles") if isinstance(body, dict) else None
+    if not isinstance(copied, list):
+        return extract_mention_handles(body_text, doc, skip_quotes=True)
+    handles = Counter(_mention_occurrences(body_text, doc, skip_quotes=True))
+    handles -= Counter(h for h in copied if isinstance(h, str))
+    return list(handles)

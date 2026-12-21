@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from comment_notices import has_mention
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain import automation_quiet, automation_run, deliveries, waits
 from crewhub_loops.domain.tx import write_tx
@@ -206,6 +207,57 @@ def test_send_to_gives_one_assigned_delivery_and_ask_sets_the_wait_without_reass
     )
     # what an automation did starts no automation: the runs are exactly the two
     assert len(runs(client)) == 2
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        rule(
+            actions=[
+                {
+                    "type": "ask",
+                    "agent": "@lead",
+                    "instruction": "Refer to `@member-a` and @outsider-a",
+                }
+            ]
+        ),
+        rule(
+            actions=[
+                {
+                    "type": "ask_person",
+                    "person": "@creator",
+                    "question": "Use `@member-a` and @outsider-a?",
+                }
+            ]
+        ),
+        rule(name="Check `@member-a` and @outsider-a"),
+    ],
+)
+def test_an_automation_copying_a_handle_does_not_send_a_mention(
+    client: TestClient, spec: dict[str, object]
+) -> None:
+    from crewhub_loops.auth.deps import Principal
+    from crewhub_loops.auth.write_boundary import judge
+    from crewhub_loops.domain.tickets import get_ticket
+
+    switch_on(client)
+    made = client.post(P, json={**spec, "state": "on"})
+    assert made.status_code == 201, made.text
+    key = new_ticket(client)
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    (comment,) = db.query(
+        "SELECT c.id, c.body_text FROM comments c JOIN tickets t ON t.id = c.ticket_id"
+        " WHERE t.key = ? AND c.body_text LIKE ?",
+        (key, "%@member-a%"),
+    )
+    assert not has_mention(db, comment["id"], "member-a")
+    assert "@outsider-a" in comment["body_text"]
+    ticket = get_ticket(db, key)
+    outsider = Principal(
+        id="outsider-a", kind="agent", display_name="A", via="key", agent_role="lead"
+    )
+    verdict = judge(db, outsider, str(ticket["project_id"]), ticket, comment_only=True)
+    assert not verdict.allowed and verdict.leg == "no_standing"
 
 
 def test_a_write_answers_with_the_committed_ticket_and_its_version_is_usable(

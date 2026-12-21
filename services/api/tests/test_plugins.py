@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from comment_notices import has_mention
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.plugins import migrations
@@ -195,16 +196,27 @@ def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:
 @pytest.mark.usefixtures(
     "private_home"
 )  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
-def test_say_hello_writes_one_comment_through_the_comment_function(client: TestClient) -> None:
+@pytest.mark.parametrize("greeting", ["Hi", "Welcome @catalog-lead and @member-a"])
+def test_say_hello_writes_one_comment_through_the_comment_function(
+    client: TestClient, greeting: str
+) -> None:
     switch(client, A, "hello", True)
     made = client.post("/api/tickets", json={"project": A, "title": "T", "kind": "task"})
     key = made.json()["ticket"]["key"]
     assert (
-        client.put(f"/api/plugins/hello/projects/{A}/greeting", json={"text": "Hi"}).status_code
+        client.put(f"/api/plugins/hello/projects/{A}/greeting", json={"text": greeting}).status_code
         == 200
     )
     said = client.post(f"/api/plugins/hello/tickets/{key}/say-hello")
     assert said.status_code == 201, said.text
     comments = client.get(f"/api/tickets/{key}/comments").json()["comments"]
-    assert [c["bodyMarkdown"] for c in comments] == ["Hello from the hello plugin: Hi"]
+    assert [c["bodyMarkdown"] for c in comments] == [f"Hello from the hello plugin: {greeting}"]
     assert comments[0]["author"]["id"] == OWNER_ID  # as the caller, not as the plugin
+    assert set(comments[0]["body"]) == {"v", "profile", "doc"}
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    comment_id = comments[0]["id"]
+    assert not has_mention(db, comment_id, "member-a")
+    routes = db.query(
+        "SELECT recipient_id, reason FROM deliveries WHERE comment_id = ?", (comment_id,)
+    )
+    assert [tuple(row) for row in routes] == [("loop-lead", "comment")]

@@ -29,7 +29,7 @@ from crewhub_loops.domain.common import (
     load_party,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.routing import Route
+from crewhub_loops.domain.routing import Route, mark_copied_handles
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.sanitize import sanitize_doc
@@ -281,10 +281,13 @@ def answer(
                 own = _text(text)
             joined = {"type": "paragraph", "content": [{"type": "text", "text": "; ".join(labels)}]}
             body, body_text = _envelope([joined, *own])
+            mark_copied_handles(body, {"type": "doc", "content": own})
         elif envelope is not None and body_text is not None:
             body = envelope
         else:
             body, body_text = _envelope(_text(text or ""))
+            if text is not None and text in judge.copied:
+                mark_copied_handles(body)
         if not body_text.strip():
             raise ApiError("validation_error", "An answer cannot be empty", {"field": "body"})
         if len(body_text) > ANSWER_MAX:

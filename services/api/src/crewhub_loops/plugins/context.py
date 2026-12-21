@@ -532,10 +532,11 @@ class ContextBase:
         require_active_project(self._db, project_id)
         return get_project_by_id(self._db, project_id)
 
-    def comment(self, ref: str, *, actor_id: str, text: str) -> sqlite3.Row:
+    def comment(self, ref: str, *, actor_id: str, text: str, copied: bool = False) -> sqlite3.Row:
         """One comment on a ticket, as `actor_id`, through the comment function (never a table
         write). CL-624: a plugin's text is COMPOSED by its code (the hello plugin copies a stored
-        greeting into it): redacted first (`agent_validation.redact_copied`)."""
+        greeting into it): redacted first (`agent_validation.redact_copied`). Set `copied` when
+        forwarding stored text so handles in it do not address anyone."""
         reviewed = self._st.reviewed
         if reviewed.sdk != 1 and "comment.create" not in reviewed.commands:
             raise core_refusal(
@@ -543,7 +544,7 @@ class ContextBase:
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
                 " in plugin.json",
             )
-        body, body_text = comments.plugin_text_envelope(text)
+        body, body_text = comments.plugin_text_envelope(text, copied=copied)
         with self._core_write("comment"):
             return comments.create_comment(
                 self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text

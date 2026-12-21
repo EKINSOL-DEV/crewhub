@@ -22,7 +22,13 @@ from crewhub_loops.domain.common import (
     snippet,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.routing import extract_mention_handles, route_comment
+from crewhub_loops.domain.routing import (
+    comment_mention_handles,
+    extract_mention_handles,
+    mark_copied_handles,
+    retain_copied_handles,
+    route_comment,
+)
 from crewhub_loops.domain.subtasks import is_subtask, note_change
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, top_position
@@ -48,14 +54,17 @@ def _comment_project_id(reader: Reader, comment: sqlite3.Row) -> str:
     return str(get_ticket(reader, str(comment["ticket_id"]))["project_id"])
 
 
-def mentioned_parties(tx: Tx, body_text: str, body: dict[str, Any]) -> list[Any]:
+def mentioned_parties(
+    tx: Tx, body_text: str, body: dict[str, Any], *, report: bool = False
+) -> list[Any]:
     """The parties `@mentioned` in a comment, from its plain text and its doc. ONE function for the
     comments on a ticket and on a report (CL-498)."""
-    return [
-        party
-        for handle in extract_mention_handles(body_text, body.get("doc"))
-        if (party := load_party(tx, handle)) is not None
-    ]
+    handles = (
+        extract_mention_handles(body_text, body.get("doc"))
+        if report
+        else comment_mention_handles(body_text, body)
+    )
+    return [party for handle in handles if (party := load_party(tx, handle)) is not None]
 
 
 def thread_root(
@@ -78,7 +87,7 @@ def thread_root(
     return str(parent["root_id"])
 
 
-def plugin_text_envelope(text: str) -> tuple[dict[str, Any], str]:
+def plugin_text_envelope(text: str, *, copied: bool = False) -> tuple[dict[str, Any], str]:
     """The stored envelope and plain text of a comment whose text a plugin COMPOSED (CL-624: a
     plugin copies stored text into it): redacted first, one paragraph, sanitised. Raises the
     `validation_error` when the text cannot be a comment."""
@@ -92,9 +101,18 @@ def plugin_text_envelope(text: str) -> tuple[dict[str, Any], str]:
             "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
         }
     )
-    if clean.envelope is None:
+    body = clean.envelope
+    if body is None:
         raise ApiError("validation_error", "This text cannot be a comment")
-    return clean.envelope, clean.body_text
+    if copied:
+        mark_copied_handles(body)
+    elif "@" in text and any(marker in text for marker in ("`", ">", "~~~", "    ", "\t")):
+        # A plain plugin command keeps its literal text. Read Markdown only to exclude
+        # code and quoted examples from the handles it would otherwise address.
+        from crewhub_loops.richtext.markdown_in import markdown_to_doc
+
+        mark_copied_handles(body, markdown_to_doc(text))
+    return body, clean.body_text
 
 
 def create_comment(
@@ -305,7 +323,13 @@ def update_comment(
     first, and a refusal rolls the whole transaction back."""
     with write_tx(db, bus) as tx, judged_last(check_typed):
         return update_comment_in_tx(
-            tx, comment_id, actor_id=actor_id, body=body, body_text=body_text, extra=extra
+            tx,
+            comment_id,
+            actor_id=actor_id,
+            body=body,
+            body_text=body_text,
+            extra=extra,
+            from_editor=True,
         )
 
 
@@ -317,13 +341,21 @@ def update_comment_in_tx(
     body: dict[str, Any],
     body_text: str,
     extra: CommentHook | None = None,
+    from_editor: bool = False,
 ) -> sqlite3.Row:
     """`update_comment` inside the caller's transaction (a grill answer is edited in one)."""
     row = get_comment(tx, comment_id)
     require_active_project(tx, _comment_project_id(tx, row))
     if row["kind"] != "normal" or row["author_id"] != actor_id or row["deleted_at"]:
         raise ApiError("forbidden", "Only the author can edit a comment")
-    if dumps(body) == row["body_json"] and body_text == row["body_text"]:
+    if from_editor and '"copiedHandles"' in row["body_json"]:
+        # A grill answer supplies its own provenance, even if the visible text stayed the same.
+        previous = json.loads(row["body_json"])
+        body = body.copy()
+        retain_copied_handles(body, previous)
+        if body_text == row["body_text"] and body == previous:
+            return row
+    if body_text == row["body_text"] and dumps(body) == row["body_json"]:
         return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
     now = now_iso()
     tx.execute(

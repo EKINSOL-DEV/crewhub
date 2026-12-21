@@ -2687,8 +2687,13 @@ def cmd_ticket_attach(api: Api, args: argparse.Namespace) -> int:
     if not args.attach:
         raise CliError("give at least one file", EXIT_USAGE)
     text = args.message
-    items_names = ", ".join(os.path.basename(p.rstrip("/")) or "file" for p in args.attach)
-    text, ids, items = with_attachments(api, args, text if text else f"attached: {clean(items_names)}")
+    if not text:
+        # Filenames are metadata. A longer code delimiter keeps even a name containing
+        # backticks and @handles literal, with padding for a backtick at either end.
+        names = clean(", ".join(os.path.basename(p.rstrip("/")) or "file" for p in args.attach)).replace("\n", " ")
+        fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", names)), default=0))
+        text = f"attached: {fence} {names} {fence}"
+    text, ids, items = with_attachments(api, args, text)
     try:
         data = api.request(
             "POST", f"/api/tickets/{quote_ref(args.ref)}/comments", {"bodyMarkdown": text, "attachmentIds": ids}

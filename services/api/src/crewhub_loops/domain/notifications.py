@@ -19,7 +19,7 @@ from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.lanes import is_coordinators_lane
-from crewhub_loops.domain.routing import extract_mention_handles
+from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
@@ -119,14 +119,18 @@ def update_prefs(
     return get_prefs(db, user_id)
 
 
-def _mentions(viewer: str, body_json: str | None, body_text: str | None) -> bool:
-    doc: object = None
+def _mentions(
+    viewer: str, body_json: str | None, body_text: str | None, *, comment: bool = False
+) -> bool:
+    parsed = None
     if body_json:
         try:
             parsed = json.loads(body_json)
         except ValueError:
             parsed = None
-        doc = parsed.get("doc") if isinstance(parsed, dict) else None
+    if comment:
+        return viewer in comment_mention_handles(body_text or "", parsed)
+    doc = parsed.get("doc") if isinstance(parsed, dict) else None
     return viewer in extract_mention_handles(body_text or "", doc)
 
 
@@ -163,8 +167,10 @@ def relevance(reader: Reader, viewer: str, events: Sequence[sqlite3.Row]) -> dic
     if comment_ids:
         cm = ", ".join("?" for _ in comment_ids)
         sql = (
-            "SELECT id, body_json, body_text FROM comments"  # noqa: S608
-            f" WHERE kind = 'normal' AND deleted_at IS NULL AND id IN ({cm})"
+            "SELECT c.id, c.body_json, c.body_text, c.author_id = 'system' OR EXISTS ("  # noqa: S608
+            " SELECT 1 FROM grill_summaries g WHERE g.comment_id = c.id"
+            " AND g.ticket_id = c.ticket_id) AS generated FROM comments c"
+            f" WHERE c.kind = 'normal' AND c.deleted_at IS NULL AND c.id IN ({cm})"
         )
         comments = {r["id"]: r for r in reader.query(sql, tuple(comment_ids))}
     for e in candidates:
@@ -280,7 +286,9 @@ def _matches(
         if comment is not None:
             if mine or waiting:
                 found.add("comment_on_mine")
-            if _mentions(viewer, comment["body_json"], comment["body_text"]):
+            if not comment["generated"] and _mentions(
+                viewer, comment["body_json"], comment["body_text"], comment=True
+            ):
                 found.add("mention")
     elif kind == "ticket.progress" and payload.get("kind") in ("done", "question"):
         if ticket["created_by"] == viewer or waiting:
