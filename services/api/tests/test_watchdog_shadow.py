@@ -3,6 +3,7 @@
 In memory: a database of its own per test, a fake clock, an injected `evaluate`, Events instead of sleeps. The one
 real thread is the worker, and every test that starts it also stops it."""
 
+import hashlib
 import re
 import sqlite3
 import threading
@@ -12,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain import watchdog_shadow as ws
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.hooks.nudge_views import Allow, Deny
+from crewhub_loops.hooks.nudge_views import Allow, Deny, Eligibility, EligibleItem
 from crewhub_loops.settings import Settings
 from crewhub_loops.watchdog import shadow_setup
 from world_db import migrated
@@ -225,6 +226,18 @@ def test_the_comparison_is_canonical_and_never_raises():
     assert ws.compare(Say("a"), None) == ("error", "")
     assert ws.canonical(Say("a", ("x",))) == ws.canonical(Say("a", ["x"]))
     assert ws.canonical(Say("a")) != ws.canonical(Say("b"))
+
+
+def test_the_case_digest_records_the_bytes_that_actually_differed():
+    class ChangingList(list[str]):
+        def __iter__(self) -> Iterator[str]:
+            yield from super().__iter__()
+            self.clear()  # another read of this answer would now match core
+
+    answer = ChangingList(["member"])
+    expected = hashlib.sha256(b'[]\0["member"]').hexdigest()
+    assert ws.compare((), ok(answer)) == ("differ", expected)
+    assert ws.compare((), ok(answer)) == ("equal", ws.digest((), ()))
 
 
 # ---- the worker ----------------------------------------------------------------------------------
@@ -564,6 +577,44 @@ def test_what_cannot_be_snapshotted_is_a_counted_refusal_and_never_an_exception(
     assert rows(db, "SELECT reason FROM builtin_shadow_taints") == [("worker_failed",)]
     view = Deny(reason="r")
     assert ws.freeze(view) is view  # a valid view is kept as it is: no constructor runs
+
+
+def test_a_frozen_view_cannot_retain_a_mutable_field_in_the_queue(db: Database):
+    shadow = ws.Shadow(db, lambda i: ok(i.core))
+    shadow._state = "running"  # inspect admission synchronously
+    source = {"name": "before"}
+    bad: list[Any] = [source, {"name"}, MappingProxyType(source), (source,), ({"name"},)]
+    for field in bad:
+        view = Deny(reason=field)
+        assert not shadow.submit([ws.Item("delivery_check", "bad", {"view": view}, Allow())])
+        assert not shadow.submit([item(core=view)])
+    assert not shadow._pending
+    assert sum(shadow._lost.values()) == 2 * len(bad)
+    assert reasons(shadow) == {"worker_failed"}
+
+
+def test_the_snapshot_keeps_immutable_views_and_copies_plain_containers():
+    first = EligibleItem(ticket_key="A", level="agent")
+    second = EligibleItem(ticket_key="B", level="coordinator")
+    view = Eligibility(items=(first, second, first))
+    names = {"before"}
+    source = {"names": names}
+    frozen = ws.freeze_item(ws.Item("on_planned_scan", "planned", {"data": [source]}, view))
+    names.clear()
+    source.clear()
+    assert frozen.facts["data"][0]["names"] == frozenset({"before"})
+    assert frozen.core is view and view.items == (first, second, first)
+
+
+def test_retained_view_fields_still_observe_snapshot_limits():
+    view = Eligibility(items=(EligibleItem(ticket_key="A", level="agent"),))
+    # Three nested objects count toward the limit. The strings at the leaves do not.
+    assert ws.freeze(view, depth=ws.DEPTH_MAX - 3) is view
+    with pytest.raises(ws.Refused):
+        ws.freeze(view, depth=ws.DEPTH_MAX - 2)
+    for field in (float("nan"), (Say("foreign view"),)):
+        with pytest.raises(ws.Refused):
+            ws.freeze(Deny(reason=field))  # type: ignore[arg-type]
 
 
 def test_a_full_queue_drops_a_list_and_counts_it(db: Database):

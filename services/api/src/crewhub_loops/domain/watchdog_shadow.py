@@ -64,6 +64,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -109,12 +110,50 @@ class Refused(ValueError):  # noqa: N818 - a counted refusal, never an error of 
     """The item cannot be snapshotted."""
 
 
+@lru_cache(maxsize=32)
+def _view_fields(cls: type[Any]) -> tuple[str, ...]:
+    """Cache only field names. Every instance still needs its own checks."""
+    return tuple(f.name for f in dataclasses.fields(cls))
+
+
+def _check_retained(value: object, depth: int, active: frozenset[int]) -> None:
+    """A retained view must already be immutable all the way down. A dict compares equal
+    to its proxy and a set to its frozen copy, even when the caller can still change them."""
+    if value is None or type(value) in (str, int, float, bool):
+        return
+    if depth >= DEPTH_MAX or id(value) in active:
+        raise Refused("cycle or depth")
+    deeper, inner = depth + 1, active | {id(value)}
+    if type(value) is tuple or type(value) is frozenset:
+        for member in value:
+            _check_retained(member, deeper, inner)
+        return
+    _check_view(value, deeper, inner)
+
+
+def _check_view(value: object, deeper: int, inner: frozenset[int]) -> None:
+    cls: type[Any] = type(value)
+    if not (
+        dataclasses.is_dataclass(cls)
+        and cls.__module__.startswith(VIEWS)
+        and cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
+    ):
+        raise Refused(cls.__name__)
+    for name in _view_fields(cls):
+        field = getattr(value, name)
+        if field is None or type(field) in (str, int, bool):
+            continue
+        if type(field) is float and field != field:  # NaN failed the original field equality check
+            raise Refused(name)
+        _check_retained(field, deeper, inner)
+
+
 def freeze(value: object, depth: int = 0, active: frozenset[int] = frozenset()) -> object:
     """A read-only snapshot of PLAIN values and the hooks' own view types, or `Refused`. A dict
     becomes a mapping proxy of a copy (its keys must be strings), a list a tuple, a set a frozenset;
-    scalars stay. A dataclass is accepted only when it is frozen, of the hooks' views, and holds
-    only such values: it is kept as it is (no constructor runs here). A cycle, too much depth,
-    non-string keys and anything else are refused."""
+    scalars stay. A frozen hook view is kept intact only if every field is already immutable,
+    including any tuple members and nested views. No constructor runs here. A cycle, too much
+    depth, non-string keys and anything else are refused."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if depth >= DEPTH_MAX or id(value) in active:
@@ -128,17 +167,8 @@ def freeze(value: object, depth: int = 0, active: frozenset[int] = frozenset()) 
         return tuple(freeze(v, deeper, inner) for v in value)
     if isinstance(value, (set, frozenset)):
         return frozenset(freeze(v, deeper, inner) for v in value)
-    cls = type(value)
-    if (
-        dataclasses.is_dataclass(cls)
-        and cls.__module__.startswith(VIEWS)
-        and cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
-    ):
-        for f in dataclasses.fields(value):  # type: ignore[arg-type]
-            if freeze(getattr(value, f.name), deeper, inner) != getattr(value, f.name):
-                raise Refused(f.name)  # a field that is not already a read-only form
-        return value
-    raise Refused(cls.__name__)
+    _check_view(value, deeper, inner)
+    return value
 
 
 def freeze_item(item: Item) -> Item:
@@ -173,10 +203,14 @@ def canonical(value: object) -> bytes:
 def digest(core: object, plugin: object) -> str:
     """sha256 of the two canonical answers, the plugin's after the core's, separated by a zero
     byte."""
+    return _digest_bytes(canonical(core), canonical(plugin))
+
+
+def _digest_bytes(core: bytes, plugin: bytes) -> str:
     h = hashlib.sha256()
-    h.update(canonical(core))
+    h.update(core)
     h.update(b"\0")
-    h.update(canonical(plugin))
+    h.update(plugin)
     return h.hexdigest()
 
 
@@ -191,8 +225,8 @@ def compare(
         return "error", ""
     try:
         value = answer.value if norm is None else norm(answer.value)
-        same = canonical(core) == canonical(value)
-        return ("equal" if same else "differ"), digest(core, value)
+        left, right = canonical(core), canonical(value)
+        return ("equal" if left == right else "differ"), _digest_bytes(left, right)
     except Exception:  # noqa: BLE001 - an answer that cannot be compared is an error, never a difference
         return "error", ""
 
