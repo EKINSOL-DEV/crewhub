@@ -80,6 +80,7 @@ milestone.handoff service | 403 forbidden | The probe key may only write the tea
 milestone.members admin_key | 403 forbidden | This route is outside the admin key scope
 milestone.members agent | 403 forbidden | You may not organise this milestone
 milestone.members operator | 403 forbidden | You may not organise this milestone
+milestone.members router POST /api/tickets | 403 forbidden | You may not organise this milestone
 milestone.members router | 403 forbidden | Only a person or a lead agent can do this
 milestone.members service | 403 forbidden | The probe key may only write the team snapshot
 plugin.secrets admin_key | 403 forbidden | This route is outside the admin key scope
@@ -272,6 +273,7 @@ release.delete member | 403 forbidden | Only an admin can delete a tagged releas
 release.delete operator | 403 forbidden | Humans only
 release.delete router | 403 forbidden | Humans only
 release.delete service | 403 forbidden | The probe key may only write the team snapshot
+release.delete:published member DELETE /api/releases/{release_id} | 403 forbidden | Only an admin can delete a published release
 release.draft admin_key | 403 forbidden | This route is outside the admin key scope
 release.draft agent | 403 forbidden | Humans only
 release.draft designated_lead | 403 forbidden | Humans only
@@ -461,6 +463,8 @@ ticket.set_wait admin_key | 403 forbidden | This route is outside the admin key 
 ticket.set_wait agent | 403 forbidden | Only the ticket's assignee, the project lead or an operator may wait on a person
 ticket.set_wait router | 403 forbidden | Only the ticket's assignee, the project lead or an operator may wait on a person
 ticket.set_wait service | 403 forbidden | The probe key may only write the team snapshot
+ticket.set_wait:replace-person-wait agent PATCH /api/tickets/{ref} | 403 forbidden | Only the one who asked, the project lead, an operator, an admin or the person asked may change a person's wait
+ticket.set_wait:replace-person-wait router PATCH /api/tickets/{ref} | 403 forbidden | Only the one who asked, the project lead, an operator, an admin or the person asked may change a person's wait
 ticket.subtask admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.subtask agent | 403 forbidden | Only a person, the ticket's assignee, the project lead or an operator may add subtasks
 ticket.subtask router | 403 forbidden | Only a person, the ticket's assignee, the project lead or an operator may add subtasks

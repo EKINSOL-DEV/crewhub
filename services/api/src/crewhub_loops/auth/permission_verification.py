@@ -55,84 +55,25 @@ REASONS = {
     ),
 }
 
-# The alternate paths of an action that no probe covers yet (name -> why). They block enforcement
+# The alternate paths still lacking complete parity evidence (name -> why). They block enforcement
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
 VARIANTS = {
-    "deploy.manage:cancel-and-force-release": (
-        "cancelling (the probe's own clean-up, as the owner) and force-releasing call the same "
-        "owner check from their own roads; force-release needs a held, silent deploy, which is "
-        "not built; only the press is probed"
-    ),
     "ticket.create:fields-assignee-wait-links": (
-        "creation accepts fields, assignee, wait and links under their own checks"
-    ),
-    "ticket.set_wait:replace-person-wait": (
-        "an agent clearing or replacing a person's wait (domain/waits.py:217-247)"
+        "creation with fields, an assignee, a wait and a link is tested against ticket.create. "
+        "Standing to set a wait during creation has not been verified independently."
     ),
     "ticket.mark_ready:generic-patch-label": (
-        "a generic PATCH setting the Ready label (domain/ready_for_deploy.py)"
-    ),
-    "milestone.handoff:handoff-and-withdraw": (
-        "the hand-off is probed; the withdraw road has its own human-only guard and is not probed"
-    ),
-    "ticket.milestone:transfer-and-clear": (
-        "a transfer needs standing on the source AND the target, and a clear needs the source "
-        "(domain/milestone_members.py:132); only setting a milestone is probed"
-    ),
-    "milestone.members:held-creation-detach": (
-        "held creation through POST /api/tickets (domain/milestone_members.py:328-366) or "
-        "POST {_M}/tickets/new, and detach (POST {_M}/detach), call the organiser check from "
-        "their own roads; only attach is probed"
-    ),
-    "milestone.members:transfer-source-check": (
-        "attaching a ticket that sits in another milestone also needs standing on that source "
-        "(domain/milestone_members.py:267 -> 132); only a ticket without a milestone is probed"
-    ),
-    "release.delete:published": (
-        "deleting a published release has its own admin-only refusal (domain/releases.py:519); "
-        "only the tagged-draft refusal is probed"
-    ),
-    "release.draft:create-and-withdraw-roads": (
-        "creating a release and withdrawing a publish request each carry their own human-only "
-        "dependency (api/routers/releases.py:46, 182); only the publish request is probed"
-    ),
-    "ticket.link:links-and-blockers-roads": (
-        "ordinary links and blockers have different standing checks: the rows probe adding a "
-        "blocker; adding a link, and removing a link or a blocker (the two DELETE roads), are "
-        "not probed; both kinds are in the mode test"
+        "the in-memory permission check for the Ready label disagrees with the catalogue. "
+        "Keep this variant open until both paths agree."
     ),
     "comment.create:plugin-hello-say-hello-person-only": (
         "the hello plugin's say-hello route creates a comment behind its own human-only guard "
         "(plugins/hello/plugin.py, ctx.person); the core comment road is open to agents"
     ),
     "settings.users_admin:promote-disable-password": (
-        "promote, disable and the own-password redirect: not built"
-    ),
-    "ticket.archive:archive-done-road": (
-        "archiving a confirmed batch of a project's Done tickets is its own road "
-        "(`POST {_P}/archive-done`, domain/archive.py:158-169); only the one-ticket archive "
-        "is probed"
-    ),
-    "ticket.set_wait:move-road": (
-        "a wait set through a move (`POST {_T}/move`) is its own road; only the PATCH is probed"
-    ),
-    "settings.users:change-road": (
-        "changing a person (`PATCH /api/users/{user_id}`) is its own road; "
-        "only adding one is probed"
-    ),
-    "settings.users:restriction-roads": (
-        "marking a person restricted and converting them back are their own roads, behind a "
-        "human admin's own session (api/routers/project_access.py); only adding a person is "
-        "probed"
-    ),
-    "ticket.subtask:patch-assignee-road": (
-        "reassigning an existing sub-task through the ticket's PATCH is checked against its "
-        "parent from its own road (domain/tickets.py:473-478); only creating a sub-task is probed"
-    ),
-    "project.image:upload-road": (
-        "uploading a picture runs the image decode worker, a started process (test rule 2); "
-        "the same owner check (uploads/entity_images.py:86, 261) is probed on the DELETE road"
+        "promotion and disabling are covered through PATCH. The own-password redirect is "
+        "checked only at the domain rule, outside the route."
     ),
 }
 

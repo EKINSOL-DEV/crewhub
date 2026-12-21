@@ -200,7 +200,14 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   marked both open and verified fails the coverage check. When two branches share a route, the variant name selects the exact
   refusal for that branch. For example, project creation checks starting from a repository and installing draft rules separately.
   The lead's admin key also needs a confirmed delegation when naming the lead during project creation. A later change of just
-  the lead has its own check. Open variants block enforcement.
+  the lead has its own check. For transfers, the tests remove authority over the source and the destination separately, then
+  read the ticket back. They also check a prior asker's rights after reassignment and whether a refused wait cancels a move.
+  Deployment checks use a synthetic operator and advance the clock only after proving the live lease still blocks release.
+  Release tests distinguish draft removal from a published release's tombstone and check that its tickets stay archived.
+  Image tests upload a real multipart file and verify replacement and removal with an in-memory store and a fake decoder.
+  The Hello plugin accepts comments only from people. Core comments also allow agents, so the variant stays open.
+  Partial proof leaves the variant open. Creation with a wait checks the create ceiling alone. The redirect to change one's own
+  password is checked at the domain rule alone. Open variants block enforcement.
 - **Refusal sweeps.** For actions in `SWEPT_BY`, the test derives the other roads from `ROADS`. It includes every road of it that is neither sent nor named, so a new
   road of a swept action is swept and checked at once. A swept road is sent by every
   refused caller kind of the action, with dummy path values and an empty body, and must give the guard's real pinned refusal there (a

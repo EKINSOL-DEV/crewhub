@@ -70,6 +70,7 @@ from permission_parity_world import (
     make_client,
     proxy_keys,
 )
+from test_entity_images import png
 
 # Only the door kinds are checked separately, through the real current_principal. The scoped
 # credentials reach their own guards AFTER the principal override and run every action probe.
@@ -1845,9 +1846,7 @@ def _feature_switch(w: World, who: Any, state: str | None) -> Any:
     "project.image", roads=(("DELETE", "/api/projects/{slug}/image"),), standing={"admin": "owner"}
 )
 def _project_image(w: World, who: Any, state: str | None) -> Any:
-    return w.send(
-        who, "DELETE", f"/api/projects/{PROJECT}/image"
-    )  # no image yet: nothing to remove
+    return _image_write(w, who, None, ("DELETE", "/api/projects/{slug}/image"))
 
 
 @probe("project.members_add", states=("delegation",), standing={"admin": "owner"})
@@ -3135,14 +3134,705 @@ def _milestone_variant(w: World, who: Principal, state: str | None, road: Road) 
     return got
 
 
+def read_ticket(w: World, key: str) -> dict[str, Any]:
+    read = w.admin("GET", f"/api/tickets/{key}")
+    assert read.status_code == 200, read.text
+    return dict(read.json()["ticket"])
+
+
+def _create_with_fields(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    other = w.ticket()
+    title = f"Follow-up {next(COUNTER)}"
+    got = w.send(
+        who,
+        "POST",
+        "/api/tickets",
+        json={
+            "title": title,
+            "project": PROJECT,
+            "priority": "high",
+            "assigneeId": WHO["agent"].id,
+            "waitingOnId": "member-a",
+            "links": [{"type": "ticket", "ref": other}],
+        },
+    )
+    wrote(got, lambda b: b["ticket"]["title"] == title, 201)
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    rows = db.query("SELECT id FROM tickets WHERE title = ?", (title,))
+    assert len(rows) == (1 if got.status_code == 201 else 0)
+    if rows:
+        ticket = read_ticket(w, rows[0]["id"])
+        assert ticket["priority"] == "high" and ticket["assignee"]["id"] == WHO["agent"].id
+        assert ticket["waitingOn"]["id"] == "member-a"
+        assert [(link["type"], link["ref"]) for link in ticket["links"]] == [("ticket", other)]
+    return got
+
+
+def _archive_done(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # Two tickets are in the confirmed snapshot. A third Done ticket stays out of it.
+    base = f"/api/projects/{PROJECT}"
+    first, second = w.ticket(status="done"), w.ticket(status="done")
+    preview = w.admin("GET", f"{base}/archive-preview").json()["tickets"]
+    snapshot = [
+        {"id": t["id"], "version": t["version"]} for t in preview if t["key"] in (first, second)
+    ]
+    assert len(snapshot) == 2
+    later = w.ticket(status="done")
+    got = w.send(who, "POST", f"{base}/archive-done", json={"tickets": snapshot})
+    wrote(got, lambda b: b["archived"] == 2 and bool(b["batchId"]))
+    for key in (first, second):
+        assert bool(read_ticket(w, key)["archivedAt"]) == (got.status_code == 200)
+    assert read_ticket(w, later)["archivedAt"] is None
+    return got
+
+
+def _ticket_link(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    key = w.ticket()
+    other = w.ticket(project=PROJECT if state == "same_project" else OTHER)
+    base = f"/api/tickets/{key}"
+    if road[1].endswith("/blockers/{other}"):
+        made = w.admin("POST", f"{base}/blockers", json={"by": other})
+        assert made.status_code == 201 and made.json()["ticket"]["blockedBy"][0]["key"] == other
+        got = w.send(who, "DELETE", f"{base}/blockers/{other}")
+        assert [r["key"] for r in read_ticket(w, key)["blockedBy"]] == (
+            [] if got.status_code == 204 else [other]
+        )
+        assert [r["key"] for r in read_ticket(w, other)["blocking"]] == (
+            [] if got.status_code == 204 else [key]
+        )
+    else:
+        body = {"type": "ticket", "ref": other}
+        if road[0] == "POST":
+            got = w.send(who, "POST", f"{base}/links", json=body)
+            wrote(got, lambda b: b["link"]["ref"] == other, 201)
+            present = got.status_code == 201
+        else:
+            made = w.admin("POST", f"{base}/links", json=body)
+            assert made.status_code == 201, made.text
+            got = w.send(who, "DELETE", f"{base}/links/{made.json()['link']['id']}")
+            present = got.status_code != 204
+        assert [link["ref"] for link in read_ticket(w, key)["links"]] == (
+            [other] if present else []
+        )
+    if road[0] == "DELETE" and got.status_code < 300:
+        assert got.status_code == 204
+    return got
+
+
+def _wait_move(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    key = w.ticket()
+    if state == "assignee" and who.kind == "agent":
+        give(w, key, who)
+    before = w.version(key)
+    got = w.move(key, "planned", who, waitingOnId="member-a")
+    ticket = read_ticket(w, key)
+    if got.status_code < 300:
+        assert got.status_code == 200 and ticket["status"] == "planned"
+        assert ticket["waitingOn"]["id"] == "member-a"
+    else:
+        # A refused wait also leaves the move and ticket version untouched.
+        assert ticket["status"] == "backlog" and ticket["waitingOn"] is None
+        assert ticket["version"] == before
+    return got
+
+
+def _change_person_wait(
+    w: World, who: Principal, state: str | None, road: Road, *, clear: bool = False
+) -> Any:
+    key = w.ticket()
+    if state == "assignee" and who.kind == "agent":
+        give(w, key, who)
+    assert w.patch(key, WHO["admin"], waitingOnId="member-a").status_code == 200
+    before = w.version(key)
+    waiting = None if clear else "member-b"
+    got = w.patch(key, who, waitingOnId=waiting)
+    ticket = read_ticket(w, key)
+    if got.status_code < 300:
+        assert got.status_code == 200 and ticket["version"] > before
+        expected = waiting
+    else:
+        assert ticket["version"] == before
+        expected = "member-a"
+    assert (ticket["waitingOn"] or {}).get("id") == expected
+    return got
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_member_changes_a_wait_addressed_to_another(world: World, clear: bool) -> None:
+    key = world.ticket()
+    who = WHO["member"]
+    assert who.id != "member-b"
+    before = world.patch(key, WHO["admin"], waitingOnId="member-b")
+    assert before.status_code == 200 and before.json()["ticket"]["waitingOn"]["id"] == "member-b"
+    target = None if clear else new_person(world)["id"]
+    got = world.patch(key, who, waitingOnId=target)
+    assert got.status_code == 200, got.text
+    saved = read_ticket(world, key)
+    assert saved["version"] > before.json()["ticket"]["version"]
+    assert (saved["waitingOn"] or {}).get("id") == target
+
+
+@pytest.mark.parametrize("member", [True, False])
+def test_original_asker_after_reassignment(world: World, member: bool) -> None:
+    """A past asker may clear an existing wait while still a member. Replacing it
+    also asks a new person and needs current standing for that second action."""
+    asker = WHO["agent"]
+    key = world.ticket(assigneeId=asker.id)
+    assert world.patch(key, asker, waitingOnId="member-a").status_code == 200
+    give(world, key, WHO["designated_lead"])
+    version = world.version(key)
+    road = ("PATCH", "/api/tickets/{ref}")
+    variant = "ticket.set_wait:replace-person-wait"
+    if not member:
+        membership(world, asker.id, False)
+    try:
+        changed = world.patch(key, asker, waitingOnId="member-b")
+        # A former member cannot clear the first wait. A member can, then fails
+        # at the second guard because the ticket has a different assignee.
+        assert (
+            classify(changed, "ticket.set_wait", "agent", road, variant=None if member else variant)
+            == "refused"
+        )
+        current = read_ticket(world, key)
+        assert current["waitingOn"]["id"] == "member-a" and current["version"] == version
+        cleared = world.patch(key, asker, waitingOnId=None)
+        if member:
+            assert cleared.status_code == 200 and read_ticket(world, key)["waitingOn"] is None
+        else:
+            assert classify(cleared, "ticket.set_wait", "agent", road, variant=variant) == "refused"
+            assert read_ticket(world, key)["waitingOn"]["id"] == "member-a"
+    finally:
+        if not member:
+            membership(world, asker.id, True)
+
+
+def _assign_subtask(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    parent = w.ticket()
+    if state == "parent_assignee" and who.kind == "agent":
+        give(w, parent, who)
+    child = w.ticket(parent=parent, assigneeId="member-a")
+    got = w.patch(child, who, assigneeId=WHO["agent"].id)
+    wrote(got, lambda b: b["ticket"]["assignee"]["id"] == WHO["agent"].id)
+    assert read_ticket(w, child)["assignee"]["id"] == (
+        WHO["agent"].id if got.status_code == 200 else "member-a"
+    )
+    return got
+
+
+def _withdraw_handoff(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    made = _milestone_handoff(w, WHO["admin"], None)
+    assert made.status_code == 201, made.text
+    handoff = made.json()["handoff"]
+    assert handoff["withdrawable"] and handoff["count"] == 1
+    base = f"/api/milestones/{handoff['milestoneId']}"
+    revision = w.admin("GET", base).json()["milestone"]["revision"]
+    got = w.send(
+        who, "POST", f"{base}/handoffs/{handoff['id']}/withdraw", json={"revision": revision}
+    )
+    wrote(got, lambda b: b["handoff"]["withdrawnBy"]["id"] == who.id)
+    ticket = read_ticket(w, handoff["tickets"][0]["key"])
+    if got.status_code == 200:
+        assert ticket["held"] and ticket["status"] == "backlog" and ticket["assignee"] is None
+    else:
+        assert not ticket["held"] and ticket["status"] == "planned"
+        assert ticket["assignee"]["id"] == handoff["recipient"]["id"]
+    return got
+
+
+def _milestone_member(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    owner = who.id if state == "milestone_owner" and who.agent_role == "lead" else None
+    ms = milestone(w, owner)
+    base = f"/api/milestones/{ms['key']}"
+    if road[1].endswith("/detach"):
+        key = w.ticket()
+        attached = w.patch(key, WHO["admin"], milestoneId=ms["id"])
+        assert attached.status_code == 200, attached.text
+        target = attached.json()["ticket"]
+        got = w.send(
+            who,
+            "POST",
+            f"{base}/detach",
+            json={
+                "revision": ms["revision"],
+                "reason": "Rescheduled",
+                "tickets": [{"id": target["id"], "version": target["version"]}],
+            },
+        )
+        wrote(got, lambda b: [t["id"] for t in b["detached"]] == [target["id"]])
+        saved = read_ticket(w, key)
+        assert (saved["milestone"] or {}).get("id") == (
+            None if got.status_code == 200 else ms["id"]
+        )
+    else:
+        title = f"Prepared {next(COUNTER)}"
+        if road[1] == "/api/tickets":
+            got = w.send(
+                who,
+                "POST",
+                "/api/tickets",
+                json={
+                    "project": PROJECT,
+                    "title": title,
+                    "milestoneId": ms["id"],
+                    "held": True,
+                },
+            )
+        else:
+            got = w.send(who, "POST", f"{base}/tickets/new", json={"title": title})
+        wrote(got, lambda b: b["ticket"]["held"] and b["ticket"]["status"] == "backlog", 201)
+        rows = w.admin("GET", f"{base}/tickets").json()["tickets"]
+        assert [(r["title"], r["held"]) for r in rows] == (
+            [(title, True)] if got.status_code == 201 else []
+        )
+    return got
+
+
+def _transfer(
+    w: World, who: Principal, state: str | None, road: Road, *, missing: str = "source"
+) -> Any:
+    # In the negative case leave the caller standing on exactly one side. The
+    # designated lead stays on its own project and has standing on both regardless.
+    owner = who.id if who.agent_role == "lead" and who.id != PROJECT_LEAD else None
+    good = state == "milestone_owner"
+    source = milestone(w, owner if good or missing == "target" else None)
+    target = milestone(w, owner if good or missing == "source" else None)
+    key = w.ticket()
+    attached = w.patch(key, WHO["admin"], milestoneId=source["id"])
+    assert attached.status_code == 200, attached.text
+    ticket = attached.json()["ticket"]
+    if road[0] == "PATCH":
+        got = w.patch(key, who, milestoneId=target["id"])
+        wrote(got, lambda b: b["ticket"]["milestone"]["id"] == target["id"])
+    else:
+        got = w.send(
+            who,
+            "POST",
+            f"/api/milestones/{target['key']}/attach",
+            json={
+                "revision": target["revision"],
+                "tickets": [{"id": ticket["id"], "version": ticket["version"]}],
+            },
+        )
+        wrote(
+            got,
+            lambda b: (
+                [(t["id"], t["source"]["id"]) for t in b["transferred"]]
+                == [(ticket["id"], source["id"])]
+            ),
+        )
+    saved = read_ticket(w, key)
+    assert saved["milestone"]["id"] == (target["id"] if got.status_code == 200 else source["id"])
+    if got.status_code != 200:
+        assert saved["version"] == ticket["version"]
+    return got
+
+
+def _clear_milestone(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    owner = who.id if state == "milestone_owner" and who.agent_role == "lead" else None
+    source = milestone(w, owner)
+    key = w.ticket()
+    attached = w.patch(key, WHO["admin"], milestoneId=source["id"])
+    assert attached.status_code == 200, attached.text
+    got = w.patch(key, who, milestoneId=None)
+    wrote(got, lambda b: b["ticket"]["milestone"] is None)
+    saved = read_ticket(w, key)
+    assert (saved["milestone"] or {}).get("id") == (
+        None if got.status_code == 200 else source["id"]
+    )
+    return got
+
+
+def new_person(w: World, role: str = "member", *, restricted: bool = False) -> dict[str, Any]:
+    made = w.admin(
+        "POST",
+        "/api/users",
+        json={
+            "id": f"parity-{next(COUNTER)}",
+            "displayName": "Original",
+            "role": role,
+            "restricted": restricted,
+        },
+    )
+    assert made.status_code == 201, made.text
+    user = made.json()["user"]
+    assert user["role"] == role and user["restricted"] is restricted and not user["disabled"]
+    return dict(user)
+
+
+def read_person(w: World, ident: str) -> dict[str, Any]:
+    listed = w.admin("GET", "/api/users")
+    assert listed.status_code == 200
+    return next(row for row in listed.json()["users"] if row["id"] == ident)
+
+
+def _change_person(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    before = new_person(w)
+    got = w.send(who, "PATCH", f"/api/users/{before['id']}", json={"displayName": "Updated"})
+    wrote(got, lambda b: b["user"]["displayName"] == "Updated")
+    expected = {**before, "displayName": "Updated"} if got.status_code == 200 else before
+    assert read_person(w, before["id"]) == expected
+    return got
+
+
+def _restrict_or_convert(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    convert = road[1].endswith("/conversion")
+    before = new_person(w, restricted=convert)
+    url = road[1].format(user_id=before["id"])
+    body = {"roles": []} if convert else {}
+    preview = w.send(who if who.is_admin else WHO["admin"], "POST", f"{url}/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["kind"] == ("conversion" if convert else "marking")
+    assert preview.json()["principalId"] == before["id"] and preview.json()["state"] == "unseeded"
+    seq = w.admin("GET", "/api/access/state").json()["lastRestrictionSeq"]
+    got = w.send(who, "POST", url, json={**body, "hash": preview.json()["hash"]})
+    wrote(got, lambda b: b["principalId"] == before["id"] and b["revisions"] == {})
+    changed = got.status_code == 200
+    access = w.admin("GET", "/api/access/state").json()
+    assert access["lastRestrictionSeq"] == (got.json()["seq"] if changed else seq)
+    if changed:
+        assert access["lastRestrictionSeq"] > seq
+    expected = not convert if changed else convert
+    assert (before["id"] in access["restricted"]) is expected
+    assert read_person(w, before["id"]) == {**before, "restricted": expected}
+    return got
+
+
+def _stop_deploy(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """The operator is a principal in the in-memory world. No executor runs."""
+    from crewhub_loops.contracts.deploys import FORCE_PHRASE
+    from crewhub_loops.domain import deploy_head, deploys
+    from crewhub_loops.timeutil import iso_after
+
+    deploy_world(w)
+    assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
+    pressed = w.admin("POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    assert pressed.status_code == 201, pressed.text
+    before = pressed.json()["deploy"]
+    assert before["state"] == "requested" and before["sha"] == DEPLOY_SHA
+    base = f"/api/deploys/{before['id']}"
+    url = road[1].format(ident=before["id"])
+    force = url.endswith("/force-release")
+    with pytest.MonkeyPatch.context() as clock:
+        if force:
+            claimed = w.send(
+                WHO["operator"], "POST", f"{base}/claim", json={"revision": before["revision"]}
+            )
+            assert claimed.status_code == 200, claimed.text
+            before = claimed.json()["deploy"]
+            assert before["state"] == "running" and before["claimedBy"]["id"] == WHO["operator"].id
+            body = {"revision": before["revision"], "confirm": FORCE_PHRASE}
+            live = w.admin("POST", url, json=body)
+            assert live.status_code == 409 and live.json()["error"]["code"] == "lease_alive"
+            clock.setattr(deploys, "now_iso", lambda: iso_after(1800))
+        else:
+            body = {"revision": before["revision"]}
+        got = w.send(who, "POST", url, json=body)
+        outcome = "released" if force else "cancelled"
+        wrote(got, lambda b: b["deploy"]["outcome"] == outcome)
+        saved = w.admin("GET", base).json()["deploy"]
+        if got.status_code == 200:
+            assert saved == got.json()["deploy"] and saved["state"] == "cancelled"
+            assert saved["revision"] == before["revision"] + 1 and saved["leaseExpiresAt"] is None
+        else:
+            assert saved == before
+            cleanup = w.admin("POST", url, json=body)
+            assert cleanup.status_code == 200 and cleanup.json()["deploy"]["outcome"] == outcome
+    return got
+
+
+def make_draft(w: World, who: Principal) -> tuple[Any, str]:
+    """An unversioned test project with no release target. Each case uses a fresh Done
+    ticket and removes any remaining draft to leave room for the next one."""
+    slug = "drafts"
+    base = f"/api/projects/{slug}"
+    if slug not in w.seeded:
+        project = w.admin(
+            "POST",
+            "/api/projects",
+            json={"name": "Drafts", "key": "DRFT", "slug": slug, "leadId": PROJECT_LEAD},
+        )
+        assert project.status_code == 201, project.text
+        enabled = w.admin(
+            "PUT", f"{base}/features", json={"key": "releases", "value": True, "revision": 0}
+        )
+        assert enabled.status_code == 200, enabled.text
+        w.seeded.add(slug)
+    done = w.admin(
+        "POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}
+    )
+    assert done.status_code == 201, done.text
+    ticket = done.json()["ticket"]
+    got = w.send(
+        who,
+        "POST",
+        f"{base}/releases",
+        json={"tickets": [{"id": ticket["id"], "version": ticket["version"]}]},
+    )
+    return got, ticket["key"]
+
+
+def discard_draft(w: World, draft: dict[str, Any]) -> None:
+    assert draft["state"] == "draft"
+    dropped = w.admin("DELETE", f"/api/releases/{draft['id']}?revision={draft['revision']}")
+    assert dropped.status_code == 204, dropped.text
+
+
+def _create_or_withdraw_release(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    create = road[0] == "POST"
+    made, key = make_draft(w, who if create else WHO["admin"])
+    if create:
+        wrote(made, lambda b: b["release"]["createdBy"]["id"] == who.id, 201)
+        ticket = read_ticket(w, key)
+        drafts = w.admin("GET", "/api/projects/drafts/releases?state=draft").json()["releases"]
+        if made.status_code == 201:
+            draft = made.json()["release"]
+            assert [r["id"] for r in drafts] == [draft["id"]]
+            assert ticket["archivedAt"] and ticket["release"]["id"] == draft["id"]
+            discard_draft(w, draft)
+        else:
+            assert drafts == [] and ticket["archivedAt"] is None and ticket["release"] is None
+        return made
+    assert made.status_code == 201, made.text
+    draft = made.json()["release"]
+    url = f"/api/releases/{draft['id']}"
+    asked = w.admin("POST", f"{url}/publish-request", json={"revision": draft["revision"]})
+    assert asked.status_code == 200 and asked.json()["release"]["publishRequest"]
+    before = asked.json()["release"]
+    got = w.send(who, "DELETE", f"{url}/publish-request?revision={before['revision']}")
+    wrote(got, lambda b: b["release"]["publishRequest"] is None)
+    saved = w.admin("GET", url).json()["release"]
+    if got.status_code == 200:
+        assert saved == got.json()["release"] and saved["revision"] > before["revision"]
+    else:
+        assert saved == before
+    discard_draft(w, saved)
+    return got
+
+
+def _delete_published(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    made, key = make_draft(w, WHO["admin"])
+    assert made.status_code == 201, made.text
+    before = made.json()["release"]
+    url = f"/api/releases/{before['id']}"
+    published = state != "untagged"
+    if published:
+        notes = w.admin(
+            "PATCH", url, json={"revision": before["revision"], "bodyMarkdown": "Notes"}
+        )
+        assert notes.status_code == 200, notes.text
+        sent = w.admin(
+            "POST",
+            f"{url}/publish",
+            json={"revision": notes.json()["release"]["revision"], "force": True},
+        )
+        assert sent.status_code == 200, sent.text
+        before = sent.json()["release"]
+        assert before["state"] == "published" and before["githubTagUrl"] is None
+    got = w.send(who, "DELETE", f"{url}?revision={before['revision']}")
+    saved = w.admin("GET", url)
+    if got.status_code < 300:
+        assert got.status_code == 204
+        ticket = read_ticket(w, key)
+        if published:
+            # Deleting a publication leaves a tombstone and preserves its members.
+            after = saved.json()["release"]
+            assert after["deletedAt"] and after["tickets"] == before["tickets"]
+            assert ticket["archivedAt"] and ticket["release"]["id"] == before["id"]
+        else:
+            assert saved.status_code == 404 and saved.json()["error"]["code"] == "not_found"
+            assert ticket["archivedAt"] is None and ticket["release"] is None
+    else:
+        assert saved.status_code == 200 and saved.json()["release"] == before
+        if not published:
+            discard_draft(w, before)
+    return got
+
+
+@pytest.mark.parametrize("kind", PROBED)
+def test_create_with_fields_checks_creation_only(world: World, kind: str) -> None:
+    """The create road accepts several fields. Its result checks the create ceiling.
+    A separate decision on wait standing at creation is still outstanding."""
+    name = "ticket.create:fields-assignee-wait-links"
+    (road,) = variant_roads(name)
+    check_variant(world, name, road, kind, _create_with_fields)
+
+
+def _change_admin(w: World, who: Principal, state: str | None, road: Road, *, disable: bool) -> Any:
+    before = new_person(w, role="admin" if disable else "member")
+    fields = {"disabled": True} if disable else {"role": "admin"}
+    got = w.send(who, "PATCH", f"/api/users/{before['id']}", json=fields)
+    wrote(got, lambda b: b["user"] == {**before, **fields})
+    expected = {**before, **fields} if got.status_code == 200 else before
+    assert read_person(w, before["id"]) == expected
+    return got
+
+
+@pytest.mark.parametrize("kind", PROBED)
+@pytest.mark.parametrize("disable", [False, True], ids=["promote", "disable"])
+def test_change_admin_through_patch(world: World, kind: str, disable: bool) -> None:
+    name = "settings.users_admin:promote-disable-password"
+    (road,) = variant_roads(name)
+    check_variant(world, name, road, kind, functools.partial(_change_admin, disable=disable))
+
+
+@pytest.mark.parametrize("actor", [WHO["admin"], ADMIN2], ids=["owner", "admin"])
+def test_own_password_redirect_at_the_update_rule(world: World, actor: Principal) -> None:
+    """Only the boolean intent reaches the rule here. A validation response cannot
+    count as a permission refusal or as evidence for the entire PATCH route."""
+    from crewhub_loops.auth.store import UserRow
+    from crewhub_loops.domain.user_access import authorize_update
+
+    # As in the route tests, both actors exist as admins in the in-memory application.
+    assert world.send(actor, "GET", "/api/users").status_code == 200
+    db = world.client.app.state.chl.db  # type: ignore[attr-defined]
+    target = UserRow(actor.id, actor.display_name, "admin", None, "en", "light", False, 0)
+    with pytest.raises(ApiError) as caught:
+        authorize_update(db, actor.id, OWNER_ID, target, role=None, disabled=None, password=True)
+    assert (caught.value.status, caught.value.code, caught.value.message) == (
+        400,
+        "validation_error",
+        "Change your own password through POST /api/auth/password",
+    )
+
+
+class MemoryImage(io.BytesIO):
+    """The multipart parser writes to this buffer. The image checks read it as a path."""
+
+    def open(self, mode: str) -> io.BytesIO:
+        assert mode == "rb"
+        return io.BytesIO(self.getvalue())
+
+    def read_bytes(self) -> bytes:
+        return self.getvalue()
+
+
+def _image_write(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """Replace only the storage and decode worker. Both owner checks, the upload gate,
+    multipart parser, PNG checks, database swap and attachment retirement run normally."""
+    from types import SimpleNamespace
+
+    from crewhub_loops.uploads import entity_images, intake, store
+
+    service = w.client.app.state.chl.services["uploads"]  # type: ignore[attr-defined]
+    source, result = png(3), png(128)
+    files: dict[str, bytes] = {}
+    buffers: list[MemoryImage] = []
+
+    def open_tmp(root: Path) -> tuple[MemoryImage, MemoryImage]:
+        assert root == service.root
+        buffer = MemoryImage()
+        buffers.append(buffer)
+        return buffer, buffer
+
+    def decode(path: MemoryImage, mime: str, *, thumb: MemoryImage, thumb_size: int) -> None:
+        assert path.read_bytes() == source and mime == "image/png" and thumb_size == 128
+        thumb.write(result)
+
+    def commit(root: Path, tmp: MemoryImage, key: str) -> MemoryImage:
+        assert root == service.root and key not in files
+        files[key] = tmp.read_bytes()
+        tmp.close()
+        return tmp
+
+    # Closing the writer leaves the in-memory file available until commit or discard.
+    file_ops = SimpleNamespace(
+        write=MemoryImage.write, fsync=lambda fd: None, close=lambda fd: None
+    )
+    base = f"/api/projects/{PROJECT}"
+    url = f"{base}/image"
+    upload = {"file": ("sample.png", source, "image/png")}
+    with pytest.MonkeyPatch.context() as mp:
+        for module in (intake, entity_images):
+            mp.setattr(module, "os", file_ops)
+        mp.setattr(store, "open_tmp", open_tmp)
+        mp.setattr(store, "discard", MemoryImage.close)
+        mp.setattr(store, "commit", commit)
+        mp.setattr(store, "remove", lambda root, key: files.pop(key))
+        mp.setattr(service.worker, "decode", decode)
+        initial = w.admin("PUT", url, files=upload)
+        assert initial.status_code == 200, initial.text
+        before = entity_images.current(service, "project", PROJECT)
+        assert before and files == {before.storage_key: result}
+        created = len(buffers)
+        got = (
+            w.send(who, "PUT", url, files=upload)
+            if road[0] == "PUT"
+            else w.send(who, "DELETE", url)
+        )
+        saved = entity_images.current(service, "project", PROJECT)
+        image = w.admin("GET", base).json()["project"]["imageUrl"]
+        if got.status_code >= 300:
+            assert len(buffers) == created and saved == before
+            assert image == initial.json()["imageUrl"] and files == {before.storage_key: result}
+        elif road[0] == "PUT":
+            assert got.status_code == 200 and saved and saved.id != before.id
+            assert image == got.json()["imageUrl"] == f"{url}?v={saved.id}"
+            assert saved.uploader_id == who.id and files == {saved.storage_key: result}
+        else:
+            assert got.status_code == 204 and saved is None and image is None and not files
+        if got.status_code < 300:
+            assert service.get(before.id, images=True) is None
+        if saved:
+            assert w.admin("DELETE", url).status_code == 204
+        assert not files and all(buffer.closed for buffer in buffers)
+    return got
+
+
+@pytest.mark.parametrize("kind", PROBED)
+def test_hello_checks_people_separately_from_comment_creation(world: World, kind: str) -> None:
+    """The plugin deliberately checks for a person before creating a comment.
+    Verify its effect and preserve the difference from the core action as open."""
+    name = "comment.create:plugin-hello-say-hello-person-only"
+    (road,) = variant_roads(name)
+    switch = f"/api/projects/{PROJECT}/plugins/hello"
+    rows = world.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
+    plugin = next(p for p in rows if p["id"] == "hello")
+    if not plugin["enabled"]:
+        enabled = world.admin("PUT", switch, json={"enabled": True, "revision": plugin["revision"]})
+        assert enabled.status_code == 200 and enabled.json()["enabled"]
+    try:
+        for who, _ in requests_of("comment.create", kind):
+            key = world.ticket()
+            got = world.send(who, "POST", f"/api/plugins/hello/tickets/{key}/say-hello")
+            assert sent_road(world.client.app, got) == road
+            comments = world.admin("GET", f"/api/tickets/{key}/comments").json()["comments"]
+            if kind in {"member", "admin"}:
+                assert letter("comment.create", kind) == "Y"
+                assert got.status_code == 201 and len(comments) == 1
+                comment = comments[0]
+                assert (
+                    comment["id"] == got.json()["commentId"] and comment["author"]["id"] == who.id
+                )
+                assert comment["bodyMarkdown"] == "Hello from the hello plugin: Hello, world"
+            elif kind in {"admin_key", "service"}:
+                assert letter("comment.create", kind) == "-"
+                assert not comments and classify(got, "comment.create", kind, road) == "refused"
+            else:
+                assert letter("comment.create", kind) == "Y" and name in VARIANTS_LISTED
+                assert not comments and got.status_code == 403
+                error = got.json()["error"]
+                assert error["code"] == "forbidden" and error["message"] == "Humans only"
+    finally:
+        if not plugin["enabled"]:
+            back = world.admin(
+                "PUT", switch, json={"enabled": False, "revision": enabled.json()["revision"]}
+            )
+            assert back.status_code == 200 and not back.json()["enabled"]
+
+
 VARIANT_PROBES: dict[str, VariantProbe] = {
     "automation.propose:scheduled-task-road": _scheduled_proposal,
     "card.answer:send-road": _send_answers,
+    "deploy.manage:cancel-and-force-release": _stop_deploy,
     "milestone.admin:archive-move-restore-create": _milestone_variant,
+    "milestone.handoff:handoff-and-withdraw": _withdraw_handoff,
+    "milestone.members:held-creation-detach": _milestone_member,
+    "milestone.members:transfer-source-check": _transfer,
     "plugin.secrets:delete-road": _remove_plugin_value,
     "project.create_archive:archive-and-restore": _archive_or_restore,
     "project.create_setup:start-from-repo": _project_from_repo,
     "project.feature_switch:plugin-system": _plugin_feature,
+    "project.image:upload-road": _image_write,
     "project.labels:create-and-delete": _label_variant,
     "project.labels:global-labels": _label_variant,
     "project.lead:create-road": _project_with_lead,
@@ -3152,6 +3842,16 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,
     "project.repos:create-road": _create_repo,
+    "release.delete:published": _delete_published,
+    "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
+    "settings.users:change-road": _change_person,
+    "settings.users:restriction-roads": _restrict_or_convert,
+    "ticket.archive:archive-done-road": _archive_done,
+    "ticket.link:links-and-blockers-roads": _ticket_link,
+    "ticket.milestone:transfer-and-clear": _transfer,
+    "ticket.set_wait:move-road": _wait_move,
+    "ticket.set_wait:replace-person-wait": _change_person_wait,
+    "ticket.subtask:patch-assignee-road": _assign_subtask,
 }
 
 
@@ -3174,17 +3874,56 @@ VARIANT_CELLS = sorted(
     ids=[f"{name}-{road[0]}-{road[1]}-{kind}" for name, road, kind in VARIANT_CELLS],
 )
 def test_a_variant_against_its_guard(world: World, name: str, road: Road, kind: str) -> None:
+    check_variant(world, name, road, kind, VARIANT_PROBES[name])
+
+
+# Extra branches share one road with their main probe. Keep the required branches
+# independent of the functions and parameters that exercise them.
+REQUIRED_EXTRA = {
+    ("ticket.set_wait:replace-person-wait", "clear-wait"),
+    ("ticket.milestone:transfer-and-clear", "clear-milestone"),
+    ("ticket.milestone:transfer-and-clear", "patch-without-target"),
+    ("milestone.members:transfer-source-check", "attach-without-target"),
+}
+EXTRA_PROBES: dict[tuple[str, str], VariantProbe] = {
+    ("ticket.set_wait:replace-person-wait", "clear-wait"): functools.partial(
+        _change_person_wait, clear=True
+    ),
+    ("ticket.milestone:transfer-and-clear", "clear-milestone"): _clear_milestone,
+    ("ticket.milestone:transfer-and-clear", "patch-without-target"): functools.partial(
+        _transfer, missing="target"
+    ),
+    ("milestone.members:transfer-source-check", "attach-without-target"): functools.partial(
+        _transfer, missing="target"
+    ),
+}
+ExtraCase = tuple[str, str, str]
+EXTRA_CELLS = sorted((name, branch, kind) for name, branch in EXTRA_PROBES for kind in PROBED)
+
+
+@pytest.mark.parametrize(
+    ("name", "branch", "kind"),
+    EXTRA_CELLS,
+    ids=[f"{branch}-{kind}" for _, branch, kind in EXTRA_CELLS],
+)
+def test_a_second_branch_on_the_same_road(world: World, name: str, branch: str, kind: str) -> None:
+    assert name in VARIANT_PROBES
+    (road,) = variant_roads(name)
+    check_variant(world, name, road, kind, EXTRA_PROBES[name, branch])
+
+
+def check_variant(world: World, name: str, road: Road, kind: str, run: VariantProbe) -> None:
     assert world.mode == "log"
     action = name.split(":")[0]
     seen = []
     for who, state in requests_of(action, kind):
-        response = VARIANT_PROBES[name](world, who, state, road)
+        response = run(world, who, state, road)
         assert sent_road(world.client.app, response) == road
         seen.append(classify(response, action, kind, road, variant=name))
     assert observed_letter(seen[:-1] or seen, seen[-1], META[action]) == letter(action, kind), seen
 
 
-def variants_complete(pending: set[str], cells: list[VariantCase]) -> bool:
+def variants_complete(pending: set[str], cells: list[VariantCase], extras: list[ExtraCase]) -> bool:
     """Derive coverage independently of the parameter list. A variant on several roads
     needs each road, and an in-road variant needs the primary road, for every caller."""
     done = set(VARIANT_PROBES)
@@ -3202,15 +3941,31 @@ def variants_complete(pending: set[str], cells: list[VariantCase]) -> bool:
         action = name.split(":")[0]
         for road in declared_roads(action):
             expected.update((name, road, k) for k in ALL_KINDS if k not in DOOR_KINDS)
-    return len(cells) == len(expected) and set(cells) == expected
+    required = {
+        (name, branch, kind)
+        for name, branch in REQUIRED_EXTRA
+        if name in done
+        for kind in ALL_KINDS
+        if kind not in DOOR_KINDS
+    }
+    return (
+        len(cells) == len(expected)
+        and set(cells) == expected
+        and len(extras) == len(required)
+        and set(extras) == required
+    )
 
 
 def test_a_partial_probe_cannot_clear_a_variant() -> None:
     pending = set(VARIANTS_LISTED)
-    assert not variants_complete(pending, VARIANT_CELLS[1:])
-    assert not variants_complete(pending | set(VARIANT_PROBES), VARIANT_CELLS)
+    assert not variants_complete(pending, VARIANT_CELLS[1:], EXTRA_CELLS)
+    assert not variants_complete(pending, VARIANT_CELLS, EXTRA_CELLS[1:])
+    for name, branch in REQUIRED_EXTRA:
+        without_branch = [case for case in EXTRA_CELLS if case[:2] != (name, branch)]
+        assert not variants_complete(pending, VARIANT_CELLS, without_branch)
+    assert not variants_complete(pending | set(VARIANT_PROBES), VARIANT_CELLS, EXTRA_CELLS)
     assert not variants_complete(
-        pending, [case for case in VARIANT_CELLS if case[1][0] != "DELETE"]
+        pending, [case for case in VARIANT_CELLS if case[1][0] != "DELETE"], EXTRA_CELLS
     )
 
 
@@ -3307,7 +4062,7 @@ def test_every_refusal_pin_is_a_refusal_the_rows_check() -> None:
 
 
 def test_every_required_variant_is_fully_probed_or_listed_with_a_reason() -> None:
-    assert variants_complete(set(VARIANTS_LISTED), VARIANT_CELLS)
+    assert variants_complete(set(VARIANTS_LISTED), VARIANT_CELLS, EXTRA_CELLS)
     for name, why in VARIANTS_LISTED.items():
         assert name.split(":")[0] in {a.id for a in cat.ACTIONS} or name.startswith("milestone."), (
             name
