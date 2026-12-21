@@ -18,6 +18,7 @@ itself, and the shadow can compare its answer with core's. The plugin owns the p
 Nothing here reads the server. The views are what `watchdog.Facts`, `nudge_policy` and
 `nudge_text` are made of today."""
 
+import collections.abc
 import dataclasses
 import enum
 import types
@@ -303,7 +304,12 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
 
 
 def _lit(value: Any) -> str:
-    return f"{type(value).__name__}.{value.name}" if isinstance(value, enum.Enum) else repr(value)
+    if isinstance(value, enum.Enum):
+        cls = type(value)
+        return f"{cls.__module__}.{cls.__qualname__}.{value.name}"
+    if value is None or type(value) in (str, bytes, int, bool):
+        return repr(value)
+    raise TypeError("a literal argument must be a value, not an unresolved type")
 
 
 def type_text(tp: Any, refs: set[type] | None = None, _active: tuple[Any, ...] = ()) -> str:
@@ -312,7 +318,8 @@ def type_text(tp: Any, refs: set[type] | None = None, _active: tuple[Any, ...] =
     are one text, the members of a union and of a `Literal` are sorted (`None` last), every other
     argument keeps its place. A `type X = ...` alias is resolved (a cycle is an error). A class
     that is not a builtin or of this module is named with its module. `refs` (when given)
-    collects every plain class met."""
+    collects every plain class met. Refuse shapes that need type parameter substitution
+    or a name lookup inside an alias instead of recording an incomplete description."""
     if tp is None or tp is type(None):
         return "None"
     if tp is Ellipsis:
@@ -320,6 +327,8 @@ def type_text(tp: Any, refs: set[type] | None = None, _active: tuple[Any, ...] =
     if isinstance(tp, list):  # the parameter list of a Callable
         return "[" + ", ".join(type_text(a, refs, _active) for a in tp) + "]"
     if isinstance(tp, typing.TypeAliasType):
+        if tp.__type_params__:
+            raise TypeError("a generic type alias cannot be published")
         if tp in _active:
             raise TypeError("a recursive type alias cannot be published")
         return type_text(tp.__value__, refs, (*_active, tp))
@@ -331,7 +340,13 @@ def type_text(tp: Any, refs: set[type] | None = None, _active: tuple[Any, ...] =
         parts = sorted({type_text(a, refs, _active) for a in args if a is not type(None)})
         return " | ".join(parts + (["None"] if type(None) in args else []))
     if origin is not None:
+        if isinstance(origin, typing.TypeAliasType) or dataclasses.is_dataclass(origin):
+            raise TypeError("a parameterised alias or dataclass cannot be published")
+        if origin is tuple and getattr(tp, "__args__", None) == ():
+            return "tuple[()]"
         name = getattr(origin, "__name__", None)
+        if origin is collections.abc.Set:
+            name = "collections.abc.Set"
         if not isinstance(name, str):
             raise TypeError("a type that cannot be published")
         if not args:
@@ -357,8 +372,24 @@ def describe_views() -> dict[str, Any]:
     for cls in VIEW_CLASSES:
         hints = typing.get_type_hints(cls)
         fields = dataclasses.fields(cls)
-        bases = [b.__name__ for b in cls.__bases__ if b is not object]
-        class_kw_only = bool(cls.__dataclass_params__.kw_only)  # type: ignore[attr-defined]
+        params = cls.__dataclass_params__  # type: ignore[attr-defined]
+        if not params.init or any(not f.init for f in fields):
+            raise TypeError(f"{cls.__name__}: all fields must participate in the constructor")
+        # A bare base name describes exactly one local, direct answer base. A deeper
+        # hierarchy could move between decision results without changing that name.
+        base = cls.__base__
+        if (
+            base is None
+            or cls.__bases__ != (object,)
+            and (
+                base not in (ObservationAnswer, DeliveryAnswer)
+                or cls.__bases__ != (base,)
+                or base.__bases__ != (object,)
+                or base.__module__ != __name__
+            )
+        ):
+            raise TypeError(f"{cls.__name__}: unsupported view inheritance")
+        class_kw_only = bool(params.kw_only)
         mixed = [f.name for f in fields if bool(f.kw_only) != class_kw_only]
         if (
             mixed
@@ -368,7 +399,7 @@ def describe_views() -> dict[str, Any]:
             "built_by": "plugin" if cls.__name__ in PLUGIN_BUILT else "core",
             "kw_only": class_kw_only,
             "order": [f.name for f in fields],
-            "base": ", ".join(bases) if bases else None,
+            "base": base.__name__ if base is not object else None,
             "fields": {
                 f.name: {
                     "type": type_text(hints[f.name], refs),
