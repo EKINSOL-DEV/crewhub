@@ -32,6 +32,25 @@ DECISION_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check
 # The ONE feature that may implement them (CL-859 W3b), and only as a genuine bundled built-in
 # (`plugins/bundled.py`). Closed: a second id is a decision of the coordinator, and a test pins it.
 DECISION_OWNERS = frozenset({"watchdog-nudge"})
+# Being eligible for one decision never authorises another. Keep the names above reserved even
+# if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
+DECISION_OWNER_BY_HOOK = types.MappingProxyType(
+    {
+        "on_observation": "watchdog-nudge",
+        "on_planned_scan": "watchdog-nudge",
+        "delivery_check": "watchdog-nudge",
+        "compose_nudge": "watchdog-nudge",
+    }
+)
+
+
+def owns_decision(hook: str, feature_id: str) -> bool:
+    """The loader and targeted caller require the same explicit pair."""
+    return (
+        hook in DECISION_HOOKS
+        and feature_id in DECISION_OWNERS
+        and DECISION_OWNER_BY_HOOK.get(hook) == feature_id
+    )
 
 
 @dataclass(frozen=True)

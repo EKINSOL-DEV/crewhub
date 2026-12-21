@@ -42,7 +42,7 @@ from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
-from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS, owns_decision
 from crewhub_loops.hooks.registry import (
     Registration,
     Registry,
@@ -165,8 +165,9 @@ def collect(
             reason="hooks_invalid",
             plugin=manifest.id,
         )
-    refuse_decision_hooks(manifest, ctx, impls, decision_owner)
-    return registration(ctx, loader_state.of(ctx).reviewed, rank, impls=impls)
+    reviewed = loader_state.of(ctx).reviewed
+    refuse_decision_hooks(reviewed, ctx, impls, decision_owner)
+    return registration(ctx, reviewed, rank, impls=impls)
 
 
 def _decision_key(fn: object) -> str | None:
@@ -178,21 +179,20 @@ def _decision_key(fn: object) -> str | None:
 
 
 def refuse_decision_hooks(
-    manifest: PluginManifest, ctx: Sdk2Context, impls: Sequence[object], decision_owner: bool
+    manifest: ReviewedManifest, ctx: Sdk2Context, impls: Sequence[object], decision_owner: bool
 ) -> None:
-    """The decision hooks are open to ONE genuine built-in (CL-859 W1, W3b). Everyone else: a
-    function marked for one is refused, however it is marked. The owner: at most ONE function per
-    decision hook. Nobody: a decision-marked function is never a timer or a route handler (it
-    would run outside `run_targeted`, past the project's features). Used on a registration and on
-    what a discarded built-in registered before it failed."""
-    taken = sorted({k for fn in impls if (k := _decision_key(fn)) is not None})
-    if taken and not decision_owner:
-        raise PluginError(
-            f"plugin {manifest.id}: the hook {taken[0]} is not open to plugins yet",
-            reason="hooks_invalid",
-            plugin=manifest.id,
-        )
+    """A genuine built-in may register at most one function for each decision it owns.
+    Check every mark, including contributions discarded after a failed registration.
+    A marked function may never double as a timer or route outside `run_targeted`.
+    """
     marked = [k for fn in impls if (k := _decision_key(fn)) is not None]
+    for hook in sorted(marked):
+        if not decision_owner or not owns_decision(hook, manifest.id):
+            raise PluginError(
+                f"plugin {manifest.id}: the hook {hook} is not open to plugins yet",
+                reason="hooks_invalid",
+                plugin=manifest.id,
+            )
     if len(marked) != len(set(marked)):
         raise PluginError(
             f"plugin {manifest.id}: one implementation of each decision hook, not several",
@@ -531,7 +531,7 @@ def _discard(
     refuse_routes(reviewed, ctx)
     impls = ctx.hooks.close()
     # what it registered before it failed is held to the same rule
-    refuse_decision_hooks(manifest, ctx, impls, decision_owner)
+    refuse_decision_hooks(reviewed, ctx, impls, decision_owner)
     scratch = Registry(SPECS)
     refused: HookRegistrationError | None = None
     try:

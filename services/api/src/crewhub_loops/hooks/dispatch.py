@@ -41,7 +41,7 @@ from crewhub_loops.hooks.commands import (
 )
 from crewhub_loops.hooks.errors import HookError, classify
 from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
-from crewhub_loops.hooks.nudge_views import ANSWER_TYPES, DECISION_HOOKS, DECISION_OWNERS
+from crewhub_loops.hooks.nudge_views import ANSWER_TYPES, DECISION_HOOKS, owns_decision
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
 from crewhub_loops.hooks.spec import HookSpec, Kind, Mode, Scope
@@ -461,7 +461,7 @@ class Session:
         self, spec_name: str, feature_id: str, /, *, project_id: str | None = None, **kwargs: Any
     ) -> Targeted:
         """CL-859 W3b: run ONE implementation of a decision hook, named by feature, and nothing
-        else: the hook must be one of `DECISION_HOOKS`, the feature one of `DECISION_OWNERS`, and
+        else. The feature must own this specific decision hook. For the pair to run,
         the table (the published registry: a discarded, removed or unavailable built-in is not in
         it, and the dependency graph is never read) must hold exactly one implementation of that
         hook by that feature, enabled for the project when the hook is a project hook (an
@@ -471,7 +471,7 @@ class Session:
         and process; nothing raises into the caller except KeyboardInterrupt and SystemExit."""
         d = self._d
         spec = d.registry.spec(spec_name)
-        if spec is None or spec.name not in DECISION_HOOKS or feature_id not in DECISION_OWNERS:
+        if spec is None or not owns_decision(spec.name, feature_id):
             return self._refused(spec_name, "not_open")
         if not self.alive:
             return self._refused(spec.name, "closed")
