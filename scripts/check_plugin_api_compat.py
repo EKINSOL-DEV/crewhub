@@ -107,6 +107,9 @@ def _tname(node: ast.expr) -> str:
 
 def _tbase(node: ast.expr) -> str:
     name = _tname(node)
+    # typing.Set is the concrete set. The abstract interface is a different contract.
+    if name == "collections.abc.Set":
+        return name
     for prefix in _PREFIXES:
         if name.startswith(prefix):
             name = name[len(prefix) :]
@@ -183,6 +186,8 @@ def _tnode(node: ast.expr, depth: int, *, params: bool = False) -> str:
         if base == "Literal":
             return "Literal[" + ", ".join(sorted(_tliterals(node, depth + 1))) + "]"
         args = _targs(node)
+        if base == "tuple" and not args:
+            return "tuple[()]"
         return f"{base}[" + ", ".join(_tnode(e, depth + 1, params=base == "Callable" and i == 0) for i, e in enumerate(args)) + "]"
     raise Refused("a type text that cannot be read")
 
@@ -659,6 +664,14 @@ def _cases() -> list[tuple[str, Change, str | None]]:
         ("a Literal's values in another order", lambda o, n: vw(n)["ZzAnswer"]["fields"]["zzc"].update(type="Literal['y','x']"), None),
         ("a list argument changed", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="list[str]"),
                                                   vw(n)["ZzFact"]["fields"]["zzb"].update(type="list[int]")), "the type of a field changed"),
+        ("an abstract set became concrete", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="collections.abc.Set[str]"),
+                                                         vw(n)["ZzFact"]["fields"]["zzb"].update(type="set[str]")), "the type of a field changed"),
+        ("typing.Set is a concrete set", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="typing.Set[str]"),
+                                                      vw(n)["ZzFact"]["fields"]["zzb"].update(type="set[str]")), None),
+        ("an empty tuple became unrestricted", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="tuple[()]"),
+                                                             vw(n)["ZzFact"]["fields"]["zzb"].update(type="tuple")), "the type of a field changed"),
+        ("a literal changed enum module", lambda o, n: (vw(o)["ZzAnswer"]["fields"]["zzc"].update(type="Literal[first.Mode.A]"),
+                                                       vw(n)["ZzAnswer"]["fields"]["zzc"].update(type="Literal[other.Mode.A]")), "the type of a field changed"),
         ("a nested argument changed", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="tuple[list[int], ...]"),
                                                     vw(n)["ZzFact"]["fields"]["zzb"].update(type="tuple[list[str], ...]")), "the type of a field changed"),
         ("a nested Optional rewritten", lambda o, n: (vw(o)["ZzFact"]["fields"]["zzb"].update(type="tuple[Optional[Zz], ...]"),

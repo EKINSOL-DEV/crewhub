@@ -123,3 +123,63 @@ def test_a_field_that_is_keyword_only_unlike_its_class_is_an_error(monkeypatch: 
     monkeypatch.setattr(nv, "VIEW_CLASSES", (_MixedKw,))
     with pytest.raises(TypeError):
         nv.describe_views()
+
+
+type _Generic[T] = tuple[T, ...]
+type _Recursive[T] = tuple[_Recursive[T], ...]
+type _Forward = tuple["_Holder", ...]
+
+
+@dataclass(frozen=True)
+class _Box[T]:
+    value: T
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [_Generic, _Generic[str], _Recursive[int], Literal[_Reason], _Box[str], _Forward],
+)
+def test_incomplete_type_descriptions_are_refused(hint):
+    with pytest.raises(TypeError):
+        nv.type_text(hint)
+
+
+def test_empty_tuple_and_abstract_set_have_distinct_shapes():
+    from collections.abc import Set
+
+    assert nv.type_text(tuple) == nv.type_text(typing.Tuple) == "tuple"  # noqa: UP006
+    assert nv.type_text(tuple[()]) == nv.type_text(typing.Tuple[()]) == "tuple[()]"  # noqa: UP006
+    assert nv.type_text(Set[str]) != nv.type_text(set[str])
+
+
+def test_enum_literals_keep_the_identity_of_the_defining_module():
+    import enum
+
+    left = enum.Enum("Flag", ["OPEN"], module="one")
+    right = enum.Enum("Flag", ["OPEN"], module="two")
+    assert nv.type_text(Literal[left.OPEN]) != nv.type_text(Literal[right.OPEN])
+
+
+@dataclass(frozen=True)
+class _HiddenField:
+    name: str = dataclasses.field(init=False, default="")
+
+
+class _Parent:
+    pass
+
+
+class _Intermediate(_Parent):
+    pass
+
+
+@dataclass(frozen=True)
+class _Indirect(_Intermediate):
+    pass
+
+
+@pytest.mark.parametrize("view", [_HiddenField, _Indirect])
+def test_an_unrepresented_constructor_or_base_is_refused(monkeypatch, view):
+    monkeypatch.setattr(nv, "VIEW_CLASSES", (view,))
+    with pytest.raises(TypeError):
+        nv.describe_views()
