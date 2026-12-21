@@ -91,6 +91,27 @@ def migrated(db) -> None:  # noqa: ANN001
     on_conn(db, template().backup)
 
 
+def test_socket_directory_counts_the_encoded_name_and_keeps_an_exact_fit(monkeypatch) -> None:
+    base = Path("/data")
+    room = entry.SOCKET_PATH_LIMIT - len(os.fsencode(base / "x" / "run" / "api.sock")) + 1
+    exact = base / ("x" * room)
+    assert entry.socket_dir(exact, 18091) == exact / "run"
+    # Same character count but one more byte when encoded for the filesystem.
+    wide = base / ("x" * (room - 1) + "é")
+    monkeypatch.setattr(entry.tempfile, "gettempdir", lambda: "/short")
+    assert entry.socket_dir(wide, 18091) == Path("/short") / f"chl-{os.getuid()}-18091"
+
+
+def test_socket_directory_stays_short_when_both_roots_are_too_long(monkeypatch) -> None:
+    long = Path("/data") / ("x" * entry.SOCKET_PATH_LIMIT)
+    monkeypatch.setattr(entry.tempfile, "gettempdir", lambda: str(long))
+    first = entry.socket_dir(long, 18091)
+    assert first.is_absolute() and first.name == f"chl-{os.getuid()}-18091"
+    assert len(os.fsencode(first / "api.sock")) <= entry.SOCKET_PATH_LIMIT
+    assert entry.socket_dir(long, 18091) == first
+    assert entry.socket_dir(long, 18092) != first
+
+
 def test_the_serve_environment_is_names_and_paths_on_loopback_and_the_parent_watch_fires(
     tmp_path, monkeypatch
 ) -> None:
@@ -107,7 +128,7 @@ def test_the_serve_environment_is_names_and_paths_on_loopback_and_the_parent_wat
         "CHL_PLUGIN_SECRETS_KEY_FILE"
     ]  # the one file path the API reads
     assert not any(v.startswith(("chl_", "chh_", "chs_")) for v in env.values())
-    assert len(env["CHL_SOCKET_PATH"]) <= entry.SOCKET_PATH_LIMIT + len("/api.sock")
+    assert len(os.fsencode(env["CHL_SOCKET_PATH"])) <= entry.SOCKET_PATH_LIMIT
     gone = []
     ticks = []
 
