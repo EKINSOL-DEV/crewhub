@@ -32,7 +32,7 @@ from crewhub_loops.domain import notification_lines as nl
 from crewhub_loops.domain.subtasks import compress_keys
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.watchdog import Facts, Verdict, WatchdogConfig, decide
-from crewhub_loops.domain.watchdog_shadow import freeze_item
+from crewhub_loops.domain.watchdog_shadow import compare, freeze_item
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
 from crewhub_loops.plugins import bundled, hook_load
@@ -461,6 +461,7 @@ def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleName
     on_observation = pkg.hooks["on_observation"]
     cfg = WatchdogConfig(mode="nudge")
     rows = 0
+    stalls = set()
     axes = itertools.product(
         (None, "stalled"),  # state
         ("attended", "attention", "unattended"),  # verdict
@@ -481,7 +482,7 @@ def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleName
                 now=NOW,
                 cfg=cfg,
                 verdict=Verdict(kind),
-                last_activity=NOW - timedelta(minutes=30),
+                last_activity=NOW - timedelta(minutes=90),
                 state=state,
                 unattended_since=None if un is None else NOW - timedelta(minutes=un),
                 detected_at=None if state is None else NOW - timedelta(minutes=60),
@@ -493,7 +494,10 @@ def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleName
                 send_blocked=blocked,
             )
         )
-        observed = core.action if core.action in ("onset_stalled", "nudge", "escalate") else "none"
+        # A stall with activity after detection would always resume before reaching the policy.
+        if state == "stalled":
+            stalls.add(core.action)
+        observed = "none" if core.action in ("nudge", "escalate") else core.action
         facts = v.ObservationFacts(
             ticket_key="CL-1",
             now=iso(0) or "",
@@ -501,7 +505,7 @@ def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleName
             mode="nudge",
             state=state,
             verdict=kind,  # type: ignore[arg-type]
-            last_activity=iso(30) or "",
+            last_activity=iso(90) or "",
             unattended_since=iso(un),
             detected_at=iso(60) if state else None,
             nudges=n,
@@ -528,6 +532,125 @@ def test_the_observation_agrees_with_core_s_decision_over_a_grid(pkg: SimpleName
             assert got == want, (core, got, facts)
         rows += 1
     assert rows > 60
+    assert stalls == {"resume", "none", "nudge", "escalate"}
+
+
+def open_stall(*, gate_values: dict[str, Any] | None = None, **episode: Any):
+    """The actual producer and raw gate for one open stall. The project has custom caps."""
+    cfg = WatchdogConfig(mode="nudge", agent_cap_per_hour=4, tick_cap=6)
+    inputs = {
+        "open_delivery": False,
+        "last_stall_nudge_at": None,
+        "agent_nudges_last_hour": 0,
+        "tick_nudges": 0,
+        "joins_group": False,
+        "group_full": False,
+        **(gate_values or {}),
+    }
+    facts = dataclasses.replace(
+        Facts(
+            now=NOW,
+            cfg=cfg,
+            state="stalled",
+            verdict=Verdict("unattended"),
+            detected_at=NOW - timedelta(hours=1),
+            last_activity=NOW - timedelta(hours=1),
+            send_blocked=bool(watchdog.send_block_reasons(now=NOW, cfg=cfg, **inputs)),
+        ),
+        **episode,
+    )
+    sink: list[Any] = []
+    watchdog._shadow_observation(
+        sink, {"key": "CL-1", "project_id": "project"}, facts, decide(facts), inputs
+    )
+    (raw,) = sink
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("inputs", "expected"),
+    [
+        ({"open_delivery": True}, "stalled_held"),
+        ({"agent_nudges_last_hour": 3, "tick_nudges": 5}, "nudge"),
+        ({"agent_nudges_last_hour": 4}, "stalled_held"),
+        ({"tick_nudges": 6}, "stalled_held"),
+        ({"agent_nudges_last_hour": 4, "tick_nudges": 6, "joins_group": True}, "nudge"),
+        ({"joins_group": True, "group_full": True}, "stalled_held"),
+    ],
+)
+def test_stall_gate_uses_the_original_counts_and_caps(pkg, inputs, expected):
+    raw = open_stall(gate_values=inputs)
+    item = freeze_item(shadow_setup.to_item(raw, WatchdogConfig()))
+    assert item.kind == expected
+    view = item.facts["facts"]
+    assert (view.gate.agent_cap_per_hour, view.gate.tick_cap) == (4, 6)
+    answer = pkg.hooks[item.hook](view)
+    assert compare(item.core, SimpleNamespace(status="ok", value=answer), item.norm)[0] == "equal"
+
+
+@pytest.mark.parametrize("rule", ["cooldown", "renudge", "escalate"])
+@pytest.mark.parametrize("early_ms", [1, 0])
+def test_holds_compare_independently_on_both_sides_of_the_time_boundary(pkg, rule, early_ms):
+    age = timedelta(minutes=15 if rule == "escalate" else 30)
+    stamp = NOW - age + timedelta(milliseconds=early_ms)
+    due = "escalate" if rule == "escalate" else "nudge"
+    if rule == "cooldown":
+        raw = open_stall(gate_values={"last_stall_nudge_at": stamp})
+    elif rule == "renudge":
+        raw = open_stall(nudges=1, last_nudge_at=stamp)
+    else:
+        raw = open_stall(
+            nudges=2, nudge_delivery_state="forwarded", nudge_delivery_updated_at=stamp
+        )
+    item = freeze_item(shadow_setup.to_item(raw, WatchdogConfig()))
+    assert item.kind == ("stalled_held" if early_ms else due)
+    assert item.facts["facts"].observed == "none"
+    answer = pkg.hooks[item.hook](**item.facts)
+    got = SimpleNamespace(status="ok", value=answer)
+    assert compare(item.core, got, item.norm)[0] == "equal"
+    # Change only core's answer. The hook must still see exactly the same question and
+    # discover either a missed intervention or an intervention that ought to have waited.
+    wrong = watchdog.Decision(due) if early_ms else watchdog.NONE
+    changed = shadow_setup.to_item(dataclasses.replace(raw, decision=wrong), WatchdogConfig())
+    assert changed.facts == item.facts
+    assert pkg.hooks[changed.hook](**changed.facts) == answer
+    assert compare(changed.core, got, changed.norm)[0] == "differ"
+
+
+@pytest.mark.parametrize(
+    ("episode", "kind"),
+    [
+        ({"verdict": Verdict("attention")}, "stalled_held"),
+        ({"nudges": 2, "nudge_delivery_state": "queued"}, "stalled_held"),
+        (
+            {
+                "nudges": 2,
+                "nudge_delivery_state": "forwarded",
+                "escalated": True,
+                "nudge_delivery_updated_at": NOW - timedelta(hours=1),
+            },
+            "stalled_held",
+        ),
+        (
+            {
+                "verdict": Verdict("unavailable"),
+                "nudges": 2,
+                "nudge_delivery_state": "forwarded",
+                "nudge_delivery_updated_at": NOW - timedelta(hours=1),
+            },
+            "none",
+        ),
+        ({"cfg": WatchdogConfig(mode="observe")}, "none"),
+        ({"state": "attention", "verdict": Verdict("attention")}, "none"),
+        ({"reassigned": True}, "resume"),
+        ({"last_activity": NOW}, "resume"),
+    ],
+)
+def test_only_open_stalls_that_reach_the_rule_count_as_held(pkg, episode, kind):
+    item = shadow_setup.to_item(open_stall(**episode), WatchdogConfig())
+    assert item.kind == kind
+    assert isinstance(item.core, v.Decline)
+    assert isinstance(pkg.hooks[item.hook](**item.facts), v.Decline)
 
 
 def test_an_observation_that_core_claims_but_the_rules_refuse_is_declined(pkg: SimpleNamespace):
@@ -1712,8 +1835,6 @@ def assert_grouping(
     flat: tuple[str, ...],
     expected: list[tuple[str, tuple[str, ...]]],
 ) -> v.ComposeInput:
-    from crewhub_loops.domain.watchdog_shadow import compare
-
     items = shadow_setup.items_of(sink, WatchdogConfig(mode="nudge"))
     (item,) = [freeze_item(i) for i in items if i.kind == f"group_{kind}"]
     assert item.hook == "compose_nudge"

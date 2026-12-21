@@ -51,7 +51,8 @@ class SendGate:
 
 @dataclass(frozen=True)
 class ObservationFacts:
-    """One OBSERVED decision of the watchdog for one ticket, and the facts it was made from."""
+    """Core reports onsets and resolutions. For an ongoing stall `observed` is `none`:
+    the hook chooses between holding, nudging and escalating without core's answer."""
 
     ticket_key: str
     now: str

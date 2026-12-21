@@ -239,9 +239,8 @@ GROUPING_KINDS: Final = (
 # deployed alone; the window counts only from the moment all four hooks are live. This table is
 # the one list (the owner's card prints it literally).
 REQUIRED_COVERAGE: Final[dict[str, tuple[str, ...]]] = {
-    # `resume`, `onset_attention` and `none` are left out: the built-in answers a bare no to them
-    # whatever the facts, and core's side is the same constant, so they can never differ
-    "on_observation": ("onset_stalled", "nudge", "escalate"),
+    # A previous `none` could mean a constant decline. Only fresh held stalls tested rules 8/9.
+    "on_observation": ("onset_stalled", "nudge", "escalate", "stalled_held"),
     "on_planned_scan": ("planned", "planned_idle", "planned_early_agent", "planned_early_coord"),
     "delivery_check": (
         "stalled",
@@ -276,8 +275,10 @@ WINDOW_LIMIT: Final = (
     " Grouping compares recipients and ordered ticket keys from multi-ticket batches before"
     " dispatch and Planned windows. It covers the partitions and attention splits encountered,"
     " with the coordinator as a role for attention and unanswered notices. Stall overflow is"
-    " already deferred. It does not prove delivery or the stall decisions core does not offer"
-    " as a case (resume, onset on sight, idle)."
+    " already deferred. For open stalls in nudge mode with an unattended or blocked lane,"
+    " the built-in decides independently whether to hold, nudge or escalate. This covers"
+    " the cases encountered before dispatch. It does not prove delivery, detection,"
+    " resolution, attention on sight or idle tickets without an open episode."
 )
 
 

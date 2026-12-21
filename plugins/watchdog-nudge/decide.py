@@ -60,17 +60,16 @@ def blocked(gate: SendGate, now: datetime) -> tuple[str, ...]:
 
 
 def observe(facts: ObservationFacts) -> Intervene | Decline:
-    """Whether the decision core observed is one that TELLS a lead (rules 6 to 9 of the table).
-    `Intervene` only when this package's own rules agree with the observation."""
+    """Choose an intervention from the gate and episode, including when core held it.
+    Core owns the onsets and resolutions. For an open stall the next step is ours."""
     if facts.mode != "nudge":
         return Decline(reason="mode")
     now = parse(facts.now)
-    reasons = blocked(facts.gate, now)
 
     def may() -> bool:
         return policy.may_nudge(
             mode=facts.mode,
-            send_blocked=bool(reasons),
+            send_blocked=bool(blocked(facts.gate, now)),
             nudges=facts.nudges,
             max_nudges=facts.max_nudges,
             now=now,
@@ -80,7 +79,11 @@ def observe(facts: ObservationFacts) -> Intervene | Decline:
 
     if facts.observed == "onset_stalled":
         return Intervene(kind="nudge") if may() else Decline(reason="not_allowed")
-    if facts.observed in ("nudge", "escalate") and facts.state == "stalled":
+    if (
+        facts.state == "stalled"
+        and facts.observed in ("none", "nudge", "escalate")
+        and facts.verdict in ("unattended", "attention")
+    ):
         step = policy.stalled_step(
             unattended=facts.verdict == "unattended",
             may=may,
@@ -92,7 +95,7 @@ def observe(facts: ObservationFacts) -> Intervene | Decline:
             escalate_after_min=facts.escalate_after_nudge_min,
             escalated=facts.escalated,
         )
-        if step == facts.observed:
+        if step != "none":
             return Intervene(kind=step)
         return Decline(reason="not_allowed")
     return Decline(reason="not_a_stall")
