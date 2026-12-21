@@ -1,5 +1,4 @@
-"""CL-859 W3e-1: the SHADOW of the `watchdog-nudge` built-in, DORMANT: no call site, nothing
-starts it.
+"""CL-859 W3e: the shadow of the `watchdog-nudge` built-in, off by default.
 
 The idea (plan CL-859 §4.1): at a decision point core builds its facts, answers, and ACTS, exactly
 as before. A shadow then asks the built-in the same question on the same frozen facts, compares the
@@ -50,8 +49,8 @@ is the whole mechanism, so that the slice that wires it (W3e-2) only has to hand
 
 What is stored: counts by (feature, hook, kind, outcome, day, boot), and for a `differ` or slow
 result a case with the sha256 of the two canonical answers (a `missing` or `error` is counted, with
-no case). Never a ticket key, a name or a text. The reader of this evidence comes with W3e-2's
-window."""
+no case). Never a ticket key, a name or a text. `observe` combines the persisted comparison window
+with the state of this process's worker. It covers submitted work only, starting at admission."""
 
 from __future__ import annotations
 
@@ -66,10 +65,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import shadow_evidence as ev
+from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.shadow_evidence import Outcome, Result, TaintReason
 
 log = logging.getLogger(__name__)
@@ -231,6 +231,71 @@ def compare(
         return "error", ""
 
 
+@dataclass(frozen=True)
+class WorkerState:
+    """One instant under the worker's condition. Counts contain no question data."""
+
+    boot: int | None
+    running: bool
+    alive: bool
+    abandoned: bool
+    healthy: bool
+    admissions: int
+    submitting: int
+    pending_items: int
+    batch_items: int
+    written: int
+    lost: int
+    taints: tuple[TaintReason, ...]
+
+    @property
+    def settled(self) -> bool:
+        return (
+            self.running
+            and self.alive
+            and self.healthy
+            and not self.abandoned
+            and not (self.submitting or self.pending_items or self.batch_items)
+            and not (self.lost or self.taints)
+        )
+
+
+@runtime_checkable
+class EvidenceReader(Reader, Protocol):
+    """A trusted producer binds the source when it makes a fresh, independent reader.
+    Use one store and one consistent snapshot or forward-only view throughout a read.
+    The source is the process database object, used only for identity. Boot IDs and
+    answer counts can coincide across installations and cannot establish provenance."""
+
+    @property
+    def shadow_source(self) -> Database: ...
+
+
+ReadIssue = Literal[
+    "inactive", "busy", "shared_reader", "foreign_reader", "read_failed", "stale", "changed"
+]
+
+
+@dataclass(frozen=True)
+class Observation:
+    """The persisted window alone cannot describe this process's pending work.
+    Only the entire snapshot can be ready. It grants no permission to switch modes."""
+
+    worker: WorkerState | None
+    evidence: ev.Window | None = None
+    issue: ReadIssue | None = None
+
+    @property
+    def ready(self) -> bool:
+        return (
+            self.issue is None
+            and self.worker is not None
+            and self.worker.settled
+            and self.evidence is not None
+            and self.evidence.ready
+        )
+
+
 @dataclass
 class StopReport:
     """What `stop` found: fixed numbers, the shutdown's own line."""
@@ -272,6 +337,8 @@ class Shadow:
         self._state = "new"
         self._pending: deque[tuple[Item, ...]] = deque()  # the tick's lists, snapshotted
         self._pending_items = 0
+        self._admissions = 0  # never reset, even if a whole submission finishes during a read
+        self._batch_items = 0  # through the flush, including the last evaluation and its write
         self._active = 0  # items of the batch in hand that were not asked yet
         self._lost: Counter[tuple[str, str, str]] = Counter()  # (hook, kind, day) -> skipped
         self._taints: set[tuple[TaintReason, str]] = set()  # (reason, day) waiting to be written
@@ -333,6 +400,28 @@ class Shadow:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
+    def _snapshot(self) -> WorkerState | None:
+        if not self._cond.acquire(blocking=False):
+            return None
+        try:
+            reasons = {r if r in ev.TAINT_REASONS else "worker_failed" for r, _ in self._taints}
+            return WorkerState(
+                boot=self._boot,
+                running=self._state == "running",
+                alive=self.worker_alive(),
+                abandoned=self._abandoned.is_set(),
+                healthy=self._healthy,
+                admissions=self._admissions,
+                submitting=self._inflight,
+                pending_items=self._pending_items,
+                batch_items=self._batch_items,
+                written=self.written,
+                lost=sum(self._lost.values()),
+                taints=tuple(r for r in ev.TAINT_REASONS if r in reasons),
+            )
+        finally:
+            self._cond.release()
+
     def stop(self, join_s: float = STOP_JOIN_S) -> StopReport:
         """ONE monotonic deadline, taken at entry: taking the lock, the join and the abandonment all
         spend the same allowance. Touches no database. See the module's text."""
@@ -386,6 +475,7 @@ class Shadow:
         with self._cond:  # ADMISSION: running (queue it) or closing (a late producer: count it)
             state = self._state
             if state == "running":
+                self._admissions += 1
                 self._inflight += 1  # the worker waits for a submit that is already in progress
         if state == "closing":
             self._lose(items, "stopped_early")
@@ -512,6 +602,7 @@ class Shadow:
     def _run(self) -> None:
         while True:
             with self._cond:
+                self._batch_items = 0  # the previous batch's flush has returned
                 while (
                     not self._pending
                     and (self._state == "running" or self._inflight > 0)
@@ -524,6 +615,7 @@ class Shadow:
                     break  # closing and nothing left, or given up on
                 batch = self._pending.popleft()
                 self._pending_items -= len(batch)
+                self._batch_items = len(batch)
                 self._active = len(batch)
             try:
                 results = self._ask(batch)
@@ -628,3 +720,34 @@ class Shadow:
             for taint in taints:
                 self._taint_locked(*taint)
             self._taint_locked(reason)
+
+
+def observe(shadow: Shadow | None, reader: Reader) -> Observation:
+    """Only an EvidenceReader tied to this process's store can report readiness.
+    A read on the worker's own connection can make its nonblocking write lose a batch.
+    Sample on both sides of the read, without holding the worker's lock across any query.
+    The admission count catches a whole batch that came and went in between."""
+    if shadow is None:
+        return Observation(None, issue="inactive")
+    before = None
+    try:
+        if shadow._db.lock_held() or getattr(reader, "lock", None) is shadow._db.lock:
+            return Observation(None, issue="shared_reader")
+        if not isinstance(reader, EvidenceReader) or reader.shadow_source is not shadow._db:
+            return Observation(None, issue="foreign_reader")
+        before = shadow._snapshot()
+        if before is None:
+            return Observation(None, issue="busy")
+        if before.boot is None or not before.running:
+            return Observation(before, issue="inactive")
+        evidence = ev.observed_window(reader, before.boot, before.written)
+        if reader.shadow_source is not shadow._db:
+            return Observation(None, issue="foreign_reader")
+        after = shadow._snapshot()
+    except Exception:  # noqa: BLE001 - a read failure blocks, without disclosing any data
+        return Observation(before, issue="read_failed")
+    if after != before:
+        return Observation(after, issue="changed")
+    if evidence is None:
+        return Observation(after, issue="stale")
+    return Observation(after, evidence)
