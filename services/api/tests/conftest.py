@@ -1565,10 +1565,19 @@ def _clear_stream_limiter(limiter: Any) -> None:
     limiter.total = 0
 
 
+def _require_idle_database_lock(lock: Any) -> None:
+    # The database mutex also has acquire(). A reset must never discard an open
+    # write or silently flush another test's deferred diagnostics.
+    assert not lock._is_owned(), "database lock still owned at reset"
+    assert lock._block.active is None, "unfinished database write at reset"
+    assert not lock._block.refusals, "unflushed database diagnostics at reset"
+
+
 def _limiter_clearers() -> dict[type, Any]:
     from crewhub_loops.api.stream import StreamLimiter
     from crewhub_loops.auth.agents import BearerLimiter, ReaderPacer
     from crewhub_loops.auth.service import AccountPacer
+    from crewhub_loops.db.connection import _DatabaseLock
     from crewhub_loops.uploads.service import RateLimiter
 
     return {
@@ -1577,6 +1586,7 @@ def _limiter_clearers() -> dict[type, Any]:
         ReaderPacer: _clear_reader_pacer,
         RateLimiter: _clear_upload_rate_limiter,
         StreamLimiter: _clear_stream_limiter,
+        _DatabaseLock: _require_idle_database_lock,
     }
 
 

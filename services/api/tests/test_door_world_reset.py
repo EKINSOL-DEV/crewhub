@@ -57,6 +57,16 @@ def test_a_limiter_made_on_first_use_is_cleared_and_a_limiter_shaped_type_nobody
         del real_door.services["window"]
 
 
+def test_reset_cannot_discard_a_held_database_lock(real_door) -> None:
+    from conftest import clear_limiters
+
+    with real_door.db.lock:
+        with pytest.raises(AssertionError, match="database lock still owned"):
+            clear_limiters(real_door.app)
+        assert real_door.db.lock_held()
+    clear_limiters(real_door.app)
+
+
 def test_the_reset_of_a_world_drops_the_agent_terminals_views(real_door) -> None:
     """The views of the agent terminal (leases, queued items, read counts) live in a channel in process memory, made on first use; `reset` drops it, so a test never sees another's."""
     from crewhub_loops.domain import pane_service

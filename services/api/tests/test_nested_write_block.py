@@ -96,6 +96,101 @@ def test_after_sqlite_rolled_the_block_back_a_core_inner_write_is_refused_not_co
     assert rows(db) == [] and len(refused()) == 1
 
 
+def test_an_interrupt_during_site_capture_leaves_the_next_write_free(
+    db: Database, monkeypatch: pytest.MonkeyPatch, refused: Callable[[], list[str]]
+) -> None:
+    def interrupt() -> str:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connection, "_call_site", interrupt)
+        with pytest.raises(KeyboardInterrupt), db.write():
+            pytest.fail("the interrupted write must not start")
+    with db.write() as conn:
+        conn.execute("INSERT INTO notes VALUES (1, 'kept')")
+    assert rows(db) == [(1, "kept")] and refused() == []
+
+
+def test_site_capture_cannot_commit_a_reentrant_write(
+    db: Database, monkeypatch: pytest.MonkeyPatch, refused: Callable[[], list[str]]
+) -> None:
+    # Frame inspection can call an audit hook before the outer BEGIN.
+    real_site = connection._call_site  # noqa: SLF001
+    errors: list[NestedWriteBlockError] = []
+
+    def capture() -> str:
+        monkeypatch.setattr(connection, "_call_site", real_site)
+        try:
+            with db.write() as inner:
+                inner.execute("INSERT INTO notes VALUES (1, 'inner')")
+        except NestedWriteBlockError as error:
+            errors.append(error)
+        return "caller::outer"
+
+    monkeypatch.setattr(connection, "_call_site", capture)
+    with pytest.raises(ValueError, match="abort"), db.write() as outer:
+        outer.execute("INSERT INTO notes VALUES (2, 'outer')")
+        assert refused() == []
+        raise ValueError("abort")
+    assert rows(db) == []
+    (error,) = errors
+    assert str(error) == NESTED_SENTENCE and error.other_task is False
+    (line,) = refused()
+    name = "test_site_capture_cannot_commit_a_reentrant_write"
+    assert f"(a nested block; outer ?, inner {HERE}{name}.<locals>.capture); refused" in line
+
+
+def test_the_refusal_is_immediate_but_the_error_is_logged_after_unlock(
+    db: Database, refused: Callable[[], list[str]]
+) -> None:
+    held: list[bool] = []
+
+    def observe(record: logging.LogRecord) -> bool:
+        if record.getMessage().startswith(REFUSED_WORD):
+            held.append(db.lock_held())
+        return True
+
+    def nested() -> None:
+        with db.write():
+            pytest.fail("a nested write must not start")
+
+    log = logging.getLogger(connection.__name__)
+    log.addFilter(observe)
+    try:
+        with db.exclusive("a caller already owns the database lock"):
+            with pytest.raises(NestedWriteBlockError) as error, db.write() as conn:
+                conn.execute("INSERT INTO notes VALUES (1, 'rolled back')")
+                with pytest.raises(NestedWriteBlockError):
+                    nested()
+                nested()
+            assert str(error.value) == NESTED_SENTENCE and error.value.other_task is False
+            assert rows(db) == []
+    finally:
+        log.removeFilter(observe)
+    (line,) = refused()
+    name = "test_the_refusal_is_immediate_but_the_error_is_logged_after_unlock"
+    assert (
+        f"(a nested block; outer {HERE}{name}, inner {HERE}{name}.<locals>.nested); refused" in line
+    )
+    assert held == [False]
+
+
+def test_an_explicit_acquire_delays_the_log_until_the_caller_releases(
+    db: Database, refused: Callable[[], list[str]]
+) -> None:
+    twin = copy.copy(db)
+    assert db.lock.acquire(blocking=False)
+    try:
+        with db.write() as conn:
+            conn.execute("INSERT INTO notes VALUES (1, 'kept')")
+            with pytest.raises(NestedWriteBlockError), twin.write():
+                pytest.fail("the copy must share the open write")
+        assert refused() == []
+    finally:
+        db.lock.release()
+    assert len(refused()) == 1 and rows(twin) == [(1, "kept")]
+
+
 def test_a_block_whose_body_raised_leaves_the_next_block_free(
     db: Database, refused: Callable[[], list[str]]
 ) -> None:
