@@ -15,7 +15,9 @@ row and `parked_kept_*`, which the new assignee sees.
 """
 
 import sqlite3
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
+from typing import Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
@@ -27,6 +29,7 @@ from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
 # CL-766: a park holds in the status it was set in, Planned as well as In progress (a ticket that
@@ -97,6 +100,17 @@ def _refused(db: Database, bus: Bus | None, ticket: sqlite3.Row, actor_id: str) 
         )
 
 
+def _park_scope(
+    tx: Tx, ticket_id: str, action: Literal["ticket.park", "ticket.unpark"]
+) -> AbstractContextManager[None]:
+    """Each action changes only this ticket's park fields, version and timestamp."""
+    actions = (action,)
+    entry = Entry(
+        "tickets", "update", ticket_id, columns=frozenset({"park", "bookkeeping"}), actions=actions
+    )
+    return authorize(tx, actions, (entry,))
+
+
 def park(
     db: Database,
     bus: Bus | None,
@@ -140,33 +154,35 @@ def park(
                     status=409,
                 )
             end = to_iso(until)
-            change_ticket(
-                tx,
-                str(ticket["id"]),
-                {
-                    "parked_until": end,
-                    "parked_reason": text,
-                    "parked_by": actor_id,
-                    "parked_at": to_iso(clock),
-                    "parked_kept_at": None,
-                    "parked_kept_for": None,
-                },
-                now=to_iso(clock),
-            )
-            after = get_ticket(tx, str(ticket["id"]))
-            tx.add_history(str(ticket["id"]), actor_id, "parked", _value(ticket), _value(after))
+            ticket_id = str(ticket["id"])
+            with _park_scope(tx, ticket_id, "ticket.park"):
+                change_ticket(
+                    tx,
+                    ticket_id,
+                    {
+                        "parked_until": end,
+                        "parked_reason": text,
+                        "parked_by": actor_id,
+                        "parked_at": to_iso(clock),
+                        "parked_kept_at": None,
+                        "parked_kept_for": None,
+                    },
+                    now=to_iso(clock),
+                )
+            after = get_ticket(tx, ticket_id)
+            tx.add_history(ticket_id, actor_id, "parked", _value(ticket), _value(after))
             audit.record(
                 tx,
                 actor_id=actor_id,
                 action="ticket.park",
-                target_id=str(ticket["id"]),
+                target_id=ticket_id,
                 outcome="parked",
                 evidence={"until": end, "reasonLength": len(text)},
             )
             tx.emit(
                 "ticket.updated",
                 actor_id=actor_id,
-                ticket_id=str(ticket["id"]),
+                ticket_id=ticket_id,
                 payload={"changed": ["parked"]},
             )
             return after
@@ -193,23 +209,25 @@ def unpark(db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: i
             raise version_conflict(int(ticket["version"]))
         if ticket["parked_until"] is None:
             return ticket
-        change_ticket(tx, str(ticket["id"]), dict.fromkeys(_CLEAR_COLUMNS))
-        tx.add_history(str(ticket["id"]), actor_id, "parked", _value(ticket), None)
+        ticket_id = str(ticket["id"])
+        with _park_scope(tx, ticket_id, "ticket.unpark"):
+            change_ticket(tx, ticket_id, dict.fromkeys(_CLEAR_COLUMNS))
+        tx.add_history(ticket_id, actor_id, "parked", _value(ticket), None)
         audit.record(
             tx,
             actor_id=actor_id,
             action="ticket.unpark",
-            target_id=str(ticket["id"]),
+            target_id=ticket_id,
             outcome="cleared",
             evidence={"until": ticket["parked_until"]},
         )
         tx.emit(
             "ticket.updated",
             actor_id=actor_id,
-            ticket_id=str(ticket["id"]),
+            ticket_id=ticket_id,
             payload={"changed": ["parked"]},
         )
-        return get_ticket(tx, str(ticket["id"]))
+        return get_ticket(tx, ticket_id)
 
 
 def note_reassigned(

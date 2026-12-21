@@ -357,7 +357,7 @@ def record_explicit(
         # the ask stands even when the status line is rate limited (an agent's `start` a few
         # seconds before its question must not lose the question): the caller commits it and
         # then answers `progress_rate` itself (`rate_limited`)
-        changed = waits.park_on(tx, ticket, agent_id, person)
+        changed = waits.park_for_progress(tx, ticket, agent_id, person)
         held = tx.query_one("SELECT waiting_on_id FROM tickets WHERE id = ?", (ticket["id"],))
         return replace(
             result,

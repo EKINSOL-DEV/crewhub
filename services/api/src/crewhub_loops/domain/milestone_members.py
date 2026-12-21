@@ -32,6 +32,7 @@ from crewhub_loops.domain.milestones import (
 from crewhub_loops.domain.projects import get_project_by_id, require_active_project
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.timeutil import now_iso
 
 MAX_BATCH = 100
@@ -188,15 +189,26 @@ def write_change(tx: Tx, ticket: sqlite3.Row, ops: Sequence[Op], actor_id: str) 
     """One ticket of a bulk call: the column, the version, the history, the log and
     `ticket.updated`."""
     now = now_iso()
-    change_ticket(tx, str(ticket["id"]), {"milestone_id": final_milestone(ticket, ops)}, now=now)
-    record(tx, str(ticket["id"]), actor_id, ops)
+    ticket_id = str(ticket["id"])
+    new_id = final_milestone(ticket, ops)
+    actions = ("milestone.members",)
+    entry = Entry(
+        "tickets",
+        "update",
+        ticket_id,
+        columns=frozenset({"structure", "bookkeeping"}),
+        actions=actions,
+    )
+    with authorize(tx, actions, (entry,)):
+        change_ticket(tx, ticket_id, {"milestone_id": new_id}, now=now)
+    record(tx, ticket_id, actor_id, ops)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,
-        ticket_id=str(ticket["id"]),
+        ticket_id=ticket_id,
         payload={
             "changed": ["milestone"],
-            "milestone": {"old": ticket["milestone_id"], "new": final_milestone(ticket, ops)},
+            "milestone": {"old": ticket["milestone_id"], "new": new_id},
         },
     )
 

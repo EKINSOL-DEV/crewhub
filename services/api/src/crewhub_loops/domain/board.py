@@ -168,7 +168,7 @@ def move_ticket(
             reason=reason,
         )
         if waiting_on_id != KEEP_WAIT:
-            ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record)
+            ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record, explicit_move=True)
         return ticket
 
 

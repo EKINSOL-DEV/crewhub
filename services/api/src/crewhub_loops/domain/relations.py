@@ -34,6 +34,7 @@ from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.timeutil import now_iso
 
 UNTIL_REVIEW = "until_review"
@@ -144,12 +145,18 @@ def _record(
     changed), the blocker's too."""
     now = now_iso()
     op = "added" if added else "removed"
+    actions = ("ticket.link",)
     for row, field_value in (
         (blocked, {"blockedBy": blocker["key"], "until": UNTIL_REVIEW}),
         (blocker, {"blocking": blocked["key"], "until": UNTIL_REVIEW}),
     ):
         tid = str(row["id"])
-        change_ticket(tx, tid, now=now)
+        # The write boundary judges each ticket separately, including across projects.
+        bookkeeping = Entry(
+            "tickets", "update", tid, columns=frozenset({"bookkeeping"}), actions=actions
+        )
+        with authorize(tx, actions, (bookkeeping,)):
+            change_ticket(tx, tid, now=now)
         tx.add_history(
             tid,
             actor_id,
