@@ -11,14 +11,15 @@ column groups are non-empty, uniquely named and partition the columns. Every kin
 planted in a bite and must be seen, with its own diagnostic.
 
 Run from `services/api`: `.venv/bin/python ../../scripts/check_write_inventory.py`.
-WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) runs here too: the governed writers with a road that no
-write scope covers, as pairs (writer, table), and the tables of other database files, each equal to its
-pinned list (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS, the check of the
-automation actions, is a later PR (B3b).
+WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) compares the governed writers with a road that
+no write scope covers, as pairs (writer, table), and the tables of other database files against
+their pins (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS (B3b) compares
+the closed automation actions with their declared governed effects, through helpers and triggers.
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import sqlite3
 import sys
@@ -28,12 +29,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 
-from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
-from crewhub_loops.db.migrate import migrate  # noqa: E402
-
 import check_write_sites as cws  # noqa: E402
 import write_roads as roads  # noqa: E402
 import write_scan as ws  # noqa: E402
+
+from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
+from crewhub_loops.db.migrate import migrate  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
 PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
@@ -262,10 +263,289 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
     return fails
 
 
-def inventory(conn: sqlite3.Connection) -> list[str]:
-    """WRITE_INVENTORY on the real package (`write_roads.py`): the pending writers and the other-database
-    tables equal their pinned lists; nothing unreadable, nothing unlisted."""
-    scanner = ws.scan(SRC)
+# B3b. The governed tables each action may reach, including the conservative trigger closure.
+# Pin the SQL writes separately: the tutorial trigger inserts labels on ticket INSERT, but the
+# closure counts it on UPDATE too. Only add_label writes ticket_labels itself. An empty set
+# means no governed effect today, even though the action writes other tables. This inventory
+# grants no permissions and does not change the journal.
+SYSTEM_ACTIONS = {
+    "add_label": frozenset({"tickets", "ticket_labels"}),
+    "ask": frozenset({"tickets", "ticket_labels"}),
+    "send_to": frozenset({"tickets", "ticket_labels"}),
+    "ask_person": frozenset({"tickets", "ticket_labels"}),
+    "add_checklist": frozenset(),
+    "write_report": frozenset(),
+}
+DIRECT_ACTIONS = {
+    "add_label": frozenset({"tickets", "ticket_labels"}),
+    "ask": frozenset({"tickets"}),
+    "send_to": frozenset({"tickets"}),
+    "ask_person": frozenset({"tickets"}),
+    "add_checklist": frozenset(),
+    "write_report": frozenset(),
+}
+RULES = "domain/automations.py"
+APPLY = "domain/automation_run.py::_apply"
+TX_METHOD = "domain/tx.py::Tx."
+
+
+def _action_types(scanner: ws.Scanner) -> set[str]:
+    """Read the closed tuple without importing or running automations."""
+    module = scanner.funcs.get(f"{RULES}::<module>")
+    if not module or len(roads.Roads._bindings(module, "ACTION_TYPES")) != 1:
+        return set()
+    value = scanner.consts[RULES].get("ACTION_TYPES")
+    if not isinstance(value, ast.Tuple):
+        return set()
+    names = {
+        e.value
+        for e in value.elts
+        if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value
+    }
+    return names if len(names) == len(value.elts) else set()
+
+
+def _dispatch_function(scanner: ws.Scanner, ident: str) -> ast.FunctionDef | None:
+    """A dispatch name must still refer to its one ordinary module-level definition."""
+    unit = scanner.funcs.get(ident)
+    if not unit or len(unit.nodes) != 1:
+        return None
+    fn = unit.nodes[0]
+    module = scanner.funcs[f"{unit.module}::<module>"]
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or fn.decorator_list
+        or scanner.parent_of.get(id(fn)) is not module.nodes[0]
+        or roads.Roads._bindings(module, fn.name) != [fn]
+        or any(isinstance(n, ast.Yield | ast.YieldFrom) for n in ws.own(fn))
+    ):
+        return None
+    return fn
+
+
+def _dispatch_problem(scanner: ws.Scanner, actions: set[str]) -> str | None:
+    """Each branch calls its own handler. The final return covers the last type."""
+    dispatcher = _dispatch_function(scanner, APPLY)
+    if dispatcher is None:
+        return "missing or ambiguous _apply dispatcher"
+    unit = scanner.funcs[APPLY]
+    body = dispatcher.body
+    remaining = actions.copy()
+    for stmt in body:
+        match stmt:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Subscript(
+                        value=ast.Name(id="action"), slice=ast.Constant(value="type")
+                    ),
+                    ops=[ast.Eq()],
+                    comparators=[ast.Constant(value=str(kind))],
+                ),
+                body=[ast.Return(value=ast.Call() as call)],
+                orelse=[],
+            ):
+                if kind not in remaining:
+                    return f"unknown or duplicate dispatch for {kind}"
+            case ast.Return(value=ast.Call() as call) if stmt is body[-1] and len(remaining) == 1:
+                kind = next(iter(remaining))
+            case _:
+                return "unresolved _apply dispatcher"
+        target = f"{APPLY}_{kind}"
+        if (
+            scanner.rec_of[id(call)].target != target
+            or _dispatch_function(scanner, target) is None
+            or not isinstance(call.func, ast.Name)
+            or call.func.id in ws.params_of(dispatcher)
+            or not call.args
+            or not isinstance(call.args[0], ast.Name)
+            or call.args[0].id != roads._first_param(unit)
+        ):
+            return f"{kind}: missing or misrouted handler"
+        remaining.remove(kind)
+    if remaining:
+        return f"missing handler for {', '.join(sorted(remaining))}"
+    if unit.problems or unit.writes or sum(r.unit is unit for r in scanner.recs) != len(actions):
+        return "unresolved calls or writes in _apply dispatcher"
+    return None
+
+
+def _unused_hook(scanner: ws.Scanner, rec: ws.Rec, reached: set[str]) -> bool:
+    """The report writer takes an optional callback. Only ignore a keyword-only hook defaulting
+    to None that no caller reached by this action supplies (including via **kwargs)."""
+    fn = rec.unit.nodes[0]
+    if not isinstance(fn, ast.FunctionDef) or not isinstance(rec.node.func, ast.Name):
+        return False
+    for param, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True):
+        if param.arg == rec.bare and isinstance(default, ast.Constant) and default.value is None:
+            return not roads.Roads._bindings(rec.unit, rec.bare) and not any(
+                kw.arg in (None, rec.bare)
+                for caller in scanner.by_target[rec.unit.ident]
+                if caller.unit.ident == APPLY or caller.unit.ident in reached
+                for kw in caller.node.keywords
+            )
+    return False
+
+
+def _transaction_names(scanner: ws.Scanner, fn: ws.Fn, parameter: str) -> set[str] | None:
+    """Follow local aliases. Refuse forwarding shapes with no known argument slot."""
+    names = {"tx", parameter}
+    uses = [
+        node
+        for node in ws.own(fn.nodes[0])
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    ]
+    while True:
+        before = len(names)
+        for use in uses:
+            if use.id not in names:
+                continue
+            parent = scanner.parent_of.get(id(use))
+            if isinstance(parent, ast.Attribute):
+                # Reading a field is fine. A bound method can only be followed at its call.
+                if TX_METHOD + parent.attr in scanner.funcs:
+                    call = scanner.parent_of.get(id(parent))
+                    if not isinstance(call, ast.Call) or call.func is not parent:
+                        return None
+                continue
+            if isinstance(parent, ast.Call | ast.keyword):
+                continue
+            if not isinstance(parent, ast.Assign | ast.AnnAssign) or parent.value is not use:
+                return None
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            for target in targets:
+                if not isinstance(target, ast.Name):
+                    return None
+                names.add(target.id)
+        if len(names) == before:
+            return names
+
+
+def _shadowed_helper(fn: ws.Fn, name: str) -> bool:
+    """A local import is tied by the scanner. A rebinding can hide the actual callee."""
+    if name in ws.params_of(fn.nodes[0]):
+        return True
+    bindings = roads.Roads._bindings(fn, name)
+    return bool(bindings) and not (len(bindings) == 1 and isinstance(bindings[0], ast.alias))
+
+
+def _action_effects(
+    scanner: ws.Scanner, calls: dict[str, list[ws.Rec]], sites: dict[str, set[str]], action: str
+) -> tuple[set[str], set[str], list[str]]:
+    """Follow tied package calls and Tx methods. The SQL reader credits execution calls to
+    their callers. A transaction handed to an unknown helper cannot count as no effect."""
+    handler = f"{APPLY}_{action}"
+    pending = {(handler, roads._first_param(scanner.funcs[handler]) or "tx")}
+    reached: set[tuple[str, str]] = set()
+    tables: set[str] = set()
+    direct: set[str] = set()
+    unknown: list[ws.Rec] = []
+    problems: list[str] = []
+    while pending:
+        ident, parameter = pending.pop()
+        if (ident, parameter) in reached:
+            continue
+        reached.add((ident, parameter))
+        fn = scanner.funcs[ident]
+        if len(fn.nodes) != 1 or fn.problems or fn.unplaced:
+            problems.append(f"{action}: unresolved writer {ident}")
+        tables.update(sites.get(ident, ()))
+        direct.update(fn.writes)
+        names = _transaction_names(scanner, fn, parameter)
+        if names is None:
+            problems.append(f"{action}: unresolved transaction reference in {ident}")
+            names = {"tx", parameter}
+        for rec in calls.get(ident, []):
+            call = rec.node
+            passed = [
+                arg
+                for arg in [*call.args, *(k.value for k in call.keywords)]
+                if isinstance(arg, ast.Name) and arg.id in names
+            ]
+            if passed and isinstance(call.func, ast.Name) and _shadowed_helper(fn, rec.bare):
+                unknown.append(rec)
+                continue
+            if rec.target:
+                if not passed:
+                    pending.add((rec.target, "tx"))
+                for arg in passed:
+                    slot = scanner._slot(call, arg)
+                    if slot is None:
+                        unknown.append(rec)
+                    else:
+                        pending.add((rec.target, slot[1]))
+                continue
+            if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+                receiver = call.func.value.id
+                if receiver in names:
+                    if rec.bare not in ws.CALL_NAMES:
+                        target = TX_METHOD + rec.bare
+                        method = scanner.funcs.get(target)
+                        if method and (params := ws.params_of(method.nodes[0])):
+                            pending.add((target, params[0]))
+                        else:
+                            unknown.append(rec)
+                    continue
+                # Approval and delegation lookups use the transaction as a dictionary key.
+                obj = scanner.consts[fn.module].get(receiver)
+                if (
+                    rec.bare == "get"
+                    and isinstance(obj, ast.Call)
+                    and isinstance(obj.func, ast.Name)
+                    and obj.func.id == "WeakKeyDictionary"
+                ):
+                    continue
+            if passed:
+                unknown.append(rec)
+    callers = {ident for ident, _ in reached}
+    for rec in unknown:
+        if not _unused_hook(scanner, rec, callers):
+            problems.append(f"{action}: unresolved transaction call {rec.unit.ident} -> {rec.bare}")
+    return tables, direct.intersection(cat.GOVERNED), sorted(set(problems))
+
+
+def check_system_actions(
+    conn: sqlite3.Connection,
+    scanner: ws.Scanner,
+    declared: dict[str, frozenset[str]],
+    direct: dict[str, frozenset[str]],
+) -> list[str]:
+    """Compare direct writes and the full trigger closure independently for each action."""
+    actions = _action_types(scanner)
+    if not actions:
+        return ["ACTION_TYPES must be one non-empty tuple of unique literal names"]
+    problems = [f"undeclared action {a}" for a in sorted(actions - declared.keys())]
+    problems.extend(f"stale action {a}" for a in sorted(declared.keys() - actions))
+    problems.extend(f"missing direct action {a}" for a in sorted(actions - direct.keys()))
+    problems.extend(f"stale direct action {a}" for a in sorted(direct.keys() - actions))
+    if problem := _dispatch_problem(scanner, actions):
+        problems.append(problem)
+    problems.extend(cws.trigger_problems(conn))
+    if problems:
+        return problems
+    governed = frozenset(cat.GOVERNED)
+    sites = cws.governed_sites(scanner, governed, cws.trigger_closure(conn, governed))
+    calls: dict[str, list[ws.Rec]] = {}
+    for rec in scanner.recs:
+        calls.setdefault(rec.unit.ident, []).append(rec)
+    for action in sorted(actions):
+        tables, writes, unresolved = _action_effects(scanner, calls, sites, action)
+        problems.extend(unresolved)
+        problems.extend(
+            f"{action}: undeclared effect {t}" for t in sorted(tables - declared[action])
+        )
+        problems.extend(f"{action}: stale effect {t}" for t in sorted(declared[action] - tables))
+        problems.extend(
+            f"{action}: undeclared direct effect {t}" for t in sorted(writes - direct[action])
+        )
+        problems.extend(
+            f"{action}: stale direct effect {t}" for t in sorted(direct[action] - writes)
+        )
+    return problems
+
+
+def inventory(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
+    """WRITE_INVENTORY checks the real package's pending writers and other-database tables
+    against the pinned lists. Every entry must be readable and accounted for."""
     generic = frozenset(g.function for g in cws.parse_generic(cws.read_lines(cws.GENERIC))[0])
     known = (
         frozenset(cat.GOVERNED) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
@@ -287,9 +567,11 @@ def inventory(conn: sqlite3.Connection) -> list[str]:
 
 def main() -> int:
     conn, core, owner = build_schema()
+    scanner = ws.scan(SRC)
     runs = {
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
-        "WRITE_INVENTORY": inventory(conn),
+        "WRITE_INVENTORY": inventory(conn, scanner),
+        "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
         "BITES": _bites(conn, core, owner) + roads.bites(),
     }
     bad = 0
