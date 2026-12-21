@@ -1,0 +1,305 @@
+"""Read-only comparison of project access from supplied standings and complete role sets.
+
+The catalogue describes an upper bound on access. Conditional and author-only
+checks remain conditional where the snapshot cannot decide them. Planned rows compare the
+paper rights separately from existing actions. No request path calls this module.
+
+Before activation, compare catalogue ceilings to the proposed roles. After activation,
+compare stored to proposed roles. An omitted proposal uses the seed mapping before seeding
+and the stored union thereafter. An explicitly empty proposal removes all project roles.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+
+from crewhub_loops.auth import permission_catalogue as catalogue
+from crewhub_loops.auth import permission_check as check
+from crewhub_loops.auth import permission_roles as roles
+from crewhub_loops.auth import permission_transitions as transitions
+from crewhub_loops.domain import project_access as access
+
+if TYPE_CHECKING:
+    from crewhub_loops.auth.deps import Principal
+
+
+@dataclass(frozen=True)
+class Standing:
+    principal: Principal = field(repr=False)
+    enabled: bool
+    member: bool
+    admin_right: bool
+
+
+@dataclass(frozen=True, order=True)
+class Grant:
+    principal_id: str
+    role: str
+    source: str
+
+
+@dataclass(frozen=True)
+class Project:
+    project_id: str
+    archived: bool
+    lead_id: str | None
+    standings: tuple[Standing, ...]
+    live_roles: tuple[access.RoleRow, ...] | None
+    proposal: tuple[Grant, ...] | None = None
+
+
+_RANK = {"deny": 0, "conditional": 1, "allow": 2}
+
+
+@dataclass(frozen=True)
+class Comparison:
+    id: str
+    actions: tuple[str, ...]
+    current: check.Outcome
+    proposed: check.Outcome
+    planned: bool
+    rule_key: str | None = None
+
+    @property
+    def delta(self) -> Literal["gain", "loss", "same"]:
+        if self.current == self.proposed:
+            return "same"
+        return "gain" if _RANK[self.current] < _RANK[self.proposed] else "loss"
+
+
+@dataclass(frozen=True)
+class PrincipalPreview:
+    principal_id: str
+    kinds: tuple[str, ...]
+    owner: bool
+    enabled: bool
+    member: bool
+    admin_right: bool
+    stored: tuple[Grant, ...]
+    proposed: tuple[Grant, ...]
+    actions: tuple[Comparison, ...]
+    transitions: tuple[Comparison, ...]
+
+
+@dataclass(frozen=True)
+class ProjectPreview:
+    project_id: str
+    archived: bool
+    state: access.State
+    basis: Literal["mapping", "stored", "proposal"]
+    principals: tuple[PrincipalPreview, ...]
+
+
+_ROLES = {r.id: r for r in roles.ROLES}
+_EXPLICIT = {r.id for r in roles.EXPLICIT_ONLY_ROLES}
+_OWNER_ACTIONS = {
+    "project.image",
+    "project.members_add",
+    "project.links",
+    "deploy.manage",
+    "settings.global_feature",
+    "settings.assistant",
+    "settings.instance_brand",
+}
+
+
+def _mapping(actor: Standing, kinds: tuple[str, ...]) -> tuple[Grant, ...]:
+    source = "standard" if actor.principal.kind == "user" else "legacy"
+    return tuple(
+        sorted(
+            {
+                Grant(actor.principal.id, role.id, source)
+                for kind in kinds
+                for role in roles.roles_for(
+                    kind,
+                    member=actor.member or "designated_lead" in kinds,
+                    admin_right=actor.admin_right,
+                )
+            }
+        )
+    )
+
+
+def _held(grants: tuple[Grant, ...], kinds: tuple[str, ...]) -> tuple[roles.Role, ...]:
+    """Union live sources once, retaining the individual sources on the preview."""
+    for grant in grants:
+        if grant.role not in _ROLES:
+            raise ValueError("Unknown project role")
+        if grant.source not in {"standard", "legacy", "conversion", "admin", "auto"}:
+            raise ValueError("Unknown grant source")
+        if grant.source == "auto" and (
+            grant.role != roles.LEAD_TRIAGE.id or "designated_lead" not in kinds
+        ):
+            raise ValueError("Automatic triage requires the designated lead")
+        if grant.role in _EXPLICIT and grant.source not in {"admin", "auto"}:
+            raise ValueError("An explicit-only role has no explicit source")
+        if "intake_person" in kinds and grant.role != roles.INTAKE.id:
+            raise ValueError("A restricted person can only hold Intake")
+    return tuple(_ROLES[name] for name in sorted({g.role for g in grants}))
+
+
+def _blocked(actor: Standing, action: catalogue.Action, project: Project, *, owner: bool) -> bool:
+    # Preserve the standing gates that are independent of role selection. Do not turn
+    # conditional ticket, delegation or authorship checks into unconditional allows.
+    if not actor.enabled:
+        return True
+    p = actor.principal
+    # report_export.require_member uses get_project, including archived projects.
+    if action.id == "project.reports_export":
+        return p.kind == "agent" and not (actor.member or p.operator or p.id == project.lead_id)
+    if project.archived and action.scope == catalogue.PROJECT:
+        return True
+    if p.kind == "user":
+        return action.id in _OWNER_ACTIONS and not owner
+    if action.id == "automation.propose":
+        return p.agent_role != "lead" or not (actor.member or p.id == project.lead_id)
+    return False
+
+
+def _edges(rows: dict[str, Comparison], *, human: bool) -> tuple[Comparison, ...]:
+    def edge(key: str, actions: tuple[str, ...], rule: str, blocked: bool = False) -> Comparison:
+        required = [rows[a] for a in actions]
+        return Comparison(
+            key,
+            actions,
+            "deny" if blocked else min((r.current for r in required), key=_RANK.__getitem__),
+            "deny" if blocked else min((r.proposed for r in required), key=_RANK.__getitem__),
+            any(r.planned for r in required),
+            rule,
+        )
+
+    # board.move_ticket requires a person to enter or reorder Done or undo a rejection.
+    moves = (
+        edge(
+            e.id,
+            e.actions,
+            e.rule_key,
+            not human and (e.to_status == "done" or e.stored == transitions.REJECTED),
+        )
+        for e in transitions.EDGE_TABLE
+    )
+    return (
+        *moves,
+        edge("ready", transitions.READY, "ready"),
+        *(
+            edge(f"intake:{name}", actions, f"intake:{name}")
+            for name, actions in transitions.INTAKE.items()
+        ),
+    )
+
+
+def _principal(
+    project: Project,
+    actor: Standing,
+    state: access.State,
+    owner_id: str | None,
+    stored: tuple[Grant, ...],
+    proposal: tuple[Grant, ...] | None,
+) -> PrincipalPreview:
+    p = actor.principal
+    if not all(isinstance(v, bool) for v in (actor.enabled, actor.member, actor.admin_right)):
+        raise ValueError("Incomplete standing")
+    if p.id == project.lead_id and p.kind != "agent":
+        raise ValueError("The designated lead must be an agent")
+    if p.kind == "user" and (p.role is None or (p.restricted and p.role == "admin")):
+        raise ValueError("Missing or inconsistent user standing")
+    if p.id == owner_id and (p.kind != "user" or p.role != "admin"):
+        raise ValueError("The owner must be an administrator")
+    owner = p.id == owner_id and actor.enabled and p.via == "session"
+    kinds = check.caller_kinds(p, designated_lead=p.id == project.lead_id)
+    if proposal is None:
+        proposal = _mapping(actor, kinds) if state == "unseeded" else stored
+    live = _held(stored, kinds)
+    candidate = _held(proposal, kinds)
+    rows: dict[str, Comparison] = {}
+    for action in catalogue.ACTIONS:
+        current: check.Outcome = "deny"
+        proposed: check.Outcome = "deny"
+        if not _blocked(actor, action, project, owner=owner):
+            current = (
+                check.decide_by_roles(action.id, kinds, lambda _: live)
+                if state == "active"
+                else check.decide(action.id, kinds)
+            ).outcome
+            proposed = check.decide_by_roles(action.id, kinds, lambda _: candidate).outcome
+        rows[action.id] = Comparison(
+            action.id, (action.id,), current, proposed, action.status == "planned"
+        )
+    return PrincipalPreview(
+        p.id,
+        kinds,
+        owner,
+        actor.enabled,
+        actor.member,
+        actor.admin_right,
+        stored,
+        proposal,
+        tuple(rows.values()),
+        _edges(rows, human=p.kind == "user"),
+    )
+
+
+def _index(grants: tuple[Grant, ...], ids: set[str]) -> dict[str, tuple[Grant, ...]]:
+    if len(set(grants)) != len(grants):
+        raise ValueError("Duplicate live role source")
+    result: dict[str, list[Grant]] = {}
+    for grant in sorted(grants):
+        if grant.principal_id not in ids:
+            raise ValueError("Missing principal standing for a project grant")
+        result.setdefault(grant.principal_id, []).append(grant)
+    return {key: tuple(value) for key, value in result.items()}
+
+
+def preview(
+    state: access.State, projects: tuple[Project, ...], *, owner_id: str | None
+) -> tuple[ProjectPreview, ...]:
+    """Reject incomplete snapshots rather than interpreting missing data as an empty policy."""
+    if state not in access.STATES:
+        raise ValueError("Unknown project access state")
+    if len({p.project_id for p in projects}) != len(projects):
+        raise ValueError("Duplicate project")
+    result = []
+    for project in sorted(projects, key=lambda x: x.project_id):
+        actors = sorted(project.standings, key=lambda a: a.principal.id)
+        ids = {a.principal.id for a in actors}
+        if not project.project_id or "" in ids or len(ids) != len(actors):
+            raise ValueError("Missing or duplicate identifier")
+        if not isinstance(project.archived, bool):
+            raise ValueError("Missing archive state")
+        if owner_id is not None and owner_id not in ids:
+            raise ValueError("Missing owner standing")
+        if project.lead_id is not None and project.lead_id not in ids:
+            raise ValueError("Missing project lead standing")
+        if state != "unseeded" and project.live_roles is None:
+            raise ValueError("Missing stored project roles")
+        if state == "unseeded" and project.live_roles:
+            raise ValueError("Unseeded project has stored roles")
+        live = _index(
+            tuple(Grant(r.principal_id, r.role, r.source) for r in project.live_roles or ()), ids
+        )
+        policy = None if project.proposal is None else _index(project.proposal, ids)
+        result.append(
+            ProjectPreview(
+                project.project_id,
+                project.archived,
+                state,
+                "proposal"
+                if policy is not None
+                else "mapping"
+                if state == "unseeded"
+                else "stored",
+                tuple(
+                    _principal(
+                        project,
+                        a,
+                        state,
+                        owner_id,
+                        live.get(a.principal.id, ()),
+                        None if policy is None else policy.get(a.principal.id, ()),
+                    )
+                    for a in actors
+                ),
+            )
+        )
+    return tuple(result)
