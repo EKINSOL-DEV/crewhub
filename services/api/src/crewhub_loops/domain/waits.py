@@ -426,8 +426,9 @@ def _latest_question_of(
     reader: Reader, ticket_id: str, person_id: str, after: str, *, inclusive: bool
 ) -> AskedQuestion | None:
     """The newest question put to `person_id` on one ticket after `after`: the latest question card
-    and the newest comment line that asks them, whichever is later. No cutoff: the comments since
-    `after` are paged newest first until one asks."""
+    and the newest comment line that asks them, whichever is later. A round has its own addressee,
+    so a marker in its question text never makes a separate ask, even after withdrawal. No cutoff:
+    the comments since `after` are paged newest first until one asks."""
     cmp = ">=" if inclusive else ">"
     best: AskedQuestion | None = None
     card = reader.query_one(
@@ -445,6 +446,7 @@ def _latest_question_of(
         rows = reader.query(
             "SELECT author_id, body_json, body_text, created_at FROM comments"  # noqa: S608
             " WHERE ticket_id = ? AND kind = 'normal' AND deleted_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM ticket_grill WHERE question_comment_id = comments.id)"
             f" AND created_at {cmp} ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
             (ticket_id, after, _PAGE, offset),
         )

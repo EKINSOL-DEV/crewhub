@@ -184,7 +184,7 @@ def post_questions(
                 paragraphs += _text(f"Recommended: {recommended}")
             body, text = _envelope(paragraphs)
             row = comments.create_comment_in_tx(
-                tx, ref, actor_id=actor_id, body=body, body_text=text
+                tx, ref, actor_id=actor_id, body=body, body_text=text, infer_wait=False
             )
             tx.execute(
                 "INSERT INTO ticket_grill (question_comment_id, ticket_id, asker_id, question,"
