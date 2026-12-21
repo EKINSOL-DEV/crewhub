@@ -98,18 +98,83 @@ def test_ready_has_its_own_action_and_a_system_seed_cannot_borrow_one(
     )
     feature = seed.SeedFeature(title="Feature", seed_id="example", labels=["smoke"])
     monkeypatch.setattr(seed, "load_features", lambda path: {"demo": [feature]})
+    assert seed.seed_features(db, Path("unused"), dry_run=True).created == ["demo/example"]
     assert seed.seed_features(db, Path("unused")).created == ["demo/example"]
+    assert seed.seed_features(db, Path("unused")).existing == ["demo/example"]
     regular, system = creations
     assert regular.actions == ("ticket.create", "ticket.move_work", "ticket.mark_ready")
     ticket, ready = regular.footprint
     assert ticket.actions == ("ticket.create",)
     assert ready.actions == ("ticket.mark_ready",) and ready.key == "lb_awaiting_deploy"
-    assert not system.actions and not system.own_state
+    assert system.actions == ("seed_feature",) and not system.own_state
+    seeded, smoke = system.footprint
+    assert seeded.value == "backlog" and seeded.object_id == smoke.object_id
+    assert (
+        smoke.key == "lb_smoke"
+        and smoke.required_actions == seeded.required_actions == system.actions
+    )
+    assert wj.counts() == {
+        ("tickets", "insert", "covered"): 2,
+        ("ticket_labels", "insert", "covered"): 2,
+    }
+
+
+def test_seeded_ready_needs_both_import_actions(
+    db: Database, creations: list[wj.Scope], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feature = seed.SeedFeature(
+        title="Feature", seed_id="example", status="review", labels=["awaiting-deploy"]
+    )
+    monkeypatch.setattr(seed, "load_features", lambda path: {"demo": [feature]})
+    seed.seed_features(db, Path("unused"))
+    (scope,) = creations
+    ticket, ready = scope.footprint
+    assert ticket.value == "review" and ticket.required_actions == ("seed_feature",)
+    assert ready.key == "lb_awaiting_deploy" and ready.object_id == ticket.object_id
+    assert scope.actions == ("seed_feature", "seed_feature_ready")
+    for action in (*scope.actions, "ticket.mark_ready"):
+        assert not ready.permits(wj.Scope((action,), scope.footprint))
+    assert not ready.permits(wj.Scope(scope.actions, scope.footprint, own_state=True))
     assert wj.counts() == {
         ("tickets", "insert", "covered"): 1,
-        ("tickets", "insert", "uncovered"): 1,
         ("ticket_labels", "insert", "covered"): 1,
-        ("ticket_labels", "insert", "uncovered"): 1,
+    }
+
+
+def test_generic_system_and_conflicting_seed_calls_stay_uncovered(
+    db: Database, strict_on: None, creations: list[wj.Scope]
+) -> None:
+    wj.sandbox(db)
+    with write_tx(db) as tx:
+        for actor, fields in [
+            ("system", {"seed_id": "unmarked"}),
+            ("system", {"creation_road": "feature_seed"}),
+            ("system", {"creation_road": "feature_seed", "seed_id": "bad id"}),
+            (
+                "system",
+                {"creation_road": "feature_seed", "seed_id": "extra", "extra": lambda *_: None},
+            ),
+            (
+                "system",
+                {"creation_road": "feature_seed", "seed_id": "assigned", "assignee_id": "lead"},
+            ),
+            ("nick", {"creation_road": "feature_seed", "seed_id": "other"}),
+        ]:
+            options: dict[str, Any] = dict(fields)
+            create_ticket_in_tx(
+                tx,
+                actor_id=actor,
+                project="demo",
+                title="Direct",
+                label_ids=["lb_smoke"],
+                **options,
+            )
+    assert len(creations) == 6 and all(
+        not scope.actions and not scope.own_state for scope in creations
+    )
+    assert wj.counts() == {
+        ("tickets", "insert", "uncovered"): 6,
+        ("ticket_labels", "insert", "uncovered"): 6,
     }
 
 

@@ -256,3 +256,33 @@ def test_requested_lead_moves_a_parked_carrier_once_and_clears_the_previous_aske
     row = get_ticket(db, carrier)
     assert row["waiting_on_id"] == "nick" and row["waiting_asker_id"] is None
     assert row["parked_until"] is None
+
+
+def test_direct_carrier_overwrite_is_uncovered_and_identical_body_is_a_noop(
+    db: Database,
+    strict_on: None,
+) -> None:
+    from crewhub_loops.domain import body_revisions
+    from crewhub_loops.domain.tickets import plain_doc
+    from crewhub_loops.domain.tx import write_tx
+
+    _, carrier = draft_release(db)
+    before = get_ticket(db, carrier)
+    wj.sandbox(db)
+    envelope = plain_doc("New list")
+    with write_tx(db) as tx:
+        assert body_revisions.replace_body(tx, before, "lead", envelope, "New list")
+        assert not body_revisions.replace_body(
+            tx, get_ticket(tx, carrier), "lead", envelope, "Ignored"
+        )
+    rows, off = wj.sandbox_take()
+    assert not off and len(rows) == 1
+    assert rows[0][:3] == ("tickets", "update", carrier)
+    assert rows[0][3].endswith("domain/body_revisions.py::replace_body")
+    assert get_ticket(db, carrier)["body_text"] == "New list"
+    revisions = body_revisions.list_revisions(db, carrier)
+    assert len(revisions) == 1 and revisions[0]["changedBy"]["id"] == "lead"
+    assert (
+        body_revisions.get_revision(db, carrier, revisions[0]["id"])["bodyText"]
+        == before["body_text"]
+    )

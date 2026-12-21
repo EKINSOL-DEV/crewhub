@@ -3,6 +3,3 @@
 # fails a test whose uncovered write comes from a group NOT listed, a line no test reached (stale), a line without a reason.
 # This list can only SHRINK: a slice that scopes a writer deletes its lines in the same PR. A row with no product frame on the stack (a test's own raw
 # SQL) is counted in the run summary and is not a group; no marker exists, so there is no back door.
-domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx ticket_labels insert | S4b: not scoped yet
-domain/tickets.py::create_ticket > domain/tickets.py::create_ticket_in_tx tickets insert | S4b: not scoped yet
-test-entry:domain/body_revisions.py::replace_body > domain/body_revisions.py::replace_body tickets update | S4b: not scoped yet
