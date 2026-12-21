@@ -1,0 +1,54 @@
+"""Owner-only, read-only project permission comparisons."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, StrictBool, model_validator
+
+from crewhub_loops.contracts.common import Request, Response
+
+Outcome = Literal["allow", "conditional", "deny"]
+Delta = Literal["gain", "loss", "same"]
+
+
+class PermissionPreviewRequest(Request):
+    offset: int = Field(default=0, strict=True, ge=0, le=2_147_483_647)
+    limit: int = Field(default=5, strict=True, ge=1, le=5)
+    version: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$", max_length=64)] | None = None
+    retain_agent_work: StrictBool = False
+
+    @model_validator(mode="after")
+    def require_version(self) -> Self:
+        if self.offset and self.version is None:
+            raise ValueError("Continuing the preview requires its version")
+        return self
+
+
+class PermissionChange(Response):
+    kind: Literal["action", "transition"]
+    id: str
+    current: Outcome
+    proposed: Outcome
+    delta: Delta
+    conditional: bool
+    retained: Outcome | None
+    remaining_delta: Delta | None
+
+
+class PermissionPreviewItem(Response):
+    project: str
+    archived: bool
+    principal_id: str | None
+    enabled: bool | None
+    changes: list[PermissionChange]
+    planned_changes: list[PermissionChange]
+
+
+class PermissionPreviewResponse(Response):
+    state: Literal["unseeded", "seeded", "active"]
+    basis: Literal["mapping", "stored"]
+    retain_agent_work: bool
+    verified: Literal[False] = False
+    version: str
+    total: int
+    next_offset: int | None
+    items: list[PermissionPreviewItem]

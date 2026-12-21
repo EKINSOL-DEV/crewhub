@@ -1,18 +1,9 @@
-# Permissions: the action catalogue and the proposed roles (CL-847)
+# Permission catalogue, proposed roles and owner preview
 
-Step 2 of the permissions work (CL-845 step 1). **Nothing here changes what anyone may do.** Today's checks alone decide: the route
-dependencies, the domain functions and the agent write boundary. This step writes down every write action once, with what each caller kind
-may do today, and proposes the standard roles as data.
-
-**What is not here.** The shadow (observing real writes next to the proposal) and the preview (what each person and agent would gain or lose
-under the standard roles) are not part of this step. The preview needs "today's rights" asked of one central check, not typed out a second
-time, so it comes with step 5 (CL-850, central actor-aware write checks), and the owner sees it at step 8 (CL-853) before the roles switch
-(CL-845 decision 6).
-
-**The ceilings are verified only where the parity test says so (CL-850, part A).** Each row was read against its guard (the guard is named in the row's note where it was fixed),
-but they become verified only through the row-by-row parity test of step 5 (CL-850). Until then **no code and no UI reads them as truth**:
-the only reader is the boot check (which uses the road table, and reads the agent, router, designated-lead and operator letters only to refuse an agent-open
-action on a road that only people reach), and the one admin read. The owner's preview of gains and losses comes only from CL-850.
+The catalogue lists write actions and the upper bound on access for each kind of caller.
+The role definitions and the comparison below are advisory. Route dependencies, domain checks
+and the agent write boundary continue to decide access. The parity tests identify which
+catalogue entries match the actual guards.
 
 ## What it adds
 
@@ -30,7 +21,45 @@ action on a road that only people reach), and the one admin read. The owner's pr
   project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
   **They are proposed**; nothing enforces them. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
-- **One read** for a human admin: `GET /api/permissions/catalogue` returns the catalogue, the roads and the proposed roles.
+- Human admins can read the catalogue, routes and proposed roles with `GET /api/permissions/catalogue`.
+- The installation owner can compare project permissions with `POST /api/permissions/preview`.
+
+## Owner preview (CL-853)
+
+From the owner's own same-origin browser session, send `{}` to `POST /api/permissions/preview`
+for the first page. The endpoint requires an enabled, unrestricted owner with admin access.
+It checks ownership again in the same read as the project data. The POST requires the usual
+Origin check. CrewHub stores no report and returns `Cache-Control: no-store`. This operation
+cannot grant roles, edit policy or activate enforcement.
+
+Every response has `verified: false`. Treat the results as estimates. In the `unseeded`
+state the preview compares catalogue ceilings with the standard role mapping (`basis: mapping`).
+After seeding it uses stored roles (`basis: stored`). In the `active` state stored roles form
+both sides of the comparison. The preview never attempts an action as the subject or tests
+a separate delegation.
+
+- `items` lists project slugs and principal IDs in project ID then principal ID order. It
+  includes archived projects, disabled accounts and pairs with no changes. The `archived`
+  and `enabled` flags distinguish these cases. A project with no subjects has one row with
+  a null `principalId` and `enabled`. An installation without projects returns an empty list.
+- `changes` lists affected action and status transition IDs. For example,
+  `move:done>review:plain:omitted:same` distinguishes a regular reopen from a rejection.
+  `plannedChanges` lists changes to planned actions separately. These have no route.
+- Each entry gives `kind`, `id`, `current`, `proposed` and `delta`. A gain moves up the
+  scale from `deny` through `conditional` to `allow`. A loss moves down. If `conditional`
+  is true, at least one result still depends on a check such as ticket authorship.
+- Before seeding, request `{"retainAgentWork": true}` for a second proposal from the
+  same snapshot. It also models retaining specific agent work such as reopening ordinary
+  Done tickets. `retained` gives the alternative outcome and `remainingDelta` its difference
+  from current access. A value of `same` means the alternative preserves that access.
+  Both fields are null by default.
+
+Set `limit` to 1–5 pairs per request (default 5). `total` counts all rows. To continue, send
+the previous `nextOffset` as `offset` together with the returned `version` and the same
+`retainAgentWork` setting. Stop when `nextOffset` is null. A missing version on a continuation
+returns 400. Each page recomputes the comparison. On 409 `stale`, discard previous pages
+and start again at offset zero without a version. A 409 `conflict` means the policy data
+is inconsistent or the requested comparison is unavailable in this state.
 
 ## Caller kinds
 
@@ -177,9 +206,9 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
 ## The parity test and the central check (CL-850, part A)
 
 - **`auth/permission_check.py`** answers what the catalogue says (`decide`) and turns a principal into catalogue kinds (`caller_kinds`; the parity
-  test goes through it). **Nothing calls it from a request.** Today's guards alone decide. `ENFORCING` is False, and the test asserts it stays
-  False while any cell is unprobed. The predicates behind the conditional (`C`, `O`) letters are not extracted yet: that is deferred, not dropped,
-  because the owner's preview needs today's answer for those rows from the real guards.
+  test goes through it). The owner preview uses these answers for comparison only.
+  `ENFORCING` is false and the test asserts it stays false while any cell is unprobed.
+  Conditional (`C`, `O`) checks may still depend on the individual request.
 - **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
   `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
   state, and derives the letter from the outcomes (allowed in all: `Y`; allowed in every favourable state and refused in the unfavourable

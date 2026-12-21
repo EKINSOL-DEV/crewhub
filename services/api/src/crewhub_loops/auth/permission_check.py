@@ -1,7 +1,7 @@
-"""CL-850 (part A): the central actor-aware check, read from the catalogue; no request calls it.
+"""CL-850 (part A) reads the catalogue for comparison.
 
-`decide` answers what the catalogue (`permission_catalogue.py`) says a caller may do. It enforces
-nothing and no request path calls it: today's guards alone decide every request. It becomes
+`decide` answers what the catalogue (`permission_catalogue.py`) says a caller may do. The owner
+preview uses this estimate. Existing guards alone decide every request. It becomes
 trustworthy only through the parity test (`tests/test_permission_parity.py`), which compares every
 catalogue row with the real guard in memory and lists the rows it could not probe yet.
 

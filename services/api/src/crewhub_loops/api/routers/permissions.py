@@ -1,16 +1,17 @@
-"""CL-847: the permission action catalogue, one read for a human admin.
-
-Nothing writes and nothing here decides anything: today's checks alone decide (see
-`auth/permission_catalogue.py`). The standard roles are PROPOSED (`auth/permission_roles.py`). The
-report of what each person and agent would gain or lose comes with step 5 (CL-850), on the central
-write check, and the owner sees it at step 8 (CL-853)."""
+"""The catalogue for human admins and a read-only role comparison for the owner."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
+from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth import permission_catalogue, permission_roles
-from crewhub_loops.auth.deps import Principal, require_admin
+from crewhub_loops.auth.deps import Principal, require_admin, require_owner_session
+from crewhub_loops.contracts.permission_preview import (
+    PermissionPreviewRequest,
+    PermissionPreviewResponse,
+)
+from crewhub_loops.domain.permission_preview import preview_page
 
 MOUNT_ORDER = 615  # CL-592.1: where create_app mounts this router
 router = APIRouter(prefix="/api")
@@ -23,3 +24,15 @@ def permissions_catalogue(_: _Admin) -> dict[str, object]:
     """Every write action with each caller kind's ceiling, which route performs it, and the
     PROPOSED standard roles."""
     return {**permission_catalogue.as_json(), "standardRoles": permission_roles.as_json()}
+
+
+@router.post("/permissions/preview", dependencies=[Depends(require_admin)])
+def permissions_preview(
+    body: PermissionPreviewRequest,
+    caller: Annotated[Principal, Depends(require_owner_session)],
+    state: StateDep,
+    response: Response,
+) -> PermissionPreviewResponse:
+    """Read one page of potential role changes from the owner's own browser session."""
+    response.headers["Cache-Control"] = "no-store"
+    return preview_page(state, caller, body)

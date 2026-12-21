@@ -1,7 +1,7 @@
 """CL-847: the catalogue of every write action on tickets, comments, projects and settings.
 
-Step 2 of the permissions work (CL-845 §3.6 step 1 and round 2 §6.2). Plain data, read by nothing in
-a request path:
+Step 2 of the permissions work (CL-845 §3.6 step 1 and round 2 §6.2). The catalogue informs reports.
+Existing guards decide every request.
 
 * `ACTIONS`: each write action once, named in the vocabulary of CL-845 §3.3, with the CEILING of
   each caller kind: what today's guards let that kind do (the route dependencies and the domain
@@ -985,6 +985,7 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_P}/automations/preview"): "read_only_validate",
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
+    ("POST", "/api/permissions/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/restriction/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/conversion/preview"): "read_only_preview",
 }
