@@ -140,7 +140,7 @@ def trigger_problems(conn: object) -> list[str]:
     out: list[str] = []
     rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
     for name, sql in rows:
-        for body in (ws.strip_comments(sql or ""), ws.sqlite_words(sql or "")):
+        for body in ws.trigger_readings(sql or ""):
             begin = re.search(r"\bBEGIN\b", body, re.I)
             body = re.sub(r"\bDO\s+UPDATE\b", "DO", body[begin.end() :] if begin else body, flags=re.I)
             found = [m for m in ws.WRITE_SQL.finditer(body) if m.group(2).lower() not in ws.NOT_TABLES and m.group(2) != "{}"]
