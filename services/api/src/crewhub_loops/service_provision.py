@@ -44,6 +44,7 @@ from typing import Protocol
 from crewhub_loops.auth.agents import AgentKeyError, AgentKeys
 from crewhub_loops.auth.hosts import HostKeyError, HostKeys
 from crewhub_loops.db.connection import Database
+from crewhub_loops.shutdown import run_daemon
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -514,7 +515,7 @@ class ProvisionWork:
         try:
             if self._stopped:
                 raise asyncio.CancelledError
-            return await asyncio.to_thread(worker)
+            return await run_daemon(worker)
         finally:
             # Cancellation of the coroutine cannot stop a running worker. Close
             # here only if the worker has never acquired the store.
@@ -536,6 +537,7 @@ async def run(
     """The API's task: tick until every key exists (or the task is cancelled with the API). The
     folder of key files is opened per round and let go again."""
     previous: dict[str, str] = {}
+    work = work or ProvisionWork()
     while True:
         try:
             store = open_store()
@@ -543,13 +545,7 @@ async def run(
             log.warning("provision: the secrets folder is not usable (%s)", type(exc).__name__)
             await sleep(interval)
             continue
-        if work is None:
-            try:
-                result = await asyncio.to_thread(tick, db, store, label, install_id)
-            finally:
-                _close_store(store)
-        else:
-            result = await work.run_tick(db, store, label, install_id)
+        result = await work.run_tick(db, store, label, install_id)
         log_tick(result, previous)
         if on_tick is not None:
             on_tick(result)

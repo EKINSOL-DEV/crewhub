@@ -842,13 +842,10 @@ def start(
                 evidence={},
                 outcome="started",
             )
-        thread = threading.Thread(
-            target=_run,
-            args=(settings, db, bus, owner, started, lock_fd, env),
-            name="claude-install",
-            daemon=True,
+        db.workers.start_daemon(
+            "claude-install", lambda: _run(settings, db, bus, owner, started, lock_fd, env)
         )
-        thread.start()  # the descriptor now belongs to the thread
+        # The descriptor now belongs to the thread, which closes it after the final audit.
     except BaseException:
         os.close(lock_fd)
         raise

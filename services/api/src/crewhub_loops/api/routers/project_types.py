@@ -168,7 +168,7 @@ async def import_apply(request: Request, principal: AdminDep, state: StateDep) -
     if len(json.dumps(body.file, ensure_ascii=False).encode()) > import_service.MAX_FILE_BYTES:
         raise ApiError("payload_too_large", "The file is too big to import", status=413)
     file = import_service.parse_file(body.file)
-    return await run_in_threadpool(
+    return await state.db.workers.run_in_threadpool(
         lambda: import_service.apply(
             state.db, state.bus, actor_id=principal.id, config_dir=state.settings.config_dir,
             skills_dir=skills_dir(), file=file, file_name=body.file_name,

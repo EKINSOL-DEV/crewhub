@@ -31,6 +31,7 @@ from crewhub_loops.domain.notifications import (
     relevance,
 )
 from crewhub_loops.settings import Settings
+from crewhub_loops.shutdown import WorkersClosedError
 from crewhub_loops.timeutil import now_iso
 
 BATCH = 500
@@ -382,8 +383,9 @@ async def stream_events(
             return True
         if revalidate is not None and now - last_check >= timing.revalidate:
             try:
-                await anyio.to_thread.run_sync(revalidate)
-            except ApiError:
+                # Resolving the caller can also refresh a session's timestamp.
+                await db.workers.run_sync(revalidate)
+            except (ApiError, WorkersClosedError):
                 return True
             last_check = clock()
         return False

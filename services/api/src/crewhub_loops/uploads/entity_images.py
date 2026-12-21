@@ -153,18 +153,18 @@ async def set_image(
         at_id = new_id(PREFIXES["attachment"])
         now = utcnow()
         key = store.storage_key(at_id, now)
-        # `commit` moves it into the store: discarding the old path afterwards is then a no-op
         final = out
-        with anyio.CancelScope(
-            shield=True
-        ):  # the rename and the row are ONE unit: a gone client does not cut it in half
-            old_key = await anyio.to_thread.run_sync(
-                lambda: _swap(
-                    service, principal, owner_user_id, kind, name, at_id, key, final, size, digest
-                )
+
+        def replace() -> None:
+            old_key = _swap(
+                service, principal, owner_user_id, kind, name, at_id, key, final, size, digest
             )
-        if old_key is not None:
-            store.remove(service.root, old_key)
+            if old_key is not None:
+                store.remove(service.root, old_key)
+
+        with anyio.CancelScope(shield=True):
+            out = None  # commit_file now owns the temporary file, even after cancellation
+            await service.commit_file(final, replace)
         return image_url(kind, name, at_id) or ""
     finally:
         store.discard(received.tmp)

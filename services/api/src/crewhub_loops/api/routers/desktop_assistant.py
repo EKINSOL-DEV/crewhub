@@ -83,7 +83,7 @@ async def post_assistant_setup(
     await _owner(principal, state)
     if "origin" not in request.headers:
         raise ApiError("origin_forbidden", "An Origin is required", status=403)
-    run = await anyio.to_thread.run_sync(
+    run = await state.db.workers.run_sync(
         lambda: assistant.start(
             state.settings, state.db, state.bus, principal.id,
             kind=body.kind, model=body.model, effort=body.effort, plan_digest=body.plan_digest,
@@ -101,7 +101,7 @@ async def post_trust_terminal(
     await _owner(principal, state)
     if "origin" not in request.headers:
         raise ApiError("origin_forbidden", "An Origin is required", status=403)
-    done = await anyio.to_thread.run_sync(
+    done = await state.db.workers.run_sync(
         desktop_trust.open_terminal,
         state.settings,
         state.db,

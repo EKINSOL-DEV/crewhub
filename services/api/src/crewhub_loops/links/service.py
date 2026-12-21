@@ -37,7 +37,6 @@ import threading
 import time
 from datetime import timedelta
 
-import anyio.to_thread
 import httpx
 
 from crewhub_loops.api.errors import ApiError
@@ -52,6 +51,7 @@ from crewhub_loops.links.config import LinksConfig, load_config
 from crewhub_loops.links.fetcher import Fetcher
 from crewhub_loops.links.plugins.ticket import TicketPlugin
 from crewhub_loops.links.registry import Match, Registry, Target
+from crewhub_loops.shutdown import WorkersClosedError
 from crewhub_loops.timeutil import now_iso, parse_iso, utcnow
 
 logger = logging.getLogger(__name__)
@@ -220,18 +220,18 @@ class LinksService:
 
         No secret (or a type that never fetches): nothing is stored and no error is raised.
         """
-        link = await anyio.to_thread.run_sync(self.get, link_id)
+        link = await self.state.db.workers.run_sync(self.get, link_id)
         outcome = await self.fetcher.fetch(link.type, link.ref)
         if outcome.skipped:
             return link
         if outcome.error is not None:
-            await anyio.to_thread.run_sync(self._store, link_id, None, None, outcome.error)
+            await self.state.db.workers.run_sync(self._store, link_id, None, None, outcome.error)
         else:
             resolved = outcome.resolved or Resolved(title=None)
-            await anyio.to_thread.run_sync(
+            await self.state.db.workers.run_sync(
                 self._store, link_id, resolved.title, resolved.status, None
             )
-        return await anyio.to_thread.run_sync(self.get, link_id)
+        return await self.state.db.workers.run_sync(self.get, link_id)
 
     async def refresh(self, link_id: str) -> LinkOut:
         """`POST /api/links/{id}/refresh`: fetch now; ApiError `link_fetch_failed` (502) on failure.
@@ -242,7 +242,7 @@ class LinksService:
         now = time.monotonic()
         last = self._last_refresh.get(link_id)
         if last is not None and now - last < REFRESH_COOLDOWN:
-            return await anyio.to_thread.run_sync(self.get, link_id)
+            return await self.state.db.workers.run_sync(self.get, link_id)
         self._last_refresh[link_id] = now
         link = await self._fetch_once(link_id)
         if link.fetch_error is not None:
@@ -261,7 +261,7 @@ class LinksService:
                 del self._inflight[link_id]
                 future.set_result(None)
         await asyncio.shield(running)
-        return await anyio.to_thread.run_sync(self.get, link_id)
+        return await self.state.db.workers.run_sync(self.get, link_id)
 
     def stale_ids(self, ticket_id: str) -> list[str]:
         """Links of the ticket never fetched or older than `stale_after_hours`."""
@@ -279,14 +279,17 @@ class LinksService:
         """For `BackgroundTasks`: never raises; concurrent calls for one link share one fetch."""
         try:
             await self._fetch_once(link_id)
-        except ApiError:  # the link was removed meanwhile
+        except (ApiError, WorkersClosedError):  # removed meanwhile, or shutdown won the race
             pass
         except Exception:
             logger.exception("link fetch crashed link=%s", link_id)
 
     async def refresh_stale_in_background(self, ticket_id: str) -> None:
         """Lazy refresh when a ticket is opened; never raises."""
-        ids = await anyio.to_thread.run_sync(self.stale_ids, ticket_id)
+        try:
+            ids = await self.state.db.workers.run_sync(self.stale_ids, ticket_id)
+        except WorkersClosedError:
+            return
         await asyncio.gather(*(self.fetch_in_background(i) for i in ids))
 
     def kick(self, link_id: str) -> None:
@@ -296,7 +299,15 @@ class LinksService:
         task.add_done_callback(self._tasks.discard)
 
     def _lookup_ticket(self, key: str) -> Resolved | None:
-        row = self.state.db.query_one("SELECT title, status FROM tickets WHERE key = ?", (key,))
+        # TicketPlugin schedules this callback itself. Refuse late entry at the DB boundary.
+        try:
+            finish = self.state.db.workers.reserve()
+        except WorkersClosedError:
+            return None
+        try:
+            row = self.state.db.query_one("SELECT title, status FROM tickets WHERE key = ?", (key,))
+        finally:
+            finish()
         return None if row is None else Resolved(title=row["title"], status=row["status"])
 
     def _store(

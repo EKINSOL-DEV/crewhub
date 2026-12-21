@@ -17,6 +17,7 @@ from typing import Any
 
 from crewhub_loops.db.migrate import check_opened
 from crewhub_loops.db.reading import ReadTx
+from crewhub_loops.shutdown import DatabaseWorkers
 
 _LOCK_SLEEP = 0.1
 logger = logging.getLogger(__name__)
@@ -198,6 +199,7 @@ class Database:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.workers = DatabaseWorkers()
         # CL-885: whether a write block of this connection is open (read and set only under
         # `lock`, so it is this thread's), and who opened it (`block_owner`)
         self._write_block = _WriteBlock()

@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends
 from fastapi import Request as HttpRequest
 from pydantic import Field
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.state import StateDep
@@ -66,7 +65,7 @@ def get_diff(principal: OwnerDep, state: StateDep) -> dict[str, Any]:
 @router.post("/agents/cutover/approve")
 async def approve(request: HttpRequest, principal: OwnerDep, state: StateDep) -> dict[str, Any]:
     body = await parse_capped(request, ApprovalRequest, 8 * 1024 * 1024)
-    return await run_in_threadpool(
+    return await state.db.workers.run_in_threadpool(
         cutover.approve,
         state.db,
         principal.id,
@@ -83,7 +82,7 @@ async def approve(request: HttpRequest, principal: OwnerDep, state: StateDep) ->
 @router.post("/agents/cutover")
 async def activate(request: HttpRequest, principal: OwnerDep, state: StateDep) -> dict[str, Any]:
     body = await parse_capped(request, ActivationRequest, 8 * 1024 * 1024)
-    return await run_in_threadpool(
+    return await state.db.workers.run_in_threadpool(
         cutover.activate,
         state.db,
         principal.id,

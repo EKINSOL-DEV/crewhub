@@ -21,7 +21,7 @@ def provisioner(monkeypatch):
     store = Mock()
     tick = Mock(return_value=provision.Tick())
     monkeypatch.setattr(provision, "tick", tick)
-    monkeypatch.setattr(asyncio, "to_thread", _handoff)
+    monkeypatch.setattr(provision, "run_daemon", _handoff)
     task = provision.run(Mock(), lambda: store, "example", work=work, sleep=_handoff)
     try:
         yield work, task, tick, store

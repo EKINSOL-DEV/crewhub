@@ -57,6 +57,7 @@ from crewhub_loops.auth.service import SESSION_COOKIE
 from crewhub_loops.domain import desktop_sharing, reader_log
 from crewhub_loops.ids import CROCKFORD, ID_LEN, PRINCIPAL_ID_RE, PROJECT_SLUG_RE
 from crewhub_loops.settings import Settings, normalise_origin
+from crewhub_loops.shutdown import WorkersClosedError
 
 
 # (method, path) of the only routes reachable without credentials, and the public routes whose
@@ -603,7 +604,12 @@ class AuthGuard:
             await self.app(scope, receive, send)
             return
         try:
-            principal = await anyio.to_thread.run_sync(resolve_principal, request)
+            # Resolving an existing session or key can refresh its last-use timestamp.
+            # Before lifespan startup there is no database and the resolver denies access.
+            state = getattr(request.app.state, "chl", None)
+            db = state.db if state is not None else None
+            run = anyio.to_thread.run_sync if db is None else db.workers.run_sync
+            principal = await run(resolve_principal, request)
             if principal.kind == "host":
                 if "cookie" in request.headers:  # a host key never comes with a cookie, of any name
                     await _send_error(
@@ -619,6 +625,9 @@ class AuthGuard:
                         "host_not_allowed", "A host key opens its own report route only", status=403
                     )
             request.state.principal = principal
+        except WorkersClosedError:
+            await _send_error(send, ApiError("internal_error", "Server is stopping", status=503))
+            return
         except ApiError as exc:
             # public routes with bad credentials: an anonymous caller, except a host key that came
             # with a cookie (health too): that is 400

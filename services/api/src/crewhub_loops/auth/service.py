@@ -236,16 +236,12 @@ class Acting:
 
 @dataclass
 class LoginTicket:
-    """An admitted login: its pacing key, the account looked up after admission (None for an
-    unknown or oversized id), and, on a valid device cookie, the device nonce (trusted slot).
-    Released exactly once."""
+    """An admitted login. The worker looks up the account after reserving a slot."""
 
     key: str
-    row: UserRow | None
-    known: bool
+    name: str
     oversized: bool
     device_nonce: str | None = None
-    name: str = ""
     outcome: bool | None = None
     released: bool = False
 
@@ -377,14 +373,7 @@ class AuthService:
         if not self._login_slots.acquire(blocking=False):
             self._pacer.end(key, ok=None)
             raise too_many("too many login attempts at once")
-        try:
-            row = None if oversized else self.store.get_user(name)
-        except BaseException:
-            self._login_slots.release()
-            self._pacer.end(key, ok=None)
-            raise
-        known = row is not None and row.has_password
-        return LoginTicket(key=key, row=row, known=known, oversized=oversized)
+        return LoginTicket(key=key, name=name, oversized=oversized)
 
     def _admit_trusted(self, name: str, nonce: str) -> LoginTicket:
         if not self._device_pacer.try_begin(nonce):
@@ -396,17 +385,7 @@ class AuthService:
         if busy:
             self._device_pacer.end(nonce, ok=None)
             raise too_many("too many login attempts at once")
-        try:
-            row = self.store.get_user(name)
-        except BaseException:
-            with self._ticket_lock:
-                self._trusted_users.discard(name)
-            self._device_pacer.end(nonce, ok=None)
-            raise
-        known = row is not None and row.has_password
-        return LoginTicket(
-            key=nonce, row=row, known=known, oversized=False, device_nonce=nonce, name=name
-        )
+        return LoginTicket(key=nonce, name=name, oversized=False, device_nonce=nonce)
 
     def release_login(self, ticket: LoginTicket) -> None:
         """Free the ticket's slot and in-flight mark, recording the outcome. Idempotent."""
@@ -451,9 +430,11 @@ class AuthService:
     def _login_admitted(
         self, ticket: LoginTicket, password: str, user_agent: str | None
     ) -> tuple[UserRow, str]:
-        row = ticket.row
+        # A lookup can wait on the shared SQLite lock. Keep it with the verification,
+        # after pacing and admission have selected the dedicated worker pool.
+        row = None if ticket.oversized else self.store.get_user(ticket.name)
         rehash: str | None = None
-        ok = self.check_password(row if ticket.known else None, password)
+        ok = self.check_password(row if row is not None and row.has_password else None, password)
         if ok and row is not None and self.hasher.check_needs_rehash(row.password_hash or ""):
             rehash = self._hash(password)
         if not ok or row is None:

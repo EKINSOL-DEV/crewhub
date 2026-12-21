@@ -625,7 +625,7 @@ def test_a_cancelled_request_still_commits_and_reconciles_as_one_step(
                 await release.wait()
             return fn(*args, **kwargs)
 
-        monkeypatch.setattr(asyncio, "to_thread", in_memory)
+        monkeypatch.setattr(db.workers, "offload", in_memory)
         port = FakeSharing()
         port.listening = True
         off = asyncio.create_task(_unsplit(_change(state, port, OWNER_ID, OWNER_ID, None)))
@@ -736,7 +736,7 @@ def test_close_all_marks_every_port_before_it_waits_for_any_of_them(
             release.set()
             await finish(port)
 
-        monkeypatch.setattr(asyncio, "to_thread", read)
+        monkeypatch.setattr(sharing_port, "run_daemon", read)
         monkeypatch.setattr(sharing_port.SharingPort, "finish_shutdown", finish_after_marking)
         tasks = [asyncio.create_task(port.reconcile(lambda: True)) for port in (first, second)]
         await both_reading.wait()

@@ -28,6 +28,7 @@ def test_final_flush_never_waits_for_a_database_worker(monkeypatch, safe, idle, 
     db, flush = Mock(), Mock()
     warn = Mock()
     monkeypatch.setattr(main.reader_log, "warn_unflushed", warn)
+    db.lock_held.return_value = False
     db.lock.acquire.return_value = idle
     monkeypatch.setattr(main.reader_log, "flush", flush)
     main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=seconds), safe=safe)

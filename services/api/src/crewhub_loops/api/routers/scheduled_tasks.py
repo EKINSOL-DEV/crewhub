@@ -22,7 +22,6 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import read_capped_body
 from crewhub_loops.api.errors import ApiError
@@ -118,7 +117,7 @@ async def put_settings(
     version = body.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 0:
         raise _body_invalid("version", "version is the number you read (0 when never set)")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         service.put_settings,
         state.db,
         state.bus,
@@ -147,7 +146,7 @@ async def post_task(
     slug: str, request: Request, principal: AdminDep, state: StateDep
 ) -> ScheduledTaskResponse:
     raw = await _json_body(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.create_task,
         state.db,
         state.bus,
@@ -190,7 +189,7 @@ async def post_proposal(
         raise _body_invalid("", "The body is not JSON") from None
     if not isinstance(body, dict) or set(body) - {"task", "reason", "changeOf"}:
         raise _body_invalid("", "Send {task, reason, changeOf?}")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.propose,
         state.db,
         state.bus,
@@ -210,7 +209,7 @@ async def open_proposal(
 ) -> ScheduledTaskResponse:
     """S3: an admin turns a proposal into a DRAFT (never `on`)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.open_proposal,
         state.db,
         state.bus,
@@ -228,7 +227,7 @@ async def decline_proposal(
 ) -> ScheduledTaskResponse:
     """S3: an admin declines a proposal (kept as history, never listed)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.decline_proposal,
         state.db,
         state.bus,
@@ -252,7 +251,7 @@ async def put_task(
     version = raw.pop("version", None) if isinstance(raw, dict) else None
     if isinstance(version, bool) or not isinstance(version, int):
         raise _body_invalid("version", "version is required: the number you read")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.update_task,
         state.db,
         state.bus,
@@ -274,7 +273,7 @@ async def delete_task(
     state: StateDep,
     version: Annotated[int, Query(ge=1)],
 ) -> ScheduledTaskResponse:
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.delete_task,
         state.db,
         state.bus,

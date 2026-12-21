@@ -62,8 +62,10 @@ async def get_sharing(
     state: Annotated[AppState, Depends(get_state)],
 ) -> SharingOut:
     _owner_session(principal)
-    await asyncio.to_thread(require_owner, state.db, principal.id, state.settings.owner_user_id)
-    return await asyncio.to_thread(_out, request.app.state.sharing, state)
+    await state.db.workers.offload(
+        require_owner, state.db, principal.id, state.settings.owner_user_id
+    )
+    return await state.db.workers.offload(_out, request.app.state.sharing, state)
 
 
 @router.put("/desktop/sharing")
@@ -79,7 +81,7 @@ async def put_sharing(
     if state.settings.service_profile and body.host is not None:
         # CL-536 §2/§6a: the same guard as at install, BEFORE anything is stored or bound: the
         # policy for BOTH ports and the Tailscale Serve mapping
-        problems = await asyncio.to_thread(service_profile.sharing_problems, state.settings)
+        problems = await state.db.workers.offload(service_profile.sharing_problems, state.settings)
         if problems:
             raise ApiError("conflict", f"Sharing cannot be switched on: {problems[0]}", status=409)
     # The stored write and the reconcile that follows it are ONE step (CL-356, the outside review
@@ -137,7 +139,7 @@ async def _change(
     """The write, then the reconcile: the port ends as the database says whatever happens
     between."""
     wanted = partial(desktop_sharing.wanted, state.db)
-    await asyncio.to_thread(
+    await state.db.workers.offload(
         desktop_sharing.set_host,
         state.db,
         state.bus,
@@ -148,7 +150,7 @@ async def _change(
     try:
         await sharing.reconcile(wanted)
     except OSError as exc:  # the sharing port is taken: sharing stays off, nothing is half done
-        await asyncio.to_thread(
+        await state.db.workers.offload(
             desktop_sharing.set_host,
             state.db,
             state.bus,
@@ -163,4 +165,4 @@ async def _change(
             "sharing was not switched on",
             status=409,
         ) from exc
-    return await asyncio.to_thread(_out, sharing, state)
+    return await state.db.workers.offload(_out, sharing, state)

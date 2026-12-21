@@ -8,7 +8,6 @@ credentials (`api/security.py`); the Host/Origin guard still applies to both.
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -24,7 +23,7 @@ from crewhub_loops.auth.device import DEVICE_COOKIE_NAME, DEVICE_COOKIE_PATH, DE
 from crewhub_loops.auth.service import MAX_CONCURRENT_VERIFIES, SESSION_COOKIE, SESSION_TTL_DAYS
 from crewhub_loops.auth.setup import SetupService
 from crewhub_loops.auth.setup_token import TOKEN_RE
-from crewhub_loops.contracts.auth import LoginResponse
+from crewhub_loops.contracts.auth import LoginResponse, PrincipalOut
 from crewhub_loops.contracts.common import Request as RequestModel
 from crewhub_loops.domain import setup_lead
 
@@ -89,20 +88,21 @@ async def setup_admin(
     state: Annotated[AppState, Depends(get_state)],
 ) -> JSONResponse:
     body = await parse_capped(request, SetupAdminRequest, MAX_SETUP_BODY_BYTES)
-    user, token = await asyncio.wrap_future(
-        _POOL.submit(
-            partial(
-                service.create_admin,
-                body.token,
-                body.id,
-                body.name,
-                body.password,
-                user_agent=request.headers.get("user-agent"),
-            )
+    user_agent = request.headers.get("user-agent")
+
+    def create() -> tuple[PrincipalOut, str]:
+        user, token = service.create_admin(
+            body.token,
+            body.id,
+            body.name,
+            body.password,
+            user_agent=user_agent,
         )
-    )
+        return _user_out(user, state), token
+
+    user, token = await asyncio.wrap_future(state.db.workers.submit(_POOL, create))
     secure = cookie_secure(request, state.settings.cookie_secure)
-    response = JSONResponse(LoginResponse(user=_user_out(user, state)).dump(), status_code=201)
+    response = JSONResponse(LoginResponse(user=user).dump(), status_code=201)
     response.set_cookie(
         SESSION_COOKIE,
         token,

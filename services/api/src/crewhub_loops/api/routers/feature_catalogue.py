@@ -19,7 +19,6 @@ Features card still call them, and a lead's delegated write still goes through
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
@@ -123,4 +122,6 @@ async def put_feature_state(
     if system in feature_switch.ADMIN_AT_THE_DOOR and not principal.is_admin:
         raise ApiError("forbidden", "Admin only")
     body = await parse_capped(request, PutFeatureStateRequest, MAX_SWITCH_BODY_BYTES)
-    return await run_in_threadpool(_switch_and_read, state, slug, feature_id, body, principal)
+    return await state.db.workers.run_in_threadpool(
+        _switch_and_read, state, slug, feature_id, body, principal
+    )

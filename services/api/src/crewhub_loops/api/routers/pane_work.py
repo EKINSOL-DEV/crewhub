@@ -18,7 +18,6 @@ strictly (422).
 
 from typing import Annotated
 
-import anyio
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import ValidationError
 
@@ -60,7 +59,7 @@ async def pane_work(
     """A POST because a host key's routes carry no query string: the body holds `boot`, the host
     process's own token (a new one means it restarted and keeps no claimed send)."""
     response.headers.update(NO_STORE)
-    leases, items = await anyio.to_thread.run_sync(pane_service.poll, state, host.id, body.boot)
+    leases, items = await state.db.workers.run_sync(pane_service.poll, state, host.id, body.boot)
     return PaneWorkResponse(leases=leases, items=[PaneWorkOut.model_validate(i) for i in items])
 
 
@@ -75,7 +74,7 @@ async def answer_pane_work(
         raise ApiError(
             "validation_error", "The answer does not match the wire shape", status=422
         ) from None
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         pane_service.answer,
         state,
         host.id,
@@ -100,7 +99,7 @@ async def check_lease(
     """With `work` (before each dispatch of a send) the item must be this lease's, claimed, in
     time, and input on."""
     response.headers.update(NO_STORE)
-    ok = await anyio.to_thread.run_sync(
+    ok = await state.db.workers.run_sync(
         pane_service.check, state, host.id, lease_id, None if body is None else body.work
     )
     return PaneCheckOut(word="ok" if ok else "ended")

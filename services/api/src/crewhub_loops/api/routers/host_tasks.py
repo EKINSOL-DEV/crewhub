@@ -12,7 +12,6 @@ answer echoes the body, and the body is never logged."""
 
 from typing import Annotated
 
-import anyio
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import ValidationError
 
@@ -51,7 +50,7 @@ HostDep = Annotated[Principal, Depends(require_host)]
 
 @router.get("/hosts/{host_id}/tasks")
 async def read_tasks(host_id: str, host: HostDep, state: StateDep) -> HostTasksResponse:
-    rows = await anyio.to_thread.run_sync(host_tasks.claim_for_host, state.db, host.id)
+    rows = await state.db.workers.run_sync(host_tasks.claim_for_host, state.db, host.id)
     return HostTasksResponse(tasks=[HostTaskOut.model_validate(r) for r in rows])
 
 
@@ -66,7 +65,7 @@ async def answer_task(
         raise ApiError(
             "validation_error", "The answer does not match the wire shape", status=422
         ) from None
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         host_tasks.answer,
         state.db,
         state.bus,
