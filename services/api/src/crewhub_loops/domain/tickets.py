@@ -3,12 +3,14 @@
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
+from crewhub_loops.auth.permission_transitions import actions_for_create
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import subtasks, table_sort, ticket_kind
@@ -20,6 +22,7 @@ from crewhub_loops.domain.common import (
     decode_cursor,
     encode_cursor,
     is_project_lead,
+    is_tutorial_project,
     judged_last,
     load_party,
     require_assignable,
@@ -37,7 +40,7 @@ from crewhub_loops.domain.routing import (
 )
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize
+from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
 from crewhub_loops.ids import new_ticket_id, parse_ticket_ref
 from crewhub_loops.timeutil import now_iso, to_iso
 
@@ -45,6 +48,7 @@ POSITION_GAP = 1024.0
 # The subquery that keeps an archived project out of a list across projects.
 ACTIVE_PROJECTS = "SELECT id FROM projects WHERE archived_at IS NULL"
 TicketHook = Callable[[Tx, sqlite3.Row], None]
+CreationRoad = Literal["release.draft", "milestone.members", "tutorial"]
 
 _SIMPLE_FIELDS: dict[str, HistoryField] = {"title": "title", "kind": "kind", "priority": "priority"}
 _PRINCIPAL_FIELDS: dict[str, HistoryField] = {
@@ -139,6 +143,165 @@ def template_version_of(tx: Tx, name: str) -> int:
     return int(row["version"])
 
 
+@dataclass(frozen=True, slots=True)
+class _Creation:
+    """Facts already checked by the writer that distinguish the creation routes."""
+
+    actor_id: str
+    status: str
+    road: CreationRoad | None
+    kind: str
+    assignee: str | None
+    routed: bool
+    quick: bool
+    subtask: bool
+    held: bool
+    overrides: bool
+    seeded: bool
+    has_template_or_wait: bool
+
+    def tutorial_seed(self, actor: str | None) -> bool:
+        return (
+            self.road == "tutorial"
+            and actor == "system"
+            and self.actor_id == "system"
+            and self.seeded
+            and self.routed
+            and self.assignee is None
+            and not (
+                self.quick
+                or self.held
+                or self.subtask
+                or self.overrides
+                or self.has_template_or_wait
+            )
+        )
+
+    def base_action(
+        self, actor: str | None, project: sqlite3.Row, labels: list[sqlite3.Row]
+    ) -> str | None:
+        """A conflicting combination of routes has no action, regardless of precedence."""
+        if actor not in ("user", "agent") or self.seeded:
+            return None
+        if self.road is None and not self.quick:
+            return "ticket.create_done" if self.status == "done" else "ticket.create"
+        if self.subtask or self.overrides or self.has_template_or_wait:
+            return None
+        if self.road == "milestone.members":
+            # Held creation has already checked Backlog and the organiser's standing.
+            valid = self.held and not self.quick and self.assignee is None
+            return "milestone.members" if valid else None
+        if actor != "user" or self.assignee != project["lead_id"] or self.held:
+            return None
+        if self.quick:
+            valid = (
+                self.road is None
+                and self.status == "backlog"
+                and self.kind == "question"
+                and self.routed
+                and not labels
+            )
+            return "ticket.quick_ask" if valid else None
+        if (
+            self.road == "release.draft"
+            and self.status == "in_progress"
+            and self.kind == "task"
+            and not self.routed
+            and len(labels) == 1
+            and labels[0]["project_id"] is None
+            and labels[0]["name"] == "release"
+        ):
+            return "release.draft"
+        return None
+
+    def actions(self, base: str | None) -> tuple[str, ...]:
+        """Check the complete status mapping against the expected creation and transition."""
+        if base is None:
+            return ()
+        if self.road is not None or self.quick:
+            return (base,)
+        expected: tuple[str, ...] = (base,)
+        if self.status == "planned":
+            expected += ("ticket.move_plan",)
+        elif self.status in ("in_progress", "review"):
+            expected += ("ticket.move_work",)
+        try:
+            actions = actions_for_create(self.status)
+        except KeyError:
+            actions = ()
+        if actions != expected:
+            note_unsupported("ticket creation")
+            return ()
+        if self.subtask:
+            actions += ("ticket.subtask",)
+        if self.held:
+            actions += ("milestone.members",)
+        if self.overrides:
+            actions += ("ticket.create_override_rules",)
+        return actions
+
+
+def _ticket_actor_kind(tx: Tx, actor_id: str) -> str | None:
+    """Every system principal, including legacy imports, is outside the user routes."""
+    try:
+        row = tx.query_one("SELECT kind FROM principals WHERE id = ?", (actor_id,))
+    except sqlite3.Error:
+        if not tx.conn.in_transaction:
+            raise  # Continuing would commit later statements individually.
+        note_unsupported("ticket actor")
+        return None
+    return None if row is None else str(row["kind"])
+
+
+def _tutorial_label_ids(tx: Tx) -> set[str]:
+    # Migration 040 inserts these global labels even without explicit labels. Existing
+    # installations can have different IDs from the defaults in migrations 017 and 040.
+    try:
+        rows = tx.query(
+            "SELECT id FROM labels WHERE project_id IS NULL"
+            " AND lower(name) IN ('smoke', 'tutorial')"
+        )
+    except sqlite3.Error:
+        if not tx.conn.in_transaction:
+            raise  # Continuing would commit later statements individually.
+        note_unsupported("tutorial labels")
+        return set()
+    return {str(row["id"]) for row in rows}
+
+
+def _creation_scope(
+    tx: Tx,
+    ticket_id: str,
+    project: sqlite3.Row,
+    labels: list[sqlite3.Row],
+    creation: _Creation,
+) -> AbstractContextManager[None]:
+    """One new ticket in its initial status and only its resolved label keys. The tutorial
+    setup route is own state. A system seed outside that route has no human action to borrow."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    tutorial = is_tutorial_project(project)
+    actor = _ticket_actor_kind(tx, creation.actor_id)
+    own = tutorial and not labels and creation.tutorial_seed(actor)
+    base = creation.base_action(actor, project, labels)
+    actions = creation.actions(base)
+    # Entry.actions matches any one action. A move, override or label alone never covers a ticket.
+    needed: tuple[str, ...] | None = None if own else ()
+    if base is not None and actions:
+        needed = (base,)
+    entries = [Entry("tickets", "insert", ticket_id, value=creation.status, actions=needed)]
+    keys = {str(label["id"]) for label in labels}
+    if tutorial:
+        keys.update(_tutorial_label_ids(tx))
+    for key in sorted(keys):
+        label_actions = needed
+        if key == AWAITING_DEPLOY_ID and actions:
+            label_actions = ("ticket.mark_ready",)
+            actions += label_actions
+        entries.append(Entry("ticket_labels", "insert", ticket_id, key=key, actions=label_actions))
+    return authorize(tx, actions, tuple(entries), own_state=own)
+
+
 def create_ticket_in_tx(
     tx: Tx,
     *,
@@ -156,6 +319,7 @@ def create_ticket_in_tx(
     seed_id: str | None = None,
     quick_ask: bool = False,
     route: bool = True,
+    creation_road: CreationRoad | None = None,
     extra: TicketHook | None = None,
     milestone_id: str | None = None,
     held: bool | None = None,
@@ -182,7 +346,8 @@ def create_ticket_in_tx(
     Key `<PROJECT KEY>-<n>` comes from `projects.next_number`. `route=False` writes no deliveries
     (the caller adds its own, e.g. a release's carrier ticket). `extra` runs with the new row (link
     creation, attachment binding). Rows, history and the `ticket.created` event are those of
-    `create_ticket`; a caller that raises rolls all of them back with its own writes.
+    `create_ticket`. A caller that raises rolls all of them back with its own writes.
+    `creation_road` identifies a dedicated caller for the journal independently of routing.
     """
     _check_title(title)
     template_version = None if template is None else template_version_of(tx, template)
@@ -232,49 +397,64 @@ def create_ticket_in_tx(
     # a plain ticket leaves the two subtask columns out (NULL): it works before migration 042 too
     subtask_columns = "" if parent_row is None else ", parent_id, sub_number"
     subtask_marks = "" if parent_row is None else ", ?, ?"
-    tx.execute(
-        "INSERT INTO tickets (id, key, project_id, number, title, body_json, body_text, kind,"  # noqa: S608
-        " status, priority, assignee_id, waiting_on_id, position, seed_id, created_by,"
-        " created_at, updated_at, status_changed_at, closed_at, milestone_id, held_at, grill"
-        f"{subtask_columns})"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
-        f"{subtask_marks})",
-        (
-            ticket_id,
-            key,
-            project_row["id"],
-            number,
-            title,
-            None if body is None else dumps(body),
-            body_text,
-            db_kind,
-            status,
-            priority,
-            assignee_id,
-            None if status == "done" else waiting_on_id,  # Done waits on nobody (CL-28)
-            top_position(
-                tx,
-                str(project_row["id"]),
-                status,
-                None if parent_row is None else str(parent_row["id"]),
-            ),
-            seed_id,
-            actor_id,
-            now,
-            now,
-            now,
-            now if status == "done" else None,
-            None if held_under is None else held_under["id"],
-            None if held_under is None else now,
-            grill,
-            *(() if parent_row is None else (parent_row["id"], sub_number)),
-        ),
+    creation = _Creation(
+        actor_id=actor_id,
+        status=status,
+        road=creation_road,
+        kind=kind,
+        assignee=assignee_id,
+        routed=route,
+        quick=quick_ask,
+        subtask=parent_row is not None,
+        held=held_under is not None,
+        overrides=bool(rule_overrides),
+        seeded=seed_id is not None,
+        has_template_or_wait=template is not None or waiting_on_id is not None,
     )
-    for label in labels:
+    with _creation_scope(tx, ticket_id, project_row, labels, creation):
         tx.execute(
-            "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
-            (ticket_id, label["id"]),
+            "INSERT INTO tickets (id, key, project_id, number, title, body_json, body_text, kind,"  # noqa: S608
+            " status, priority, assignee_id, waiting_on_id, position, seed_id, created_by,"
+            " created_at, updated_at, status_changed_at, closed_at, milestone_id, held_at, grill"
+            f"{subtask_columns})"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+            f"{subtask_marks})",
+            (
+                ticket_id,
+                key,
+                project_row["id"],
+                number,
+                title,
+                None if body is None else dumps(body),
+                body_text,
+                db_kind,
+                status,
+                priority,
+                assignee_id,
+                None if status == "done" else waiting_on_id,  # Done waits on nobody (CL-28)
+                top_position(
+                    tx,
+                    str(project_row["id"]),
+                    status,
+                    None if parent_row is None else str(parent_row["id"]),
+                ),
+                seed_id,
+                actor_id,
+                now,
+                now,
+                now,
+                now if status == "done" else None,
+                None if held_under is None else held_under["id"],
+                None if held_under is None else now,
+                grill,
+                *(() if parent_row is None else (parent_row["id"], sub_number)),
+            ),
         )
+        for label in labels:
+            tx.execute(
+                "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
+                (ticket_id, label["id"]),
+            )
     if template is not None:
         tx.execute(
             "INSERT INTO ticket_template_use (ticket_id, template_name, template_version,"
@@ -400,7 +580,9 @@ def require_may_edit_text(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
     )
 
 
-def _write_labels(tx: Tx, ticket_id: str, wanted: list[str]) -> None:
+def _write_labels(
+    tx: Tx, ticket_id: str, wanted: list[str], *, known_patch: bool
+) -> tuple[str, ...]:
     """CL-853 S4 (§2.7 item 1, case 3): the label set changes by DIFFERENCE, so an unchanged row
     (the Ready for Deploy label of a ticket whose ordinary labels are edited) is never written, and
     the journal shows only what changed. Adding or removing Ready itself is `ticket.mark_ready`'s
@@ -418,7 +600,7 @@ def _write_labels(tx: Tx, ticket_id: str, wanted: list[str]) -> None:
     entries = [entry("delete", i) for i in sorted(have - want)]
     entries += [entry("insert", i) for i in sorted(want - have)]
     actions = tuple(sorted({a for e in entries for a in (e.actions or ())}))
-    with authorize(tx, actions, tuple(entries)):
+    with authorize(tx, actions if known_patch else (), tuple(entries)):
         for label_id in sorted(have - want):
             tx.execute(
                 "DELETE FROM ticket_labels WHERE ticket_id = ? AND label_id = ?",
@@ -429,6 +611,106 @@ def _write_labels(tx: Tx, ticket_id: str, wanted: list[str]) -> None:
                 "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
                 (ticket_id, label_id),
             )
+    return actions
+
+
+_PATCH_FIELDS = {
+    "title": ("text", "ticket.edit_text"),
+    "body_json": ("text", "ticket.edit_text"),
+    "body_text": ("text", "ticket.edit_text"),
+    "kind": ("text", "ticket.set_fields"),
+    "grill": ("text", "ticket.set_fields"),
+    "priority": ("text", "ticket.set_fields"),
+    "waiting_on_id": ("wait", "ticket.set_wait"),
+    "milestone_id": ("structure", "ticket.milestone"),
+    "held_at": ("structure", "ticket.release_held"),
+}
+_KEPT = frozenset({"parked_kept_at", "parked_kept_for"})
+_CLEARED = _KEPT | {"parked_until", "parked_reason", "parked_by", "parked_at"}
+
+
+@dataclass(frozen=True)
+class _Patch:
+    """Only fields that actually change. Labels are written separately, before the version."""
+
+    actions: tuple[str, ...]
+    groups: frozenset[str]
+
+
+def _patch_scope(
+    tx: Tx, patch: _Patch, ticket: sqlite3.Row, *, version_for: tuple[str, ...] | None = None
+) -> AbstractContextManager[None]:
+    actions, columns = patch.actions, patch.groups
+    if version_for is not None:
+        actions = tuple(sorted(set(actions).union(version_for)))
+        columns = frozenset({"bookkeeping"})
+    entry = Entry(
+        "tickets",
+        "update",
+        str(ticket["id"]),
+        columns=columns,
+        value=str(ticket["status"]),
+        required_actions=actions,
+    )
+    return authorize(tx, actions, (entry,))
+
+
+def _patch_effects(
+    tx: Tx, ticket: sqlite3.Row, actor_id: str, sets: Mapping[str, Any], *, claimed: bool
+) -> _Patch | None:
+    """The journal groups title and priority together. Determine every required action from
+    the final SQL columns first. An unknown combination leaves both statements uncovered."""
+    if not tx.write_journal_on:
+        return None
+    actor = _ticket_actor_kind(tx, actor_id)
+    if actor not in ("user", "agent"):
+        return None
+    if ("body_json" in sets) != ("body_text" in sets) or ("kind" in sets) != ("grill" in sets):
+        return None
+    if "held_at" in sets and (sets["held_at"] is not None or actor != "user"):
+        return None
+    actions, groups = set(), set()
+    for name in sets.keys() & _PATCH_FIELDS.keys():
+        group, action = _PATCH_FIELDS[name]
+        groups.add(group)
+        actions.add(action)
+    extra = sets.keys() - _PATCH_FIELDS.keys()
+    if "assignee_id" in extra:
+        extra.remove("assignee_id")
+        groups.add("assign")
+        assignee = sets["assignee_id"]
+        if claimed:
+            # The lead taking an unassigned ticket on setting a wait is part of that wait.
+            if (
+                sets.get("waiting_on_id") is None
+                or assignee != actor_id
+                or ticket["assignee_id"] is not None
+            ):
+                return None
+        else:
+            actions.add("ticket.assign")
+            if subtasks.is_subtask(ticket):
+                actions.add("ticket.subtask")
+        to_parker = assignee is not None and assignee == ticket["parked_by"]
+        if extra:
+            if ticket["parked_until"] is None:
+                return None
+            if to_parker:
+                if extra != _CLEARED or any(sets[k] is not None for k in extra):
+                    return None
+            elif (
+                extra != _KEPT
+                or sets["parked_kept_for"] != assignee
+                or sets["parked_kept_at"] is None
+            ):
+                return None
+            groups.add("park")
+        elif to_parker and ticket["parked_until"] is not None:
+            # Migration 050 clears even an expired park on return to its parker.
+            groups.add("park")
+    elif extra or claimed:
+        return None
+    return _Patch(tuple(sorted(actions)), frozenset(groups))
 
 
 def update_ticket(
@@ -577,6 +859,7 @@ def update_ticket(
                 releasing = ticket["held_at"] is not None
         if not history and not member_ops and not releasing:
             return ticket
+        claimed = False
         if (
             sets.get("waiting_on_id") is not None  # clearing the wait claims nothing
             and "assignee_id" not in changes  # an explicit assignee (even null) wins
@@ -584,6 +867,7 @@ def update_ticket(
             and ticket["archived_at"] is None
             and is_project_lead(tx, ticket, actor_id)
         ):
+            claimed = True
             sets["assignee_id"] = actor_id  # the lead that parks a ticket on someone holds it
             history.append(("assignee", None, actor_id))
 
@@ -599,19 +883,37 @@ def update_ticket(
         if releasing:
             sets["held_at"] = None
             history.append(("held", True, False))
+        patch = _patch_effects(tx, ticket, actor_id, sets, claimed=claimed)
         if sets:
             assignments = ", ".join(f"{col} = ?" for col in sets)
-            tx.execute(
-                f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
-                (*sets.values(), ticket_id),
-            )
+            with _patch_scope(tx, patch, ticket) if patch is not None else nullcontext():
+                tx.execute(
+                    f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
+                    (*sets.values(), ticket_id),
+                )
             if put_on_record and "waiting_on_id" in sets:
                 from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
 
-                waits.record_asker(tx, ticket_id, actor_id)
+                with (
+                    waits._wait_scope(tx, ticket_id, "ticket.set_wait")
+                    if patch is not None
+                    else nullcontext()
+                ):
+                    waits.record_asker(tx, ticket_id, actor_id)
+        label_actions: tuple[str, ...] = ()
         if label_change is not None:
-            _write_labels(tx, ticket_id, [str(label["id"]) for label in label_change])
-        change_ticket(tx, ticket_id, now=now)
+            label_actions = _write_labels(
+                tx,
+                ticket_id,
+                [str(label["id"]) for label in label_change],
+                known_patch=patch is not None,
+            )
+        with (
+            _patch_scope(tx, patch, ticket, version_for=label_actions)
+            if patch is not None
+            else nullcontext()
+        ):
+            change_ticket(tx, ticket_id, now=now)
         if body_revision:
             from crewhub_loops.domain import body_revisions  # noqa: PLC0415 - import cycle
 

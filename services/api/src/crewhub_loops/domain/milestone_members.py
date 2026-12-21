@@ -429,6 +429,7 @@ def create_held_ticket(
             status="backlog",
             milestone_id=milestone_id,
             held=True,
+            creation_road="milestone.members",
             extra=extra,
         )
 

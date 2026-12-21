@@ -7,7 +7,7 @@ from != to, ticket.archived, release.published = a release published, on its car
 SAME mapping as the preview; a draft's `release.created` is not one), the project's `on`
 automations of a project whose switch is ON.
 `plan()` (S2, pure) decides what each would do; this module only applies it, as the principal
-`system`, with the three closed verbs `add_label`, `ask` and `send_to`: it never calls a public
+`system`, with the closed verbs of `rules.ACTION_TYPES`: it never calls a public
 route, so it cannot do more than the list, whatever a stored rule says (the never list is refused
 again here).
 
@@ -22,8 +22,9 @@ and `Tx.emit` never records such an event as a candidate). Nothing here is a rou
 import logging
 import sqlite3
 import time
+from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.progress import checked_progress_text
@@ -33,6 +34,7 @@ from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.agent_validation import redact_copied, redact_key_like
 from crewhub_loops.domain.ticket_write import change_assignee, change_ticket
 from crewhub_loops.domain.tx import Tx, dumps
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -456,7 +458,31 @@ def _run_rule(
         return False
 
 
-# -- the three closed verbs, as `system` ------------------------------------------------------
+# -- the closed verbs, as `system` ------------------------------------------------------------
+
+
+def _ticket_scope(
+    tx: Tx,
+    ticket_id: str,
+    action: Literal["add_label", "ask", "ask_person", "send_to"],
+    *,
+    bump: bool = True,
+    touches_park: bool = False,
+) -> AbstractContextManager[None]:
+    """Observe the system action's own UPDATE, independently of the event that caused it.
+    Adding a label only bumps the ticket. Recording the asker only touches the wait."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    groups = {"bookkeeping"} if bump else set()
+    if action in ("ask", "ask_person"):
+        groups.add("wait")
+    elif action == "send_to":
+        groups.add("assign")
+        if touches_park:
+            groups.add("park")
+    actions = (action,)
+    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
+    return authorize(tx, actions, (entry,))
 
 
 def _event(
@@ -512,11 +538,15 @@ def _apply_add_label(
             "skipped": True,
             "reason": "the ticket already has the label",
         }
-    tx.execute(
-        "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
-        (ticket_id, row["id"]),
-    )
-    change_ticket(tx, ticket_id)
+    actions = ("add_label",)
+    entry = Entry("ticket_labels", "insert", ticket_id, key=str(row["id"]), actions=actions)
+    with authorize(tx, actions, (entry,)):
+        tx.execute(
+            "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
+            (ticket_id, row["id"]),
+        )
+    with _ticket_scope(tx, ticket_id, "add_label"):
+        change_ticket(tx, ticket_id)
     tx.add_history(ticket_id, SYSTEM, "labels", before, sorted([*before, label]))
     _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["labels"]})
     return {"action": "add_label", "ok": True, "detail": f"added the label {label}"}
@@ -648,7 +678,16 @@ def _apply_send_to(
             "agent": who,
             "reason": f"already assigned to {who}",
         }
-    change_assignee(tx, ticket_id, SYSTEM, who)  # CL-616: with the park's kept note
+    # Bind both possible scopes to this event's ticket. Only the chosen one is entered.
+    plain = _ticket_scope(tx, ticket_id, "send_to")
+    parked = _ticket_scope(tx, ticket_id, "send_to", touches_park=True)
+    change_assignee(
+        tx,
+        ticket_id,
+        SYSTEM,
+        who,
+        scope_for=lambda _tid, park: parked if park else plain,
+    )
     seq = _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["assignee"]})
     tx.add_delivery(
         seq, who, ticket_id, "assigned"
@@ -686,7 +725,8 @@ def _apply_ask(
     if holder is not None and holder != who and _is_person(tx, holder):
         kept = holder  # a question already waits on a person: not overwritten
     elif holder != who:
-        change_ticket(tx, ticket_id, {"waiting_on_id": who})
+        with _ticket_scope(tx, ticket_id, "ask"):
+            change_ticket(tx, ticket_id, {"waiting_on_id": who})
         tx.add_history(ticket_id, SYSTEM, "waiting_on", holder, who)
         _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["waiting_on"]})
     tx.add_delivery(
@@ -732,7 +772,16 @@ def _apply_ask_person(
         }
     text = f'Automation "{rules.display_name(rule.name)}" asks {person}: {action["question"]}'
 
-    if not waits.park_on(tx, ticket, SYSTEM, person, flag=_flag(rule)):
+    wait = _ticket_scope(tx, ticket_id, "ask_person")
+    asker = _ticket_scope(tx, ticket_id, "ask_person", bump=False)
+    if not waits.park_on(
+        tx,
+        ticket,
+        SYSTEM,
+        person,
+        flag=_flag(rule),
+        scope_for=lambda _tid, bump: wait if bump else asker,
+    ):
         return {"action": "ask_person", "ok": False, "reason": "the ticket could not wait on them"}
     _comment(tx, rule, ticket_id, text)
     # the question in the form the person's Waiting page shows: a question card (CL-312 7b, the

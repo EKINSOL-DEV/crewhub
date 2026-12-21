@@ -9,7 +9,8 @@ moves needs it, not before.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from crewhub_loops.domain.tx import Tx
@@ -52,7 +53,13 @@ def change_ticket(
 
 
 def change_assignee(
-    tx: Tx, ticket_id: str, actor_id: str, new_assignee: str | None, *, bump: bool = True
+    tx: Tx,
+    ticket_id: str,
+    actor_id: str,
+    new_assignee: str | None,
+    *,
+    bump: bool = True,
+    scope_for: Callable[[str, bool], AbstractContextManager[None]] | None = None,
 ) -> None:
     """CL-616: the assignee write of the writers that hand a ticket over by themselves (the
     membership hand-off, an automation's send-to, a release's lead change, a lead taking a ticket):
@@ -82,7 +89,14 @@ def change_assignee(
         if unchanged or to_parker
         else park.note_reassigned(tx, ticket, actor_id, new_assignee, sets)
     )
-    change_ticket(tx, ticket_id, sets, bump=bump)
+    # Scope only the UPDATE. A kept note or the return-to-parker trigger (even for an
+    # expired park) also changes the park columns of this ticket.
+    with (
+        scope_for(ticket_id, bool(notes) or (to_parker and ticket["parked_until"] is not None))
+        if scope_for is not None
+        else nullcontext()
+    ):
+        change_ticket(tx, ticket_id, sets, bump=bump)
     tx.add_history(ticket_id, actor_id, "assignee", ticket["assignee_id"], new_assignee)
     for field, old, new in notes:
         tx.add_history(ticket_id, actor_id, field, old, new)

@@ -13,6 +13,7 @@ only go into events; notes never do.
 
 import sqlite3
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,7 +31,11 @@ from crewhub_loops.domain.common import (
 )
 from crewhub_loops.domain.deliveries import settle_obsolete
 from crewhub_loops.domain.features import REGISTRY, RELEASES
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.labels import (
+    AWAITING_DEPLOY_ID,
+    AWAITING_DEPLOY_NAME,
+    clear_awaiting_deploy,
+)
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.relations import releasing
 from crewhub_loops.domain.releases import (
@@ -50,6 +55,7 @@ from crewhub_loops.domain.ticket_write import change_assignee, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.waits import enabled_person, is_person
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.richtext.profiles import href as valid_href
 from crewhub_loops.richtext.sanitize import Sanitized
 from crewhub_loops.timeutil import now_iso
@@ -156,7 +162,7 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
     label = {"id": release_id, "label": _member_label(int(release["number"]), release["version"])}
     for tid in removed:
         if get_ticket(tx, tid)["archived_at"] is not None:
-            _unarchive_member(tx, tid, actor_id, release, label)
+            _unarchive_member(tx, tid, actor_id, release, label, action="release.edit")
         tx.execute("DELETE FROM release_tickets WHERE ticket_id = ?", (tid,))
     batch_id = new_batch_id()
     for tid in added:
@@ -173,6 +179,7 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
             reason="release",
             batch_id=batch_id,
             batch_size=len(added),
+            release_action="release.edit",
             release_id=release_id,
         )
         tx.add_history(tid, actor_id, "release", None, label)
@@ -181,6 +188,12 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
             "UPDATE release_tickets SET position = ? WHERE ticket_id = ?",
             (position, member["ticket_id"]),
         )
+
+
+def _edit_scope(tx: Tx, ticket_id: str, *groups: str) -> AbstractContextManager[None]:
+    actions = ("release.edit",)
+    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
+    return authorize(tx, actions, (entry,))
 
 
 def _sync_carrier(
@@ -198,14 +211,17 @@ def _sync_carrier(
     new_title = _carrier_title(int(release["number"]), version, title)
     now = now_iso()
     if new_title != carrier["title"]:
-        tx.execute("UPDATE tickets SET title = ? WHERE id = ?", (new_title, carrier["id"]))
+        with _edit_scope(tx, str(carrier["id"]), "text"):
+            tx.execute("UPDATE tickets SET title = ? WHERE id = ?", (new_title, carrier["id"]))
         tx.add_history(str(carrier["id"]), actor_id, "title", carrier["title"], new_title)
     if members_changed:
         members = release_members(tx, str(release["id"]))
         url = f"{public_url.rstrip('/')}/p/{_slug(tx, release)}/releases/{release['id']}"
         body, text = _carrier_body(url, members, _carrier_label(int(release["number"]), version))
-        body_revisions.replace_body(tx, carrier, actor_id, body, text)
-    change_ticket(tx, str(carrier["id"]), now=now)
+        with _edit_scope(tx, str(carrier["id"]), "text"):
+            body_revisions.replace_body(tx, carrier, actor_id, body, text)
+    with _edit_scope(tx, str(carrier["id"]), "bookkeeping"):
+        change_ticket(tx, str(carrier["id"]), now=now)
 
 
 def _slug(reader: Reader, release: sqlite3.Row) -> str:
@@ -313,7 +329,14 @@ def patch_release(
             )  # fmt: skip
         if lead is not None:
             carrier = get_ticket(tx, str(release["ticket_id"]))
-            change_assignee(tx, str(carrier["id"]), actor_id, lead.id)  # CL-616: the kept note
+
+            def assign_scope(tid: str, park: bool) -> AbstractContextManager[None]:
+                groups = ["assign", "bookkeeping"]
+                if park:
+                    groups.append("park")
+                return _edit_scope(tx, tid, *groups)
+
+            change_assignee(tx, str(carrier["id"]), actor_id, lead.id, scope_for=assign_scope)
         seq = _emit_updated(tx, release, actor_id, new_revision, changed)
         if lead is not None and _made_a_delivery(tx, str(release["ticket_id"])):
             _deliver(
@@ -400,6 +423,20 @@ def withdraw_publish_request_tx(tx: Tx, release: sqlite3.Row, actor_id: str) -> 
 # -- publish --------------------------------------------------------------------------------------
 
 
+def _review_scope(tx: Tx, carrier: sqlite3.Row) -> AbstractContextManager[None]:
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = ("release.publish",)
+    tid = str(carrier["id"])
+    groups = {"move", "wait", "position", "bookkeeping"}
+    if carrier["status"] != "review" and carrier["parked_until"] is not None:
+        groups.add("park")
+    entry = Entry(
+        "tickets", "update", tid, columns=frozenset(groups), value="review", actions=actions
+    )
+    return authorize(tx, actions, (entry,))
+
+
 def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -> None:
     """The carrier ticket goes to Review, waiting on the requester: the state of any finished agent
     work. A person sets Done later. Written like a move (`ticket.moved`), so the requester is
@@ -415,14 +452,20 @@ def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -
         new_wait = requester_id if enabled_person(tx, requester_id) else None
     now = now_iso()
     position = top_position(tx, str(carrier["project_id"]), "review")
-    tx.execute(
-        "UPDATE tickets SET status = 'review', position = ?, waiting_on_id = ?, closed_at = NULL,"
-        " resolution = NULL, resolution_reason = NULL,"  # CL-89: out of Done, a rejection goes
-        " version = version + 1, updated_at = ?, status_changed_at = ? WHERE id = ?",
-        (position, new_wait, now, now, ticket_id),
-    )
+    with _review_scope(tx, carrier):
+        tx.execute(
+            "UPDATE tickets SET status = 'review', position = ?, waiting_on_id = ?,"
+            " closed_at = NULL, resolution = NULL, resolution_reason = NULL,"
+            " version = version + 1, updated_at = ?, status_changed_at = ? WHERE id = ?",
+            (position, new_wait, now, now, ticket_id),
+        )
     # leaving In progress ends "awaiting deploy" here too (a publish is a way out of In progress)
-    cleared = carrier["status"] == "in_progress" and clear_awaiting_deploy(tx, ticket_id, actor_id)
+    cleared = False
+    if carrier["status"] == "in_progress":
+        actions = ("release.publish",)
+        label = Entry("ticket_labels", "delete", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions)
+        with authorize(tx, actions, (label,)):
+            cleared = clear_awaiting_deploy(tx, ticket_id, actor_id)
     if carrier["status"] != "review":
         tx.add_history(ticket_id, actor_id, "status", carrier["status"], "review")
     if carrier["waiting_on_id"] != new_wait:

@@ -6,6 +6,7 @@ import json
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Collection, Sequence
+from contextlib import AbstractContextManager
 from types import TracebackType
 from typing import Any, Protocol
 
@@ -310,7 +311,14 @@ def is_project_lead(reader: Reader, ticket: sqlite3.Row, actor_id: str) -> bool:
     )
 
 
-def auto_assign_lead(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, bump_version: bool) -> bool:
+def auto_assign_lead(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    *,
+    bump_version: bool,
+    scope_for: Callable[[str, bool], AbstractContextManager[None]] | None = None,
+) -> bool:
     """An agent that is the project lead acts on a ticket nobody holds: it takes the ticket.
 
     Same transaction as the caller's change: assignee column, `assignee` history row and a
@@ -323,7 +331,7 @@ def auto_assign_lead(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, bump_version
     if not is_project_lead(tx, ticket, actor_id):
         return False
     ticket_id = str(ticket["id"])
-    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version)  # CL-616: kept note
+    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version, scope_for=scope_for)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,

@@ -241,6 +241,7 @@ def start(db: Database, bus: Bus | None, *, actor_id: str, config_dir: Path) -> 
                 priority=item.priority,
                 status=item.status,
                 seed_id=item.seed_id,
+                creation_road="tutorial",
             )
             tx.execute(
                 "UPDATE tutorial_run_tickets SET seeded = 1 WHERE run_id = ? AND ticket_id = ?",

@@ -237,6 +237,7 @@ def _carrier(slug: str, public_url: str):  # type: ignore[no-untyped-def]
     """A release made by the product's `create_release` (two Done members: a key-shaped title and a sha), in a project of `slug`, with an
     invented key-shaped version and title: the carrier ticket's row."""
     db = _world()
+    _person(db)  # Only a person can draft a release. The lead receives its ticket.
     if slug != "demo":
         create_project(db, slug=slug, key="LS", name="Long", lead_id="lead")
     project = db.query_one("SELECT id FROM projects WHERE slug = ?", (slug,))
@@ -255,7 +256,7 @@ def _carrier(slug: str, public_url: str):  # type: ignore[no-untyped-def]
                 (f"tk_{number}", f"X-{number}", project["id"], number, title, now, now, now),
             )
     made = releases.create_release(
-        db, None, slug, actor_id="lead", snapshot=[("tk_2", 1), ("tk_3", 1)],
+        db, None, slug, actor_id=OWNER_ID, snapshot=[("tk_2", 1), ("tk_3", 1)],
         title=f"Ship {VENDOR[1]}", version="xY7" * 12, public_url=public_url,
     )  # fmt: skip
     return db.query_one(

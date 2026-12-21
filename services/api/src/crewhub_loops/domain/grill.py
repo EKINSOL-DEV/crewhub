@@ -184,7 +184,13 @@ def post_questions(
                 paragraphs += _text(f"Recommended: {recommended}")
             body, text = _envelope(paragraphs)
             row = comments.create_comment_in_tx(
-                tx, ref, actor_id=actor_id, body=body, body_text=text, infer_wait=False
+                tx,
+                ref,
+                timestamp_action="card.ask",
+                actor_id=actor_id,
+                body=body,
+                body_text=text,
+                infer_wait=False,
             )
             tx.execute(
                 "INSERT INTO ticket_grill (question_comment_id, ticket_id, asker_id, question,"
@@ -202,7 +208,9 @@ def post_questions(
                     1 if multiple else 0,
                 ),
             )
-        if waits.park_on(tx, get_ticket(tx, str(ticket["id"])), actor_id, person):
+        if waits.park_for_question(
+            tx, get_ticket(tx, str(ticket["id"])), actor_id, person, action="card.ask"
+        ):
             tx.execute(  # CL-813: this round's ask created the wait (`_round_of_wait`)
                 "UPDATE ticket_grill SET wait_history_id = (SELECT MAX(id) FROM ticket_history"
                 " WHERE ticket_id = ? AND field = 'waiting_on') WHERE ticket_id = ? AND round = ?",
@@ -301,6 +309,7 @@ def answer(
             reply = comments.create_comment_in_tx(
                 tx,
                 ref,
+                timestamp_action="card.answer",
                 actor_id=actor_id,
                 body=body,
                 body_text=body_text,
@@ -420,7 +429,13 @@ def withdraw_round(
         # routed as usual, but it is no reply: a person who withdraws a round while another one
         # waits on them keeps that wait (`held`); the asker is told by a delivery of its own
         note = comments.create_comment_in_tx(
-            tx, ref, actor_id=actor_id, body=body, body_text=text, held=True
+            tx,
+            ref,
+            timestamp_action="card.withdraw",
+            actor_id=actor_id,
+            body=body,
+            body_text=text,
+            held=True,
         )
         _tell_asker(tx, get_ticket(tx, str(ticket["id"])), str(note["id"]), actor_id, asker_id)
         state = read(tx, ref)
@@ -523,7 +538,7 @@ def _clear_own_wait(tx: Tx, ticket: sqlite3.Row, actor_id: str, round_no: int) -
     ):
         return  # the round that put it was (partly) sent: not a withdrawn round's wait
     if waits.may_withdraw(tx, actor_id, fresh):
-        waits.clear_withdrawn(tx, fresh, actor_id)
+        waits.clear_withdrawn(tx, fresh, actor_id, action="card.withdraw")
 
 
 def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None = None) -> None:
@@ -560,6 +575,8 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
     summary = comments.create_comment_in_tx(
         tx,
         str(ticket["id"]),
+        # A withdrawal can send someone else's saved answers under their original author.
+        timestamp_action="card.answer" if reply else "card.withdraw",
         actor_id=actor_id,
         body=body,
         body_text=text,
@@ -585,8 +602,12 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
         if fresh["waiting_on_id"] is None or (
             _round_of_wait(tx, fresh) is not None and waits.may_withdraw(tx, withdrawer, fresh)
         ):
-            waits.set_wait(tx, fresh, actor_id, str(rows[0]["asker_id"]), False)
+            waits.set_wait(
+                tx, fresh, actor_id, str(rows[0]["asker_id"]), False, card_action="card.withdraw"
+            )
         return
     # the person had the ball (their comment may have cleared the wait already): the agent has it
     if fresh["waiting_on_id"] in (None, actor_id):
-        waits.set_wait(tx, fresh, actor_id, str(rows[0]["asker_id"]), False)
+        waits.set_wait(
+            tx, fresh, actor_id, str(rows[0]["asker_id"]), False, card_action="card.answer"
+        )

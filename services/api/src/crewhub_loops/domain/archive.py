@@ -109,15 +109,23 @@ def archive_preview(
     return Preview(rows, older)
 
 
+ReleaseArchiveAction = Literal["release.draft", "release.edit", "release.delete"]
+ReleaseRestoreAction = Literal["release.edit", "release.delete"]
+
+
 def _archive_scope(
-    tx: Tx, ticket_id: str, action: Literal["ticket.archive", "ticket.unarchive"]
+    tx: Tx,
+    ticket_id: str,
+    action: Literal["ticket.archive", "ticket.unarchive"] | ReleaseArchiveAction,
+    *,
+    restoring: bool = False,
 ) -> AbstractContextManager[None]:
     """One ticket, including each subtask in turn. Archiving clears the wait and its asker
     (migration 046), while restoring sets the ticket's position in its column."""
     if not tx.write_journal_on:
         return nullcontext()
     actions = (action,)
-    groups = {"bookkeeping", "structure", "wait" if action == "ticket.archive" else "position"}
+    groups = {"bookkeeping", "structure", "position" if restoring else "wait"}
     entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
     return authorize(tx, actions, (entry,))
 
@@ -131,6 +139,7 @@ def archive_ticket_tx(
     batch_id: str | None = None,
     batch_size: int | None = None,
     release_id: str | None = None,
+    release_action: ReleaseArchiveAction | None = None,
 ) -> None:
     """Archive one ticket in the caller's transaction: column, history, one `ticket.archived`.
 
@@ -139,10 +148,14 @@ def archive_ticket_tx(
     ticket_id = str(ticket["id"])
     now = now_iso()
     # Release and tutorial operations share this helper but have their own authority.
-    explicit = release_id is None and reason in ("single", "archive_all")
+    action: Literal["ticket.archive"] | ReleaseArchiveAction | None = None
+    if release_id is not None:
+        action = release_action
+    elif reason in ("single", "archive_all"):
+        action = "ticket.archive"
     with (
         releasing(tx, ticket, actor_id),  # an archived blocker counts as Done (T64)
-        _archive_scope(tx, ticket_id, "ticket.archive") if explicit else nullcontext(),
+        _archive_scope(tx, ticket_id, action) if action is not None else nullcontext(),
     ):
         change_ticket(tx, ticket_id, {"archived_at": now, "waiting_on_id": None}, now=now)
     if ticket["waiting_on_id"] is not None:
@@ -172,6 +185,7 @@ def archive_ticket_tx(
                 batch_id=batch_id,
                 batch_size=batch_size,
                 release_id=release_id,
+                release_action=release_action,
             )
 
 
@@ -274,7 +288,7 @@ def unarchive(
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()
         position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-        with _archive_scope(tx, ticket_id, "ticket.unarchive"):
+        with _archive_scope(tx, ticket_id, "ticket.unarchive", restoring=True):
             change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
         tx.add_history(ticket_id, actor_id, "archived", True, False)
         tx.emit(
@@ -296,6 +310,7 @@ def restore_subtasks(
     now: str,
     *,
     release_id: str | None = None,
+    release_action: ReleaseRestoreAction | None = None,
 ) -> None:
     """A parent that comes back from the archive (a person's unarchive, a release member removed or
     its draft deleted: every restore route) brings its archived subtasks with it, in the same
@@ -309,9 +324,12 @@ def restore_subtasks(
     ):
         child_id = str(child["id"])
         position = top_position(tx, str(child["project_id"]), str(child["status"]), parent_id)
+        action: Literal["ticket.unarchive"] | ReleaseRestoreAction | None = (
+            "ticket.unarchive" if release_id is None else release_action
+        )
         with (
-            _archive_scope(tx, child_id, "ticket.unarchive")
-            if release_id is None
+            _archive_scope(tx, child_id, action, restoring=True)
+            if action is not None
             else nullcontext()
         ):
             change_ticket(tx, child_id, {"archived_at": None, "position": position}, now=now)
