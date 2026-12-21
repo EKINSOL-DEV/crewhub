@@ -150,6 +150,21 @@ def test_the_key_reads_the_whole_installation_and_never_writes(world: World) -> 
     assert world.db.query_one("SELECT count(*) AS n FROM audit_entries")["n"] == audits
 
 
+def _finish_stream_when_idle(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let every stored event reach the real filter and stream before the clock expires."""
+    now = 0.0
+    timing = stream_module.Timing(clock=lambda: now)
+
+    async def expire(since: int, timeout: float) -> int:
+        nonlocal now
+        assert now == 0.0 and timeout > 0
+        now = timing.max_age
+        return since
+
+    monkeypatch.setattr(stream_module, "TIMING", timing)
+    monkeypatch.setattr(world.app.state.chl.bus, "wait_change", expire)
+
+
 def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,7 +189,7 @@ def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
         e["type"] for e in c.get("/api/events?after=0").json()["events"]
     ]
     world.as_key()
-    monkeypatch.setattr(stream_module, "TIMING", stream_module.Timing(max_age=0.02))
+    _finish_stream_when_idle(world, monkeypatch)
     lines = c.get("/api/events/stream?after=0", headers=h).text.splitlines()
     assert lines and "lane-watch.updated" not in str(lines)
     assert [ln for ln in lines if '"type":"team.updated"' in ln]
@@ -354,7 +369,7 @@ def test_the_key_reads_the_owners_chat_and_never_speaks(
     delivery = world.db.query_one("SELECT id FROM deliveries WHERE dm_message_id = ?", (parent,))
     assert delivery is not None
     assert not [e for e in seen if e["payload"].get("deliveryId") == delivery["id"]]  # the agent's
-    monkeypatch.setattr(stream_module, "TIMING", stream_module.Timing(max_age=0.02))
+    _finish_stream_when_idle(world, monkeypatch)
     lines = c.get(
         "/api/events/stream?types=dm.created,dm.answered&after=0", headers=h
     ).text.splitlines()
