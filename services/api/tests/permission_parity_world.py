@@ -29,12 +29,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
+import httpx
 import pytest
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.links.service import get_service as get_links
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 
@@ -635,7 +637,17 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
             )
         from crewhub_loops.domain import features
 
-        state = app.state.chl  # the deploy feature on: ready-for-deploy checks it BEFORE the caller
+        state = app.state.chl
+
+        # Ticket links resolve through the local database. Keep that real lookup and avoid
+        # building a network connection pool and loading trust roots for each local link.
+        def refuse_link_request(request: httpx.Request) -> NoReturn:
+            if watch is not None:
+                watch.network("link fetch")
+            raise AssertionError("A local ticket link tried to use HTTP")
+
+        get_links(state).fetcher.transport = httpx.MockTransport(refuse_link_request)
+        # The deploy feature is on because ready-for-deploy checks it before the caller.
         features.set_feature(
             state.db, state.bus, PROJECT, "deploy", True, revision=0, actor_id=OWNER_ID
         )
