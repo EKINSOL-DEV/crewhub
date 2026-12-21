@@ -163,10 +163,13 @@ def create_comment_in_tx(
     route: bool = True,
     held: bool = False,
     mentions: bool = True,
+    infer_wait: bool = True,
 ) -> sqlite3.Row:
     """`create_comment` inside the caller's transaction (a grill posts its questions in one).
     `mentions=False`: the text is routed to the ticket's assignee as always but its `@handles` wake
     nobody (a text that COPIES other people's words, CL-886: a handle in an answer is inert).
+    `infer_wait=False`: a round sets its own wait once for its validated addressee. Mentions in a
+    question still route normally, even when a paragraph looks like a separate ask.
     `held`: the comment answers no wait: it clears no wait and moves no Review ticket (a person's
     answer to a question of a round, kept back; the note of a withdrawn round, CL-813, which is
     still routed)."""
@@ -200,9 +203,10 @@ def create_comment_in_tx(
                 None,
                 actor_id,
             )
-        waits.ask_in_comment(
-            tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
-        )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
+        if infer_wait:
+            waits.ask_in_comment(
+                tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
+            )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
     elif (
         actor.kind == "user" and route and not held
     ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
