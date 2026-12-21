@@ -483,7 +483,7 @@ def comment_routes(
     return route_report_comment(
         actor=require_party(tx, actor_id),
         author=load_party(tx, report["author_id"]),
-        mentioned=mentioned_parties(tx, body_text, body),  # type: ignore[arg-type]
+        mentioned=mentioned_parties(tx, body_text, body, report=True),  # type: ignore[arg-type]
         lead=load_party(tx, None if project is None else str(project["lead_id"])),
         report_deleted=report["deleted_at"] is not None,
     )

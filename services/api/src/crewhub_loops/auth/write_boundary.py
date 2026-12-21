@@ -155,9 +155,7 @@ class Verdict:
 
 
 MENTION_TEXT_MAX = 20_000  # characters of one body that are searched
-MENTION_JSON_MAX = (
-    60_000  # a body's JSON is parsed only up to this size; beyond it the text decides
-)
+MENTION_JSON_MAX = 60_000  # larger comment documents cannot establish which words were copied
 MENTION_COMMENTS_WINDOW = 200  # the newest comments that are searched at all
 MENTION_COMMENTS_MAX = 20  # of those, at most this many matching ones are read
 # worst case per outsider COMMENT write, in CHARACTERS (not bytes: a character is up to 4 bytes):
@@ -170,23 +168,23 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     """(was `agent_id` @mentioned on this ticket, was the search bounded). Evidence is the TEXT
     of the bodies (a mention is plain `@handle` text outside code: there is no mention node and no
     mention table), never the deliveries a mention made. Only comment roads ask (a mention is a
-    comment-only standing). A grill SUMMARY (`grill_summaries`, by comment id and ticket) is never
-    evidence, not even after an edit: it copies others' words (CL-886); a real mention belongs in
-    its own comment. It still COUNTS in the window and the cap, exactly as on develop. Bounded: the
+    comment-only standing). A system-authored comment or a grill SUMMARY (`grill_summaries`, by
+    comment id and ticket) is never evidence, even after an edit. These comments still count
+    in the window and cap. A copied label or quote cannot grant standing either. Bounded: the
     ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
     `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`."""
-    from crewhub_loops.domain.routing import extract_mention_handles
+    from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
 
     needle = "@" + agent_id
     bounded = False
-    candidates: list[tuple[str, Any]] = []
+    candidates: list[tuple[str, Any, bool]] = []
     body = str(ticket["body_text"] or "")
     if len(body) > MENTION_TEXT_MAX:
         bounded = True
     if needle in body[:MENTION_TEXT_MAX]:
         raw = ticket["body_json"]
         use = raw if isinstance(raw, str) and len(raw) <= MENTION_JSON_MAX else None
-        candidates.append((body[:MENTION_TEXT_MAX], use))
+        candidates.append((body[:MENTION_TEXT_MAX], use, False))
     # ONE query. `idx_comments_ticket (ticket_id, created_at)` serves "this ticket, newest first":
     # the scan walks it backwards and stops after `MENTION_COMMENTS_WINDOW + 1` qualifying rows (no
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
@@ -196,10 +194,11 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
         "SELECT n, CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
         " CASE WHEN n > ? THEN NULL ELSE length(body_text) END AS full_length,"
         " CASE WHEN n <= ? AND length(body_json) <= ? THEN body_json END AS j,"
-        " EXISTS (SELECT 1 FROM grill_summaries g WHERE g.comment_id = o.id"
-        "         AND g.ticket_id = ?) AS summary FROM ("
-        "  SELECT id, body_text, body_json, row_number() OVER (ORDER BY created_at DESC) AS n"
-        "  FROM (SELECT id, body_text, body_json, created_at FROM comments"
+        " author_id = 'system' OR EXISTS (SELECT 1 FROM grill_summaries g WHERE g.comment_id = o.id"
+        "         AND g.ticket_id = ?) AS generated FROM ("
+        "  SELECT id, author_id, body_text, body_json,"
+        "         row_number() OVER (ORDER BY created_at DESC) AS n"
+        "  FROM (SELECT id, author_id, body_text, body_json, created_at FROM comments"
         "        WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
         "        ORDER BY created_at DESC LIMIT ?)) o"
         " WHERE n > ? OR instr(substr(body_text, 1, ?), ?) > 0 LIMIT ?",
@@ -227,16 +226,24 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             continue
         if int(row["full_length"]) > MENTION_TEXT_MAX:
             bounded = True
-        if row["summary"]:
-            continue  # a grill summary copies others' words: it counted above, it is no evidence
-        candidates.append((str(row["t"]), row["j"]))
-    for text, raw in candidates:
+        if row["generated"]:
+            continue  # generated comments still count towards both limits
+        if row["j"] is None:
+            bounded = True  # plain text would re-activate quoted or copied handles
+            continue
+        candidates.append((str(row["t"]), row["j"], True))
+    for text, raw, comment in candidates:
         try:
             envelope = json.loads(raw) if isinstance(raw, str) else None
-            doc = envelope.get("doc") if isinstance(envelope, dict) else None
         except ValueError:
-            doc = None
-        if agent_id in extract_mention_handles(text, doc):
+            envelope = None
+        doc = envelope.get("doc") if isinstance(envelope, dict) else None
+        handles = (
+            comment_mention_handles(text, envelope)
+            if comment
+            else extract_mention_handles(text, doc)
+        )
+        if agent_id in handles:
             return True, bounded
     return False, bounded
 

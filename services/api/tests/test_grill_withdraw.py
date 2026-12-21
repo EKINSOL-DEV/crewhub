@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from comment_notices import has_mention
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
@@ -423,6 +424,184 @@ def _summary_id(client: TestClient, key: str) -> str:
     return str(found["id"])
 
 
+def test_a_summary_does_not_notify_a_person_named_inside_code(client: TestClient) -> None:
+    key = _press_ticket(client)
+    _ask(client, key, PRESS_LEAD, ["Which example?"])
+    _rich_answer(client, key, 1, "Use `@member-a` as the example.")
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert not has_mention(db, _summary_id(client, key), MEMBER.id)
+
+
+def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crewhub_loops.auth import write_boundary
+
+    key = _press_ticket(client, assignee="catalog-lead")
+    markdown = (
+        "> Earlier @press-lead @member-a @outsider-a\n\n"
+        "Please check @loop-lead @member-b @outsider-b"
+    )
+    said = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": markdown})
+    assert said.status_code == 201
+    comment = said.json()["comment"]
+    assert comment["bodyMarkdown"] == markdown
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    routes = db.query(
+        "SELECT recipient_id, reason FROM deliveries WHERE comment_id = ? ORDER BY recipient_id",
+        (comment["id"],),
+    )
+    assert [tuple(row) for row in routes] == [("catalog-lead", "comment"), ("loop-lead", "mention")]
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _standing(client, key, "outsider-b") == (True, "mention")
+    assert not has_mention(db, comment["id"], MEMBER.id)
+    assert has_mention(db, comment["id"], "member-b")
+    # When the doc is too big, the judge must not revive the quote from plain text.
+    monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 1)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def test_an_ordinary_author_cannot_suppress_mentions_with_copy_metadata(client: TestClient) -> None:
+    from crewhub_loops.richtext.markdown_in import markdown_to_doc
+
+    key = _press_ticket(client, assignee="catalog-lead")
+    body = {
+        "v": 1,
+        "profile": "ticket",
+        "doc": markdown_to_doc("Please review @member-a and @outsider-a"),
+        "copiedHandles": ["member-a", "outsider-a"],
+    }
+    said = client.post(f"/api/tickets/{key}/comments", json={"body": body})
+    assert said.status_code == 201
+    comment = said.json()["comment"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert has_mention(db, comment["id"], MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (True, "mention")
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_choosing_an_existing_label_does_not_repeat_its_mention(
+    client: TestClient, multiple: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crewhub_loops.auth import write_boundary
+
+    key = _press_ticket(client)
+    label = "Example `@member-a` and @outsider-a"
+    question = {"question": "Which?", "options": [label, "Other"], "multiple": multiple}
+    _ask(client, key, PRESS_LEAD, [question, "Later?"])
+    as_(client, PERSON)
+    answer = {"chosen": [label], "bodyMarkdown": "Ask @member-b"} if multiple else {"text": label}
+    saved = client.post(f"/api/tickets/{key}/grill/1/answer", json=answer)
+    assert saved.status_code == 200, saved.text
+    reply = saved.json()["grill"]["questions"][0]["answerCommentId"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    question_row = saved.json()["grill"]["questions"][0]
+    assert question_row["answer"] == (label + "\nAsk @member-b" if multiple else label)
+    assert set(question_row["answerBody"]) == {"v", "profile", "doc"}
+    assert db.query("SELECT id FROM deliveries WHERE comment_id = ?", (reply,)) == []
+    if multiple:
+        assert has_mention(db, reply, "member-b")
+    assert not has_mention(db, reply, MEMBER.id)
+    # Only the original question grants standing. Narrow the window to the held reply.
+    assert _standing(client, key, "outsider-a") == (True, "mention")
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_WINDOW", 1)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def test_an_unchanged_edit_keeps_a_copied_label_inert_but_a_typed_answer_can_replace_it(
+    client: TestClient,
+) -> None:
+    key = _press_ticket(client)
+    label = "Include @member-a"
+    _ask(client, key, PRESS_LEAD, [{"question": "Who?", "options": [label, "Other"]}, "Later?"])
+    as_(client, PERSON)
+    saved = client.post(f"/api/tickets/{key}/grill/1/answer", json={"text": label})
+    assert saved.status_code == 200
+    question = saved.json()["grill"]["questions"][0]
+    reply = question["answerCommentId"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert not has_mention(db, reply, MEMBER.id)
+
+    unchanged = client.patch(f"/api/comments/{reply}", json={"body": question["answerBody"]})
+    assert unchanged.status_code == 200
+    assert unchanged.json()["comment"]["editedAt"] is None
+    assert not has_mention(db, reply, MEMBER.id)
+
+    _rich_answer(client, key, 1, label)
+    assert has_mention(db, reply, MEMBER.id)
+
+
+def test_editing_a_copied_label_preserves_it_and_only_addresses_new_mentions(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crewhub_loops.auth import write_boundary
+
+    key = _press_ticket(client)
+    label = "Include @member-a and @outsider-a"
+    _ask(client, key, PRESS_LEAD, [{"question": "Who?", "options": [label, "Other"]}, "Later?"])
+    as_(client, PERSON)
+    saved = client.post(f"/api/tickets/{key}/grill/1/answer", json={"text": label})
+    assert saved.status_code == 200
+    reply = saved.json()["grill"]["questions"][0]["answerCommentId"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    # Judge the held reply alone, without the original question.
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_WINDOW", 1)
+
+    def edit(markdown: str) -> None:
+        updated = client.patch(f"/api/comments/{reply}", json={"bodyMarkdown": markdown})
+        assert updated.status_code == 200
+        assert set(updated.json()["comment"]["body"]) == {"v", "profile", "doc"}
+
+    formatted = "**Include** @member-a and @outsider-a"
+    edit(formatted)
+    assert not has_mention(db, reply, MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+    extended = (
+        formatted + "\n\nAsk @member-b and @outsider-b. Example: `@member-a`\n\n> @outsider-a"
+    )
+    edit(extended)
+    assert not has_mention(db, reply, MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert has_mention(db, reply, "member-b")
+    assert _standing(client, key, "outsider-b") == (True, "mention")
+
+    edit(extended + "\n\nPlease check @member-a and @outsider-a")
+    assert has_mention(db, reply, MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (True, "mention")
+
+    # Removing that sentence leaves just the copied label, code and quote.
+    edit(extended)
+    assert not has_mention(db, reply, MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def test_a_mixed_answer_can_address_the_same_person_as_its_label(client: TestClient) -> None:
+    key = _press_ticket(client)
+    label = "Include @member-a and notify @member-a"
+    _ask(
+        client,
+        key,
+        PRESS_LEAD,
+        [{"question": "Who?", "options": [label, "Other"], "multiple": True}],
+    )
+    as_(client, PERSON)
+    response = client.post(
+        f"/api/tickets/{key}/grill/1/answer",
+        json={"chosen": [label], "bodyMarkdown": "Please check @member-a"},
+    )
+    assert response.status_code == 200
+    reply = response.json()["grill"]["questions"][0]["answerCommentId"]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert has_mention(db, reply, MEMBER.id)
+    assert not has_mention(db, _summary_id(client, key), MEMBER.id)
+
+    # Both occurrences in the label were copied even when the answer named them too.
+    edited = client.patch(f"/api/comments/{reply}", json={"bodyMarkdown": label})
+    assert edited.status_code == 200
+    assert not has_mention(db, reply, MEMBER.id)
+
+
 def test_a_summary_never_gives_standing_to_a_handle_in_a_copied_answer(client: TestClient) -> None:
     """The summary copies the person's words as plain text, so a handle the person set in CODE is
     live in the stored summary. The write boundary's JUDGE reads stored text, so the summary itself
@@ -453,8 +632,7 @@ def test_a_summary_never_gives_standing_to_a_handle_in_a_copied_answer(client: T
 def test_a_summary_too_long_for_the_judges_json_reading_gives_no_standing_either(
     client: TestClient,
 ) -> None:
-    """Above 60,000 characters the judge reads the plain text instead of the doc (which is where
-    a code mark would have been)."""
+    """A summary remains inert even if the judge cannot read its full document."""
     key = _press_ticket(client, assignee="catalog-lead")
     as_(client, PRESS_LEAD)
     posted = client.post(

@@ -125,6 +125,42 @@ def test_a_feature_reaches_only_the_commands_it_declared_here_and_while_the_unit
     ]
 
 
+@pytest.mark.parametrize(
+    "text", ["Saved greeting: hello `@ada`", "Example:\n\n    @ada", "Example:\n\n\t@ada"]
+)
+def test_a_plugin_copying_a_greeting_does_not_notify_the_named_person(
+    project_db: Any, text: str
+) -> None:
+    from comment_notices import has_mention
+
+    d = dispatcher(Registration("aa", commands=("comment.create",)))
+    with write_tx(project_db, None) as tx:
+        key = create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")["key"]
+        row = (
+            unit(d, tx, "aa")
+            .commands("aa", LEADER, PROJECT)
+            .execute("comment.create", ref=key, text=text)
+        )
+    assert "@ada" in row["body_text"]
+    assert not has_mention(project_db, row["id"], "ada")
+
+
+def test_a_plugin_can_still_address_someone_outside_its_example(project_db: Any) -> None:
+    from comment_notices import has_mention
+
+    d = dispatcher(Registration("aa", commands=("comment.create",)))
+    text = "Example: `@ada`. Please review @ada"
+    with write_tx(project_db, None) as tx:
+        key = create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")["key"]
+        row = (
+            unit(d, tx, "aa")
+            .commands("aa", LEADER, PROJECT)
+            .execute("comment.create", ref=key, text=text)
+        )
+    assert row["body_text"] == text
+    assert has_mention(project_db, row["id"], "ada")
+
+
 def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
     project_db: Any,
 ) -> None:

@@ -67,5 +67,6 @@ def register(ctx: Any) -> None:
             ref,
             actor_id=principal.id,
             text=f"Hello from the hello plugin: {greeting_of(project_id).text}",
+            copied=True,
         )
         return {"commentId": str(row["id"])}
