@@ -65,7 +65,7 @@ def require_fresh(root: Path, *, service=False) -> None:
     claim = root / ".service-claim"
     require(
         not claim.exists() and not claim.is_symlink(),
-        "another smoke check claimed this installation's service; nothing changed",
+        "This service is already claimed, so retry with a fresh disposable installation.",
     )
     if service:
         orphan = root / ".service-orphan.plist"
