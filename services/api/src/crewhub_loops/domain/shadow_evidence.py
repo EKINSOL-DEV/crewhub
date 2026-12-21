@@ -1,5 +1,4 @@
-"""CL-859 W3e-1: the writers of the shadow's evidence (`119_builtin_shadow.sql`), DORMANT: nothing
-calls them yet.
+"""CL-859 W3e: the shadow's evidence and its comparison window (`119_builtin_shadow.sql`).
 
 A shadow compares a built-in's answer with core's on the same frozen facts and RECORDS what it
 saw; it never acts on it. These
@@ -371,3 +370,57 @@ def window(reader: Reader, running: int | None = None) -> Window:
     if not run:
         return Window(None, every, tuple(failed))
     return Window(min(run), tuple(p for p in every if p not in seen), tuple(failed))
+
+
+def _marker(reader: Reader, running: int, written: int) -> tuple[int, int, int, int] | None:
+    """One statement covers every input that can change the window. Boots and taints
+    are append-only, a clean stop is set once and counters only increase (migration 119).
+    Include skips in the total, while counting only the worker's answers against written."""
+    latest = reader.query_one(
+        "SELECT boot_id, stopped_at,"
+        " (SELECT COUNT(*) FROM builtin_shadow_boots) AS boots,"
+        " (SELECT COUNT(stopped_at) FROM builtin_shadow_boots) AS stops,"
+        " (SELECT COUNT(*) FROM builtin_shadow_taints"
+        " WHERE feature_id = 'watchdog-nudge') AS taints,"
+        " (SELECT COALESCE(SUM(count), 0) FROM builtin_shadow"
+        " WHERE feature_id = 'watchdog-nudge') AS total,"
+        " (SELECT COALESCE(SUM(count), 0) FROM builtin_shadow"
+        " WHERE feature_id = 'watchdog-nudge' AND boot_id = ? AND outcome != 'skipped') AS written"
+        " FROM builtin_shadow_boots ORDER BY boot_id DESC LIMIT 1",
+        (running,),
+    )
+    if (
+        latest is None
+        or latest["boot_id"] != running
+        or latest["stopped_at"] is not None
+        or latest["written"] != written
+    ):
+        return None
+    return latest["boots"], latest["stops"], latest["taints"], latest["total"]
+
+
+def observed_window(reader: Reader, running: int, written: int) -> Window | None:
+    """Bracket the failure scan. A lagging reader can catch up between statements.
+    Reject evidence that changed or did not match the live boot throughout the scan."""
+    before = _marker(reader, running, written)
+    if before is None:
+        return None
+    evidence = window(reader, running)
+    if _marker(reader, running, written) != before:
+        return None
+
+    # Only known labels leave the reader. A failure under an unknown label still blocks.
+    failed: list[tuple[str, str, str]] = []
+    for hook, kind, outcome in evidence.failed:
+        if (hook, kind) == ("", "taint"):
+            reason = outcome if outcome in TAINT_REASONS else "worker_failed"
+            failed.append(("", "taint", reason))
+            continue
+        if hook not in REQUIRED_COVERAGE:
+            hook = "other"
+        if kind not in REQUIRED_COVERAGE.get(hook, ()) and not (
+            hook == "on_planned_scan" and kind in _PLANNED_COVERAGE
+        ):
+            kind = "other"
+        failed.append((hook, kind, outcome if outcome in OUTCOMES else "error"))
+    return Window(evidence.start_boot, evidence.missing, tuple(failed))

@@ -1,4 +1,4 @@
-"""CL-859 W3e-1: the evidence tables, their writers and the shadow's worker (dormant: nothing calls them yet).
+"""CL-859 W3e: the evidence tables, their writers, the shadow's worker and its observation.
 
 In memory: a database of its own per test, a fake clock, an injected `evaluate`, Events instead of sleeps. The one
 real thread is the worker, and every test that starts it also stops it."""
@@ -25,7 +25,7 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import Allow, Deny, Eligibility, EligibleItem
 from crewhub_loops.settings import Settings
 from crewhub_loops.watchdog import shadow_setup
-from world_db import migrated
+from world_db import migrated, on_conn
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
 
@@ -960,6 +960,232 @@ def good_boot(db: Database, pairs: Any = EVERY) -> int:
     tick_seen(db, boot, pairs)
     finished(db, boot)
     return boot
+
+
+class EvidenceCopy(Database):
+    """The producer records the originating store as part of making an independent copy."""
+
+    def refresh(self, db: Database) -> None:
+        on_conn(db, lambda source: on_conn(self, source.backup))
+        self.shadow_source = db
+
+
+@pytest.fixture
+def observed(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[ws.Shadow, EvidenceCopy]]:
+    """One clean window and a live boot, driven synchronously. Read a frozen in-memory copy."""
+    good_boot(db)
+    shadow = ws.Shadow(db, lambda i: ok(i.core), clock=Clock())
+    shadow._boot = ev.start_boot(db)
+    shadow._state = "running"
+    monkeypatch.setattr(shadow, "worker_alive", lambda: True)
+    reader = EvidenceCopy(":memory:")
+    try:
+        reader.refresh(db)
+        yield shadow, reader
+    finally:
+        reader.close()
+
+
+def test_only_an_idle_live_worker_can_report_a_complete_window(observed, db: Database):
+    shadow, reader = observed
+    report = ws.observe(shadow, reader)
+    assert report.ready and report.evidence == ev.window(reader, shadow._boot)
+    assert not ws.observe(None, reader).ready
+    assert not ws.observe(ws.Shadow(db, lambda i: ok(i.core)), reader).ready
+    assert ws.observe(shadow, db).issue == "shared_reader"
+    with db.reading() as own:
+        assert ws.observe(shadow, own).issue == "shared_reader"
+    shadow._abandoned.set()
+    assert not ws.observe(shadow, reader).ready
+    shadow._state = "closing"
+    assert ws.observe(shadow, reader).issue == "inactive"
+    assert report.ready  # a point-in-time value
+
+
+def test_a_dead_worker_or_an_unknown_state_blocks(observed, monkeypatch: pytest.MonkeyPatch):
+    shadow, reader = observed
+    monkeypatch.setattr(shadow, "worker_alive", lambda: False)
+    report = ws.observe(shadow, reader)
+    assert report.worker and not report.worker.alive and not report.ready
+    monkeypatch.setattr(shadow._cond, "acquire", lambda blocking: False)
+    unknown = ws.observe(shadow, reader)
+    assert not unknown.ready and unknown.issue == "busy"
+
+
+def test_observation_blocks_from_admission_through_the_last_answer_and_flush(
+    observed, monkeypatch: pytest.MonkeyPatch
+):
+    shadow, reader = observed
+    snapshots = []
+    freeze, flush = ws.freeze_item, shadow._flush
+
+    def freezing(question):
+        snapshots.append(ws.observe(shadow, reader))
+        return freeze(question)
+
+    def evaluate(question):
+        snapshots.append(ws.observe(shadow, reader))
+        return ok(question.core)
+
+    def flushing(results, *, final=False):
+        if not final:
+            snapshots.append(ws.observe(shadow, reader))
+        flush(results, final=final)
+        shadow._state = "closing"  # finish the synchronous loop before it waits
+
+    monkeypatch.setattr(ws, "freeze_item", freezing)
+    monkeypatch.setattr(shadow, "_evaluate", evaluate)
+    monkeypatch.setattr(shadow, "_flush", flushing)
+    assert shadow.submit([item()])
+    snapshots.append(ws.observe(shadow, reader))
+    shadow._run()
+    assert all(not report.ready for report in snapshots)
+    assert [
+        (r.worker.submitting, r.worker.pending_items, r.worker.batch_items) for r in snapshots
+    ] == [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 1)]
+
+
+def test_a_failed_write_blocks_even_when_no_further_batch_arrives(
+    observed, monkeypatch: pytest.MonkeyPatch, db: Database
+):
+    shadow, reader = observed
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("private detail")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ev, "record_batch", fail)
+        shadow._flush([ev.Result(ws.FEATURE, "compose_nudge", "stall", "differ")])
+    report = ws.observe(shadow, reader)
+    assert report.worker.taints == ("write_failed",) and not report.ready
+    shadow._flush([])  # persist the taint, draining it from memory
+    stale = ws.observe(shadow, reader)
+    assert not stale.worker.taints and not stale.worker.healthy and not stale.ready
+    reader.refresh(db)
+    durable = ws.observe(shadow, reader)
+    assert durable.evidence.failed == (("", "taint", "write_failed"),)
+    assert not durable.ready
+
+
+def test_pending_losses_do_not_disclose_the_question_or_free_text(observed):
+    shadow, reader = observed
+    shadow.lost("unlisted", "unlisted")
+    shadow.taint("unlisted")  # type: ignore[arg-type]
+    report = ws.observe(shadow, reader)
+    assert not report.ready and report.worker.lost == 1
+    assert report.worker.taints == ("worker_failed",)
+    assert "unlisted" not in repr(report)
+
+
+def test_an_intervening_batch_or_a_stale_reader_cannot_hide_a_difference(
+    observed, monkeypatch: pytest.MonkeyPatch, db: Database
+):
+    shadow, reader = observed
+    query = reader.query_one
+
+    class DrainedError(Exception):
+        pass
+
+    def drained(*args):
+        raise DrainedError  # stop at the empty queue without sleeping or closing admission
+
+    def intervening(*args):
+        monkeypatch.setattr(reader, "query_one", query)
+        assert shadow.submit([item(kind="unlisted")])
+        with pytest.raises(DrainedError):
+            shadow._run()
+        return query(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shadow._cond, "wait", drained)
+        patch.setattr(shadow, "_evaluate", lambda i: ok(Deny(reason="different")))
+        patch.setattr(reader, "query_one", intervening)
+        changed = ws.observe(shadow, reader)
+    assert not changed.ready and changed.issue == "changed"
+    assert ws.observe(shadow, reader).issue == "stale"
+    reader.refresh(db)
+    report = ws.observe(shadow, reader)
+    assert not report.ready and report.evidence.failed == (("compose_nudge", "other", "differ"),)
+
+
+def test_matching_boot_numbers_and_counts_cannot_identify_the_store(observed):
+    shadow, reader = observed
+    assert ws.observe(shadow, reader).ready
+    # The very same rows from an unrelated store, then a reader with no provenance.
+    reader.shadow_source = reader
+    assert ws.observe(shadow, reader).issue == "foreign_reader"
+    del reader.shadow_source
+    assert ws.observe(shadow, reader).issue == "foreign_reader"
+
+
+def test_a_reader_catching_up_cannot_hide_a_difference(
+    observed, monkeypatch: pytest.MonkeyPatch, db: Database
+):
+    shadow, reader = observed
+    shadow._flush([ev.Result(ws.FEATURE, "compose_nudge", "stall", "differ")])
+    query = reader.query_one
+
+    def caught_up(*args):
+        reader.refresh(db)
+        return query(*args)
+
+    monkeypatch.setattr(reader, "query_one", caught_up)
+    # The first read of the written count sees the new batch. A failure scan done
+    # before that count would still have seen the old, all-equal window.
+    report = ws.observe(shadow, reader)
+    assert not report.ready and report.evidence.failed == (("compose_nudge", "stall", "differ"),)
+
+
+@pytest.mark.parametrize("change", ["taint", "skip", "source"])
+def test_a_changed_window_blocks_even_when_the_accepted_answer_count_matches(
+    observed, monkeypatch: pytest.MonkeyPatch, db: Database, change: str
+):
+    shadow, reader = observed
+    window = ev.window
+
+    def moving(*args):
+        result = window(*args)
+        if change == "source":
+            reader.shadow_source = reader
+            return result
+        if change == "taint":
+            ev.record_batch(db, shadow._boot, [], [(ws.FEATURE, "queue_full", "2026-01-01")])
+        else:
+            ev.record_batch(
+                db,
+                shadow._boot,
+                [],
+                skipped=[(ws.FEATURE, "compose_nudge", "stall", "2026-01-01", 1)],
+            )
+        reader.refresh(db)
+        return result
+
+    monkeypatch.setattr(ev, "window", moving)
+    report = ws.observe(shadow, reader)
+    expected = "foreign_reader" if change == "source" else "stale"
+    assert not report.ready and report.issue == expected and report.evidence is None
+
+
+def test_the_report_refuses_another_boot_and_read_errors(
+    observed, monkeypatch: pytest.MonkeyPatch, db: Database
+):
+    shadow, reader = observed
+    finished(reader, shadow._boot)
+    assert ws.observe(shadow, reader).issue == "stale"
+    ev.start_boot(reader)
+    assert ws.observe(shadow, reader).issue == "stale"
+
+    def unreadable(*args):
+        raise RuntimeError("private detail")
+
+    reader.refresh(db)
+    monkeypatch.setattr(reader, "query", unreadable)
+    report = ws.observe(shadow, reader)
+    assert (
+        not report.ready and report.issue == "read_failed" and "private detail" not in repr(report)
+    )
 
 
 def test_the_window_is_a_run_of_clean_boots_that_each_compared_all_four_hooks(db: Database):
