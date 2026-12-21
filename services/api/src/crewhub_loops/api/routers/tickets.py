@@ -568,9 +568,11 @@ def add_ticket_progress(
             tx, ref, principal.id, body.text, body.kind, addressee=body.addressee
         )
     row = result.row or result.same
-    # a question whose line was rate limited: the ask stands, the line was not stored
+    # A rate-limited question can still change the wait. Report the committed outcome.
     if result.wait:
-        raise progress_service.rate_limited(result.wait, asked=result.waiting_on_id)
+        raise progress_service.rate_limited(
+            result.wait, waiting_on=result.waiting_on_id, wait_changed=result.wait_changed
+        )
     assert row is not None
     if result.row is None:
         response.status_code = 200

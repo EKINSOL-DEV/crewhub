@@ -125,16 +125,23 @@ It is the agent's own claim: nothing checks it.
 
 - Two writers, one store. `crewhub ticket progress REF "text" [--kind start|update|done|question] [--on PERSON]` (lead agents
   only; `POST /api/tickets/{ref}/progress`), source `cli`. A `question` card with `--on` (body field `addressee`; default: the ticket's creator
-  when a person, else 400) also parks the ticket on that person (`waitingOn`; the answer carries `waitingOn` and `waitChanged`): see `docs/agents.md`
-  "Asking a person". Question cards are being retired (CL-272): this still works this release; ask with `crewhub ticket ask` (a round of questions on any ticket). And the probe: every snapshot turns a lane's
+  when a person, else 400) starts a wait on that person unless the ticket already waits on a person. The response includes
+  `waitingOn` and `waitChanged`. See "Asking a person" in `docs/agents.md`. Question cards are being retired (CL-272).
+  They still work this release. Use `crewhub ticket ask` to ask a round of questions on any ticket. The probe turns a lane's
   `contextLine` into a line (source `herdr`) on the ticket whose key it names, else on the agent's only
   `in_progress` ticket; a worker's line is shown as `<worker>: <line>` on its lead's ticket.
 - `kind` is what the writer says, or a guess from the text: a leading `word:` (`klaar:`, `bezig:`, `vraag:`…), the first
   words (`done`, `merged`, `live`, `shipped`, `waiting`, `blocked`, …) or a trailing `?`. **A `done` line is a word in a
   sentence, not evidence that the work is done.**
-- Rate: per ticket, agent and worker a line is stored at most every 180 seconds (every 60 seconds when it is `done`
-  or `question` after a line of another kind); a line equal to the last stored one for that pair is not stored again. The CLI gets 429
-  `progress_rate`, prints a note and exits 0.
+- Each ticket, agent and worker combination can store one line every 180 seconds, or every 60 seconds for `done` or
+  `question` after a different kind. Repeating the last text returns the stored line with HTTP 200. A different line sent
+  too soon gets HTTP 429 `progress_rate`. The API gives the delay in seconds in `Retry-After` and `error.detail.retryAfter`.
+  The CLI prints a note and exits 0.
+- A rate-limited explicit question card (`kind: question`) stores no new progress line. In the 429 response,
+  `error.detail.waitingOn` names the person the ticket
+  now waits on. `error.detail.asked` is true only when this request started that wait. It is false when the ticket kept an existing
+  wait, even if the request named the same person. A question inferred from the text alone never starts a wait
+  and has no `asked` or `waitingOn` fields in its rate-limit response.
 - Every stored line is activity for the watchdog and ends a `stalled` episode.
 - Read them with `GET /api/tickets/{ref}/progress` (newest first, pages of 50, max 100):
   `{progress: [{id, agent, kind, text, worker, source, createdAt}], nextCursor}`, or follow `ticket.progress`
