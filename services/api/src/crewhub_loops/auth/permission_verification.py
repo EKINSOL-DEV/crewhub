@@ -64,37 +64,6 @@ VARIANTS = {
         "owner check from their own roads; force-release needs a held, silent deploy, which is "
         "not built; only the press is probed"
     ),
-    "milestone.admin:archive-move-restore-create": (
-        "archiving, moving, restoring and creating a milestone call the same project-admin check "
-        "from their own roads; only renaming (PATCH) is probed"
-    ),
-    "project.labels:create-and-delete": (
-        "creating and deleting a project label call the same check from their own roads; "
-        "only renaming is probed"
-    ),
-    "project.labels:global-labels": (
-        "a global label (no project) needs a global project_admin right: its own standing, "
-        "not probed"
-    ),
-    "project.repos:create-road": (
-        "adding a repo calls the same check from its own road; only changing a repo is probed"
-    ),
-    "project.repo_admin:unretire-and-release-target": (
-        "unretiring a repo and setting the release target share the retire road's admin check "
-        "(require_admin_or_lead) on their own roads; only retiring is probed"
-    ),
-    "project.create_setup:start-from-repo": (
-        "starting a project from a repo (startFrom) has its own admin check; "
-        "only installing the type's draft rules is probed"
-    ),
-    "project.feature_switch:plugin-system": (
-        "a plugin's switch is decided by the plugin service's own admin check (plugin.switch "
-        "probes it on its road); the row sends a built-in feature, refused at the door"
-    ),
-    "plugin.secrets:delete-road": (
-        "removing a plugin secret is its own road; its admin check is in the handler, "
-        "not a dependency, so it is not swept; only setting a secret is probed"
-    ),
     "ticket.create:fields-assignee-wait-links": (
         "creation accepts fields, assignee, wait and links under their own checks"
     ),
@@ -133,9 +102,6 @@ VARIANTS = {
         "blocker; adding a link, and removing a link or a blocker (the two DELETE roads), are "
         "not probed; both kinds are in the mode test"
     ),
-    "project.create_archive:archive-and-restore": (
-        "the delegated archive needs an owner-authored request: not built"
-    ),
     "comment.create:plugin-hello-say-hello-person-only": (
         "the hello plugin's say-hello route creates a comment behind its own human-only guard "
         "(plugins/hello/plugin.py, ctx.person); the core comment road is open to agents"
@@ -151,9 +117,6 @@ VARIANTS = {
     "ticket.set_wait:move-road": (
         "a wait set through a move (`POST {_T}/move`) is its own road; only the PATCH is probed"
     ),
-    "project.links:change-and-delete-roads": (
-        "changing and deleting a link are their own roads; only adding one is probed"
-    ),
     "settings.users:change-road": (
         "changing a person (`PATCH /api/users/{user_id}`) is its own road; "
         "only adding one is probed"
@@ -167,30 +130,9 @@ VARIANTS = {
         "reassigning an existing sub-task through the ticket's PATCH is checked against its "
         "parent from its own road (domain/tickets.py:473-478); only creating a sub-task is probed"
     ),
-    "project.reports:comment-road": (
-        "a comment on a report is its own road; only creating a report is probed"
-    ),
-    "automation.propose:scheduled-task-road": (
-        "proposing a scheduled task is its own road; only an automation proposal is probed"
-    ),
-    "card.answer:send-road": (
-        "a person sending the answers given so far (`POST {_T}/grill/send`) is its own road "
-        "with its own person check (domain/grill.py:298-307); only answering one question is "
-        "probed"
-    ),
-    "project.reports_bulk:undo-road": (
-        "undoing a bulk archive is its own road; only the archive is probed"
-    ),
     "project.image:upload-road": (
         "uploading a picture runs the image decode worker, a started process (test rule 2); "
         "the same owner check (uploads/entity_images.py:86, 261) is probed on the DELETE road"
-    ),
-    "project.reports_change:delete-archive-restore-comment-roads": (
-        "deleting, archiving and restoring a report and deleting a report comment are their "
-        "own roads, each with its own author check; only editing a report is probed"
-    ),
-    "project.lead:create-road": (
-        "naming the lead while creating a project is its own road; only the PATCH is probed"
     ),
 }
 

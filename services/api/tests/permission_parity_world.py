@@ -672,6 +672,7 @@ class World:
     features_on: set[tuple[str, str]] = field(
         default_factory=set
     )  # (project, feature) switched on by a probe's setup, so it is switched once
+    report_projects: dict[tuple[str, str], str] = field(default_factory=dict)
     watch: Watch = field(default_factory=Watch)  # what the world tried on disk or as a thread
     seeded: set[str] = field(
         default_factory=set
