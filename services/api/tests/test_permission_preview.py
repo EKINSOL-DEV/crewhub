@@ -1,0 +1,188 @@
+"""Owner-only comparison on a synthetic app with the real router and session guards."""
+
+from dataclasses import replace
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import install_error_handlers
+from crewhub_loops.api.routers import permissions
+from crewhub_loops.api.security import HostOriginGuard
+from crewhub_loops.api.state import AppState
+from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.db.connection import Database
+from crewhub_loops.settings import Settings
+
+OWNER = Principal("ada", "user", "", "session", role="admin")
+URL = "/api/permissions/preview"
+ORIGIN = {"Origin": "http://testserver"}
+
+
+def client(db: Database, principal: Principal = OWNER) -> TestClient:
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(permissions.router)
+    app.state.chl = AppState(Settings.model_construct(owner_user_id=OWNER.id), db, Bus())
+    app.dependency_overrides[current_principal] = lambda: principal
+    return TestClient(HostOriginGuard(app, hosts=["testserver"], origins=[ORIGIN["Origin"]]))
+
+
+def test_the_owner_must_still_be_an_enabled_admin_in_their_own_browser(
+    project_db: Database,
+) -> None:
+    for caller in (
+        replace(OWNER, id="other"),
+        replace(OWNER, role="member"),
+        replace(OWNER, restricted=True),
+        replace(OWNER, via="key"),
+        Principal("leader", "agent", "", "key", agent_role="lead", operator=True),
+        Principal("leader", "agent", "", "key", key_scope="admin"),
+        Principal("terminal", "pairing", "", "key", bound_user=OWNER.id),
+    ):
+        denied = client(project_db, caller).post(URL, json={}, headers=ORIGIN)
+        assert denied.status_code == 403
+        assert "alpha" not in denied.text
+    own = client(project_db)
+    assert own.post(URL, json={}).status_code == 403
+    foreign = own.post(URL, json={}, headers={"Origin": "https://other.invalid"})
+    assert foreign.status_code == 403 and foreign.json()["error"]["code"] == "origin_forbidden"
+    with project_db.write() as conn:
+        conn.execute("UPDATE users SET disabled=1 WHERE principal_id='ada'")
+    assert own.post(URL, headers=ORIGIN, json={}).status_code == 403
+
+
+def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
+    project_db: Database,
+) -> None:
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES ('outside','agent','Not for the report','t')"
+        )
+        conn.execute(
+            "INSERT INTO agents (principal_id,herdr_session,role) VALUES ('outside','fake-room','lead')"
+        )
+    own = client(project_db)
+    before = project_db.query_one("SELECT total_changes()")
+    request = {"limit": 1, "retainAgentWork": True}
+    first = own.post(URL, json=request, headers=ORIGIN)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    page = first.json()
+    assert page["basis"] == "mapping" and not page["verified"]
+    assert page["total"] == 3 and page["nextOffset"] == 1
+    (admin,) = page["items"]
+    assert admin["principalId"] == "ada" and admin["project"] == "alpha"
+    assert admin["changes"] == []
+    assert any(r["id"] == "intake.submit" for r in admin["plannedChanges"])
+    request.update({"version": page["version"], "offset": page["nextOffset"]})
+    second = own.post(URL, json=request, headers=ORIGIN).json()
+    (lead,) = second["items"]
+    assert second["nextOffset"] == 2 and lead["principalId"] == "leader"
+    changes = {r["id"]: r for r in lead["changes"]}
+    assert changes["ticket.reopen"]["conditional"]
+    assert changes["ticket.reopen"]["delta"] == "loss"
+    assert changes["ticket.reopen"]["remainingDelta"] == "same"
+    assert changes["move:done>review:plain:omitted:same"] == {
+        "id": "move:done>review:plain:omitted:same",
+        "kind": "transition",
+        "current": "conditional",
+        "proposed": "deny",
+        "delta": "loss",
+        "conditional": True,
+        "retained": "conditional",
+        "remainingDelta": "same",
+    }
+    assert "move:done>review:rejected:omitted:same" not in changes
+    request.update({"offset": second["nextOffset"]})
+    last = own.post(URL, json=request, headers=ORIGIN)
+    assert last.json()["nextOffset"] is None
+    (outsider,) = last.json()["items"]
+    assert set(outsider) == {
+        "project",
+        "archived",
+        "principalId",
+        "enabled",
+        "changes",
+        "plannedChanges",
+    }
+    assert "Not for the report" not in last.text and "fake-room" not in last.text
+    assert any(
+        r["id"] == "ticket.create" and r["remainingDelta"] == "loss" for r in outsider["changes"]
+    )
+    assert before == project_db.query_one("SELECT total_changes()")
+
+
+def test_follow_up_pages_need_the_same_version_and_mode(project_db: Database) -> None:
+    own = client(project_db)
+    version = own.post(URL, headers=ORIGIN, json={"limit": 1}).json()["version"]
+    after = {"offset": 1, "version": version}
+    assert own.post(URL, headers=ORIGIN, json={**after, "retainAgentWork": True}).status_code == 409
+    with project_db.write() as conn:
+        conn.execute("UPDATE agents SET disabled=1 WHERE principal_id='leader'")
+    stale = own.post(URL, headers=ORIGIN, json=after)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
+
+
+def test_invalid_pages_or_proposals_are_rejected(project_db: Database) -> None:
+    own = client(project_db)
+    invalid_requests: tuple[dict[str, object], ...] = (
+        {"limit": 0},
+        {"limit": 6},
+        {"offset": -1},
+        {"offset": 1},
+        {"version": "invalid"},
+        {"retainAgentWork": 1},
+        {"roles": []},
+    )
+    for invalid in invalid_requests:
+        assert own.post(URL, headers=ORIGIN, json=invalid).status_code == 400
+
+
+def test_incomplete_or_unsupported_policy_returns_a_generic_conflict(project_db: Database) -> None:
+    own = client(project_db)
+    with project_db.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+    incomplete = own.post(URL, headers=ORIGIN, json={})
+    assert incomplete.status_code == 409
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES ('pr_1',1,'seed1','seed','ada','t')"
+        )
+    seeded = own.post(URL, headers=ORIGIN, json={}).json()
+    assert seeded["basis"] == "stored" and seeded["state"] == "seeded"
+    assert seeded["items"][1]["changes"] and all(
+        r["retained"] is None for r in seeded["items"][1]["changes"]
+    )
+    unsupported = own.post(URL, headers=ORIGIN, json={"retainAgentWork": True})
+    assert unsupported.status_code == 409 and unsupported.json() == incomplete.json()
+
+
+def test_page_boundary_preserves_archived_projects_and_empty_results(project_db: Database) -> None:
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id,slug,key,name,lead_id,archived_at,created_at,updated_at)"
+            " VALUES ('pr_2','beta','BE','Beta','leader','t','t','t')"
+        )
+        conn.execute("UPDATE agents SET disabled=1 WHERE principal_id='leader'")
+    own = client(project_db)
+    first = own.post(URL, headers=ORIGIN, json={"limit": 3}).json()
+    assert first["total"] == 4 and first["nextOffset"] == 3
+    assert [(r["project"], r["principalId"]) for r in first["items"]] == [
+        ("alpha", "ada"),
+        ("alpha", "leader"),
+        ("beta", "ada"),
+    ]
+    last = own.post(URL, headers=ORIGIN, json={"offset": 3, "version": first["version"]}).json()
+    assert last["nextOffset"] is None
+    (row,) = last["items"]
+    assert row["archived"] and row["project"] == "beta"
+    assert row["principalId"] == "leader" and not row["enabled"]
+    assert row["changes"] == row["plannedChanges"] == []
+
+
+def test_empty_installation_has_an_empty_first_page(project_db: Database) -> None:
+    with project_db.write() as conn:
+        conn.execute("DELETE FROM projects WHERE id='pr_1'")
+    page = client(project_db).post(URL, headers=ORIGIN, json={}).json()
+    assert page["items"] == [] and page["nextOffset"] is None and page["total"] == 0

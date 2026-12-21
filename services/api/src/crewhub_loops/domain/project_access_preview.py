@@ -2,7 +2,7 @@
 
 The catalogue describes an upper bound on access. Conditional and author-only
 checks remain conditional where the snapshot cannot decide them. Planned rows compare the
-paper rights separately from existing actions. No request path calls this module.
+paper rights separately from existing actions. The owner report is advisory.
 
 Before activation, compare catalogue ceilings to the proposed roles. After activation,
 compare stored to proposed roles. An omitted proposal uses the seed mapping before seeding
