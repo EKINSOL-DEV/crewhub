@@ -169,7 +169,10 @@ def finishing(swapped_session_logs: None, monkeypatch: pytest.MonkeyPatch) -> An
     session's other end-of-run steps are stubbed; the registered hooks themselves run."""
     import conftest
 
-    monkeypatch.setattr(conftest, "_wj_seen", set(wj_baseline()))
+    # Exercise stale entries even once the real baseline is empty.
+    baseline = {**wj_baseline(), "domain/a.py::open > domain/a.py::write tickets insert": "fixture"}
+    monkeypatch.setattr(conftest, "wj_baseline", lambda: baseline)
+    monkeypatch.setattr(conftest, "_wj_seen", set(baseline))
     for name in ("_wj_seen_by_workers", "_wj_raw_by_workers"):
         monkeypatch.setattr(conftest, name, type(getattr(conftest, name))())
     for name in ("_wj_late", "_wj_late_by_workers", "_wj_worker_errors"):
@@ -253,7 +256,7 @@ def test_a_run_that_failed_for_any_reason_never_publishes_complete(
     stale_line = _session(seen=str(target))
     finishing._wj_seen.discard(next(iter(finishing._wj_seen)))
     assert _finish(finishing, stale_line) == 1 and _document(target)["complete"] is False
-    finishing._wj_seen.update(wj_baseline())  # everything reached again
+    finishing._wj_seen.update(finishing.wj_baseline())  # everything reached again
     narrowed = [
         _session(seen=str(target), keyword="x"),
         _session(seen=str(target), args=[str(tmp_path / "test_one.py")]),  # a file selection

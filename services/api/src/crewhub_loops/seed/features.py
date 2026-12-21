@@ -38,7 +38,8 @@ from crewhub_loops.domain.labels import (
     is_reserved,
 )
 from crewhub_loops.domain.projects import get_project
-from crewhub_loops.domain.tickets import create_ticket
+from crewhub_loops.domain.tickets import FEATURE_SEED_PATTERN, create_ticket_in_tx
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.richtext.markdown_in import markdown_to_sanitized
 from crewhub_loops.richtext.sanitize import RichTextError, to_api_error
 from crewhub_loops.seed.config_loader import ConfigError, problems
@@ -54,7 +55,7 @@ DEFAULT_FILE = "seed/features.yaml"
 class SeedFeature(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    seed_id: str = Field(alias="seedId", pattern=r"^[a-z0-9][a-z0-9._-]{0,79}$")
+    seed_id: str = Field(alias="seedId", pattern=FEATURE_SEED_PATTERN)
     title: str = Field(min_length=1, max_length=200)
     body: str = ""
     status: Status = "backlog"
@@ -156,20 +157,22 @@ def seed_features(
                 sanitized = markdown_to_sanitized(feature.body) if feature.body.strip() else None
             except RichTextError as exc:
                 raise to_api_error(exc) from exc
-            create_ticket(
-                db,
-                bus,
-                actor_id=SEED_ACTOR,
-                project=slug,
-                title=feature.title,
-                body=None if sanitized is None else sanitized.envelope,
-                body_text="" if sanitized is None else sanitized.body_text,
-                kind=feature.kind,
-                priority=feature.priority,
-                status=feature.status,
-                label_ids=_label_ids(db, slug, feature.labels, create=True),
-                seed_id=feature.seed_id,
-            )
+            labels = _label_ids(db, slug, feature.labels, create=True)
+            with write_tx(db, bus) as tx:
+                create_ticket_in_tx(
+                    tx,
+                    creation_road="feature_seed",
+                    actor_id=SEED_ACTOR,
+                    project=slug,
+                    title=feature.title,
+                    body=None if sanitized is None else sanitized.envelope,
+                    body_text="" if sanitized is None else sanitized.body_text,
+                    kind=feature.kind,
+                    priority=feature.priority,
+                    status=feature.status,
+                    label_ids=labels,
+                    seed_id=feature.seed_id,
+                )
     return report
 
 

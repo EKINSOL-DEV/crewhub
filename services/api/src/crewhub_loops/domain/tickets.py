@@ -1,6 +1,7 @@
 """Tickets: keys, lookup by `tk_` id or key, create, patch, list, quick-ask, waiting-on."""
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
@@ -11,7 +12,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import actions_for_create
-from crewhub_loops.contracts.common import HistoryField
+from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import subtasks, table_sort, ticket_kind
 from crewhub_loops.domain.common import (
@@ -48,7 +49,8 @@ POSITION_GAP = 1024.0
 # The subquery that keeps an archived project out of a list across projects.
 ACTIVE_PROJECTS = "SELECT id FROM projects WHERE archived_at IS NULL"
 TicketHook = Callable[[Tx, sqlite3.Row], None]
-CreationRoad = Literal["release.draft", "milestone.members", "tutorial"]
+CreationRoad = Literal["release.draft", "milestone.members", "tutorial", "feature_seed"]
+FEATURE_SEED_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,79}$"
 
 _SIMPLE_FIELDS: dict[str, HistoryField] = {"title": "title", "kind": "kind", "priority": "priority"}
 _PRINCIPAL_FIELDS: dict[str, HistoryField] = {
@@ -157,15 +159,15 @@ class _Creation:
     subtask: bool
     held: bool
     overrides: bool
-    seeded: bool
+    seed_id: str | None
+    has_extra: bool
     has_template_or_wait: bool
 
-    def tutorial_seed(self, actor: str | None) -> bool:
+    def system_seed(self, actor: str | None) -> bool:
         return (
-            self.road == "tutorial"
-            and actor == "system"
+            actor == "system"
             and self.actor_id == "system"
-            and self.seeded
+            and self.seed_id is not None
             and self.routed
             and self.assignee is None
             and not (
@@ -181,7 +183,7 @@ class _Creation:
         self, actor: str | None, project: sqlite3.Row, labels: list[sqlite3.Row]
     ) -> str | None:
         """A conflicting combination of routes has no action, regardless of precedence."""
-        if actor not in ("user", "agent") or self.seeded:
+        if actor not in ("user", "agent") or self.seed_id is not None:
             return None
         if self.road is None and not self.quick:
             return "ticket.create_done" if self.status == "done" else "ticket.create"
@@ -269,6 +271,22 @@ def _tutorial_label_ids(tx: Tx) -> set[str]:
     return {str(row["id"]) for row in rows}
 
 
+def _feature_seed_effects(
+    ticket_id: str, status: str, labels: list[sqlite3.Row]
+) -> tuple[tuple[str, ...], tuple[Entry, ...]]:
+    """Record the importer's own effects without claiming a person's creation or Ready rights."""
+    seed = ("seed_feature",)
+    ready = (*seed, "seed_feature_ready")
+    entries = [Entry("tickets", "insert", ticket_id, value=status, required_actions=seed)]
+    keys = {str(label["id"]) for label in labels}
+    for key in sorted(keys):
+        required = ready if key == AWAITING_DEPLOY_ID else seed
+        entries.append(
+            Entry("ticket_labels", "insert", ticket_id, key=key, required_actions=required)
+        )
+    return (ready if AWAITING_DEPLOY_ID in keys else seed), tuple(entries)
+
+
 def _creation_scope(
     tx: Tx,
     ticket_id: str,
@@ -282,7 +300,18 @@ def _creation_scope(
         return nullcontext()
     tutorial = is_tutorial_project(project)
     actor = _ticket_actor_kind(tx, creation.actor_id)
-    own = tutorial and not labels and creation.tutorial_seed(actor)
+    if (
+        not tutorial
+        and creation.road == "feature_seed"
+        and creation.system_seed(actor)
+        and not creation.has_extra
+        and creation.status in STATUSES
+        and isinstance(creation.seed_id, str)
+        and re.fullmatch(FEATURE_SEED_PATTERN, creation.seed_id)
+    ):
+        seed_actions, seed_entries = _feature_seed_effects(ticket_id, creation.status, labels)
+        return authorize(tx, seed_actions, seed_entries)
+    own = tutorial and not labels and creation.road == "tutorial" and creation.system_seed(actor)
     base = creation.base_action(actor, project, labels)
     actions = creation.actions(base)
     # Entry.actions matches any one action. A move, override or label alone never covers a ticket.
@@ -408,7 +437,8 @@ def create_ticket_in_tx(
         subtask=parent_row is not None,
         held=held_under is not None,
         overrides=bool(rule_overrides),
-        seeded=seed_id is not None,
+        seed_id=seed_id,
+        has_extra=extra is not None or milestone_id is not None or held is not None,
         has_template_or_wait=template is not None or waiting_on_id is not None,
     )
     with _creation_scope(tx, ticket_id, project_row, labels, creation):

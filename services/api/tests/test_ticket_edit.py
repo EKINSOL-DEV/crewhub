@@ -278,25 +278,50 @@ def test_revision_id_and_limit_are_validated_not_a_500(client: TestClient) -> No
 
 
 def test_the_release_carrier_overwrite_keeps_the_text_it_replaces(client: TestClient) -> None:
-    from crewhub_loops.domain import body_revisions
-    from crewhub_loops.domain.tx import write_tx
+    from crewhub_loops.domain import release_actions, releases
+    from crewhub_loops.domain.tickets import create_ticket, get_ticket
 
-    key = make(client, LOOP_LEAD, "a description a person edited")
-    state = client.app.state.chl  # type: ignore[attr-defined]
-    with write_tx(state.db, None) as tx:
-        ticket = tx.query_one("SELECT * FROM tickets WHERE key = ?", (key,))
-        envelope = {"v": 1, "profile": "ticket", "doc": {"type": "doc", "content": []}}
-        assert body_revisions.replace_body(tx, ticket, "loop-lead", envelope, "generated list")
-        assert not body_revisions.replace_body(
-            tx,
-            tx.query_one("SELECT * FROM tickets WHERE key = ?", (key,)),
-            "loop-lead",
-            envelope,
-            "x",
-        )  # the same envelope: nothing to keep
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    slug = "crewhub-loops"
+    original, other = [
+        create_ticket(db, None, project=slug, actor_id=PERSON.id, title=title, status="done")
+        for title in ("Original", "Replacement")
+    ]
+    made = releases.create_release(
+        db,
+        None,
+        slug,
+        actor_id=PERSON.id,
+        snapshot=[(original["id"], original["version"])],
+        public_url="https://example.invalid",
+    )
+    key = get_ticket(db, made["ticket_id"])["key"]
+    assert (
+        edit(client, key, PERSON, bodyMarkdown="a description a person edited").status_code == 200
+    )
+    changed = release_actions.patch_release(
+        db,
+        None,
+        made["id"],
+        actor_id=PERSON.id,
+        is_admin=True,
+        revision=made["revision"],
+        ticket_ids=[other["id"]],
+    )
+    repeated = release_actions.patch_release(
+        db,
+        None,
+        made["id"],
+        actor_id=PERSON.id,
+        is_admin=True,
+        revision=changed["revision"],
+        ticket_ids=[other["id"]],
+    )
+    assert repeated["revision"] == changed["revision"]
+    assert "Replacement" in get_ticket(db, key)["body_text"]
     as_(client, PERSON)
     listed = client.get(f"/api/tickets/{key}/body-revisions").json()["revisions"]
-    assert len(listed) == 1 and listed[0]["changedBy"]["id"] == "loop-lead"
+    assert len(listed) == 2 and listed[0]["changedBy"]["id"] == PERSON.id
     one = client.get(f"/api/tickets/{key}/body-revisions/{listed[0]['id']}").json()["revision"]
     assert "a description a person edited" in one["bodyMarkdown"]
     bodies = [
@@ -304,9 +329,7 @@ def test_the_release_carrier_overwrite_keeps_the_text_it_replaces(client: TestCl
         for h in client.get(f"/api/tickets/{key}/history").json()["history"]
         if h["field"] == "body"
     ]
-    assert (
-        bodies and bodies[-1]["actor"]["id"] == "loop-lead"
-    )  # the line says who, as for any change
+    assert bodies and bodies[-1]["actor"]["id"] == PERSON.id  # the line says who, as for any change
 
 
 # The source-text guard on writes of a ticket's description or title lives in test_ticket_text_guard.py (CL-320: it counts statements).
