@@ -478,10 +478,17 @@ def script_form(argv: list[str]) -> tuple[Path, list[str]] | None:
 
 
 def socket_dir(data: Path, port: int) -> Path:
+    """AF_UNIX limits the encoded path, including the socket name. A custom TMPDIR can also
+    be too long. Every choice still goes through make_private before serving."""
     inside = data / "run"
-    if len(str(inside / "api.sock")) <= SOCKET_PATH_LIMIT:
+    if len(os.fsencode(inside / "api.sock")) <= SOCKET_PATH_LIMIT:
         return inside
-    return Path(tempfile.gettempdir()) / f"chl-{os.getuid()}-{port}"
+    leaf = f"chl-{os.getuid()}-{port}"
+    for root in (Path(tempfile.gettempdir()), Path("/tmp")):
+        folder = root / leaf
+        if len(os.fsencode(folder / "api.sock")) <= SOCKET_PATH_LIMIT:
+            return folder
+    raise SystemExit("sidecar: cannot find a short enough socket path")
 
 
 OWNER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
