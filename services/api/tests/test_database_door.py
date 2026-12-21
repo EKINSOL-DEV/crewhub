@@ -341,7 +341,8 @@ def door_misuse(text: str, rel: str) -> list[str]:
             return (
                 isinstance(up, ast.Assign)
                 and up.targets == [n]
-                and ast.unparse(up) == "self.lock = threading.RLock()"
+                and ast.unparse(up)
+                == "self.lock = _DatabaseLock(threading.RLock(), self._write_block)"
             )
         if rel == CONNECTION and where == ("Database", "lock_held"):  # that exact call
             call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
@@ -711,6 +712,9 @@ def test_the_guard_of_the_lock_refuses_a_new_method_that_touches_a_door() -> Non
 def test_the_guard_of_the_lock_refuses_a_changed_lock_creation_or_owner_test() -> None:
     real = (API / "src" / "crewhub_loops" / CONNECTION).read_text(encoding="utf-8")
     assert _refused(real.replace("threading.RLock()", "threading.Lock()"))
+    assert _refused(
+        real.replace("_DatabaseLock(threading.RLock(), self._write_block)", "threading.RLock()")
+    )
     assert _refused(real.replace("self.lock._is_owned()", "self.lock._is_owned"))
 
 

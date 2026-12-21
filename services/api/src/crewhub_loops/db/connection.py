@@ -58,26 +58,45 @@ class AuthorizerBusyError(RuntimeError):
     """`Database.authorizing` called while a window is open on the same connection."""
 
 
-class _WriteBlock:
-    """CL-885: the one write-block state of a connection. Held by reference next to the connection
-    and the lock, so a copy of the Database (`copy.copy` shares both) shares it too: a twin can
-    neither open a block the guard must refuse nor keep a stale one open.
-
-    EVERY open block is kept, per owner (its asyncio task, or None outside a loop), with where it
-    was opened: a block ends only its own entry, so when one ends while another (an observed core
-    block of another task) is still open, the state stays open."""
-
-    __slots__ = ("sites",)
+class _WriteBlock(threading.local):
+    """Copies of the database share the connection, lock and this record. Tasks on the
+    lock's owning thread see the same open write. Each thread keeps its own diagnostics so
+    a writer acquiring the lock during a flush cannot consume the previous writer's batch."""
 
     def __init__(self) -> None:
-        self.sites: dict[object, list[str]] = {}  # owner -> the sites of its open blocks, in order
+        self.active: tuple[object, str] | None = None
+        self.refusals: dict[tuple[str, str], bool] = {}
 
-    def outer_site(self, owner: object) -> str:
-        """Where the block this one is opened inside was opened: the owner's own last, else any."""
-        own = self.sites.get(owner)
-        if own:
-            return own[-1]
-        return next(iter(self.sites.values()))[-1]
+
+class _DatabaseLock:
+    """Flush diagnostics after the last release, including a surrounding explicit acquire.
+
+    A synchronous handler can block. Capture sites at refusal time, then detach the batch
+    before logging so a handler can itself use the database without replaying it.
+    """
+
+    def __init__(self, mutex: threading.RLock, block: _WriteBlock) -> None:
+        self._mutex = mutex
+        self._block = block
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._mutex.acquire(blocking, timeout)
+
+    def _is_owned(self) -> bool:
+        return bool(self._mutex._is_owned())  # type: ignore[attr-defined]  # noqa: SLF001
+
+    def release(self) -> None:
+        self._mutex.release()
+        if self._block.refusals and not self._is_owned():
+            lines, self._block.refusals = self._block.refusals, {}
+            for (outer, inner), other_task in lines.items():
+                _log_refused(outer, other_task, inner=inner)
+
+    def __enter__(self) -> bool:
+        return self._mutex.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
 
 
 def block_owner() -> object:
@@ -91,7 +110,7 @@ def block_owner() -> object:
 # CL-885: set by the plugin SDK (`ctx.write()`'s entry, and around `ctx.comment()`,
 # `ctx.host_task()`, `ctx.host_task_result()`) to the plugin's id. A write block opened while one
 # of the same Database is open on this thread is REFUSED for such a caller (the plugin's 409);
-# for a core caller it is REFUSED as well (a `NestedWriteBlockError`, a 500), after ONE ERROR line
+# for a core caller it is REFUSED as well (a `NestedWriteBlockError`, a 500), with ONE ERROR line
 # per pair of call sites per process (`nested_write_refused`): the prod safety net, because the
 # static search for core nesting resolves only some calls.
 plugin_writer: ContextVar[str | None] = ContextVar("plugin_writer", default=None)
@@ -120,12 +139,13 @@ def _safe_site() -> str:
         return "?"
 
 
-def _log_refused(outer: str, other_task: bool) -> None:
+def _log_refused(outer: str, other_task: bool, *, inner: str | None = None) -> None:
     """CL-885: one ERROR line per process for each pair of call sites: the two functions only,
     never a statement or a value. NEVER raises: a failing logger (a handler or a filter that
     raises) must not change the refusal that follows."""
     try:
-        inner = _call_site()
+        if inner is None:
+            inner = _call_site()
         with _observed_lock:
             if (outer, inner) in _observed:
                 return
@@ -178,10 +198,10 @@ class Database:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.lock = threading.RLock()
         # CL-885: whether a write block of this connection is open (read and set only under
         # `lock`, so it is this thread's), and who opened it (`block_owner`)
         self._write_block = _WriteBlock()
+        self.lock = _DatabaseLock(threading.RLock(), self._write_block)
         # CL-852 (S5): who is told of every event a write transaction emits, or None (nothing
         # subscribed: one attribute test per event). Set by the plugin loader's hook helper.
         self.event_observer: Callable[..., None] | None = None
@@ -263,7 +283,7 @@ class Database:
     def lock_held(self) -> bool:
         """Whether THIS thread holds the database lock (an RLock owner test, for a rule that must
         never wait for another lock while it does)."""
-        return bool(self.lock._is_owned())  # type: ignore[attr-defined]  # noqa: SLF001
+        return self.lock._is_owned()  # noqa: SLF001
 
     def owns(self, conn: sqlite3.Connection) -> bool:
         return conn is self._shared_conn
@@ -307,20 +327,22 @@ class Database:
         `outcome`, when given, gets `dropped = True` if a read request's commit guard dropped the
         write: the caller must then run none of its after-commit effects."""
         with self.lock:
-            # CL-885: a second block is refused (a plugin: its 409; core: logged once, then raised)
-            # before BEGIN, whatever `in_transaction` says (SQLite may have rolled the open block
-            # back already: a BEGIN would then commit the inner write on its own)
+            # A second block is refused immediately. Core diagnostics wait for the last unlock.
+            # Refuse before BEGIN even if SQLite already rolled back the open block.
+            # A second BEGIN would then commit the inner write on its own.
             block = self._write_block
             owner = block_owner()
-            if block.sites:  # a block of this connection is open on this thread
-                other_task = owner not in block.sites  # every open block is another task's
-                if plugin_writer.get() is not None:  # a plugin: refused before BEGIN
-                    raise NestedWriteBlockError(other_task=other_task)
-                _log_refused(block.outer_site(owner), other_task)  # core: last, after the plugin
+            if block.active is not None:
+                outer_owner, outer = block.active
+                other_task = owner is not outer_owner
+                if plugin_writer.get() is None:
+                    block.refusals.setdefault((outer, _safe_site()), other_task)
                 raise NestedWriteBlockError(other_task=other_task)
-            mine = block.sites.setdefault(owner, [])
-            mine.append(_safe_site())
             try:
+                # Frame inspection can run an audit hook. Reserve the write first so
+                # a callback cannot commit a separate transaction during site capture.
+                block.active = (owner, "?")
+                block.active = (owner, _safe_site())
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
                 try:
@@ -355,6 +377,4 @@ class Database:
                         ) from exc
                     raise
             finally:
-                mine.pop()  # this block ends its own entry only
-                if not mine:
-                    del block.sites[owner]
+                block.active = None
