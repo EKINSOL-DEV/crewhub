@@ -1,5 +1,7 @@
-"""CL-853: a board move and its explicit wait are separate actions in one transaction."""
+"""CL-853: distinguish a board move, a lead's claim and an explicit wait in one transaction."""
 
+from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -11,7 +13,20 @@ from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
 from crewhub_loops.domain.tx import Tx
+from test_park_in_planned import T0, park_it
 from test_park_kept_every_writer import history, world
+
+
+def observed_scopes(monkeypatch: pytest.MonkeyPatch) -> list[wj.Scope | None]:
+    scopes: list[wj.Scope | None] = []
+    covered = wj._covered
+
+    def observe(scope: wj.Scope | None, *row: Any) -> bool:
+        scopes.append(scope)
+        return covered(scope, *row)
+
+    monkeypatch.setattr(wj, "_covered", observe)
+    return scopes
 
 
 def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_scope(
@@ -33,14 +48,8 @@ def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_s
             "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
             (tid, AWAITING_DEPLOY_ID),
         )
-    scopes: list[wj.Scope | None] = []
     covered = wj._covered
-
-    def observe(scope: wj.Scope | None, *row: Any) -> bool:
-        scopes.append(scope)
-        return covered(scope, *row)
-
-    monkeypatch.setattr(wj, "_covered", observe)
+    scopes = observed_scopes(monkeypatch)
     actions = ("ticket.set_wait",)
     entry = wj.Entry("tickets", "update", tid, columns=frozenset({"wait"}), actions=actions)
     wait = wj.Scope(actions, (entry,))
@@ -68,6 +77,8 @@ def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_s
         assert row["waiting_asker_id"] == ("a1" if target else None)
         move = scopes[0]
         assert move and move.actions == (move_action,)
+        assert not covered(move, "tickets", "update", tid, None, "wait", status)
+        assert not covered(move, "tickets", "update", tid, None, "assign", status)
         expected = {("tickets", "update", "covered"): 1 + updates}
         if move_action == "ticket.move_work":
             expected[("ticket_labels", "delete", "covered")] = 1
@@ -76,6 +87,128 @@ def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_s
             assert scopes == [move] + [wait] * updates
         assert wj.counts() == expected
     assert history(db, tid, "waiting_on") == [("a1", None, "nick"), ("a1", "nick", None)]
+
+
+def test_a_reorder_keeps_the_park_and_leaves_the_ticket_unclaimed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+    tid = create_ticket(db, None, actor_id="nick", project="demo", title="Later", status="planned")[
+        "id"
+    ]
+    park_it(db, tid, at=T0, until=T0 + timedelta(hours=1))
+    before = get_ticket(db, tid)
+    covered = wj._covered
+    scopes = observed_scopes(monkeypatch)
+    row = move_ticket(
+        db, None, tid, actor_id="lead", version=before["version"], status="planned", after_id=None
+    )
+    assert row["parked_until"] == before["parked_until"] and row["assignee_id"] is None
+    assert row["version"] == before["version"] + 1
+    (reorder,) = scopes
+    assert reorder and reorder.actions == ("ticket.reorder",)
+    for column in ("assign", "wait", "park", "move"):
+        assert not covered(reorder, "tickets", "update", tid, None, column, "planned")
+
+
+def test_claim_after_a_move_has_no_second_version_bump_or_park_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+    tid = create_ticket(db, None, actor_id="nick", project="demo", title="Start", status="planned")[
+        "id"
+    ]
+    park_it(db, tid, at=T0, until=T0 + timedelta(hours=1))
+    version = get_ticket(db, tid)["version"]
+    covered = wj._covered
+    scopes = observed_scopes(monkeypatch)
+    row = move_ticket(
+        db, None, tid, actor_id="lead", version=version, status="in_progress", after_id=None
+    )
+    assert row["parked_until"] is None and row["assignee_id"] == "lead"
+    assert row["version"] == version + 1
+    assert history(db, tid, "assignee") == [("lead", None, "lead")]
+    move, trigger, claim = scopes
+    assert move and claim and trigger == move
+    assert move.actions == claim.actions == ("ticket.move_work",)
+    assert covered(move, "tickets", "update", tid, None, "park", "in_progress")
+    assert not covered(move, "tickets", "update", tid, None, "assign", "in_progress")
+    assert covered(claim, "tickets", "update", tid, None, "assign", "in_progress")
+    for column in ("bookkeeping", "position", "park", "wait", "move"):
+        assert not covered(claim, "tickets", "update", tid, None, column, "in_progress")
+    wrong = replace(claim, actions=("ticket.assign",))
+    assert not covered(wrong, "tickets", "update", tid, None, "assign", "in_progress")
+    assert not covered(claim, "tickets", "update", "other", None, "assign", "in_progress")
+    assert not covered(claim, "tickets", "update", tid, None, "assign", "planned")
+
+
+def test_done_clears_an_existing_wait_and_asker_but_a_new_resolution_cannot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+    ticket = create_ticket(
+        db, None, actor_id="nick", project="demo", title="Waiting", assignee_id="a1"
+    )
+    tid = ticket["id"]
+    waiting = move_ticket(
+        db,
+        None,
+        tid,
+        actor_id="a1",
+        version=ticket["version"],
+        status="review",
+        after_id=None,
+        waiting_on_id="nick",
+    )
+    assert waiting["waiting_asker_id"] == "a1"
+    covered = wj._covered
+    scopes = observed_scopes(monkeypatch)
+    done = move_ticket(
+        db, None, tid, actor_id="nick", version=waiting["version"], status="done", after_id=None
+    )
+    assert done["waiting_on_id"] is done["waiting_asker_id"] is None
+    close, trigger = scopes
+    assert close and close.actions == ("ticket.close",) and close == trigger
+    assert covered(close, "tickets", "update", tid, None, "wait", "done")
+    scopes.clear()
+    rejected = move_ticket(
+        db,
+        None,
+        tid,
+        actor_id="nick",
+        version=done["version"],
+        status="done",
+        after_id=None,
+        resolution="rejected",
+        reason="Out of scope",
+    )
+    assert rejected["resolution"] == "rejected" and rejected["version"] == done["version"] + 1
+    (reject,) = scopes
+    assert reject and reject.actions == ("ticket.reject",)
+    assert covered(reject, "tickets", "update", tid, None, "move", "done")
+    assert not covered(reject, "tickets", "update", tid, None, "wait", "done")
+
+
+def test_only_the_first_reorder_of_a_done_ticket_with_no_closing_time_repairs_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+    row = create_ticket(db, None, actor_id="nick", project="demo", title="Old", status="done")
+    tid = row["id"]
+    with db.write() as conn:
+        conn.execute("UPDATE tickets SET closed_at = NULL WHERE id = ?", (tid,))
+    covered = wj._covered
+    scopes = observed_scopes(monkeypatch)
+    for repairs_time in (True, False):
+        scopes.clear()
+        row = move_ticket(
+            db, None, tid, actor_id="nick", version=row["version"], status="done", after_id=None
+        )
+        assert row["closed_at"] is not None
+        (reorder,) = scopes
+        assert reorder and reorder.actions == ("ticket.reorder",)
+        assert covered(reorder, "tickets", "update", tid, None, "move", "done") == repairs_time
+        assert not covered(reorder, "tickets", "update", tid, None, "wait", "done")
 
 
 def test_a_refused_wait_leaves_the_move_and_version_untouched() -> None:
