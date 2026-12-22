@@ -196,11 +196,11 @@ def bind_tcp(host: str, port: int) -> socket.socket:
 # Bounded admission: uvicorn answers 503 beyond this many connections/tasks. At the stop signal
 # the open event streams end at once (`Server.shutdown` below), so what shutdown waits for is the
 # ordinary requests in flight: this long, then they are cancelled. compose's `stop_grace_period`
-# for the api is 5 s, above this (CL-274).
+# for the api is 15 s, above this (CL-274).
 LIMIT_CONCURRENCY = 256
 GRACEFUL_SHUTDOWN_S = 3
 # Uvicorn pauses for 0.1 s before its timed drain. Leave room for that pause
-# and for lifespan cleanup inside the shared deadline (Compose allows 5 s).
+# and for lifespan cleanup inside the shared deadline (Compose allows 15 s).
 HANDOFF_S = 0.5
 
 
@@ -322,8 +322,8 @@ def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -
 
 
 # Counted from the end of the stop's own 4 s. A job that does not listen keeps the time it always
-# had; only then does the process end itself. An open write gets a little more. Compose ends the
-# process after 5 s.
+# had; only then does the process end itself. An open write gets a little more, and
+# after that the process waits for it. Compose ends the process after 15 s.
 JOBS_S = 0.5
 OPEN_WRITE_S = 0.8
 

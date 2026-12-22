@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""How the real server stops, as process 1 like in a container (CL-917). Linux only, about 20 s.
+"""How the real server stops, as process 1 like in a container (CL-917). Linux only, about 30 s.
 
     services/api/.venv/bin/python -B scripts/prove_stop.py [folder for its temporary data]
 
 Not in the test set: it starts real servers. Run it before a merge that touches the stop. Each case
-is `serve.main` with one job put in; it gets SIGTERM and, after 5 s, SIGKILL, as Docker does. The
+is `serve.main` with one job put in; it gets SIGTERM and, after 15 s, SIGKILL, as Docker does. The
 last line is OK or FAILED, and the exit code says the same.
 """
 
@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+GRACE_S = 15  # `stop_grace_period` of the api in compose.yaml
 ITSELF = "The process ends itself"
 OPEN = "A write is still open after the stop"
 UNSURE = "could not confirm the final read log write"
@@ -34,23 +35,24 @@ ERROR = "The server ended with an error"
 class Case:
     name: str
     says: str
-    code: int | None  # None: still there after 5 s, Docker's 137
+    code: int | None  # None: still there after GRACE_S, Docker's 137
     after: float = 0  # not sooner than this
     lines: tuple[str, ...] = ()
     not_lines: tuple[str, ...] = (ITSELF, OPEN, UNSURE, ERROR)
     kept: int = 0  # writes that must be in the database, at least
     sign: int = signal.SIGTERM
+    before: float = 5  # it ends within this
 
 
 CASES = [
-    Case("plain", "nothing runs", 0),
-    Case("login", "somebody logged in", 0),
+    Case("plain", "nothing runs", 0, before=1.5),
+    Case("login", "somebody logged in", 0, before=1.5),
     Case("sleep", "a job without a write", 0, 4.3, (ITSELF,), (OPEN, UNSURE, ERROR)),
     Case("two", "a second write 3.8 s after the stop", 0, 3.7, (), (OPEN, ERROR), 2),
-    Case("open", "a write that stays open", None, 0, (OPEN,), (ITSELF,)),
+    Case("open", "a write that stays open", None, 0, (OPEN,), (ITSELF,), before=20),
     Case("late", "a write that ends just in time", 0, 4.3, (ITSELF,), (OPEN, ERROR), 1),
     Case("timer", "a background thread's write", 0, 3.7, (), (ITSELF, OPEN, ERROR), 1),
-    Case("timer-open", "a background thread's write that stays open", None, 0, (OPEN,), (ITSELF,)),
+    Case("timer-open", "a background write stays open", None, 0, (OPEN,), (ITSELF,), before=20),
     Case("busy", "a job that writes again and again", 0, 4.3, (ITSELF,), (OPEN, ERROR), 100),
     Case("error", "a step of the stop fails", 1, 4.3, (ITSELF, "the reason"), (OPEN,)),
     Case("log", "the last read log write fails", 0, 0, (UNSURE,), (ITSELF, OPEN, ERROR, "closed")),
@@ -176,7 +178,7 @@ def run(case: Case, root: Path) -> list[str]:
         began = time.monotonic()
         os.kill(first, case.sign)
         try:
-            code: int | None = child.wait(5)
+            code: int | None = child.wait(GRACE_S)
         except subprocess.TimeoutExpired:
             code = None
         took = time.monotonic() - began
@@ -187,8 +189,8 @@ def run(case: Case, root: Path) -> list[str]:
         asker.shutdown()
     print(f"{case.name:11} {case.says}: {took:.1f} s, code {'137' if code is None else code}")
     wrong = []
-    if code != case.code or took < case.after:
-        wrong.append(f"expected code {case.code} after at least {case.after} s")
+    if code != case.code or not case.after <= took <= case.before:
+        wrong.append(f"expected code {case.code} after {case.after} to {case.before} s")
     wrong += [f"the log misses: {line}" for line in case.lines if line not in text()]
     wrong += [f"the log says: {line}" for line in case.not_lines if line in text()]
     if case.sign == signal.SIGTERM and "Finished server process" not in text():

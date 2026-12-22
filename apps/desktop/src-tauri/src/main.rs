@@ -167,7 +167,7 @@ fn stop_child_locked(app: &AppHandle, token: &stack::StackToken) {
 /// every `SIGNAL_RETRY` while the request is pending, so a quit refused during an update goes through when the update ends or fails; once the road is entered it stops asking.
 /// A signal ends the process at once (`_exit`) only when `QUIESCENT` is set: the copier, the helper, the jobs and the engine are stopped AND reaped and only the release of the instance lock is
 /// left, so a reopened app can never run beside something this one still runs. Before that a second signal changes nothing: the road goes on with its own bounds (the helper 1 s, the jobs
-/// `STOP_SUPERVISOR_S`, the engine 5 s, then SIGKILL).
+/// `STOP_SUPERVISOR_S`, the engine `STOP_SERVER_S`, then SIGKILL).
 static EXITING: AtomicBool = AtomicBool::new(false);
 static QUIESCENT: AtomicBool = AtomicBool::new(false);
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
@@ -267,7 +267,7 @@ fn stop_children(app: &AppHandle, token: Option<&stack::StackToken>) {
     if let Some(mut child) = taken {
         match token {
             Some(token) => sidecar::stop(&mut child, token),
-            None => sidecar::stop_at_exit(&mut child, 5),
+            None => sidecar::stop_at_exit(&mut child, sidecar::STOP_SERVER_S),
         }
         note(&state.data, "sidecar stopped");
     }

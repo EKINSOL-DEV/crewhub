@@ -349,4 +349,4 @@ After a stop signal the server has four seconds. A job that does not listen gets
 |---|---|
 | 0 | The stop was asked for. With `The process ends itself` in the log, a job was cut off, but no open write |
 | 1 or 3 | The start or the stop failed. The log says why |
-| 137 | Docker ended it after five seconds. With `A write is still open after the stop` in the log, that write was undone. Without that line something is wrong |
+| 137 | Docker ended it after fifteen seconds. With `A write is still open after the stop` in the log, that write was undone. Without that line something is wrong |

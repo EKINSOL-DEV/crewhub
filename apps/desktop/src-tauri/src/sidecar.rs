@@ -375,9 +375,13 @@ fn cloexec_pipe(_held: &ForkGuard) -> std::io::Result<(std::os::fd::OwnedFd, std
     Ok((read, write))
 }
 
-/// Stop the child by the pid we hold: SIGTERM, up to 5 s for it to leave, then SIGKILL. Never by name.
+/// How long the server gets to leave (CL-917). A ceiling: an ordinary stop takes under a second, one with a job that does not listen 4.5 s; a write that is
+/// still open then gets the rest. The same as `stop_grace_period` in compose.yaml.
+pub const STOP_SERVER_S: u64 = 15;
+
+/// Stop the server by the pid we hold: SIGTERM, up to STOP_SERVER_S for it to leave, then SIGKILL. Never by name.
 pub fn stop(child: &mut Child, token: &StackToken) {
-    stop_for(child, 5, token);
+    stop_for(child, STOP_SERVER_S, token);
 }
 
 /// The same with a chosen number of seconds of grace (the supervisor needs longer: it stops its own jobs first).

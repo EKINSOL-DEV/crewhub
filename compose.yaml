@@ -54,8 +54,9 @@ services:
       retries: 5
       start_period: 20s
       start_interval: 1s   # CL-274: inside start_period compose looks every second, so "healthy" shows within a second of being true (Docker Engine >= 25)
-    # The api ends its open streams at the stop signal and waits at most 3 s for the rest (serve.py): 5 s never kills a clean exit.
-    stop_grace_period: 5s
+    # A ceiling, not a wait: an ordinary stop takes under a second. A job that does not listen is ended by the server itself after 4.5 s (serve.py),
+    # and a write that is still open then gets the rest (CL-917).
+    stop_grace_period: 15s
     restart: unless-stopped
     # no host port
 
