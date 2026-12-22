@@ -740,7 +740,9 @@ extra folder: /home/user/work/acme-assets  [missing]
   its own: `**Ask:** which of the two, by Friday?` (and set who must act with `ticket wait`).
 - **Comment through Markdown.** `--body` and `--body-file` are Markdown (`bodyMarkdown` in the API). Use
   `--body-file -` with a heredoc for anything longer than a line; do not paste secrets, tokens or key paths.
-  Put a `>` before every line of a quote: a line without `>` is your own text, so it can notify people and can set a wait.
+  Put a `>` before every line of a quote. A reply without `>` is your own text, so it can notify people and set a wait.
+  A reply indented by four or more spaces immediately after a quote keeps its list, heading or fence marker as text.
+  Leave a blank line before an indented code block. A name in a comment posted by an automation sends no mention notification.
 - **Say who must act.** When a human has to decide or do something, the ticket's `waitingOn` names them, and it
   shows in their "waiting on me" list. Set it with `crewhub ticket wait REF --on owner` (or
   `--waiting-on owner` on `ticket new`) and say what you need in a comment; clear it with `--on none` when
