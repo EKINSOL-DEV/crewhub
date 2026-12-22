@@ -322,8 +322,8 @@ def _principal(
         proposal = mapped_grants(actor, kinds) if state == "unseeded" else stored
     live = _held(stored, kinds, actor)
     candidate = _held(proposal, kinds, actor)
-    # The simulation adds only the named work to the standard mapping, never to an
-    # explicit proposal or stored policy. Keep the original result visible separately.
+    # Simulate the named work only for an ordinary mapping, including an exact
+    # first revision checked offline. Explicit proposals and stored grants stay unchanged.
     working_agent = bool(set(kinds) & {"router", "designated_lead", "operator"}) or (
         kinds == ("agent",) and actor.member
     )
@@ -376,6 +376,55 @@ def preview(
         raise ValueError("Retention requires an unseeded mapping")
     if retain_agent_work and any(p.proposal is not None for p in projects):
         raise ValueError("Retention cannot replace an explicit proposal")
+    return _compare(state, projects, owner_id, retain_agent_work)
+
+
+def initial_work_preview(
+    state: access.State,
+    projects: tuple[Project, ...],
+    *,
+    owner_id: str,
+    revisions: dict[str, int | None],
+) -> tuple[ProjectPreview, ...]:
+    """Offline alternative for complete first revisions that still match today's mapping."""
+    if state != "seeded" or not projects or revisions.keys() != {p.project_id for p in projects}:
+        raise ValueError("Expected a complete dormant project snapshot")
+    for project in projects:
+        revision = revisions[project.project_id]
+        if (
+            type(revision) is not int
+            or revision != 1
+            or project.proposal is not None
+            or not project.lead_id
+            or not project.live_roles
+        ):
+            raise ValueError("Expected the original project mapping")
+        # Compare every source before the union in _held. A missing grant for a second
+        # principal must invalidate the whole comparison, even on a later page.
+        expected = tuple(
+            grant
+            for actor in sorted(project.standings, key=lambda a: a.principal.id)
+            for grant in mapped_grants(
+                actor,
+                check.caller_kinds(
+                    actor.principal, designated_lead=actor.principal.id == project.lead_id
+                ),
+            )
+        )
+        actual = tuple(sorted(Grant(r.principal_id, r.role, r.source) for r in project.live_roles))
+        if actual != expected or any(
+            type(r.from_rev) is not int or r.from_rev != 1 for r in project.live_roles
+        ):
+            raise ValueError("Stored rows differ from the original project mapping")
+    return _compare(state, projects, owner_id, True)
+
+
+def _compare(
+    state: access.State,
+    projects: tuple[Project, ...],
+    owner_id: str | None,
+    retain_agent_work: bool,
+) -> tuple[ProjectPreview, ...]:
     if state not in access.STATES:
         raise ValueError("Unknown project access state")
     if len({p.project_id for p in projects}) != len(projects):

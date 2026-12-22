@@ -130,7 +130,29 @@ def preview_page(
             ordinary = standing.preview_stored(app, caller)
     except ValueError:
         raise ApiError("conflict", "This access comparison is unavailable") from None
-    version = comparison_version(ordinary, retained, owner_id=caller.id)
+    return _page(caller.id, request, ordinary, retained)
+
+
+def initial_work_page(
+    app: AppState, caller: Principal, request: PermissionPreviewRequest
+) -> PermissionPreviewResponse:
+    """Read an offline comparison of first revisions. No HTTP route or seed consumes this."""
+    if not request.retain_agent_work:
+        raise ValueError("The offline comparison requires retention")
+    try:
+        pair = standing.compare_initial_work(app, caller)
+    except ValueError:
+        raise ApiError("conflict", "This access comparison is unavailable") from None
+    return _page(caller.id, request, pair.ordinary, pair.retained)
+
+
+def _page(
+    owner_id: str,
+    request: PermissionPreviewRequest,
+    ordinary: standing.Report,
+    retained: standing.Report | None,
+) -> PermissionPreviewResponse:
+    version = comparison_version(ordinary, retained, owner_id=owner_id)
     if request.version is not None and request.version != version:
         raise ApiError("stale", "Project access changed. Start the preview again.")
     # Keep projects with no changes and reserve a row even for an empty project.
