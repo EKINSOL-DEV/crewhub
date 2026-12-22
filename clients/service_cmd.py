@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import functools
 import getpass
 import hashlib
 import json
@@ -445,16 +446,23 @@ def _real_snapshot(lay, version: str, commit: str, install_id: str):  # noqa: AN
     return archive.name, schema, proof.name
 
 
-def _real_build(release: Path, uv: str) -> None:
-    service_release.build_venv(release, uv=uv)
+def _keeps(held: int | None) -> tuple[int, ...]:
+    """`pass_fds` for the update's lock (None: this file system cannot lock the folder)."""
+    return () if held is None else (held,)
+
+
+def _real_build(release: Path, uv: str, held: int | None) -> None:
+    """CL-927: `held` is the update's lock. uv gets it too: after a killed update it may still write into this release, and no other update may start until it ends."""
+    service_release.build_venv(release, uv=uv, run=functools.partial(subprocess.run, pass_fds=_keeps(held)))
     service_release.record_tree_hash(release)
     service_release.freeze(release)
 
 
-def _real_run_candidate(launcher: Path, rid: str, lock_fd: int) -> int:
-    """The launcher's candidate mode as a child of this process (so the token's updater pid is ours), the owner lock inherited."""
+def _real_run_candidate(launcher: Path, rid: str, lock_fd: int, held: int | None) -> int:
+    """The launcher's candidate mode as a child of this process (so the token's updater pid is ours), the owner lock inherited, and the update's lock (CL-927): after a killed
+    update no recovery may start next to a migration that still runs."""
     env = {"HOME": os.environ.get("HOME", ""), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "CHL_OWNER_LOCK_FD": str(lock_fd)}
-    done = subprocess.run([str(launcher), "--candidate", rid, "--migrate-only"], env=env, stdin=subprocess.DEVNULL, pass_fds=(lock_fd,), timeout=3600, check=False)
+    done = subprocess.run([str(launcher), "--candidate", rid, "--migrate-only"], env=env, stdin=subprocess.DEVNULL, pass_fds=(lock_fd, *_keeps(held)), timeout=3600, check=False)
     return done.returncode
 
 
@@ -598,11 +606,11 @@ class Deps:
     checkpoint: Callable[[str], None] = lambda name: None  # the power-cut test's seam: called at every step boundary of an update, its recovery and the restore
     take_lock: Callable[[Path, str, str], int] = _real_take_lock
     release_lock: Callable[[int], None] = _real_release_lock
-    run_candidate: Callable[[Path, str, int], int] = _real_run_candidate
+    run_candidate: Callable[[Path, str, int, int | None], int] = _real_run_candidate
     fs: object = None  # service_fs.RealFs(home) unless a test brings its own (the update, its recovery and the restore touch files only through it)
     db: object = None  # RealDb() unless a test brings its own
     snapshot: Callable[..., tuple[str, int, str] | None] = _real_snapshot
-    build: Callable[[Path, str], None] = _real_build
+    build: Callable[[Path, str, int | None], None] = _real_build
     tree_hash: Callable[[Path], str] = service_release.tree_hash
     ports_open: Callable[[int], list[int]] = _real_ports_open
     minisign: Callable[[], str | None] = _real_minisign
@@ -1937,6 +1945,8 @@ def keys_attention_line(lay: Layout, names: list[str]) -> str:
 
 
 def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
+    import service_update
+
     lay, manifest = _installed(deps)
     red: list[str] = []
     n = lay.names
@@ -1997,7 +2007,9 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
         out.append(HOSTS_OTHERS_LINE.format(n=others))  # CL-768 line 5: said, never red (the install works)
     if systemctl(deps, "is-failed", n.backup_job).stdout.strip() == "failed" and not any("backup failed" in r for r in red):
         red.append(f"the last daily backup failed ({'launchd' if n.darwin else 'systemd'}'s result of {n.label(n.backup_job) if n.darwin else n.backup_job})")
-    if os.path.lexists(lay.xs / "update" / "IN-PROGRESS"):
+    if service_update.running(deps, lay):  # CL-927: not RED: nothing is wrong, and "finish it" would be the wrong advice
+        out.append("update: an update or restore is running now: wait until it is done")
+    elif os.path.lexists(lay.xs / "update" / "IN-PROGRESS"):
         red.append("an update is in progress or was interrupted")
         out.append("update: IN PROGRESS (or interrupted): finish it with this:")
         out.append("    crewhub service update")

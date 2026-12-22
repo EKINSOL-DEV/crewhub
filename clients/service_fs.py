@@ -25,8 +25,11 @@ class UnsafePath(RuntimeError):
     """A symbolic link (or something that is not a folder) stands where a folder must be: nothing is followed, nothing is deleted."""
 
 
+NO_FOLDER_LOCK = frozenset({errno.EBADF, errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP})  # the file system cannot lock a folder. Linux answers this for no common disk: a folder on NFS or SMB it locks too, but only within this one computer
+
+
 class LockRefused(RuntimeError):
-    """The owner lock could not be TAKEN (CL-548): the message is the one sentence for the person. Missing, a link, not ours and held are all refusals."""
+    """The owner lock, or the lock of a folder, could not be TAKEN (CL-548): the message is the one sentence for the person. Missing, a link, not ours and held are all refusals."""
 
 
 @dataclass(frozen=True)
@@ -761,9 +764,27 @@ class RealFs:
             ) from None
         return HeldLock(fd, info.st_ino)
 
+    def lock_folder(self, path: Path, *, shared: bool = False) -> "HeldLock":
+        """CL-927: hold the FOLDER itself (flock, no waiting; exclusive, or shared with other shared holders), a link refused on every component. No lock file is made, so nothing stays behind. The kernel lets go when
+        the last process that has the descriptor ends, also after a crash; a child has it only when it is given to it (`pass_fds`). LockRefused when somebody else holds it; an OSError with one of NO_FOLDER_LOCK when this file system cannot lock a folder."""
+        import fcntl
+
+        fd = open_chain(self.home, path)
+        if fd is None:
+            raise FileNotFoundError(str(path))
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            return HeldLock(fd, os.fstat(fd).st_ino)
+        except BlockingIOError:
+            os.close(fd)
+            raise LockRefused("another process holds this folder") from None
+        except BaseException:
+            os.close(fd)
+            raise
+
 
 class HeldLock:
-    """The owner lock, TAKEN. `inode` is the lock file's: the one entry the delete may remove while holding it."""
+    """The owner lock, or the lock of a folder, TAKEN. `inode` is the lock file's: the one entry the delete may remove while holding it."""
 
     def __init__(self, fd: int, inode: int) -> None:
         self.fd, self.inode = fd, inode

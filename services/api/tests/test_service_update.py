@@ -10,6 +10,7 @@ that the pointer is a valid release and that the backup snapshot survived on the
 finished forward, and the service has been started.
 """
 
+import errno
 import functools
 import hashlib
 import io
@@ -17,9 +18,11 @@ import json
 import subprocess
 import tarfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import service_backup
+import service_fs
 import service_restore
 import service_update
 
@@ -224,7 +227,7 @@ class World:
     def release_lock(self, lock: int) -> None:
         self.held.discard(lock)
 
-    def candidate(self, _launcher: Path, _rid: str, lock: int) -> int:
+    def candidate(self, _launcher: Path, _rid: str, lock: int, _held: int | None) -> int:
         assert lock in self.held
         self.fs.unlink(
             XS / "update/candidate-token"
@@ -276,7 +279,7 @@ class World:
         self.fs.write_new(XS / "backup" / proof, b'{"v": 1}')
         return name, schema, proof
 
-    def build(self, release: Path, _uv: str) -> None:
+    def build(self, release: Path, _uv: str, _held: int | None) -> None:
         """What `service_release` leaves in a release: the venv (a file, a link), its proof, the tree hash: written like the real thing does, NOT fsynced (the update must)."""
         fs = self.fs
         fs.mkdirs(release / ".venv/bin")
@@ -902,7 +905,7 @@ def test_a_server_still_answering_after_the_stop_aborts_the_update_and_a_damaged
     }
     world2 = World()
 
-    def damaging(_launcher: Path, _rid: str, _lock: int) -> int:
+    def damaging(_launcher: Path, _rid: str, _lock: int, _held: int | None) -> int:
         world2.fs.db_write(
             XS / "state/crewhub.db",
             json.dumps({"v": 4, "rows": ["old", "migrated"], "audit": [], "ok": False}).encode(),
@@ -1285,7 +1288,7 @@ def test_an_update_that_stood_still_never_removes_the_release_another_one_made_a
     does the build of the first one fail."""
     world = World()
 
-    def build(release: Path, _uv: str) -> None:
+    def build(release: Path, _uv: str, _held: int) -> None:
         world.fs.unlink(XD / "current")
         world.fs.link(XD / "current", f"releases/{release.name}")
         raise OSError("the build of the first one")
@@ -1294,6 +1297,79 @@ def test_an_update_that_stood_still_never_removes_the_release_another_one_made_a
     assert world.update_new(build=build, out=said.append) != 0
     assert world.pointer() == "v2" and world.fs.exists(XD / "releases/v2/RELEASE")
     assert "v2 is the active release now" in "".join(said)
+
+
+def test_a_second_update_or_restore_is_refused_while_an_update_runs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CL-927: the second one took over the folder of the first, and the first then removed what had become the active release. During the build nothing marks the update as in
+    progress yet; during the migration the advice was to "finish" an update that still ran."""
+    world = World()
+    refused: list[str] = []
+    releases = world.fs.lstat(XD / "releases")
+    assert releases is not None
+
+    def others(held: int | None) -> None:
+        assert (
+            held == releases.inode
+        )  # the child gets THIS lock (the fake's descriptor is the inode)
+        for args in ([str(world.dl / "crewhub-loops-v2.tar.gz")], ["--latest"], []):
+            assert world.update(*args) == service_cmd.EXIT_REFUSED
+            refused.append(capsys.readouterr().err)
+        assert restore(world, world.dl) == service_cmd.EXIT_REFUSED
+        refused.append(capsys.readouterr().err)
+
+    def build(release: Path, uv: str, held: int | None) -> None:
+        others(held)
+        world.build(release, uv, held)
+
+    def candidate(launcher: Path, rid: str, lock: int, held: int | None) -> int:
+        others(held)
+        return world.candidate(launcher, rid, lock, held)
+
+    assert world.update_new(build=build, run_candidate=candidate) == 0
+    assert len(refused) == 8 and all("another update or restore" in said for said in refused)
+    assert world.pointer() == "v2" and world.built("v2") and world.active
+    assert world.update() == 0  # and the lock is free again
+
+
+def test_the_build_and_the_migration_keep_the_lock_of_a_killed_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CL-927: they still write after the updater is gone, so no other update may start next to them."""
+    kept: list[tuple[int, ...]] = []
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        kept.append(kw["pass_fds"])  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(service_cmd.subprocess, "run", run)
+    release = service_cmd.service_release
+    monkeypatch.setattr(release, "build_venv", lambda _release, *, uv, run: run([uv]))
+    monkeypatch.setattr(release, "record_tree_hash", lambda _release: None)
+    monkeypatch.setattr(release, "freeze", lambda _release: None)
+    for held in (7, None):  # None: a disk that cannot lock a folder
+        service_cmd._real_build(HOME, "uv", held)
+        service_cmd._real_run_candidate(HOME, NEW_RID, 5, held)
+    assert kept == [(7,), (5, 7), (), (5,)]
+
+
+def test_only_a_disk_without_locks_or_a_status_at_that_moment_lets_the_update_go_on(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CL-927: who updates today on a disk that cannot lock a folder still can. And `status`, which holds the lock for an instant to look, refuses nobody."""
+    looked = service_fs.LockRefused("status looks")
+    for answers, goes_on, sentence in (
+        ([OSError(errno.EBADF, "no locks")], True, "`releases` folder cannot be locked"),
+        ([looked, service_fs.HeldLock(-1, 0)], True, "crewhub is now release"),
+        ([OSError(errno.EIO, "a broken disk")], False, "could not be locked (OSError)"),
+        ([service_fs.UnsafePath("a link")], False, "is a link or not a folder"),
+    ):
+        world, said = World(), []
+        monkeypatch.setattr(world.fs, "lock_folder", Mock(side_effect=answers))
+        assert (world.update_new(out=said.append) == 0) is goes_on
+        assert sentence in "".join(said) + capsys.readouterr().err
+        assert world.pointer() == ("v2" if goes_on else "v1") and world.active
 
 
 def test_a_release_whose_support_files_cannot_be_installed_is_refused_before_anything_stops() -> (

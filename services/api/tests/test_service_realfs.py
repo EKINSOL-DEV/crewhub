@@ -57,6 +57,11 @@ def test_realfs_matches_the_interface_the_power_cut_test_runs(tmp_path: Path) ->
     outside = tmp_path / "outside.txt"
     outside.write_text("source")
     assert fs.read_bytes(outside) == b"source" and fs.sha256(outside)
+    held = fs.lock_folder(a)  # CL-927: one holder of a folder, free again after close
+    with pytest.raises(service_fs.LockRefused):
+        fs.lock_folder(a, shared=True)
+    held.close()
+    fs.lock_folder(a).close()
     fs.rmtree(a / "d")
     assert not fs.exists(a / "d")
 

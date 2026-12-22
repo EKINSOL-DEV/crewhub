@@ -219,6 +219,12 @@ with size limits and at most three HTTPS redirects. It then runs the same verifi
 A download failure removes the temporary files and leaves the installation unchanged. On macOS the command also looks for `minisign` in
 `/opt/homebrew/bin` after the system directories. Linux and WSL search only `/usr/bin` and `/usr/local/bin`.
 
+**One at a time (CL-927).** While an update or a restore runs, a second `crewhub service update` or `crewhub service restore` is refused at once and changes nothing;
+`crewhub service status` says that one is running. If the disk cannot lock a folder, the command says so and goes on: make sure yourself that no other one runs.
+On a network disk the lock may count only within one computer. Nothing has to be cleaned up
+after a crash. If an update was killed while it built the new release or migrated the data, the next one can be refused for a moment, until that has ended too. The first update to a release with this lock is still
+done by the older `crewhub`, which does not have it.
+
 If it is interrupted (a crash, a reboot, a power cut), run **`crewhub service update` with no argument**. It reads the pointer as the
 disk has it:
 
