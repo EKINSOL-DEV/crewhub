@@ -1,0 +1,166 @@
+import { useEffect, useRef, useState } from "react";
+import { ApiError, isSessionLost, sessionLost } from "../api/client";
+import { InconsistentPreviewError, readPermissionPreview, type PermissionReport } from "../api/permissionPreview";
+import type { PermissionChange } from "../api/types";
+import { Button, Card, Field } from "../components/primitives";
+import { useT } from "../i18n";
+
+const outcomes = {
+  allow: "permissionPreview.allow", conditional: "permissionPreview.conditional", deny: "permissionPreview.deny",
+};
+const modes = {
+  off: "agents.features.boundary.off", log: "agents.features.boundary.log", on: "agents.features.boundary.on",
+};
+
+function Changes({ title, rows, compare }: { title: string; rows: PermissionChange[]; compare: boolean }) {
+  const { t } = useT();
+  if (!rows.length) return null;
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <caption>{title}</caption>
+        <thead><tr>
+          <th scope="col">{t("permissionPreview.permission")}</th>
+          <th scope="col">{t("permissionPreview.current")}</th>
+          <th scope="col">{t("permissionPreview.proposed")}</th>
+          {compare && <th scope="col">{t("permissionPreview.kept")}</th>}
+        </tr></thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.kind + ":" + row.id}>
+              <th scope="row"><bdi>{row.id}</bdi><div className="hint">{t(row.kind === "action" ? "permissionPreview.action" : "permissionPreview.move")}</div></th>
+              <td>{t(outcomes[row.current])}</td>
+              <td>{t(outcomes[row.proposed])}</td>
+              {compare && row.retained !== null && <td>{t(outcomes[row.retained])}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Comparison({ report }: { report: PermissionReport }) {
+  const { t } = useT();
+  const { existing, planned, items, retainAgentWork } = report;
+  const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length)));
+  const item = items[selected];
+  const totals = [
+    [t("permissionPreview.actions"), existing.actions],
+    [t("permissionPreview.moves"), existing.transitions],
+    [t("permissionPreview.plannedActions"), planned.actions],
+    [t("permissionPreview.plannedMoves"), planned.transitions],
+  ] as const;
+  return (
+    <>
+      <p className="subtle" role="status">{t(report.basis === "mapping" ? "permissionPreview.mapping" : "permissionPreview.stored")}{" "}
+        {t("permissionPreview.boundary", { mode: t(modes[report.agentWriteBoundary]), revision: report.agentWriteBoundaryRevision })}</p>
+      {items.length === 0 ? <p>{t("permissionPreview.empty")}</p> : (
+        <>
+          <div className="table-wrap">
+            <table className="table" aria-label={t("permissionPreview.totals")}>
+              <thead><tr>
+                <th scope="col">{t("permissionPreview.totals")}</th>
+                <th scope="col">{t("permissionPreview.gains")}</th>
+                <th scope="col">{t("permissionPreview.losses")}</th>
+                <th scope="col">{t("permissionPreview.conditional")}</th>
+                {retainAgentWork && <th scope="col">{t("permissionPreview.remaining")}</th>}
+              </tr></thead>
+              <tbody>
+                {totals.map(([label, row]) => (
+                  <tr key={label}>
+                    <th scope="row">{label}</th>
+                    <td>{row.gains}</td><td>{row.losses}</td><td>{row.conditional}</td>
+                    {retainAgentWork && <td>{row.remainingLosses}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="hint">{t("permissionPreview.counts")}</p>
+          {retainAgentWork && <p className="hint">{t("permissionPreview.retention")}</p>}
+          <Field control="select" label={t("permissionPreview.pair")} value={selected} onChange={(e) => select(Number(e.currentTarget.value))}>
+            {items.map((pair, index) => (
+              <option key={index} value={index}>
+                {t("permissionPreview.option", { project: pair.project, principal: pair.principalId ?? t("permissionPreview.noAccount"), count: pair.changes.length + pair.plannedChanges.length })}
+                {pair.archived ? t("permissionPreview.archived") : ""}
+                {pair.enabled === false ? t("permissionPreview.disabled") : ""}
+              </option>
+            ))}
+          </Field>
+          {item && <>
+            <Changes title={t("permissionPreview.existing")} rows={item.changes} compare={retainAgentWork} />
+            <Changes title={t("permissionPreview.planned")} rows={item.plannedChanges} compare={retainAgentWork} />
+            {!item.changes.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
+          </>}
+        </>
+      )}
+    </>
+  );
+}
+
+// Mounted only for the current owner. Leave the comparison out of all application caches.
+export default function PermissionPreview() {
+  const { t } = useT();
+  const active = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState(false);
+  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
+  const [result, setResult] = useState<PermissionReport | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function clear() {
+    active.current?.abort();
+    active.current = null;
+    setPending(false);
+    setProgress(null);
+    setResult(null);
+    setFailure(null);
+  }
+
+  async function run(compare: boolean) {
+    clear();
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    try {
+      const report = await readPermissionPreview(compare, controller.signal, (loaded, total) => {
+        if (!controller.signal.aborted) setProgress({ loaded, total });
+      });
+      if (!controller.signal.aborted) setResult(report);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (isSessionLost(error)) sessionLost();
+      const incomplete = error instanceof InconsistentPreviewError || (error instanceof ApiError && error.code === "stale");
+      setFailure(incomplete ? "permissionPreview.stale" : "permissionPreview.failed");
+    } finally {
+      if (active.current === controller) {
+        setPending(false);
+        active.current = null;
+      }
+    }
+  }
+
+  return (
+    <Card as="section" aria-labelledby="access-preview-title" className="permission-preview">
+      <Card.Header title={t("permissionPreview.title")} titleId="access-preview-title" />
+      <Card.Body className="stack">
+        <p>{t("permissionPreview.description")}</p>
+        <div className="cluster">
+          {pending ? <>
+            <Button onClick={clear}>{t("common.cancel")}</Button>
+            <span role="status">{t("permissionPreview.loading")}</span>
+            {progress && <span className="subtle">{t("permissionPreview.progress", progress)}</span>}
+          </> : <>
+            <Button variant="primary" wrap onClick={() => void run(false)}>{t(result || failure ? "permissionPreview.restart" : "permissionPreview.start")}</Button>
+            {result?.state === "unseeded" && !result.retainAgentWork &&
+              <Button wrap onClick={() => void run(true)}>{t("permissionPreview.retain")}</Button>}
+            {result && <Button variant="ghost" onClick={clear}>{t("permissionPreview.dismiss")}</Button>}
+          </>}
+        </div>
+        {failure && <p role="alert">{t(failure)}</p>}
+        {result && <Comparison key={result.version} report={result} />}
+      </Card.Body>
+    </Card>
+  );
+}

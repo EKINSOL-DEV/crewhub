@@ -291,6 +291,8 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
+type BoundaryMode = 'off' | 'log' | 'on'
+
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
 type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'incompatible' | 'dependency_unavailable' | 'dependency_off'
@@ -300,6 +302,8 @@ type CatalogueScope = 'installation' | 'project'
 type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
 
 type Channel = 'experimental' | 'alpha' | 'beta' | 'stable' | 'nightly'
+
+type Delta = 'gain' | 'loss' | 'same'
 
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
@@ -322,6 +326,8 @@ type JobsState = 'known_zero' | 'positive' | 'unknown'
 type JobsUpdater = 'on' | 'off' | 'unknown'
 
 type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
+
+type Outcome = 'allow' | 'conditional' | 'deny'
 
 type RequestState = 'pending' | 'approved' | 'declined' | 'expired' | 'consumed'
 
@@ -2376,6 +2382,47 @@ export interface OwnerRequestOut {
 /** Every card the person has set, by key (`ticket.latest`); a missing card is open. */
 export interface PanelPrefs {
   panels: Record<string, boolean>
+}
+
+export interface PermissionPreviewRequest {
+  offset?: number
+  limit?: number
+  version?: string | null
+  retainAgentWork?: boolean
+}
+
+export interface PermissionChange {
+  kind: 'action' | 'transition'
+  id: string
+  current: Outcome
+  proposed: Outcome
+  delta: Delta
+  conditional: boolean
+  retained: Outcome | null
+  remainingDelta: Delta | null
+}
+
+export interface PermissionPreviewItem {
+  project: string
+  archived: boolean
+  principalId: string | null
+  enabled: boolean | null
+  changes: PermissionChange[]
+  plannedChanges: PermissionChange[]
+}
+
+export interface PermissionPreviewResponse {
+  state: 'unseeded' | 'seeded' | 'active'
+  basis: 'mapping' | 'stored'
+  retainAgentWork: boolean
+  agentWriteBoundary: BoundaryMode
+  agentWriteBoundaryRevision: number
+  catalogueCeilingsOnly: true
+  verified: false
+  version: string
+  total: number
+  nextOffset: number | null
+  items: PermissionPreviewItem[]
 }
 
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */
