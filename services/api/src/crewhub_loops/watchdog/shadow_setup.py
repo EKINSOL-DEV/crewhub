@@ -10,13 +10,18 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import threading
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, Final
 
-from crewhub_loops.domain import shadow_tap
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import reports, shadow_tap
+from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.report_input import ReportInput, ReportSample
 from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
 from crewhub_loops.domain.watchdog import (
@@ -27,9 +32,17 @@ from crewhub_loops.domain.watchdog import (
     WatchdogConfig,
     shadow_observation_kind,
 )
-from crewhub_loops.domain.watchdog_shadow import FEATURE, Item, Shadow, StopReport
+from crewhub_loops.domain.watchdog_shadow import (
+    BUDGET_S,
+    FEATURE,
+    SLOW_S,
+    Item,
+    Shadow,
+    StopReport,
+    compare,
+)
 from crewhub_loops.hooks import nudge_views as v
-from crewhub_loops.hooks.dispatch import Dispatcher, Session
+from crewhub_loops.hooks.dispatch import Dispatcher, Session, Targeted
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import parse_iso, to_iso
 
@@ -52,14 +65,167 @@ def reader_session(dispatcher: Dispatcher, state: Any, graph: Any) -> Session:
     return dispatcher.session(ReaderContext(state.db, state.feature_states, graph))
 
 
+_REPORT = "release-report"
+_COMPOSE = "compose_release_report"
+
+
+def _ask(session: Session, question: Item | ReportSample) -> Targeted:
+    """The single read-only call. Neither producer can select a different owner."""
+    facts: Mapping[str, Any]
+    if isinstance(question, ReportSample):
+        if type(question.keys_only) is not bool or (
+            question.keys_only and any(title for _, title in question.members)
+        ):
+            raise ValueError("Invalid report variant")
+        hook, owner = _COMPOSE, _REPORT
+        facts = {
+            "facts": v.ReleaseReportFacts(
+                label=question.label,
+                day=question.day,
+                count=question.count,
+                members=question.members,
+            )
+        }
+    else:
+        hook, owner, facts = question.hook, FEATURE, question.facts
+    return session.run_targeted(hook, owner, project_id=question.project_id, **facts)
+
+
 def evaluator(session: Callable[[], Session]) -> Callable[[Item], Any]:
-    """What the worker calls for one item: the ONE dispatch call of the shadow, on the item's own
-    hook, project and facts (a test runs a real dispatcher through exactly this)."""
+    """The watchdog worker asks only for watchdog items."""
 
     def evaluate(item: Item) -> Any:
-        return session().run_targeted(item.hook, FEATURE, project_id=item.project_id, **item.facts)
+        if not isinstance(item, Item):
+            raise TypeError("Expected a watchdog item")
+        return _ask(session(), item)
 
     return evaluate
+
+
+def _compare_report(state: Any, sample: ReportSample) -> ev.Result:
+    """Ask with the committed preview and compare only the branch the writer saved."""
+    kind = "keys_only" if sample.keys_only else "full"
+    day, start = ev.today(), time.monotonic()
+
+    def fields(value: object) -> tuple[str, str, str, str]:
+        if type(value) is not v.ReleaseReportComposition:
+            raise TypeError("Expected a release report")
+        # Targeted checks the exact class. Recheck the fields at the receiving boundary.
+        value.__post_init__()
+        bullets = value.keys_only if sample.keys_only else value.bullets
+        return value.title, value.summary, *reports.rendered_facts(value.lines, bullets)
+
+    outcome: ev.Outcome
+    try:
+        dispatcher = state.services.get(SERVICE_KEY)
+        if not isinstance(dispatcher, Dispatcher) or dispatcher.enablement_graph is None:
+            outcome, digest = "missing", ""
+        else:
+            # A new reader per publication, even for the same project in one batch.
+            with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
+                answer = _ask(session, sample)
+            outcome, digest = compare(sample.saved, answer, fields)
+    except Exception:  # noqa: BLE001 - a bad view or unavailable reader costs one comparison
+        outcome, digest = "error", ""
+    slow = time.monotonic() - start > SLOW_S
+    return ev.Result(_REPORT, _COMPOSE, kind, outcome, digest, slow, day)
+
+
+def _failure_day() -> str:
+    try:
+        return ev.today()
+    except Exception:  # noqa: BLE001 - a tainted batch falls back to the date of the write
+        return ""
+
+
+class _ReportComparison:
+    """An explicit consumer for one source and one boot. No producer or timer is armed.
+
+    Each drain handles at most one bounded batch. If persistence fails, retain only the
+    counts and digests for a later flush. Nothing here declares a clean stop. Only the
+    future lifecycle owner can know when every producer has returned from after-commit.
+    """
+
+    def __init__(self, state: Any, source: ReportInput) -> None:
+        self._state = state
+        self._db: Database = state.db
+        self._lock = threading.Lock()
+        self._results: list[ev.Result] = []
+        self._skips: Counter[tuple[str, str]] = Counter()
+        self._taints: set[tuple[ev.TaintReason, str]] = set()
+        with source.claim(self._db) as take:
+            self._boot = ev.start_boot(self._db, owner=_REPORT)
+        self._take = take
+
+    def _compare_batch(self) -> None:
+        samples, losses = self._take()
+        for (kind, reason, day), n in losses.items():
+            self._skips[kind, day] += n
+            self._taints.add((reason, day))
+            if not day:
+                # The write day is a fallback. No window may count this as complete.
+                self._taints.add(("worker_failed", ""))
+        if not samples:
+            return
+        cause: ev.TaintReason
+        try:
+            deadline = time.monotonic() + BUDGET_S
+            for sample in samples:
+                if time.monotonic() >= deadline:
+                    cause, day = "budget", ev.today()
+                    break
+                result = _compare_report(self._state, sample)
+                if result.outcome in ("missing", "error"):
+                    self._taints.add(("worker_failed", result.day))
+                self._results.append(result)
+            else:
+                return
+        except Exception:  # noqa: BLE001 - even a failed clock must leave no silent gap
+            cause, day = "worker_failed", _failure_day()
+        # A fresh batch starts with no results. Only the completed prefix has an outcome.
+        self._taints.add((cause, day))
+        for sample in samples[len(self._results) :]:
+            self._skips["keys_only" if sample.keys_only else "full", day] += 1
+
+    def drain(self) -> int | None:
+        """Return the number of committed outcomes including skips, or None on a blocked drain."""
+        if self._state.db is not self._db or not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if not (self._results or self._skips):
+                self._compare_batch()
+            total = len(self._results) + self._skips.total()
+            if not total:
+                return 0
+            if not self._db.lock.acquire(blocking=False):
+                self._blocked("write_busy")
+                return None
+            try:
+                ev.record_batch(
+                    self._db,
+                    self._boot,
+                    self._results,
+                    [(_REPORT, reason, day) for reason, day in self._taints],
+                    [(_REPORT, _COMPOSE, kind, day, n) for (kind, day), n in self._skips.items()],
+                    owner=_REPORT,
+                    require_open=True,
+                )
+            except Exception:  # noqa: BLE001 - retain one tainted batch for the next call
+                self._blocked("write_failed")
+                return None
+            finally:
+                self._db.lock.release()
+            self._results.clear()
+            self._skips.clear()
+            self._taints.clear()
+            return total
+        finally:
+            self._lock.release()
+
+    def _blocked(self, reason: ev.TaintReason) -> None:
+        # One entry per cause even if the same batch remains blocked for days.
+        if not any(previous == reason for previous, _day in self._taints):
+            self._taints.add((reason, _failure_day()))
 
 
 def make_shadow(state: Any, settings: Settings) -> Shadow | None:

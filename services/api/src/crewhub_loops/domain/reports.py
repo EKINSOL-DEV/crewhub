@@ -702,6 +702,12 @@ def facts_body(lines: list[str], bullets: list[str] | None = None) -> tuple[dict
     return envelope, "\n".join([*lines, *(bullets or [])])
 
 
+def rendered_facts(lines: tuple[str, ...], bullets: tuple[str, ...]) -> tuple[str, str]:
+    """The two stored body fields for comparing an automatic report without writing one."""
+    body, text = facts_body(list(lines), list(bullets))
+    return dumps(body), text
+
+
 class _ReportWriteError(Exception):
     """Distinguish a writer failure from an error in the savepoint itself."""
 
