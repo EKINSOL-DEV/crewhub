@@ -149,13 +149,12 @@ def _outstanding(reader: Reader, principal_id: str) -> dict[str, Any]:
     return {"assigned": listed("assignee_id"), "waitingOn": listed("waiting_on_id")}
 
 
-def _hash(reader: Reader, body: dict[str, Any], disabled: bool, projects: list[Any]) -> str:
+def _hash(reader: Reader, body: dict[str, Any], projects: list[Any]) -> str:
     """Bind the account state and all project revisions, including projects omitted from the
     marking summary. The newest restriction event distinguishes a completed restrict/convert
     cycle even when the visible summary is the same again."""
     hashed = {
         **body,
-        "disabled": disabled,
         "restrictionSeq": project_access.restriction_seq(reader, body["principalId"]),
     }
     # Conversion already lists every project and revision. Marking shows only affected rows.
@@ -193,11 +192,12 @@ def preview_marking(
         "kind": "marking",
         "principalId": principal_id,
         "displayName": person["display_name"],
+        "disabled": bool(person["disabled"]),
         "state": state,
         "projects": projects,
         "outstanding": _outstanding(reader, principal_id),
     }
-    return {**body, "hash": _hash(reader, body, bool(person["disabled"]), all_projects)}
+    return {**body, "hash": _hash(reader, body, all_projects)}
 
 
 def preview_conversion(
@@ -249,6 +249,7 @@ def preview_conversion(
         "kind": "conversion",
         "principalId": principal_id,
         "displayName": person["display_name"],
+        "disabled": bool(person["disabled"]),
         "state": state,
         "projects": [
             {
@@ -265,7 +266,7 @@ def preview_conversion(
             for p in projects
         ],
     }
-    return {**body, "hash": _hash(reader, body, bool(person["disabled"]), projects)}
+    return {**body, "hash": _hash(reader, body, projects)}
 
 
 def _revise(

@@ -832,6 +832,7 @@ export interface RestrictionPreviewResponse {
   kind: 'marking' | 'conversion'
   principalId: string
   displayName: string
+  disabled: boolean
   state: 'unseeded' | 'seeded' | 'active'
   projects: RestrictionPreviewProject[]
   /** a marking only */
