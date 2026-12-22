@@ -5,10 +5,22 @@ function is the rule; it moved here unchanged from `api/stream.py` (CL-654 step 
 re-exports the name.
 """
 
+import json
+import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
 from crewhub_loops.contracts.events import ADMIN_EVENT_TYPES, EVENT_TYPES
+
+
+def sent_payload(row: sqlite3.Row) -> dict[str, Any]:
+    """The payload of an `events` row as every reader gets it. The names an edited comment newly
+    mentions stay on the server (`notifications.relevance` reads them from the row): they can come
+    from a person's answer, which a viewer key may not read."""
+    payload: dict[str, Any] = json.loads(row["payload"])
+    if row["type"] == "comment.updated":
+        payload.pop("newMentions", None)
+    return payload
 
 
 def event_visibility_sql(

@@ -165,10 +165,28 @@ def _finish_stream_when_idle(world: World, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(world.app.state.chl.bus, "wait_change", expire)
 
 
+def _name_a_person_in_a_changed_answer(world: World) -> None:
+    c, t = world.client, world.ticket
+    world.app.dependency_overrides[current_principal] = lambda: LEAD
+    asked = c.post(f"/api/tickets/{t}/grill", json={"questions": ["Who goes?", "When?"]})
+    assert asked.status_code == 201, asked.text
+    world.as_owner()
+    for text in ("Nobody", "@member-a goes"):
+        saved = c.post(f"/api/tickets/{t}/grill/1/answer", json={"text": text})
+        assert saved.status_code == 200, saved.text
+    row = world.db.query_one("SELECT payload FROM events WHERE type = 'comment.updated'")
+    assert "member-a" in row["payload"]  # the server keeps it for the person's own notice
+    feed = c.get("/api/activity").text
+    assert "comment.updated" in feed and "newMentions" not in feed
+    world.as_key()
+
+
 def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Nor does it tell who a changed answer names: the key may not read the answer."""
     c, h = world.client, world.viewer()
+    _name_a_person_in_a_changed_answer(world)
     with world.db.write() as conn:
         for kind, payload in (
             ("lane-watch.updated", '{"host": "mac", "changed": ["x"]}'),
@@ -179,7 +197,8 @@ def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
                 f"INSERT INTO events (ts, type, actor_id, payload) VALUES (?, ?, '{OWNER_ID}', ?)",
                 (now_iso(), kind, payload),
             )
-    seen = [e["type"] for e in c.get("/api/events?after=0", headers=h).json()["events"]]
+    replay = c.get("/api/events?after=0", headers=h)
+    seen = [e["type"] for e in replay.json()["events"]]
     assert "ticket.created" in seen and "team.updated" in seen
     assert "lane-watch.updated" not in seen and "agent.created" not in seen
     world.app.dependency_overrides[current_principal] = lambda: (
@@ -190,7 +209,10 @@ def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
     ]
     world.as_key()
     _finish_stream_when_idle(world, monkeypatch)
-    lines = c.get("/api/events/stream?after=0", headers=h).text.splitlines()
+    live = c.get("/api/events/stream?after=0", headers=h).text
+    for sent in (replay.text, live):
+        assert "comment.updated" in sent and "newMentions" not in sent and "member-a" not in sent
+    lines = live.splitlines()
     assert lines and "lane-watch.updated" not in str(lines)
     assert [ln for ln in lines if '"type":"team.updated"' in ln]
 

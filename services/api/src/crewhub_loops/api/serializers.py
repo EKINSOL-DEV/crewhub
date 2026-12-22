@@ -34,6 +34,7 @@ from crewhub_loops.contracts.tickets import (
 from crewhub_loops.domain import ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.event_visibility import sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
 from crewhub_loops.domain.milestones import milestone_key
 from crewhub_loops.domain.park import PARK_STATUSES, is_parked
@@ -593,7 +594,7 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
         }
     out: list[Envelope] = []
     for row in rows:
-        payload: dict[str, Any] = json.loads(row["payload"])
+        payload = sent_payload(row)
         ticket = tickets.get(str(row["ticket_id"])) if row["ticket_id"] is not None else None
         if ticket is not None and "commentId" in payload:
             payload["url"] = f"{public_url.rstrip('/')}/t/{ticket['key']}#c-{payload['commentId']}"
