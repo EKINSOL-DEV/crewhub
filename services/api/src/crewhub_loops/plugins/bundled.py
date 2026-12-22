@@ -329,8 +329,8 @@ def require_present(
 @dataclass(frozen=True)
 class BuiltinState:
     """One line of the health `builtins` list: `ok`, `removed` (an admin did it: who, when, why) or
-    `unavailable` (it failed in its own import or `register(ctx)`; `reason` is the loader's fixed
-    word)."""
+    `unavailable` (startup isolated conflicting ownership or the package failed during import or
+    registration). The loader supplies a fixed reason."""
 
     id: str
     state: str

@@ -39,10 +39,10 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain.feature_inventory import default_of, refuse_reserved_ids
+from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of, refuse_reserved_ids
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
+from crewhub_loops.plugins import automation_guard, bundled, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -239,12 +239,24 @@ class Found(list[tuple[Path, PluginManifest]]):
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
+    external_automations: bool = False
+
+    @property
+    def claimed_ids(self) -> list[str]:
+        """An isolated standalone folder still counts in both prefix checks."""
+        ids = [m.id for _, m in self]
+        if self.external_automations:
+            ids.append(AUTOMATIONS_ID)
+        return ids
 
 
-def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
+def discover_plugins(
+    directory: Path, removed: Collection[str] = (), *, isolate_automations: bool = False
+) -> Found:
     """`removed`: the bundled built-ins an admin removed on purpose (CL-859 §1.5). Their folder,
     when it is there, is not read at all (a removed package may be broken and the start stays
-    clean); the package stays on disk."""
+    clean); the package stays on disk. Only startup isolates an external automations folder.
+    Discovery for validation and administration stays strict."""
     if not directory.is_dir():
         return Found()
     found = Found()
@@ -254,6 +266,9 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         for p in directory.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
+        if isolate_automations and automation_guard.external_folder(folder):
+            found.external_automations = True
+            continue
         manifest = read_manifest(folder)
         if manifest.id in seen:
             raise PluginError(
@@ -268,7 +283,7 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
     found.without_migrations = frozenset(
         m.id for f, m in found if m.id in found.genuine and not _brings_migrations(f)
     )
-    _refuse_overlap([m.id for _, m in found], found.without_migrations)
+    _refuse_overlap(found.claimed_ids, found.without_migrations)
     _refuse_reserved(found, found.genuine)
     return found
 
@@ -618,14 +633,18 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         decisions_open = (
             read is not None
         )  # unreadable removals: no built-in gets the decision hooks
-        found = discover_plugins(directory, removed.keys())
+        found = discover_plugins(directory, removed.keys(), isolate_automations=True)
         _serve_bundled_from_source(found)  # before any plugin is imported
         bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
-        refuse_recorded_overlap(
-            [m.id for _, m in found],
-            [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
-            found.without_migrations,
+        recorded = [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")]
+        refuse_recorded_overlap(found.claimed_ids, recorded, found.without_migrations)
+        conflict = automation_guard.unavailable(
+            state.db, recorded, external=found.external_automations, genuine=found.genuine
         )
+        if conflict:
+            found[:] = [(f, m) for f, m in found if m.id != AUTOMATIONS_ID]
+            found.genuine -= {AUTOMATIONS_ID}
+            found.without_migrations -= {AUTOMATIONS_ID}
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
                 stopped_at = folder.name
@@ -650,6 +669,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             decisions_open=decisions_open,  # W3b: the decision hooks, only when removals were read
             absent=removed.keys(),
         )
+        if conflict:
+            prepared.unavailable[AUTOMATIONS_ID] = conflict
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
