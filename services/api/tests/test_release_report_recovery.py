@@ -11,6 +11,7 @@ from crewhub_loops.api.bodies import sanitize_body
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import release_actions, releases, reports
+from crewhub_loops.domain.report_input import ReportInput
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.richtext.profiles import BODY_KINDS
 from test_park_kept_every_writer import draft_release, world
@@ -42,9 +43,18 @@ def _draft(db: Database, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Row:
     )
 
 
-def _publish(db: Database, bus: Bus, draft: sqlite3.Row) -> sqlite3.Row:
+def _publish(
+    db: Database, bus: Bus, draft: sqlite3.Row, *, target: ReportInput | None = None
+) -> sqlite3.Row:
     return release_actions.publish_release(
-        db, bus, draft["id"], actor_id="nick", is_admin=True, revision=draft["revision"], force=True
+        db,
+        bus,
+        draft["id"],
+        actor_id="nick",
+        is_admin=True,
+        revision=draft["revision"],
+        force=True,
+        target=target,
     )
 
 

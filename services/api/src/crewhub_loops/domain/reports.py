@@ -29,7 +29,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, report_input
 from crewhub_loops.domain.agent_validation import key_like, redact_key_like
 from crewhub_loops.domain.comments import mentioned_parties, thread_root
 from crewhub_loops.domain.common import (
@@ -780,7 +780,11 @@ def publication_facts(reader: Reader, release_id: str) -> Publication | None:
     )
 
 
-def release_report_after_publish(tx: Tx, release_id: str) -> None:
+# The original facts, the saved row and whether core chose keys only.
+type WrittenReport = tuple[Publication, sqlite3.Row, bool]
+
+
+def release_report_after_publish(tx: Tx, release_id: str) -> WrittenReport | None:
     """CL-498 (the owner, Q2): a report for a PUBLISHED release when the project's `release_report`
     flag is on (written ON for every new project; an admin switches it off) and its `releases`
     feature is on. Actor `system`, `source = 'release'`, `source_ref` = the release id (a unique
@@ -790,8 +794,8 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
     count and the tickets as `KEY title` text lines."""
     facts = publication_facts(tx, release_id)
     if facts is None:
-        return
-    _write_publication(tx, facts)
+        return None
+    return _write_publication(tx, facts)
 
 
 def _clear_retry(tx: Tx, release_id: str) -> None:
@@ -802,14 +806,17 @@ def _clear_retry(tx: Tx, release_id: str) -> None:
     )
 
 
-def retry_due_release_report(db: Database, bus: Bus | None) -> bool:
+def retry_due_release_report(
+    db: Database, bus: Bus | None, *, target: report_input.ReportInput | None = None
+) -> bool:
     """Process at most one due record. The scheduler stays disconnected until the move.
 
     The same write transaction selects and resolves the record, so a second worker
     sees the new deadline or the completed report. No historical release is inferred
     to need a report. A disabled project must not block other projects in the queue.
     """
-    with write_tx(db, bus) as tx:
+    pending = report_input.pending(db, target)
+    with write_tx(db, bus, after_commit=pending) as tx:
         now = utcnow()
         due = tx.query_one(
             "SELECT r.id, r.state, r.deleted_at,"
@@ -833,11 +840,13 @@ def retry_due_release_report(db: Database, bus: Bus | None) -> bool:
                 (to_iso(now + timedelta(minutes=5)), release_id),
             )
         else:
-            _write_publication(tx, facts)
+            written = _write_publication(tx, facts)
+            if pending is not None:
+                pending.written = written
         return True
 
 
-def _write_publication(tx: Tx, facts: Publication) -> None:
+def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
     release_id = facts.release_id
     label, when, count = facts.label, facts.day, facts.count
     tickets = f"{count} ticket{'' if count == 1 else 's'}"
@@ -851,7 +860,7 @@ def _write_publication(tx: Tx, facts: Publication) -> None:
         try:
             with tx.savepoint():
                 try:
-                    create_report_in_tx(
+                    saved = create_report_in_tx(
                         tx,
                         facts.project_slug,
                         actor_id=SYSTEM,
@@ -891,4 +900,6 @@ def _write_publication(tx: Tx, facts: Publication) -> None:
         else:
             if facts.retry_step is not None:
                 _clear_retry(tx, release_id)
-        return
+            return facts, saved, attempt == 1
+        break
+    return None

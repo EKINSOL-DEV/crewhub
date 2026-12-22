@@ -13,6 +13,7 @@ from crewhub_loops.domain import reports
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.feature_enablement import ReaderContext
 from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.report_input import ReportSample
 from crewhub_loops.domain.tx import Tx, dumps
 from crewhub_loops.domain.watchdog_shadow import compare
 from crewhub_loops.hooks import Dispatcher, dispatch
@@ -58,7 +59,7 @@ def committed_facts(
     return publication
 
 
-def replay(db: Database, publication: reports.Publication) -> Targeted:
+def replay(db: Database, publication: reports.Publication | ReportSample) -> Targeted:
     """Use discovery's verdict and the loader's source-only imports for this package alone."""
     facts = ReleaseReportFacts(
         label=publication.label,
@@ -122,7 +123,7 @@ def test_loaded_decision_matches_the_committed_attempt_without_writing(
 
 
 def assert_loaded_report(
-    db: Database, publication: reports.Publication, count: int, *, keys_only: bool
+    db: Database, publication: reports.Publication | ReportSample, count: int, *, keys_only: bool
 ) -> None:
     before = db.query_one("SELECT total_changes()")
     answer = replay(db, publication)
