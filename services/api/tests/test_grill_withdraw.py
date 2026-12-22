@@ -470,6 +470,11 @@ def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
     size = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (newest["id"],))[0]
     monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
     assert _standing(client, key, "reader") == (True, "mention")
+    # Keep the existing parser's word boundary before trailing punctuation.
+    last = _comment(client, key, bodyMarkdown="@reader-")
+    size = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (last["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
+    assert _standing(client, key, "reader") == (True, "mention")
     monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", 0)
     assert _standing(client, key, "outsider-c") == (False, "no_standing")
 

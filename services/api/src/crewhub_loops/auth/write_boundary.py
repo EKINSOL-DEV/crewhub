@@ -242,9 +242,9 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
         text = str(row["t"])
         if row["j"] is not None:
             candidates.append((text, row["j"], True))
-        elif clipped or complete_name.search(text):
-            # A clipped preview may show only a longer name even when a
-            # complete mention follows later in the same document.
+        elif clipped or complete_name.search(text) or agent_id in extract_mention_handles(text):
+            # A clipped preview may show only a longer name. Keep the
+            # parser's own matches too, including a trailing hyphen.
             priority.append(row)
         else:
             # SQL also finds longer names. Inline code beside a real handle
