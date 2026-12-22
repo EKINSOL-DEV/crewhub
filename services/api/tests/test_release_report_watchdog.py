@@ -12,8 +12,9 @@ import pytest
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
-from crewhub_loops.domain import reports
+from crewhub_loops.domain import automation_run, automations, reports
 from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import to_iso
 from crewhub_loops.watchdog import Watchdog, runner
@@ -330,11 +331,60 @@ def test_a_database_closed_before_recovery_stops_the_runner(
 ) -> None:
     db, _ = pending
     worker = Watchdog(db, Bus(), Settings.model_construct())
-    monkeypatch.setattr(worker, "_report_retention", lambda _: db.close())
+    scheduled.side_effect = lambda _: db.close()
     tick(worker, monkeypatch, 120)
     assert worker._stop.is_set()
-    scheduled.assert_not_called()
-    runner.reader_log.flush.assert_not_called()
+    scheduled.assert_called_once_with(moment(120))
+    runner.reader_log.flush.assert_called_once_with(db)
+
+
+def test_stop_during_retention_still_serves_the_due_schedule(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch, scheduled: Mock
+) -> None:
+    db, release = pending
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    monkeypatch.setattr(worker, "_report_retention", lambda _: worker.close())
+    tick(worker, monkeypatch, 120)
+    scheduled.assert_called_once_with(moment(120))
+    runner.reader_log.flush.assert_called_once_with(db)
+    assert _pending(db, release) == ("1.2.3", 0, to_iso(moment(60)))
+
+
+def test_an_automation_gets_the_hundredth_place_before_report_recovery(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, release = pending
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 100)
+    with db.write() as conn:
+        conn.execute(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<99)"
+            " INSERT INTO reports (id, project_id, number, title, summary, author_id, source, created_at)"
+            " SELECT 'rp_prior_' || n, project_id, n, 'Earlier', 'Prior', ?, 'automation', ?"
+            " FROM releases CROSS JOIN seq WHERE releases.id = ?",
+            (reports.SYSTEM, to_iso(moment(0)), release),
+        )
+
+    def quiet(database: Database, bus: Bus, *, now: datetime) -> None:
+        with write_tx(database, bus) as tx:
+            project = tx.query_one(
+                "SELECT p.*, r.ticket_id FROM releases r JOIN projects p ON p.id = r.project_id"
+                " WHERE r.id = ?",
+                (release,),
+            )
+            assert project is not None
+            automation_run._apply_write_report(
+                tx,
+                automations.RuleView("au_due", "Due", 0, {"type": "created"}, {}, (), False),
+                {"type": "write_report", "title": "Due", "summary": "Scheduled"},
+                project["ticket_id"],
+                project,
+            )
+
+    monkeypatch.setattr(runner.automation_quiet, "tick", quiet)
+    tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, 120)
+    (last,) = db.query("SELECT source, source_ref FROM reports WHERE number = 100")
+    assert tuple(last) == ("automation", "au_due")
+    assert _pending(db, release) == ("1.2.3", 1, to_iso(moment(240)))
 
 
 def test_another_writer_can_resolve_the_due_record_between_the_read_and_the_lock(
