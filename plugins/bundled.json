@@ -5,7 +5,7 @@
       "id": "release-report",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
+      "package_sha256": "d3cad02647fae5cf5fa65248ef3c96543fe9be7420d1c6e2b54d199ae731c690"
     },
     {
       "id": "watchdog-nudge",

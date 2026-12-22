@@ -4,7 +4,7 @@
   "title": "Release reports",
   "sdk": 2,
   "requires": {
-    "hooks": ">=2.4.0 <3.0.0",
+    "hooks": ">=2.5.0 <3.0.0",
     "features": {"releases": ">=1.0.0 <2.0.0"}
   },
   "commands": [],
