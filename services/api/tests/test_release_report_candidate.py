@@ -703,3 +703,60 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
     assert not db.query("SELECT boot_id FROM builtin_shadow_boots")
     assert db.query_one("SELECT total_changes()") == before
     matches_saved(db, release, copy, copy.keys_only if kind == "keys_only" else copy.bullets)
+
+
+def test_publication_facts_keep_the_original_redacted_label_and_first_fifty(db: Database):
+    release = _published_release(db, 1, "1.2.3", ["First\nline"] * 50 + ["Beyond the preview"])
+    repeated = "a1" * 20
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE releases SET published_at = ?, version = NULL, title = ? WHERE id = ?",
+            (STAMP, "Original " + repeated, release),
+        )
+        conn.execute(
+            "UPDATE release_tickets SET title = ? WHERE release_id = ? AND position = 1",
+            ("A " + repeated + " " + "x" * 120, release),
+        )
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id)"
+            " SELECT ticket_id, 'lb_smoke' FROM release_tickets"
+            " WHERE release_id = ? AND position <= 50",
+            (release,),
+        )
+    before = db.query_one("SELECT total_changes()")
+    with db.reading() as reader:
+        facts = reports.publication_facts(reader, release)
+    assert db.query_one("SELECT total_changes()") == before
+    assert facts is not None
+    with db.write() as conn:
+        conn.execute("UPDATE releases SET version = '2.0' WHERE id = ?", (release,))
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id)"
+            " SELECT ticket_id, 'lb_smoke' FROM release_tickets"
+            " WHERE release_id = ? AND position = 51",
+            (release,),
+        )
+    assert reports.publication_facts(db, release) is None
+    assert (facts.release_id, facts.project_slug) == (release, "demo")
+    assert (facts.label, facts.day) == ("Original [redacted]", STAMP[:10])
+    assert (facts.count, len(facts.members)) == (51, 50)
+    assert facts.members[0] == ("DM-11", ("A [redacted] " + "x" * 120)[:120])
+    assert facts.members[-1] == ("DM-60", "First line")
+    assert type(facts.members) is tuple
+    assert "Beyond the preview" not in repr(facts)
+    assert repeated not in repr(facts)
+
+
+@pytest.mark.parametrize("disabled", ["release_report", RELEASES])
+def test_disabled_publication_yields_no_facts_even_for_a_real_release(db: Database, disabled: str):
+    release = _published_release(db, 1, "1.2", ["Real"])
+    with db.write() as conn:
+        assert (
+            conn.execute(
+                "UPDATE project_features SET value = 'false' WHERE key = ?", (disabled,)
+            ).rowcount
+            == 1
+        )
+    assert reports.publication_facts(db, release) is None
+    _report_after(db, release)
+    assert not db.query("SELECT id FROM reports")
