@@ -1,10 +1,15 @@
 """Compare the dormant composer with the report written for a synthetic published release."""
 
+import ast
+import importlib.util
 import json
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -17,13 +22,119 @@ from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.watchdog_shadow import compare, digest
+from crewhub_loops.hooks import Dispatcher, Registration, Registry, dispatch
 from crewhub_loops.hooks.dispatch import Targeted
+from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts
+from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins import bundled, hook_load, loader
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.hook_context import HookCollector
+from crewhub_loops.plugins.source_scan import internal_references
 from release_report_candidate.compose import compose
+from test_hooks_loading import bare
 from test_report_system import _published_release, _report_after, _world
 from world_db import migrated
 
 STAMP = "2026-03-01T23:59:59.999Z"
+FEATURE = "release-report"
+HOOK = "compose_release_report"
+PACKAGE = Path(__file__).parent / "fixtures" / "bundled" / FEATURE
+# The offline fixture alone. It has no entry in the program's bundled inventory.
+FIXTURE_SHA256 = "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
+
+
+@dataclass(frozen=True, slots=True)
+class OnlyHooks:
+    hooks: HookCollector
+
+
+def staged_entry() -> ModuleType:
+    """Check the entire fixture before loading either source. Both module names are local
+    to this import. The source loader never reads or writes bytecode."""
+    manifest = loader.read_manifest(PACKAGE)
+    assert manifest.id == FEATURE and manifest.sdk == 2
+    assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    assert bundled.package_sha256(PACKAGE) == FIXTURE_SHA256
+    original = PACKAGE.parents[3] / "src" / "release_report_candidate" / "compose.py"
+    assert (PACKAGE / "compose.py").read_bytes() == original.read_bytes()
+
+    def load(name: str, file: str) -> ModuleType:
+        source = loader._SourceOnly(name, str(PACKAGE / file))
+        spec = importlib.util.spec_from_loader(name, source, is_package=file == "plugin.py")
+        assert spec is not None
+        module = importlib.util.module_from_spec(spec)
+        scoped.setitem(sys.modules, name, module)
+        source.exec_module(module)
+        return module
+
+    with pytest.MonkeyPatch.context() as scoped:
+        load("_test_release_report.compose", "compose.py")
+        return load("_test_release_report", "plugin.py")
+
+
+def staged_registration() -> Registration:
+    """Collect what the real register function offers in isolation, without granting ownership."""
+    ctx = OnlyHooks(HookCollector(FEATURE))
+    assert staged_entry().register(ctx) is None
+    (implementation,) = ctx.hooks.close()
+    return Registration(FEATURE, (implementation,))
+
+
+def test_offline_package_only_contributes_the_report_decision():
+    manifest = loader.read_manifest(PACKAGE)
+    assert manifest.requires.hooks == ">=2.4.0 <3.0.0"
+    assert manifest.requires.features == {"releases": ">=1.0.0 <2.0.0"}
+    assert not (manifest.commands or manifest.host_tasks or manifest.installation_wide)
+    assert not (manifest.hosts or manifest.secrets)
+    assert not (manifest.contributes.project_tabs or manifest.contributes.ticket_cards)
+    source = (PACKAGE / "plugin.py").read_text()
+    assert not internal_references(source)
+    assert {
+        ast.unparse(node)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Import | ast.ImportFrom)
+    } == {
+        "from typing import Any",
+        "from crewhub_loops.hooks import hookimpl",
+        "from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts",
+        "from .compose import compose",
+    }
+    table = Registry(SPECS).publish([staged_registration()])
+    assert set(table.impls) == {HOOK}
+    (impl,) = table.impls[HOOK]
+    assert impl.feature_id == FEATURE and impl.params == {"facts"}
+    assert not (impl.core or impl.wrapper)
+    assert not list(PACKAGE.rglob("*.pyc"))
+    assert "_test_release_report" not in sys.modules
+    assert "_test_release_report.compose" not in sys.modules
+
+
+def test_offline_package_is_refused_by_discovery_and_the_registration_window():
+    manifest = loader.read_manifest(PACKAGE)
+    assert FEATURE not in bundled.SHIPPED_BUNDLED | bundled.ENFORCED_BUNDLED
+    assert not bundled.is_bundled(PACKAGE, manifest)
+    with pytest.raises(PluginError) as refused:
+        loader.discover_plugins(PACKAGE.parent)
+    assert (refused.value.reason, refused.value.plugin) == ("reserved_id", FEATURE)
+    ctx = bare(manifest)
+    with pytest.raises(PluginError, match="compose_release_report is not open") as closed:
+        hook_load.collect(manifest, staged_entry(), ctx, rank=0)
+    assert (closed.value.reason, closed.value.plugin) == ("hooks_invalid", FEATURE)
+    assert not ctx.timers and not ctx.router.routes
+
+
+def test_offline_package_cannot_run_through_either_dispatch_path(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(dispatch, "_targeted_logged", set())
+    registry = Registry(SPECS)
+    registry.publish([staged_registration()])
+    enabled = SimpleNamespace(enabled=lambda project_id: {FEATURE, "releases"})
+    facts = ReleaseReportFacts(label="1.2.3", day=STAMP[:10], count=0, members=())
+    with Dispatcher(registry).session(enabled) as session:
+        got = session.run_targeted(HOOK, FEATURE, project_id="demo", facts=facts)
+        assert got == Targeted("missing", reason="not_open")
+        with pytest.raises(HookError, match="only through run_targeted"):
+            session.call(HOOK, project_id="demo", facts=facts)
 
 
 @pytest.fixture
@@ -72,13 +183,16 @@ def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
             for row in members[: reports.FACTS_SHOWN]
         ),
     )
-    return ReleaseReportComposition(
+    answer = staged_registration().impls[0](facts=facts)
+    assert type(answer) is ReleaseReportComposition
+    assert answer == ReleaseReportComposition(
         title=result.title,
         summary=result.summary,
         lines=result.lines,
         bullets=result.bullets,
         keys_only=result.keys_only,
     )
+    return answer
 
 
 def matches_saved(
