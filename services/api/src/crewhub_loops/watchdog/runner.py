@@ -123,12 +123,12 @@ class Watchdog:
             self._consistency(moment)
             self._retention()
             self._report_retention(moment)
-            self._retry_release_report(moment)
-            if self._stop.is_set():
-                return
             reader_log.flush(self._db)  # F4: the viewer keys' counted minute, one transaction
             automation_quiet.tick(self._db, self._bus, now=moment)  # CL-312 7a: never raises
             self._scheduled(moment)  # CL-497 S4: never raises
+            # Finish the ordinary round even during shutdown. Recovery can wait
+            # for another tick and must yield the daily quota to current work.
+            self._retry_release_report(moment)
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
         except Exception as exc:
