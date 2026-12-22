@@ -441,7 +441,7 @@ def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
     key = _press_ticket(client, assignee="catalog-lead")
     markdown = (
         "> Earlier @press-lead @member-a @outsider-a\n\n"
-        "Please check @loop-lead @member-b @outsider-b"
+        "Please check @loop-lead @member-b @outsider-b and `prefix`@outsider-c`-code`"
     )
     said = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": markdown})
     assert said.status_code == 201
@@ -455,11 +455,28 @@ def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
     assert [tuple(row) for row in routes] == [("catalog-lead", "comment"), ("loop-lead", "mention")]
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
     assert _standing(client, key, "outsider-b") == (True, "mention")
+    assert _standing(client, key, "outsider-c") == (True, "mention")
     assert not has_mention(db, comment["id"], MEMBER.id)
     assert has_mention(db, comment["id"], "member-b")
     # When the doc is too big, the judge must not revive the quote from plain text.
     monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 1)
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    # The search text joins the handle to both code spans. The document separates them.
+    assert _standing(client, key, "outsider-c") == (True, "mention")
+    # The plain search text joins the code to the handle. An older quote
+    # must not take the only slot away from this newly authored mention.
+    _comment(client, key, bodyMarkdown="> @reader")
+    newest = _comment(client, key, bodyMarkdown="`deploy`@reader")
+    size = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (newest["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
+    assert _standing(client, key, "reader") == (True, "mention")
+    # Keep the existing parser's word boundary before trailing punctuation.
+    last = _comment(client, key, bodyMarkdown="@reader-")
+    size = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (last["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
+    assert _standing(client, key, "reader") == (True, "mention")
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", 0)
+    assert _standing(client, key, "outsider-c") == (False, "no_standing")
 
 
 def _comment(client: TestClient, key: str, **body: object) -> dict[str, Any]:
@@ -559,7 +576,10 @@ def test_a_mention_in_a_large_comment_gives_standing_and_a_quoted_one_does_not(
 
     doc = {
         "type": "doc",
-        "content": [{"type": "blockquote", "content": [said("outsider-a")]}, said("outsider-b")],
+        "content": [
+            {"type": "blockquote", "content": [said("outsider-a")]},
+            said("outsider-b and @helper"),
+        ],
     }
     comment = _comment(client, key, body={"v": 1, "profile": "ticket", "doc": doc})
     db = client.app.state.chl.db  # type: ignore[attr-defined]
@@ -569,6 +589,24 @@ def test_a_mention_in_a_large_comment_gives_standing_and_a_quoted_one_does_not(
     assert _standing(client, key, "outsider-b") == (True, "mention")
     monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size - 1)
     assert _standing(client, key, "outsider-b") == (False, "no_standing")
+
+    # Leave exactly enough room for the original document. Count even short
+    # replies as large so a charge for any longer name would crowd it out.
+    monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 1)
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
+    for suffix in ("-team", "-ops", "2"):
+        _comment(client, key, bodyMarkdown=f"ask @helper{suffix} and @peer{suffix}")
+    assert _standing(client, key, "peer") == (False, "no_standing")
+    assert _standing(client, key, "helper") == (True, "mention")
+
+    # The preview finds only the longer name. The complete document also
+    # mentions the reader and is newer than the exact name in the quote.
+    _comment(client, key, bodyMarkdown="> @reader")
+    newest = _comment(client, key, bodyMarkdown="@reader-team please ask @reader")
+    length = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (newest["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_TEXT_MAX", len("@reader-team"))
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", length)
+    assert _standing(client, key, "reader") == (True, "mention")
 
 
 def test_an_ordinary_author_cannot_suppress_mentions_with_copy_metadata(client: TestClient) -> None:
