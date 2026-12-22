@@ -5,7 +5,7 @@ import socket
 import threading
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import uvicorn
@@ -199,19 +199,33 @@ def signals(monkeypatch):
 
 
 @pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGINT])
-@pytest.mark.parametrize(("later", "ends"), [(0.0, False), (0.99, False), (1.01, True)])
-def test_a_second_signal_is_the_same_stop_or_a_person(monkeypatch, signals, sign, later, ends):
+@pytest.mark.parametrize("later", [0.0, 0.99, 1.01, 3.9, 4.1])
+def test_a_second_signal_is_the_same_stop_or_a_new_one(monkeypatch, signals, sign, later):
     server = _server(monkeypatch)
     now = [50.0]
     server.shutdown_clock.now = lambda: now[0]
     monkeypatch.setattr(serve.desktop_proof, "clear_material", lambda: None)
     server.handle_exit(sign, None)
-    assert server.should_exit and signals == []
+    # uvicorn sends itself again what it caught, before the database is held: never SIGTERM
+    first = [sign] if sign == signal.SIGINT else []
+    assert server.should_exit and server._captured_signals == first
     now[0] += later
     server.handle_exit(sign, None)
-    assert signals == ([sign] if ends else [])
-    # uvicorn sends itself again what it caught, before the database is held: never SIGTERM
-    assert signal.SIGTERM not in server._captured_signals
+    assert (server._captured_signals == [*first, sign]) is (later > serve.SAME_STOP_S)
+    assert server.force_exit is (sign == signal.SIGINT and later > serve.SAME_STOP_S)
+    # At once only when the stop is longer than its own four seconds. The default comes first:
+    # with this handler the signal would come back here for ever.
+    assert signals == ([sign] if later > 4 else [])
+    assert serve.signal.signal.mock_calls == ([call(sign, signal.SIG_DFL)] if signals else [])
+
+
+def test_ctrl_c_and_a_stop_signal_together_are_one_stop(monkeypatch, signals):
+    for pair in ((signal.SIGINT, signal.SIGTERM), (signal.SIGTERM, signal.SIGINT)):
+        server = _server(monkeypatch)
+        for sign in pair:
+            server.handle_exit(sign, None)
+        assert server.terminated and not server.force_exit and signals == []
+        assert signal.SIGTERM not in server._captured_signals
 
 
 def test_the_stop_signal_ends_the_process_after_the_database_is_held(monkeypatch, signals):
@@ -222,6 +236,8 @@ def test_the_stop_signal_ends_the_process_after_the_database_is_held(monkeypatch
 
     def end(clock, *, failed, terminated):
         assert terminated and not failed
+        # one more Ctrl-C ends the wait for a write
+        serve.signal.signal.assert_called_once_with(signal.SIGINT, signal.SIG_DFL)
         order.append("held")
 
     monkeypatch.setattr(serve, "end_itself", end)

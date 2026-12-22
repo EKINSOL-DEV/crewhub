@@ -203,9 +203,9 @@ GRACEFUL_SHUTDOWN_S = 3
 # Uvicorn pauses for 0.1 s before its timed drain. Leave room for that pause
 # and for lifespan cleanup inside the shared deadline (Compose allows 15 s).
 HANDOFF_S = 0.5
-# systemd and the launcher both pass on the same stop, at almost the same moment. A signal that
-# comes later than this is a person who asks again. (When the launcher is later than that, on a
-# very busy computer, an open write is cut off: as it always was before CL-917.)
+# systemd and the launcher both pass on the same stop, at almost the same moment. A signal later
+# than this, counted from when Python gets to it, is a new one: the server still finishes its own
+# four seconds, as it always did, but does not wait for a longer write.
 SAME_STOP_S = 1.0
 
 
@@ -279,13 +279,15 @@ class Server(uvicorn.Server):
         now = self.shutdown_clock.now()
         if self.asked_at is None:
             self.asked_at = now
-        elif now - self.asked_at > SAME_STOP_S:  # asked again: at once, whatever is open
-            signal.signal(sig, signal.SIG_DFL)
-            signal.raise_signal(sig)
+        elif now - self.asked_at > SAME_STOP_S:
+            if not self.shutdown_clock.remaining():  # the stop hangs, in a plugin: at once
+                signal.signal(sig, signal.SIG_DFL)
+                signal.raise_signal(sig)
+            return super().handle_exit(sig, frame)
         if sig == signal.SIGTERM:
             # Not to uvicorn: it would send it to itself while a write is open. `serve` does it.
             self.should_exit = self.terminated = True
-        else:
+        elif not self.should_exit:  # (twice would skip the end of the stop)
             super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:

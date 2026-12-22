@@ -345,7 +345,13 @@ empty database. `crewhub service uninstall --purge-data` removes the install as 
 
 After a stop signal the server has four seconds. A job that does not listen gets half a second more; then the server ends itself, with the database in hand. A write that is still open is waited for, everywhere: up to fifteen seconds in Docker and in the desktop app, twenty as a
 service, thirty in an installation from source on a Mac. Every five seconds the log says how long already (`The database is still in use`). Asking once more, with Ctrl-C or `kill`,
-ends the server at once; SQLite then undoes the write that was open, and the database stays whole. In Docker only `docker kill` does that.
+ends the server: at once after its own four seconds, and before that when they are over. Two signals within one second are one. SQLite then undoes the write that was open, and the
+database stays whole. In Docker only `docker kill` does that.
+
+**A plugin that ignores the stop can keep the server there without a word**: the log ends with `Finished server process`, or stops before it, and the process stays. Docker, the desktop
+app, systemd and launchd end it after the seconds above; in a terminal, ask once more.
+
+When the desktop app itself is killed, its server notices that and stops by itself. Nobody ends it then, so it waits for an open write as long as that takes.
 
 | Exit code | Meaning |
 |---|---|
@@ -354,4 +360,4 @@ ends the server at once; SQLite then undoes the write that was open, and the dat
 | 137 | Docker ended it after fifteen seconds. With `The database is still in use` in the log, a write that was open was undone. Without that line something is wrong |
 
 This table is for Docker. As a service, in the desktop app or in a terminal the stop signal itself ends the server, after the same steps: systemd and launchd call that a clean stop when they
-asked for it, and start the server again when they did not.
+asked for it, and start the server again when they did not. When a write is still open after the twenty seconds, systemd ends the server and shows `failed (timeout)`: that write was undone.

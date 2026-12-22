@@ -47,6 +47,7 @@ class Case:
     alone: bool = False  # an ordinary process, not process 1
     again: float = 0  # a second signal, this long after the first
     job: str = ""  # the job of another case
+    then: int = 0  # the second signal, when it is another one
 
 
 CASES = [
@@ -71,8 +72,18 @@ CASES = [
          1, before=9, alone=True, again=0.3, job="long"),
     Case("a-open", "alone: a write that stays open", None, 0, (OPEN,), (ITSELF,), before=20,
          alone=True, job="timer-open"),
-    Case("a-again", "alone: asked again after 1.5 s", -15, 1.4, (), (OPEN,), before=2.5, alone=True,
-         again=1.5, job="timer-open"),
+    Case("a-again", "alone: asked again after 1.5 s, a write stays open", -15, 3.4, (), (OPEN,),
+         alone=True, again=1.5, job="timer-open"),
+    Case("a-short", "alone: a write of 2.5 s, asked again after 1.2 s", -15, 2, (), (OPEN,), 1,
+         before=4.5, alone=True, again=1.2, job="short"),
+    Case("a-mixed", "alone: SIGTERM and Ctrl-C at once", -15, 7.5, (OPEN,), (ERROR,), 1, before=9,
+         alone=True, again=0.05, job="long", then=signal.SIGINT),
+    Case("a-task", "alone: a task that ignores the stop, asked again", -15, 5.9, (), (), before=7,
+         alone=True, again=6, job="task"),
+    Case("a-thread", "alone: a thread the loop waits for, asked again", -15, 5.9, (), (), before=7,
+         alone=True, again=6, job="thread"),
+    Case("a-block", "alone: a plugin that blocks the server, asked again", -15, 5.9, (), (),
+         before=7, alone=True, again=6, job="block"),
     Case("a-later", "alone: asked again while it waits", -15, 5.9, (OPEN,), (), before=7,
          alone=True, again=6, job="timer-open"),
     Case("a-ctrl-c", "alone: Ctrl-C twice", -2, 5.9, (OPEN,), (), 0, signal.SIGINT, 7, alone=True,
@@ -82,6 +93,7 @@ CASES = [
 
 def serve_with_a_job(case: str) -> None:
     """The child: the real server, with one job where the setup page asks its question."""
+    import asyncio  # noqa: PLC0415
     import logging  # noqa: PLC0415
     import threading  # noqa: PLC0415
 
@@ -103,8 +115,8 @@ def serve_with_a_job(case: str) -> None:
     def work(db):
         if case in ("open", "timer-open"):
             write(db, 1, 60)
-        elif case == "long":
-            write(db, 1, 8)
+        elif case in ("long", "short"):
+            write(db, 1, 8 if case == "long" else 2.5)
             return
         elif case == "late":
             write(db, 1, 4.4)
@@ -144,7 +156,26 @@ def serve_with_a_job(case: str) -> None:
     def broken(self, timeout=2.0):
         raise RuntimeError("the reason")
 
-    if case != "plain":
+    async def hang(server):
+        os.write(1, b"job runs\n")
+        if case == "thread":
+            await asyncio.to_thread(time.sleep, 60)
+        while case == "block" and not server.should_exit:
+            await asyncio.sleep(0.01)
+        time.sleep(60 if case == "block" else 0)
+        while True:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                pass
+
+    async def startup(self, sockets=None):
+        await started(self, sockets)
+        self.hanging = asyncio.create_task(hang(self))
+
+    if case in ("task", "thread", "block"):
+        started, serve.Server.startup = serve.Server.startup, startup
+    elif case != "plain":
         SetupService.needs_setup = job
     if case == "error":
         permission_observer.Observer.stop = broken
@@ -204,7 +235,7 @@ def run(case: Case, root: Path) -> list[str]:
         os.kill(first, case.sign)
         if case.again:
             time.sleep(case.again)
-            os.kill(first, case.sign)  # not waited for yet, so the number is still its own
+            os.kill(first, case.then or case.sign)  # not waited for: still its number
         try:
             code: int | None = child.wait(began + GRACE_S - time.monotonic())
         except subprocess.TimeoutExpired:
@@ -221,7 +252,7 @@ def run(case: Case, root: Path) -> list[str]:
         wrong.append(f"expected code {case.code} after {case.after} to {case.before} s")
     wrong += [f"the log misses: {line}" for line in case.lines if line not in text()]
     wrong += [f"the log says: {line}" for line in case.not_lines if line in text()]
-    finished = "Finished server process" in text() or case.name == "a-again"
+    finished = "Finished server process" in text() or case.job == "block"
     if case.sign == signal.SIGTERM and not finished:
         wrong.append("the stop's own last line is missing")
     with sqlite3.connect(root / "data/state/crewhub.db") as conn:
@@ -248,7 +279,7 @@ def main() -> int:
     cases = [c for c in CASES if c.alone or sys.platform == "linux"]
     work = Path(tempfile.mkdtemp(prefix="crewhub-stop.", dir=parent))
     try:
-        with ThreadPoolExecutor(5) as pool:
+        with ThreadPoolExecutor(6) as pool:
             results = list(pool.map(lambda c: run(c, work / c.name), cases))
     finally:
         shutil.rmtree(work)  # made by this run, above
