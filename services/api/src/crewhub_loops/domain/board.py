@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -283,17 +284,19 @@ def move_ticket_in_tx(
                 extra=extra,
                 resolution=(resolution, reason),
             )
-        if changed:  # a reorder inside a column does not claim the ticket
-            if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
-                note_change(  # the claim is an assignment: the parent hears of it too
-                    tx,
-                    actor_id,
-                    str(ticket["parent_id"]),
-                    str(ticket["key"]),
-                    "assigned",
-                    None,
-                    actor_id,
-                )
+    if changed:  # a reorder inside a column does not claim the ticket
+        claim_scope = partial(_move_claim_scope, tx, ticket, status, (resolution, reason))
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=False, scope_for=claim_scope)
+        if claimed and is_subtask(ticket):
+            note_change(  # the claim is an assignment: the parent hears of it too
+                tx,
+                actor_id,
+                str(ticket["parent_id"]),
+                str(ticket["key"]),
+                "assigned",
+                None,
+                actor_id,
+            )
     return get_ticket(tx, ticket_id), seq
 
 
@@ -324,8 +327,16 @@ def _move_scope(
         return nullcontext()
     tid, old = str(ticket["id"]), str(ticket["status"])
     actions = _move_actions(ticket, status, result)
-    groups = {"bookkeeping", "move", "position", "wait", "assign"}
-    if ticket["parked_until"] is not None:
+    groups = {"bookkeeping", "position"}
+    changed = old != status
+    # A reorder normally keeps the resolution and closing time. _closed_at also fills a
+    # missing time on a Done ticket and clears a stale one on an open ticket.
+    fixes_time = not ticket["closed_at"] if status == "done" else ticket["closed_at"] is not None
+    if changed or result != (ticket["resolution"], ticket["resolution_reason"]) or fixes_time:
+        groups.add("move")
+    if changed and status == "done" and ticket["waiting_on_id"] is not None:
+        groups.add("wait")  # includes the trigger clearing the asker, never an explicit wait
+    if changed and ticket["parked_until"] is not None:
         groups.add("park")
     footprint = [
         Entry("tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions)
@@ -335,6 +346,25 @@ def _move_scope(
             Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID, actions=actions)
         )
     return authorize(tx, actions, tuple(footprint))
+
+
+def _move_claim_scope(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    ticket_id: str,
+    touches_park: bool,
+) -> AbstractContextManager[None]:
+    """Only a successful lead claim opens this scope. The move already bumped the version."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = _move_actions(ticket, status, result)
+    groups = {"assign", "park"} if touches_park else {"assign"}
+    entry = Entry(
+        "tickets", "update", ticket_id, columns=frozenset(groups), value=status, actions=actions
+    )
+    return authorize(tx, actions, (entry,))
 
 
 def _renumber_scope(
