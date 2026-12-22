@@ -215,17 +215,17 @@ bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
 one before the update in the place of `COMMIT`.
 
 **When the version you had refuses the database** ("made by a newer version"), the program had
-migrated already and something after it failed, for example a plugin. Then put a copy back, while
-CrewHub is stopped and before you run the installer of the older version:
+migrated already and something after it failed, for example a plugin. Then put a copy back too:
+follow the steps under "To go back to a copy" below, and take one of these copies in step 5:
 
-1. Copy the folder `data/uploads/` to a safe place: with the older database the older version removes
-   the uploaded files that this database does not know.
-2. The message lists the copies with their times and gives the command, with
-   `COPY.db` in the place of the name. Take the **oldest copy that
-   was made after you last used the version you go back to**. What you did after that time is then
-   gone. After a good start the copies are called `kept-...` and there is no message; the command is
-   then, in `data/state/`:
-   `cp backup/COPY.db crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db`.
+```sh
+cd ~/.local/share/crewhub-source/data && ls state/backup
+cp state/backup/COPY.db state/crewhub.db.new && rm -f state/crewhub.db-wal state/crewhub.db-shm && mv state/crewhub.db.new state/crewhub.db
+```
+
+The message also lists the copies with their times, and gives this command. Take the **oldest copy
+that was made after you last used the version you go back to**. After a good start the copies are
+called `kept-...`, and going back works in the same way.
 
 ## When an update stops halfway
 
