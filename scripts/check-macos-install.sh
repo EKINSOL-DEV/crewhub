@@ -1,5 +1,7 @@
 #!/bin/bash
 # Run only on a trusted, reviewed public commit available in this checkout.
+# Not every version of Bash stops at a failed [[ ... ]] line under set -e, so every step of
+# a check has its own exit.
 set -euo pipefail
 umask 077
 
@@ -14,19 +16,19 @@ if [[ $(uname -s) != Darwin || $EUID -eq 0 ]]; then
 fi
 
 sha=$1
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 2
 export GIT_NO_REPLACE_OBJECTS=1
 [[ $(git cat-file -t "$sha") == commit ]] || exit 2
 printf 'macOS %s %s commit %s\n' "$(sw_vers -productVersion)" "$(uname -m)" "$sha"
 
 check_install() (
     mode=$1
-    parent=$(mktemp -d /tmp/chl-ci.XXXXXXXX)
+    parent=$(mktemp -d /tmp/chl-ci.XXXXXXXX) || exit 1
     root=$parent/install
     # Keep a failed installation available for inspection. Never discard an
     # installation while its process or service ownership may be uncertain.
     trap 'echo "Check incomplete. Inspect the disposable directory locally: $parent" >&2' EXIT
-    mkdir "$parent/home" "$parent/tmp"
+    mkdir "$parent/home" "$parent/tmp" || exit 1
     clean() {
         env -i HOME="$parent/home" TMPDIR="$parent/tmp/" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             LC_ALL=en_US.UTF-8 GIT_TERMINAL_PROMPT=0 CI=true "$@"
@@ -34,17 +36,19 @@ check_install() (
     port=$(clean /usr/bin/python3 -I -B -c 'import socket
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
-    print(sock.getsockname()[1])')
-    git cat-file blob "$sha:scripts/install-source.sh" >"$parent/install.sh"
+    print(sock.getsockname()[1])') || exit 1
+    git cat-file blob "$sha:scripts/install-source.sh" >"$parent/install.sh" || exit 1
     printf 'Checking %s installation\n' "$mode"
     clean /bin/bash "$parent/install.sh" --commit "$sha" --dir "$root" \
-        --port "$port" --owner smoke-admin --no-start >"$parent/build.log" 2>&1
-    [[ $(clean git -C "$root/source" rev-parse HEAD) == "$sha" ]]
+        --port "$port" --owner smoke-admin --no-start >"$parent/build.log" 2>&1 || exit 1
+    [[ $(clean git -C "$root/source" rev-parse HEAD) == "$sha" ]] || {
+        echo "The installed source is not commit $sha." >&2; exit 1; }
     shift
     clean "$root/source/services/api/.venv/bin/python" \
-        "$root/source/scripts/smoke_source_install.py" --root "$root" "$@"
-    [[ $parent == /tmp/chl-ci.???????? && -d $parent && ! -L $parent ]]
-    rm -rf -- "$parent"
+        "$root/source/scripts/smoke_source_install.py" --root "$root" "$@" || exit 1
+    [[ $parent == /tmp/chl-ci.???????? && -d $parent && ! -L $parent ]] || {
+        echo "Not removing an unexpected directory: $parent" >&2; exit 1; }
+    rm -rf -- "$parent" || exit 1
     trap - EXIT
     printf 'PASS: %s installation at %s\n' "$mode" "$sha"
 )
