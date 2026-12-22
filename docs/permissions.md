@@ -71,6 +71,20 @@ earlier pages even if the mode returns to its former value. On 409 `stale`, disc
 and start again at offset zero without a version. A 409 `conflict` means the policy data
 is inconsistent or the requested comparison is unavailable in this state.
 
+### Offline comparison after initialization
+
+The internal `domain.permission_preview.initial_work_page` takes the owner's session and a
+preview request with `retain_agent_work=True`. The HTTP preview still offers this option
+only before initialization. The offline report requires enforcement off and at least one
+project. Every project must still be at revision 1 with a nonempty set of ordinary grants
+that exactly matches the current mapping, including every principal and source. An
+ineligible project anywhere in the snapshot stops the entire comparison.
+
+The report keeps stored losses visible alongside the simulation. Each page rechecks
+eligibility and the comparison version. It reads current standings and cannot reconstruct
+past membership or prove access to a specific ticket. It writes no roles and cannot
+confirm a seed or activate enforcement.
+
 ## Caller kinds
 
 `member` and `admin` are people (an admin is a human admin). `agent` is an ordinary writing agent; `router` a delivery agent; `designated_lead` the agent a project designates as its lead and `operator` an agent with the operator flag (two kinds since CL-850: some guards let one pass and not the other; an agent can be both). `builder` is the shared read-only builder key, `reader` an external reader or viewer key,
