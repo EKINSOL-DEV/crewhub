@@ -30,9 +30,9 @@ from crewhub_loops.domain.milestones import (
     require_open,
 )
 from crewhub_loops.domain.projects import get_project_by_id, require_active_project
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize
+from crewhub_loops.domain.write_journal import Entry
 from crewhub_loops.timeutil import now_iso
 
 MAX_BATCH = 100
@@ -199,8 +199,14 @@ def write_change(tx: Tx, ticket: sqlite3.Row, ops: Sequence[Op], actor_id: str) 
         columns=frozenset({"structure", "bookkeeping"}),
         actions=actions,
     )
-    with authorize(tx, actions, (entry,)):
-        change_ticket(tx, ticket_id, {"milestone_id": new_id}, now=now)
+    fields = {"milestone_id": new_id}
+    change_ticket(
+        tx,
+        ticket_id,
+        fields,
+        now=now,
+        intent=TicketChange(tx.write_identity, entry, fields, now=now),
+    )
     record(tx, ticket_id, actor_id, ops)
     tx.emit(
         "ticket.updated",

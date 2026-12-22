@@ -15,7 +15,6 @@ row and `parked_kept_*`, which the new assignee sees.
 """
 
 import sqlite3
-from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -26,10 +25,10 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit
 from crewhub_loops.domain.common import load_party
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize
+from crewhub_loops.domain.write_journal import Entry
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
 # CL-766: a park holds in the status it was set in, Planned as well as In progress (a ticket that
@@ -100,15 +99,20 @@ def _refused(db: Database, bus: Bus | None, ticket: sqlite3.Row, actor_id: str) 
         )
 
 
-def _park_scope(
-    tx: Tx, ticket_id: str, action: Literal["ticket.park", "ticket.unpark"]
-) -> AbstractContextManager[None]:
+def _park_intent(
+    tx: Tx,
+    ticket_id: str,
+    action: Literal["ticket.park", "ticket.unpark"],
+    fields: dict[str, object],
+    *,
+    now: str | None = None,
+) -> TicketChange:
     """Each action changes only this ticket's park fields, version and timestamp."""
     actions = (action,)
     entry = Entry(
         "tickets", "update", ticket_id, columns=frozenset({"park", "bookkeeping"}), actions=actions
     )
-    return authorize(tx, actions, (entry,))
+    return TicketChange(tx.write_identity, entry, fields, now=now)
 
 
 def park(
@@ -155,20 +159,17 @@ def park(
                 )
             end = to_iso(until)
             ticket_id = str(ticket["id"])
-            with _park_scope(tx, ticket_id, "ticket.park"):
-                change_ticket(
-                    tx,
-                    ticket_id,
-                    {
-                        "parked_until": end,
-                        "parked_reason": text,
-                        "parked_by": actor_id,
-                        "parked_at": to_iso(clock),
-                        "parked_kept_at": None,
-                        "parked_kept_for": None,
-                    },
-                    now=to_iso(clock),
-                )
+            stamp = to_iso(clock)
+            fields: dict[str, object] = {
+                "parked_until": end,
+                "parked_reason": text,
+                "parked_by": actor_id,
+                "parked_at": stamp,
+                "parked_kept_at": None,
+                "parked_kept_for": None,
+            }
+            intent = _park_intent(tx, ticket_id, "ticket.park", fields, now=stamp)
+            change_ticket(tx, ticket_id, fields, now=stamp, intent=intent)
             after = get_ticket(tx, ticket_id)
             tx.add_history(ticket_id, actor_id, "parked", _value(ticket), _value(after))
             audit.record(
@@ -210,8 +211,9 @@ def unpark(db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: i
         if ticket["parked_until"] is None:
             return ticket
         ticket_id = str(ticket["id"])
-        with _park_scope(tx, ticket_id, "ticket.unpark"):
-            change_ticket(tx, ticket_id, dict.fromkeys(_CLEAR_COLUMNS))
+        fields: dict[str, object] = dict.fromkeys(_CLEAR_COLUMNS)
+        intent = _park_intent(tx, ticket_id, "ticket.unpark", fields)
+        change_ticket(tx, ticket_id, fields, intent=intent)
         tx.add_history(ticket_id, actor_id, "parked", _value(ticket), None)
         audit.record(
             tx,

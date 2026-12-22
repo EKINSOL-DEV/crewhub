@@ -13,7 +13,6 @@ only go into events; notes never do.
 
 import sqlite3
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -51,7 +50,12 @@ from crewhub_loops.domain.releases import (
     release_members,
 )
 from crewhub_loops.domain.routing import Party, route_release
-from crewhub_loops.domain.ticket_write import change_assignee, change_ticket
+from crewhub_loops.domain.ticket_write import (
+    Assignment,
+    TicketChange,
+    change_assignee,
+    change_ticket,
+)
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.waits import enabled_person, is_person
@@ -197,10 +201,6 @@ def _edit_effects(ticket_id: str, *groups: str) -> tuple[Entry, ...]:
     return (entry,)
 
 
-def _edit_scope(tx: Tx, ticket_id: str, *groups: str) -> AbstractContextManager[None]:
-    return authorize(tx, _EDIT_ACTIONS, _edit_effects(ticket_id, *groups))
-
-
 def _sync_carrier(
     tx: Tx, release: sqlite3.Row, actor_id: str, *, title: str, version: str | None,
     public_url: str, members_changed: bool,
@@ -228,8 +228,13 @@ def _sync_carrier(
         body, text = _carrier_body(url, members, _carrier_label(int(release["number"]), version))
         with authorize(tx, _EDIT_ACTIONS, text_effects):
             body_revisions.replace_body(tx, carrier, actor_id, body, text)
-    with _edit_scope(tx, ticket_id, "bookkeeping"):
-        change_ticket(tx, str(carrier["id"]), now=now)
+    (bookkeeping,) = _edit_effects(ticket_id, "bookkeeping")
+    change_ticket(
+        tx,
+        str(carrier["id"]),
+        now=now,
+        intent=TicketChange(tx.write_identity, bookkeeping, now=now),
+    )
 
 
 def _slug(reader: Reader, release: sqlite3.Row) -> str:
@@ -340,15 +345,15 @@ def patch_release(
             # A manual reassignment may already have put the requested lead on the carrier.
             changes_hands = carrier["assignee_id"] != lead.id
 
-            def assign_scope(tid: str, park: bool) -> AbstractContextManager[None]:
-                groups = ["bookkeeping"]
-                if changes_hands:
-                    groups.append("assign")
-                if park:
-                    groups.append("park")
-                return _edit_scope(tx, tid, *groups)
-
-            change_assignee(tx, str(carrier["id"]), actor_id, lead.id, scope_for=assign_scope)
+            assignment = Assignment(
+                tx.write_identity,
+                str(carrier["id"]),
+                actor_id,
+                lead.id,
+                _EDIT_ACTIONS,
+                changes_hands=changes_hands,
+            )
+            change_assignee(tx, str(carrier["id"]), actor_id, lead.id, assignment=assignment)
         seq = _emit_updated(tx, release, actor_id, new_revision, changed)
         if lead is not None and _made_a_delivery(tx, str(release["ticket_id"])):
             _deliver(

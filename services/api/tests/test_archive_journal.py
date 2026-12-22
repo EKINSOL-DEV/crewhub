@@ -11,6 +11,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import archive, features, releases, tutorial
 from crewhub_loops.domain import write_journal as wj
+from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from test_park_kept_every_writer import world
@@ -109,8 +110,10 @@ def test_archive_scope_excludes_another_ticket_other_columns_and_the_event(
     change = archive.change_ticket
     emit = Tx.emit
 
-    def additional_writes(tx: Tx, ticket_id: str, sets: dict[str, Any], *, now: str) -> None:
-        change(tx, ticket_id, sets, now=now)
+    def additional_writes(
+        tx: Tx, ticket_id: str, sets: dict[str, Any], *, now: str, intent: TicketChange
+    ) -> None:
+        change(tx, ticket_id, sets, now=now, intent=intent)
         change(tx, other["id"])
         # A ticket without a wait has nothing to clear, even during archive.
         change(tx, ticket_id, unexpected)

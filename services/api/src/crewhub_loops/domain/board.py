@@ -9,7 +9,6 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
-from functools import partial
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -52,6 +51,7 @@ from crewhub_loops.domain.subtasks import (
     require_room_to_reopen,
     require_subtasks_closed,
 )
+from crewhub_loops.domain.ticket_write import Assignment
 from crewhub_loops.domain.tickets import (
     POSITION_GAP,
     TicketFilter,
@@ -291,8 +291,11 @@ def move_ticket_in_tx(
                 removal=removal,
             )
     if changed:  # a reorder inside a column does not claim the ticket
-        claim_scope = partial(_move_claim_scope, tx, ticket, status, (resolution, reason))
-        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=False, scope_for=claim_scope)
+        # A successful lead claim uses the same checked move and no second version bump.
+        assignment = Assignment(
+            tx.write_identity, ticket_id, actor_id, actor_id, actions, bump=False, status=status
+        )
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=False, assignment=assignment)
         if claimed and is_subtask(ticket):
             note_change(  # the claim is an assignment: the parent hears of it too
                 tx,
@@ -347,25 +350,6 @@ def _move_scope(
         groups.add("park")
     entry = Entry(
         "tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions
-    )
-    return authorize(tx, actions, (entry,))
-
-
-def _move_claim_scope(
-    tx: Tx,
-    ticket: sqlite3.Row,
-    status: str,
-    result: tuple[str | None, str | None],
-    ticket_id: str,
-    touches_park: bool,
-) -> AbstractContextManager[None]:
-    """Only a successful lead claim opens this scope. The move already bumped the version."""
-    if not tx.write_journal_on:
-        return nullcontext()
-    actions = _move_actions(ticket, status, result)
-    groups = {"assign", "park"} if touches_park else {"assign"}
-    entry = Entry(
-        "tickets", "update", ticket_id, columns=frozenset(groups), value=status, actions=actions
     )
     return authorize(tx, actions, (entry,))
 

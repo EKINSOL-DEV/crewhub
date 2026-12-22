@@ -9,10 +9,9 @@ clears `waiting_on_id`, bumps the version and writes no delivery and no status c
 
 import sqlite3
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
@@ -30,7 +29,7 @@ from crewhub_loops.domain.common import (
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.relations import releasing
 from crewhub_loops.domain.subtasks import is_subtask
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import (
     TicketFilter,
     filter_clauses,
@@ -38,7 +37,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
+from crewhub_loops.domain.write_journal import Entry, note_unsupported
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -118,7 +117,7 @@ class TutorialRemoval:
     """Journal only. One transaction, one active run and one update per ticket or subtask."""
 
     def __init__(self, tx: Tx, actor_id: str, run_id: str, project_id: str) -> None:
-        self._tx = tx
+        self._identity = tx.write_identity
         self._actor_id = actor_id
         self._project_id = project_id
         self._members: set[str] = set()
@@ -144,7 +143,7 @@ class TutorialRemoval:
 
     def take(self, tx: Tx, ticket: sqlite3.Row, actor_id: str) -> bool:
         if (
-            tx is not self._tx
+            tx.write_identity is not self._identity
             or actor_id != self._actor_id
             or ticket["project_id"] != self._project_id
             or ticket["archived_at"] is not None
@@ -155,26 +154,38 @@ class TutorialRemoval:
         return True
 
 
-def _archive_scope(
+def _restore_intent(
     tx: Tx,
     ticket_id: str,
-    action: Literal["ticket.archive", "ticket.unarchive"] | ReleaseArchiveAction,
+    position: float,
+    now: str,
     *,
-    restoring: bool = False,
-    clears_wait: bool = False,
-) -> AbstractContextManager[None]:
-    """One ticket, including each subtask in turn. Archiving clears an existing wait and its asker
-    (migration 046), while restoring sets the ticket's position in its column."""
+    release_id: str | None = None,
+    release_action: ReleaseRestoreAction | None = None,
+) -> TicketChange | None:
+    """One ticket, including each subtask in turn. Restoration sets its column position."""
     if not tx.write_journal_on:
-        return nullcontext()
-    actions = (action,)
-    groups = {"bookkeeping", "structure"}
-    if restoring:
-        groups.add("position")
-    elif clears_wait:
-        groups.add("wait")
-    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
-    return authorize(tx, actions, (entry,))
+        return None
+    if release_id is None and release_action is None:
+        action = "ticket.unarchive"
+    elif (
+        release_id
+        and release_action is not None
+        and release_action in get_args(ReleaseRestoreAction)
+    ):
+        action = release_action
+    else:
+        return None
+    entry = Entry(
+        "tickets",
+        "update",
+        ticket_id,
+        columns=frozenset({"bookkeeping", "structure", "position"}),
+        actions=(action,),
+    )
+    return TicketChange(
+        tx.write_identity, entry, {"archived_at": None, "position": position}, now=now
+    )
 
 
 def archive_ticket_tx(
@@ -196,44 +207,45 @@ def archive_ticket_tx(
     ticket_id = str(ticket["id"])
     now = now_iso()
     # Release and tutorial operations share this helper but have their own authority.
-    action: Literal["ticket.archive"] | ReleaseArchiveAction | None = None
-    if release_id is not None:
-        action = release_action
-    elif reason in ("single", "archive_all"):
-        action = "ticket.archive"
+    fields = {"archived_at": now, "waiting_on_id": None}
     clears_wait = ticket["waiting_on_id"] is not None
-    scope: AbstractContextManager[None]
-    if reason == "tutorial_removed" or tutorial_removal is not None:
-        # A reason alone proves nothing. Only the active run can identify its own rows,
-        # including each child in the cascade. No ticket or release action applies.
-        entries: tuple[Entry, ...] = ()
-        if (
-            tx.write_journal_on
-            and reason == "tutorial_removed"
-            and release_id is None
-            and release_action is None
-            and isinstance(tutorial_removal, TutorialRemoval)
-            and tutorial_removal.take(tx, ticket, actor_id)
-        ):
-            groups = {"structure", "bookkeeping"}
-            if clears_wait:
-                groups.add("wait")  # also covers migration 046 clearing the asker
-            entries = (
-                Entry(
-                    "tickets",
-                    "update",
-                    ticket_id,
-                    columns=frozenset(groups),
-                    value=str(ticket["status"]),
-                ),
-            )
-        scope = authorize(tx, (), entries, own_state=bool(entries))
-    elif action is not None:
-        scope = _archive_scope(tx, ticket_id, action, clears_wait=clears_wait)
-    else:
-        scope = nullcontext()
-    with releasing(tx, ticket, actor_id), scope:  # an archived blocker counts as Done (T64)
-        change_ticket(tx, ticket_id, {"archived_at": now, "waiting_on_id": None}, now=now)
+    intent = None
+    if tx.write_journal_on:
+        groups = {"structure", "bookkeeping"}
+        if clears_wait:
+            groups.add("wait")  # also covers migration 046 clearing the asker
+        columns = frozenset(groups)
+        if reason == "tutorial_removed" or tutorial_removal is not None:
+            # A reason alone proves nothing. Only the active run can identify its own rows.
+            if (
+                reason == "tutorial_removed"
+                and release_id is None
+                and release_action is None
+                and isinstance(tutorial_removal, TutorialRemoval)
+                and tutorial_removal.take(tx, ticket, actor_id)
+            ):
+                entry = Entry(
+                    "tickets", "update", ticket_id, columns=columns, value=str(ticket["status"])
+                )
+                intent = TicketChange(tx.write_identity, entry, fields, now=now, own_state=True)
+        else:
+            actions: tuple[str, ...] = ()
+            if release_id and release_action is not None:
+                if (
+                    reason == "release" and release_action in ("release.draft", "release.edit")
+                ) or (reason == "release_deleted" and release_action == "release.delete"):
+                    actions = (release_action,)
+            elif (
+                release_id is None
+                and release_action is None
+                and reason in ("single", "archive_all")
+            ):
+                actions = ("ticket.archive",)
+            if actions:
+                entry = Entry("tickets", "update", ticket_id, columns=columns, actions=actions)
+                intent = TicketChange(tx.write_identity, entry, fields, now=now)
+    with releasing(tx, ticket, actor_id):  # an archived blocker counts as Done (T64)
+        change_ticket(tx, ticket_id, fields, now=now, intent=intent)
     if clears_wait:
         tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.add_history(ticket_id, actor_id, "archived", False, True)
@@ -365,8 +377,10 @@ def unarchive(
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()
         position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-        with _archive_scope(tx, ticket_id, "ticket.unarchive", restoring=True):
-            change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
+        intent = _restore_intent(tx, ticket_id, position, now)
+        change_ticket(
+            tx, ticket_id, {"archived_at": None, "position": position}, now=now, intent=intent
+        )
         tx.add_history(ticket_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",
@@ -401,15 +415,12 @@ def restore_subtasks(
     ):
         child_id = str(child["id"])
         position = top_position(tx, str(child["project_id"]), str(child["status"]), parent_id)
-        action: Literal["ticket.unarchive"] | ReleaseRestoreAction | None = (
-            "ticket.unarchive" if release_id is None else release_action
+        intent = _restore_intent(
+            tx, child_id, position, now, release_id=release_id, release_action=release_action
         )
-        with (
-            _archive_scope(tx, child_id, action, restoring=True)
-            if action is not None
-            else nullcontext()
-        ):
-            change_ticket(tx, child_id, {"archived_at": None, "position": position}, now=now)
+        change_ticket(
+            tx, child_id, {"archived_at": None, "position": position}, now=now, intent=intent
+        )
         tx.add_history(child_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",

@@ -52,7 +52,7 @@ from crewhub_loops.domain.milestones import (
 from crewhub_loops.domain.projects import get_project_by_id, require_active_project
 from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.subtasks import open_children
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
@@ -530,19 +530,15 @@ def _restore_ticket(
     effects = _handoff_effects(
         tx, ticket_id, changes_assignee=changes_assignee, held=held, restoring=True
     )
-    with authorize(tx, _HANDOFF_ACTIONS, effects):
-        change_ticket(
-            tx,
-            ticket_id,
-            {
-                "status": entry["status_before"],
-                "position": entry["position_before"],
-                "assignee_id": entry["assignee_before"],
-                "held_at": entry["held_before"],
-                "status_changed_at": now,
-            },
-            now=now,
-        )
+    fields = {
+        "status": entry["status_before"],
+        "position": entry["position_before"],
+        "assignee_id": entry["assignee_before"],
+        "held_at": entry["held_before"],
+        "status_changed_at": now,
+    }
+    intent = TicketChange(tx.write_identity, effects[0], fields, now=now) if effects else None
+    change_ticket(tx, ticket_id, fields, now=now, intent=intent)
     tx.add_history(ticket_id, actor_id, "status", "planned", entry["status_before"])
     changed: list[str] = []
     if changes_assignee:
