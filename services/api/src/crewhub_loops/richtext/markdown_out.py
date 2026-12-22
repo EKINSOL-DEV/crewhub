@@ -12,7 +12,10 @@ Node = dict[str, Any]
 
 _NEWLINE = re.compile(r"\r\n?|\n")  # every line end of Markdown
 _ESCAPE = re.compile(r"[\\`*_\[\]<>~|]|&(?=#?\w+;)")
-_LINE_START = re.compile(r"^(?:(#{1,6})(?=\s|$)|([-+])(?=\s|$)|(\d+)([.)])(?=\s|$)|(-{2,}|=+)\s*$)")
+_LINE_START = re.compile(
+    r"^(?:(#{1,6})(?=\s|$)|([-+])(?=\s|$)|(\d+)([.)])(?=\s|$)"
+    r"|(--[-\s]*|=+\s*)$)"  # a line of only dashes is a rule, or an underline like `=`
+)
 _MARK_ORDER = ("link", "bold", "italic", "strike")
 _LIST_FAMILY = {"bulletList": "dash", "taskList": "dash", "orderedList": "number"}
 _DELIMITER = {"bold": "**", "italic": "*", "strike": "~~"}

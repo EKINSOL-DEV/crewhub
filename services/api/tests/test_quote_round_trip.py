@@ -12,12 +12,13 @@ from crewhub_loops.richtext.markdown_out import doc_to_markdown
     [
         "> one\n> two\n>\n> three",
         "> one\\\n> two\\\n> \\=",
+        "> \\-- --\n>\n> one\\\n> \\--- ---",
         "> - one\n>   two\n> - three\n>\n> 1. four",
         "> ```\n> one\n>\n> > two\n> ```",
         "> one\n>\n> > two\n> >\n> > three\n>\n> four",
         "> | a | b |\n> | --- | --- |\n> | c | d |",
     ],
-    ids=["paragraphs", "hard break", "lists", "code block", "nested quote", "table"],
+    ids=["paragraphs", "hard break", "dash lines", "lists", "code block", "nested quote", "table"],
 )
 def test_a_printed_quote_reads_back_as_the_same_document(markdown: str) -> None:
     doc = markdown_to_sanitized(markdown).doc
