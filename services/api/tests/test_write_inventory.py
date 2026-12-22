@@ -37,7 +37,7 @@ def test_the_scoped_list_parses_and_a_caller_form_names_a_module_level_function(
     lines = wr.read_lines(SCOPED_FILE)
     entries, problems = wr.parse_scoped(lines)
     assert problems == []
-    assert len(entries) == len(lines) == 6
+    assert len(entries) == len(lines) == 22
     for e in entries.values():
         if (
             e.caller != wr.NONE
