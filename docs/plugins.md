@@ -53,7 +53,7 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 - `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
 - `version`: SemVer: `major.minor.patch`, an optional prerelease (`1.3.0-beta.2`) and optional build metadata (`+build.7`, ignored when versions are compared). A version the manifest allowed before (digits only, leading zeros too, such as `01.2.3`) still loads; the catalogue reads it as `1.2.3`, and Settings > Plugins keeps the string as written. It is yours to bump.
 - `channel` (optional, CL-848): how mature the plugin is: `experimental`, `alpha`, `beta`, `stable` or `nightly`. Without it the plugin is `stable`. It is shown in the catalogue and gives no extra right.
-- `requires` (optional, CL-848): `{"hooks": ">=2.0.0 <3.0.0", "features": {"releases": ">=1.0.0 <2.0.0"}}`: a range of the hook API and of other features by feature ID. An SDK 2 plugin must give the `hooks` range and it is checked against the server's hook API at the start (section 12; a range that excludes it leaves the plugin out); the range of another feature is only reported (but a plugin that needs a left-out plugin is left out too, see below), and a dependency cycle through an SDK 2 plugin stops the start with `hooks_invalid`. A range is versions joined by spaces, each with `>=`, `<=`, `>`, `<` or `=`. A prerelease version matches a range only when the range itself names a prerelease of that version (so `2.0.0-beta.1` is not in `>=1.0.0 <2.0.0`). The catalogue reports whether each dependency is installed at such a version, whether or not a project has it on. A plugin's routes follow the plugin's own switch; the features a feature requires decide whether its project hooks run. A plugin `id` equal to a built-in feature ID (`releases`, `milestones`, `release-report`, `watchdog-nudge`, `deploy`, `automations`, `scheduled-tasks`) or to a setting's ID stops the start.
+- `requires` (optional, CL-848): `{"hooks": ">=2.0.0 <3.0.0", "features": {"releases": ">=1.0.0 <2.0.0"}}`: a range of the hook API and of other features by feature ID. An SDK 2 plugin must give the `hooks` range and it is checked against the server's hook API at the start (section 12; a range that excludes it leaves the plugin out); the range of another feature is only reported (but a plugin that needs a left-out plugin is left out too, see below), and a dependency cycle through an SDK 2 plugin stops the start with `hooks_invalid`. A range is versions joined by spaces, each with `>=`, `<=`, `>`, `<` or `=`. A prerelease version matches a range only when the range itself names a prerelease of that version (so `2.0.0-beta.1` is not in `>=1.0.0 <2.0.0`). The catalogue reports whether each dependency is installed at such a version, whether or not a project has it on. A plugin's routes follow the plugin's own switch; the features a feature requires decide whether its project hooks run. A plugin `id` equal to a built-in feature ID (`releases`, `milestones`, `release-report`, `watchdog-nudge`, `deploy`, `automations`, `scheduled-tasks`) or to a setting's ID is left out (below).
 - `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
 - `sdk`: `1` or `2`, the two SDK versions this server speaks (sections 1 to 11 describe the files and the `ctx` both use; section 12 says what is SDK 2 only: the hooks, the declared commands and the load order. hello, bitbucket and git are SDK 2). A plugin with any other number is left out (below). **SDK 1 is deprecated** from the first release that ships this text and may be removed no earlier than one full release after that (the owner's rule, CL-852 question 1: a floor, not a schedule). SDK 1 is not removed before SDK 2 can hold a secret, an outside host and an installation-wide route; until then a plugin that needs one of these stays on SDK 1. It loads exactly as before; the server logs one line for it at start (`plugin <id>: sdk 1 is deprecated ...`). Make a new plugin on SDK 2 unless it needs a secret, an outside host or an installation-wide route, which only SDK 1 has today.
 - `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
@@ -70,16 +70,27 @@ An update of crewhub does not stop the server over a plugin of your own that was
 
 | Reason | Meaning | What helps |
 |---|---|---|
-| `reserved_id` | crewhub now uses the id for a feature of its own | rename the plugin |
-| `prefix_overlap` | its table names overlap tables kept here from a plugin that is gone ("Data stays", section 4) | rename the plugin |
+| `reserved_id` | crewhub now uses the id for a feature of its own | rename the plugin (below) |
+| `prefix_overlap` | its table names overlap tables kept here from a plugin that is gone ("Data stays", section 4) | rename the plugin (below) |
 | `hook_version` | its `requires.hooks` range does not include this server's hook API | a version of the plugin made for it |
 | `sdk_version` | its `sdk` is not 1 or 2 | a version of the plugin made for it |
 | `requires_left_out` | it needs, in `requires.features`, a plugin that is left out; the message names the chain | solve that plugin first |
 
-- **Nothing of it runs:** no code, migration, route, timer or hook. It has no switch, and its pages are gone.
-- **Nothing of it is lost:** its tables, secrets and project switches stay, and it works again once it fits. A renamed plugin is a new one: it starts with empty tables and is off in every project. A plugin `deploy` that has tables cannot become `deploy-x`, which overlaps its own old tables; `my-deploy` works.
+- **Nothing of it runs on the server:** no code, migration, route, timer or hook. It has no switch, and its pages are gone. The browser still loads its web part with the rest of the app, as it does for a plugin that is off, and shows nothing of it.
+- **Nothing of it is lost:** its tables, secrets and project switches stay, and it works again once it fits. 
 - **It is told:** the log has one line at every start, `plugin <id>: left out (<reason>)`. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. The admins get one notification per plugin and version.
 - **Everything else stops the start as before.** So does a plugin crewhub ships itself (`git`, `bitbucket`, `hello` and the two built-ins) that does not fit.
+
+**To rename a plugin**, for example `deploy` to `my-deploy`, change all of these. With only a part of them the server does not start, or the plugin fails when it is used:
+
+1. the folder: `plugins/deploy` becomes `plugins/my-deploy`;
+2. the `id` in `plugin.json`: `my-deploy`;
+3. every table and index name in `migrations/*.sql`: `p_deploy_...` becomes `p_my_deploy_...` (a `-` in the id is a `_` here);
+4. the same names in `plugin.py` and the rest of its code.
+
+- The new name has 2 to 24 characters. When the plugin has tables, it does not begin with the old name: `deploy-x` would overlap the old tables of `deploy`.
+- A renamed plugin is a new one: it starts with empty tables, is off in every project, and its secrets are entered again. What it kept stays under the old name.
+- A plugin that names the old id in `requires.features` needs the new id there too. For `reserved_id` it would otherwise start again, tied to crewhub's own feature of that name.
 
 **A plugin made by somebody else can refuse nothing in crewhub, so do not build a protection on it.** It can say no on its own routes, and that is all: no hook open to it can stop a change.
 

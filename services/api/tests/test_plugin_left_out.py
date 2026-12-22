@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
+from crewhub_loops.api import security
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.routers import health
 from crewhub_loops.api.routers.plugins import list_plugins
@@ -23,8 +24,9 @@ from crewhub_loops.domain.notifications import update_prefs
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import fit
+from crewhub_loops.plugins import fit, loader
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.settings import Settings
 from world_db import migrated
@@ -72,6 +74,18 @@ MISFITS: list[tuple[str, dict[str, Any], str]] = [
     ("deploy", {}, "reserved_id"),
     ("notes-v2", {}, "prefix_overlap"),  # `notes` is kept here
     ("future", {"sdk": 2, "requires": {"hooks": ">=99.0.0"}}, "hook_version"),
+    # what it asks for besides is for the server it was made for: the range is read first
+    (
+        "future-tools",
+        {
+            "sdk": 2,
+            "requires": {"hooks": ">=99.0.0"},
+            "commands": ["new.command"],
+            "hostTasks": ["new.task"],
+            "secrets": ["token"],
+        },
+        "hook_version",
+    ),
     ("ancient", {"sdk": 99}, "sdk_version"),
 ]
 
@@ -171,6 +185,64 @@ def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
         p.name for p in plugins.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
     }
     assert folders == fit.SHIPPED_PLUGINS
+
+
+def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db: Database) -> None:
+    """The steps of docs/plugins.md, one by one; its code reads its own table."""
+    keep(db, "deploy")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_deploy_notes (id TEXT)")
+        w.execute("INSERT INTO p_deploy_notes VALUES ('kept')")
+    add(tmp_path, "deploy")
+    old, new = tmp_path / "deploy", tmp_path / "my-deploy"
+    (old / "plugin.py").write_text(
+        "def register(ctx):\n    assert ctx.read.query('SELECT id FROM p_deploy_notes') == []\n"
+    )
+    advice = load(tmp_path, db).left_out[0].message
+    assert "its folder, its id, and every p_deploy_ name in its migrations and code" in advice
+
+    def replace(path: Path, was: str, now: str) -> None:
+        path.write_text(path.read_text().replace(was, now))
+
+    old.rename(new)
+    replace(new / "plugin.json", '"deploy"', '"my-deploy"')
+    with pytest.raises(PluginError) as half:  # the folder and the id alone are not enough
+        load(tmp_path, db)
+    assert half.value.reason == "migration_refused"
+    replace(new / "migrations" / "001_init.sql", "p_deploy_", "p_my_deploy_")
+    replace(new / "plugin.py", "p_deploy_", "p_my_deploy_")
+    registry = load(tmp_path, db)
+    assert [i.manifest.id for i in registry.list()] == ["my-deploy"] and registry.left_out == ()
+    assert [r[0] for r in db.query("SELECT id FROM p_deploy_notes")] == ["kept"]
+
+
+def test_our_feature_of_the_same_name_does_not_count_as_absent(
+    tmp_path: Path, db: Database
+) -> None:
+    add(tmp_path, "deploy")
+    state = state_for(tmp_path, db)
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    graph = state.services[HOOKS_SERVICE_KEY].enablement_graph
+    assert "deploy" in graph.versions and "deploy" not in graph.absent
+
+
+def test_the_notice_never_stops_a_start_and_waits_for_the_last_refusal(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[object] = []
+
+    def fails(*args: object) -> None:
+        told.append(args)
+        raise RuntimeError("no notice today")
+
+    monkeypatch.setattr(loader, "tell_admins_left_out", fails)
+    add(tmp_path, "deploy")
+    assert [p.id for p in load(tmp_path, db).left_out] == ["deploy"]
+    assert len(told) == 1
+    monkeypatch.setattr(security, "assert_route_kinds_known", fails)  # the last thing that can stop
+    with pytest.raises(RuntimeError):
+        load(tmp_path, db)
+    assert len(told) == 2 and len(told[1]) == 1  # type: ignore[arg-type]  # the refusal, no notice
 
 
 def test_every_admin_hears_it_once_per_plugin_and_version(tmp_path: Path, db: Database) -> None:

@@ -201,11 +201,15 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
 
 def _check_fields(manifest: PluginManifest) -> fit.Misfit | None:
     """The rules of the manifest's own SDK (one this server speaks). An SDK 2 hook range that
-    excludes this server is returned, the rest is refused."""
+    excludes this server is returned, and read FIRST: the other fields of such a plugin are for the
+    server it was made for, which may know commands, host tasks or secrets this one does not. The
+    rest is refused."""
     name = manifest.id
-    misfit: fit.Misfit | None = None
     if manifest.sdk != SDK_VERSION:
-        misfit = _check_sdk2_manifest(manifest)
+        misfit = _hook_misfit(manifest)
+        if misfit is not None:
+            return misfit
+        _check_sdk2_manifest(manifest)
     elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
         raise PluginError(
             f"plugin {name}: commands are for an sdk 2 plugin; an sdk 1 plugin has none",
@@ -226,17 +230,32 @@ def _check_fields(manifest: PluginManifest) -> fit.Misfit | None:
                 reason="invalid_manifest",
                 plugin=name,
             )
-    return misfit
+    return None
 
 
-def _check_sdk2_manifest(manifest: PluginManifest) -> fit.Misfit | None:
+def _hook_misfit(manifest: PluginManifest) -> fit.Misfit | None:
+    """A hook API range that excludes this server. No range at all is refused later."""
+    wanted = manifest.requires.hooks
+    if wanted is None or satisfies(HOOK_API_VERSION, wanted):
+        return None
+    return fit.Misfit(
+        "hook_version",
+        PluginError(
+            f"plugin {manifest.id}: it needs the hook API {wanted},"
+            f" this server has {HOOK_API_VERSION}",
+            reason="invalid_manifest",
+            plugin=manifest.id,
+        ),
+    )
+
+
+def _check_sdk2_manifest(manifest: PluginManifest) -> None:
     """CL-852: an SDK 2 plugin declares no secrets, hosts or installation-wide routes yet, so a
-    manifest that declares them is refused (it could never use them), and the hook API it asks for
-    must be the one this server has: a range that excludes it is the
-    answer, not a refusal. CL-858: it MAY declare host tasks and commands; the rule for
-    them (unique names, the closed table of commands, host tasks and `host_task.ask` together) is
-    the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's name is
-    checked against the core's closed list in `read_manifest`."""
+    manifest that declares them is refused (it could never use them), and it must say which hook API
+    it needs (`_hook_misfit` judged the range). CL-858: it MAY declare host tasks and commands; the
+    rule for them (unique names, the closed table of commands, host tasks and `host_task.ask`
+    together) is the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's
+    name is checked against the core's closed list in `_check_fields`."""
     name = manifest.id
     if manifest.secrets or manifest.hosts or manifest.installation_wide:
         raise PluginError(
@@ -246,24 +265,12 @@ def _check_sdk2_manifest(manifest: PluginManifest) -> fit.Misfit | None:
             plugin=name,
         )
     hook_load.refuse_bad_capabilities(manifest)  # the registry's ONE rule, at the manifest
-    wanted = manifest.requires.hooks
-    if wanted is None:
+    if manifest.requires.hooks is None:
         raise PluginError(
             f"plugin {name}: an sdk 2 plugin says which hook API it needs (requires.hooks)",
             reason="hooks_invalid",
             plugin=name,
         )
-    if not satisfies(HOOK_API_VERSION, wanted):
-        return fit.Misfit(
-            "hook_version",
-            PluginError(
-                f"plugin {name}: it needs the hook API {wanted},"
-                f" this server has {HOOK_API_VERSION}",
-                reason="invalid_manifest",
-                plugin=name,
-            ),
-        )
-    return None
 
 
 class Found(list[tuple[Path, PluginManifest]]):

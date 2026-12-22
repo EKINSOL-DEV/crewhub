@@ -33,6 +33,15 @@ _NEW_NAME = (
 )
 
 
+def _rename(plugin_id: str) -> str:
+    """What a rename is. Less than this stops the next start: a migration may only name the tables
+    of its own plugin."""
+    return (
+        f"rename the plugin (its folder, its id, and every {migrations.prefix_of(plugin_id)} name"
+        " in its migrations and code)"
+    )
+
+
 @dataclass(frozen=True)
 class Misfit:
     """Why one plugin does not fit: the reason word, and the refusal that is raised instead when
@@ -62,7 +71,7 @@ def refuse_reserved(ids: Iterable[str]) -> None:
     if taken is not None:
         raise PluginError(
             f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
-            f" feature or a setting: rename the plugin, not to a name that begins with"
+            f" feature or a setting: {_rename(taken)}, not to a name that begins with"
             f" {taken}- when it has tables here{_NEW_NAME}",
             reason="reserved_id",
             plugin=taken,
@@ -88,7 +97,7 @@ def refuse_recorded_overlap(
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
                     f" a plugin that was installed here before and keeps its tables:"
-                    f" rename {a}{_NEW_NAME}",
+                    f" {_rename(a)}{_NEW_NAME}",
                     reason="prefix_overlap",
                     plugin=a,
                 )
