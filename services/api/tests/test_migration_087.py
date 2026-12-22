@@ -3,14 +3,12 @@ scheduled). A database WITH a delivery of every existing kind keeps every row (s
 come back text for text, the six tables with a key to `deliveries` still name it, and the new CHECK takes the new kinds and refuses a
 row with two pointers. In memory, the real runner."""
 
-import shutil
 import sqlite3
-import tempfile
-from pathlib import Path
 
 import pytest
 
-from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
+from crewhub_loops.db.migrate import migrate
+from migration_snapshot import restore_prefix
 from owner_id import OWNER_ID
 
 NOW = "2026-01-01T00:00:00.000Z"
@@ -21,16 +19,11 @@ KEPT = "type IN ('index', 'trigger') AND tbl_name = 'deliveries' AND sql IS NOT 
 
 
 def _at_086() -> sqlite3.Connection:
-    with tempfile.TemporaryDirectory() as tmp:
-        old = Path(tmp)
-        for path in MIGRATIONS_DIR.glob("*.sql"):
-            if int(path.name.split("_")[0]) <= 86:
-                shutil.copy(path, old / path.name)
-        conn = sqlite3.connect(":memory:", isolation_level=None)
-        conn.execute("PRAGMA foreign_keys = ON")
-        assert migrate(conn, old) == 86
-        conn.row_factory = sqlite3.Row
-        return conn
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("PRAGMA foreign_keys = ON")
+    assert restore_prefix(conn, 86) == 86
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _fill(conn: sqlite3.Connection) -> int:

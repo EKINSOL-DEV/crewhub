@@ -2,8 +2,9 @@
 other tests copy (tests/conftest.py) is exactly what the migration files make."""
 
 import sqlite3
+from contextlib import closing
 
-from conftest import real_migrate, template
+from conftest import fresh_chain, migrate, snapshots, template
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, discover
 
 
@@ -15,14 +16,22 @@ def schema(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
 
 
 def test_the_chain_applies_from_scratch_and_the_copied_template_is_the_same() -> None:
-    conn = sqlite3.connect(":memory:", isolation_level=None)
-    head = max(n for n, _ in discover(MIGRATIONS_DIR))
-    assert real_migrate(conn) == head
-    assert schema(conn) == schema(template())
-    assert (
-        conn.execute("PRAGMA user_version").fetchone()[0]
-        == template().execute("PRAGMA user_version").fetchone()[0]
-    )
+    migrations = discover(MIGRATIONS_DIR)
+    head = max(n for n, _ in migrations)
+    # The worker already ran the entire chain twice from empty databases. Compare its
+    # one-transaction install with the independent one-file-at-a-time upgrade.
+    installed, batch = fresh_chain()
+    upgraded, image = snapshots()[tuple(path.name for _, path in migrations)]
+    assert installed == upgraded == head
+    with (
+        closing(sqlite3.connect(":memory:")) as incremental,
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as copied,
+    ):
+        incremental.deserialize(image)
+        assert migrate(copied) == head
+        assert schema(batch) == schema(incremental) == schema(copied)
+        for conn in (batch, incremental, copied):
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == head
 
 
 def test_the_history_field_names_in_the_code_are_the_database_names() -> None:
