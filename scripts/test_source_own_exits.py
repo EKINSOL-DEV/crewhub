@@ -1,15 +1,15 @@
 """The steps of check-macos-install.sh, and the download and digest check of
 install-service.sh, stop the script by themselves (CL-918).
 
-The guard looks for two forms, one line at a time, also in install-source.sh:
-- a `[[ ... ]]` or `(( ... ))` that is the whole line: under `set -e` it does not stop
-  every version of Bash;
-- `( check; use ) || exit`, on one line or closed by a line `) || exit`: the `||` switches
-  `set -e` off inside the block, so `use` runs after a failed `check`.
-It is not a shell parser. Not covered: the same block after `if` or another command, or
-closed on the line of its last step; `{ ...; } ||`; `x=$(check; use) ||`; a function
-with several steps before `||`; and a bare test over two lines or behind other code.
-A plain `( ... )` block is allowed; install-source.sh has them and relies on `set -e` there.
+The guard reads the three install scripts line by line, without comments. It sees only:
+- a line that begins with `[[` and ends with `]]`, or begins with `((` and ends with `))`,
+  with or without a `;` after it: under `set -e` that does not stop every version of Bash;
+- a line that begins with `(`, holds a `;` before a `)`, and has `||` after that `)`, with
+  at most a redirect between them: `( check; use ) || exit`;
+- a line that begins with `)` and has `||` after it in the same way.
+The `||` switches `set -e` off inside the block, so `use` runs after a failed `check`.
+Every other spelling of these forms passes unseen. A plain `( ... )` block is allowed:
+install-source.sh has them and relies on `set -e` there.
 """
 
 import os
@@ -26,18 +26,28 @@ SCRIPTS = Path(__file__).resolve().parent
 NAMES = ("install-service.sh", "install-source.sh", "check-macos-install.sh")
 
 
+# A quoted text is kept, a comment outside quotes is dropped.
+COMMENT = re.compile(r"""('[^']*'|"(?:\\.|[^"\\])*")|(?:^|(?<=\s))\#.*""")
 UNSAFE = re.compile(
     r"""^\s*(?:
-        (?:\[\[\s.*\]\]|\(\(.*\)\))\s*(?:\#.*)?$   # a test that is the whole line
-        | \((?!\().*;.*\)[^()|;]*\|\|              # ( check; use ) || ...
-        | \)[^()|;]*\|\|                           # the last line of a block: ) || ...
+        (?:\[\[\s.*\]\]|\(\(.*\)\))\s*;?\s*$
+        | \((?!\().*;.*\)[^()|;]*\|\|
+        | \)[^()|;]*\|\|
     )""",
     re.VERBOSE,
 )
 
 
+def without_set_e(text):
+    """A copy in which only a step's own exit can stop the script."""
+    bare, count = re.subn(r"(?m)^(\s*set -)e(u)", r"\1\2", text)
+    assert count == 1, count
+    return bare
+
+
 def unsafe_lines(text):
-    return [n for n, line in enumerate(text.splitlines(), 1) if UNSAFE.search(line)]
+    lines = [COMMENT.sub(lambda m: m[1] or "", line) for line in text.splitlines()]
+    return [n for n, line in enumerate(lines, 1) if UNSAFE.search(line)]
 
 
 class GuardTests(unittest.TestCase):
@@ -50,6 +60,8 @@ class GuardTests(unittest.TestCase):
         for line in (
             '    [[ $(clean git -C "$root/source" rev-parse HEAD) == "$sha" ]]',
             "[[ $a == b && -d $c ]]  # why",
+            "[[ -d $dir ]];",
+            '[[ $a == "x # y" ]]',
             "((count))",
             "( check; use ) || exit 1",
             "  ( check; use ) >log 2>&1 || exit 1",
@@ -66,6 +78,10 @@ class GuardTests(unittest.TestCase):
             "is_b() { [[ $1 == b ]]; }",
             "( cd a && check ) || exit 1",
             "( check; use )",
+            "( check; use )  # why || exit",
+            "( check )  # one; two) || three",
+            "# ( check; use ) || exit 1",
+            "[[ $a == b ]] || exit 1  # not a bare [[ ]]",
             ")",
             "((count)) || exit 1",
             "x=$((1 + 2))",
@@ -77,12 +93,9 @@ class GuardTests(unittest.TestCase):
 class ServiceDownloadTests(unittest.TestCase):
     def test_the_download_runs_only_after_its_digest_matches(self):
         text = (SCRIPTS / "install-service.sh").read_text()
-        # Without set -e only the step's own exit can stop the script.
-        bare, count = re.subn(r"(?m)^(\s*set -)e(u)$", r"\1\2", text)
-        self.assertEqual(count, 1)
         cases = ("right", "wrong", "empty", "failed", "no tool", "tool fails", "silent tool")
         for case in cases:
-            for script in (text, bare):
+            for script in (text, without_set_e(text)):
                 with self.subTest(case=case, set_e=script is text):
                     self.check(case, script)
 
@@ -115,28 +128,41 @@ class ServiceDownloadTests(unittest.TestCase):
 class MacCheckTests(unittest.TestCase):
     """check-macos-install.sh with a stand-in installer in a throwaway repository."""
 
-    def check(self, commits_back, smoke_status):
+    def check(self, case, set_e):
         temp = tempfile.TemporaryDirectory(prefix="mc-")
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         repo, tools = root / "repo", root / "bin"
         (repo / "scripts").mkdir(parents=True)
         tools.mkdir()
-        for name, says in (("uname", "Darwin"), ("sw_vers", "test")):
-            (tools / name).write_text(f"#!/bin/sh\necho {says}\n")
-            (tools / name).chmod(0o700)
+        # A failed check keeps its folder, so this test makes it and removes only that one.
+        parent = tempfile.mkdtemp(prefix="chl-ci.", dir="/tmp")  # noqa: S108 - the script's own place
+        self.addCleanup(shutil.rmtree, parent, ignore_errors=True)
+        programs = {
+            "uname": "echo Darwin",
+            "sw_vers": "echo test",
+            "mktemp": f"mkdir -p '{parent}' && echo '{parent}'",
+        }
+        if case == "mktemp":
+            programs["mktemp"] = f"echo '{parent}'; exit 1"
         text = (SCRIPTS / "check-macos-install.sh").read_text()
         # A container may run the tests as root; the refusal of root is not under test.
-        self.assertEqual(text.count("$EUID -eq 0"), 1)
+        for old, new in (
+            ("$EUID -eq 0", "1 -eq 0"),
+            ("PATH=/usr/bin:/bin:", f"PATH={tools}:/usr/bin:/bin:"),
+        ):
+            self.assertEqual(text.count(old), 1)
+            text = text.replace(old, new)
         script = repo / "scripts/check-macos-install.sh"
-        script.write_text(text.replace("$EUID -eq 0", "1 -eq 0"))
+        script.write_text(text if set_e else without_set_e(text))
         (repo / "scripts/install-source.sh").write_text(
             f"""set -e
 git clone --quiet "{repo}" "$4/source"
-git -C "$4/source" checkout --quiet HEAD~{commits_back}
+git -C "$4/source" checkout --quiet HEAD~{int(case == "commit")}
 mkdir -p "$4/source/services/api/.venv/bin"
-printf '#!/bin/sh\\nexit {smoke_status}\\n' > "$4/source/services/api/.venv/bin/python"
+printf '#!/bin/sh\\nexit {int(case == "smoke")}\\n' > "$4/source/services/api/.venv/bin/python"
 chmod 700 "$4/source/services/api/.venv/bin/python"
+exit {int(case == "install")}
 """
         )
         env = {
@@ -158,24 +184,31 @@ chmod 700 "$4/source/services/api/.venv/bin/python"
         run("git", "add", ".")
         run("git", "commit", "--quiet", "-m", "second")
         head = run("git", "rev-parse", "HEAD").stdout.strip()
+        if case == "rev-parse":  # prints the right commit and then fails
+            real = shutil.which("git", path="/usr/bin:/bin")
+            programs["git"] = f"""case " $* " in *" rev-parse HEAD "*) echo {head}; exit 1 ;; esac
+exec {real} "$@\""""
+        for name, body in programs.items():
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o700)
         bash = os.environ.get("CREWHUB_TEST_BASH", "/bin/bash")
-        result = run(bash, str(script), head)
-        # A failed check keeps its folder for a person to look at.
-        kept = re.search(r"locally: (/tmp/chl-ci\.\w{8})$", result.stderr, re.M)
-        if kept:
-            self.addCleanup(shutil.rmtree, kept[1])
-        return result
+        return run(bash, str(script), head, "--service")
 
-    def test_pass_needs_the_right_commit_and_a_good_smoke_test(self):
-        good = self.check(0, 0)
-        self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertIn("PASS: launcher", good.stdout)
-        for commits_back, smoke_status in ((1, 0), (0, 1)):
-            with self.subTest(commits_back=commits_back, smoke_status=smoke_status):
-                failed = self.check(commits_back, smoke_status)
-                self.assertNotEqual(failed.returncode, 0)
-                self.assertNotIn("PASS", failed.stdout)
-                self.assertIn("Check incomplete", failed.stderr)
+    def test_a_failed_step_ends_the_check_without_a_pass(self):
+        for case in ("good", "mktemp", "install", "rev-parse", "commit", "smoke"):
+            for set_e in (True, False):
+                with self.subTest(case=case, set_e=set_e):
+                    result = self.check(case, set_e)
+                    passed = re.findall(r"^PASS: (\w+)", result.stdout, re.M)
+                    if case == "good":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(passed, ["launcher", "service"])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(passed, [])
+                        # Only the launcher check began; before mktemp there is nothing to report.
+                        started = result.stderr.count("Check incomplete.")
+                        self.assertEqual(started, int(case != "mktemp"))
 
 
 if __name__ == "__main__":
