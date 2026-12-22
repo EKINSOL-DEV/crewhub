@@ -53,7 +53,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 15m   # CL-926: a large database is copied and checked before a migration; `up` waits for it. Healthy at once when it answers
       start_interval: 1s   # CL-274: inside start_period compose looks every second, so "healthy" shows within a second of being true (Docker Engine >= 25)
     # The api ends its open streams at the stop signal and waits at most 3 s for the rest (serve.py): 5 s never kills a clean exit.
     stop_grace_period: 5s
