@@ -57,6 +57,7 @@ CONTRIBUTOR = _role(
     "ticket.checklist",
     "attachment.delete",
     "comment.create",
+    "plugin.hello.say_hello",  # Same holders as comment.create, subject to the person-only ceiling
     "comment.edit_own",
     "comment.delete",
     "card.answer",

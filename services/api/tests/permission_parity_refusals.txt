@@ -83,6 +83,12 @@ milestone.members operator | 403 forbidden | You may not organise this milestone
 milestone.members router POST /api/tickets | 403 forbidden | You may not organise this milestone
 milestone.members router | 403 forbidden | Only a person or a lead agent can do this
 milestone.members service | 403 forbidden | The probe key may only write the team snapshot
+plugin.hello.say_hello admin_key | 403 forbidden | This route is outside the admin key scope
+plugin.hello.say_hello agent | 403 forbidden | Humans only
+plugin.hello.say_hello designated_lead | 403 forbidden | Humans only
+plugin.hello.say_hello operator | 403 forbidden | Humans only
+plugin.hello.say_hello router | 403 forbidden | Humans only
+plugin.hello.say_hello service | 403 forbidden | The probe key may only write the team snapshot
 plugin.secrets admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.secrets agent | 403 forbidden | Humans only
 plugin.secrets designated_lead | 403 forbidden | Humans only

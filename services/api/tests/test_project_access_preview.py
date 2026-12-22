@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from crewhub_loops.auth import permission_catalogue, permission_transitions
+from crewhub_loops.auth import permission_catalogue, permission_roles, permission_transitions
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.domain.project_access import RoleRow
 from crewhub_loops.domain.project_access_preview import (
@@ -31,6 +31,46 @@ def project(*actors: Standing) -> Project:
 
 def rows(p: PrincipalPreview) -> dict[str, Comparison]:
     return {r.id: r for r in (*p.actions, *p.transitions)}
+
+
+def test_hello_follows_comment_access_for_people_only_in_each_project() -> None:
+    hello = "plugin.hello.say_hello"
+    comment = "comment.create"
+    assert permission_catalogue.action(hello).scope == permission_catalogue.PROJECT
+    for role in permission_roles.ROLES:
+        assert (hello in role.actions) == (comment in role.actions), role.id
+    team = project(
+        standing(PERSON),
+        standing(ADMIN),
+        standing(AGENT, member=True),
+        standing(replace(PERSON, id="restricted", restricted=True)),
+        replace(standing(replace(PERSON, id="disabled")), enabled=False),
+    )
+    archived = replace(team, project_id="archived", archived=True)
+    closed, active = preview("unseeded", (team, archived), owner_id=None, retain_agent_work=True)
+    for actor in closed.principals:
+        result = rows(actor)[hello]
+        assert result.current == result.proposed == "deny"
+    for actor in active.principals:
+        result, direct = rows(actor)[hello], rows(actor)[comment]
+        expected = "allow" if actor.principal_id in {"admin", "person"} else "deny"
+        assert result.current == result.proposed == expected
+        assert hello not in actor.retained_actions
+        if actor.principal_id == AGENT.id:
+            assert direct.current == direct.proposed == "allow"
+        else:
+            assert direct.current == direct.proposed == expected
+
+    # When stored project roles replace the mapping, the two routes still move together.
+    viewer = replace(
+        project(standing(PERSON)),
+        live_roles=(RoleRow("person", "viewer", "admin", 1),),
+    )
+    seeded = rows(preview("seeded", (viewer,), owner_id=None)[0].principals[0])
+    assert seeded[hello].delta == seeded[comment].delta == "loss"
+    proposal = replace(viewer, proposal=(Grant("person", "planner", "admin"),))
+    changed = rows(preview("active", (proposal,), owner_id=None)[0].principals[0])
+    assert changed[hello].delta == changed[comment].delta == "gain"
 
 
 def test_default_mapping_keeps_each_projects_standing_and_all_transition_variants() -> None:

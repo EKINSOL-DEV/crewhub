@@ -45,7 +45,8 @@ literal, changed by hand together with the note when the owner accepts the roles
   here, so a milestone write of an ordinary agent is `unknown` and the rest are counted under the project `-`.
 - The standing is read after the response: a request that itself changes a lead or a membership is judged against the new state.
 - A ticket reference is looked up only on the `/api/tickets/{ref}` family; any other `{ref}` (a milestone, a release) gives `unknown` standing.
-- A plugin's own routes (the catalogue's exemption) are not counted.
+- The observer counts the shipped Hello comment route as `plugin.hello.say_hello` and uses the ticket to resolve
+  the project. Other plugin routes covered by the catalogue exemption stay outside the counts.
 - A request refused before routing (the security middlewares answer before a route is matched: authentication, a disabled account, origin) has no
   route template and is not counted. A membership refusal of the write boundary (mode `on`) is a 404 on a matched route: it is counted as `not_found`,
   never as `refused`.

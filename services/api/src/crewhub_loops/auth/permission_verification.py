@@ -58,12 +58,7 @@ REASONS = {
 # The alternate paths still lacking complete parity evidence (name -> why). They block enforcement
 # like an open cell, and a preview must not call an action with an open variant verified. The test
 # asserts the NAMES against its own independent list.
-VARIANTS = {
-    "comment.create:plugin-hello-say-hello-person-only": (
-        "paired requests confirm that only people can use Hello while agents can post core "
-        "comments. The catalogue has no separate action for the plugin's stricter guard."
-    ),
-}
+VARIANTS: dict[str, str] = {}
 
 # The allowed cells shown on ONE road of their action, the action's other roads swept (the
 # coordinator's rule for a Y cell whose guard is a FastAPI dependency): every refused caller kind
@@ -273,6 +268,9 @@ UNVERIFIED: tuple[tuple[str, str, str, str], ...] = (
     ("milestone.members", "builder", "credential_door", "door"),
     ("milestone.members", "intake_person", "credential_door", "restricted"),
     ("milestone.members", "reader", "credential_door", "door"),
+    ("plugin.hello.say_hello", "builder", "credential_door", "door"),
+    ("plugin.hello.say_hello", "intake_person", "credential_door", "restricted"),
+    ("plugin.hello.say_hello", "reader", "credential_door", "door"),
     ("plugin.secrets", "builder", "credential_door", "door"),
     ("plugin.secrets", "intake_person", "credential_door", "restricted"),
     ("plugin.secrets", "reader", "credential_door", "door"),

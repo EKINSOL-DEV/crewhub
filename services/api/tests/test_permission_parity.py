@@ -49,6 +49,8 @@ from crewhub_loops.auth.deps import (
     require_admin,
     restricted_routes,
 )
+from crewhub_loops.domain import plugins
+from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -492,6 +494,42 @@ def _comment(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "POST", f"/api/tickets/{w.ticket()}/comments", json={"bodyMarkdown": "hello"}
     )
+
+
+@contextlib.contextmanager
+def hello_enabled(w: World) -> Iterator[None]:
+    """Set up availability through the same revision-checked domain write as the switch route."""
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    enabled, revision = plugins.state_of(app.db, project_id(w, PROJECT), "hello")
+    if enabled:
+        yield
+        return
+    on, changed = plugins.set_enabled(
+        app.db, app.bus, PROJECT, "hello", True, revision=revision, actor_id=OWNER_ID
+    )
+    assert on
+    try:
+        yield
+    finally:
+        restored, _ = plugins.set_enabled(
+            app.db, app.bus, PROJECT, "hello", False, revision=changed, actor_id=OWNER_ID
+        )
+        assert not restored
+
+
+@probe("plugin.hello.say_hello")
+def _hello(w: World, who: Any, state: str | None) -> Any:
+    with hello_enabled(w):
+        key = w.ticket()
+        got = w.send(who, "POST", f"/api/plugins/hello/tickets/{key}/say-hello")
+        comments = w.admin("GET", f"/api/tickets/{key}/comments").json()["comments"]
+        if got.status_code == 201:
+            (comment,) = comments
+            assert comment["id"] == got.json()["commentId"] and comment["author"]["id"] == who.id
+            assert comment["bodyMarkdown"] == "Hello from the hello plugin: Hello, world"
+        else:
+            assert got.status_code == 403 and not comments
+        return got
 
 
 @probe(
@@ -2671,12 +2709,6 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "card.answer": {
         ("POST", "/api/tickets/{ref}/grill/send"): "card.answer:send-road",
     },
-    "comment.create": {  # a mounted plugin write road (PLUGIN_WRITE_ACTIONS), its own human-only guard
-        (
-            "POST",
-            "/api/plugins/hello/tickets/{ref}/say-hello",
-        ): "comment.create:plugin-hello-say-hello-person-only",
-    },
     "milestone.handoff": {
         (
             "POST",
@@ -3845,7 +3877,6 @@ def _image_write(w: World, who: Principal, state: str | None, road: Road) -> Any
     return got
 
 
-HELLO_VARIANT = "comment.create:plugin-hello-say-hello-person-only"
 # Independent of the core ceiling. Each pair is (Hello write, core write).
 HELLO_OUTCOMES = {
     "member": (True, True),
@@ -3861,10 +3892,18 @@ HELLO_OUTCOMES = {
 
 def test_only_the_hello_entry_point_requires_a_person(world: World) -> None:
     assert set(HELLO_OUTCOMES) == set(ALL_KINDS) - set(DOOR_KINDS)
-    assert HELLO_VARIANT in VARIANTS_LISTED and HELLO_VARIANT not in VARIANT_PROBES
-    (hello,) = variant_roads(HELLO_VARIANT)
+    assert {k for a, k in ROW_CELLS if a == "plugin.hello.say_hello"} == set(HELLO_OUTCOMES)
+    (hello,) = declared_roads("plugin.hello.say_hello")
+    assert hello == ("POST", "/api/plugins/hello/tickets/{ref}/say-hello")
+    assert cat.actions_for(*hello, plugin_route=True) == ("plugin.hello.say_hello",)
+    sibling = ("PUT", "/api/plugins/hello/projects/{slug}/greeting")
+    assert cat.actions_for(*sibling, plugin_route=True) == ()
+    assert cat.actions_for(*sibling) is None
     (core,) = declared_roads("comment.create")
     app = world.client.app
+    registry = app.state.chl.services[HOOKS_SERVICE_KEY].registry  # type: ignore[attr-defined]
+    declared = registry.describe_installed()["capabilities"]
+    assert {"feature": "hello", "commands": ["comment.create"], "host_tasks": []} in declared
     routes = {
         (method, route.path): route
         for route in iter_api_routes(app)
@@ -3875,20 +3914,39 @@ def test_only_the_hello_entry_point_requires_a_person(world: World) -> None:
     assert not _depends_on(routes[core].dependant, deps.require_human)
 
 
+def test_hello_still_needs_its_project_switch_even_when_commenting_is_allowed(world: World) -> None:
+    key = world.ticket()
+    switch = f"/api/projects/{PROJECT}/plugins/hello"
+    rows = world.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
+    plugin = next(p for p in rows if p["id"] == "hello")
+    enabled = world.admin("PUT", switch, json={"enabled": True, "revision": plugin["revision"]})
+    assert enabled.status_code == 200 and enabled.json()["enabled"]
+    back = world.admin(
+        "PUT", switch, json={"enabled": False, "revision": enabled.json()["revision"]}
+    )
+    assert back.status_code == 200 and not back.json()["enabled"]
+    try:
+        got = world.send(WHO["member"], "POST", f"/api/plugins/hello/tickets/{key}/say-hello")
+        assert got.status_code == 409 and got.json()["error"]["code"] == "plugin_off"
+        assert not world.admin("GET", f"/api/tickets/{key}/comments").json()["comments"]
+        assert comment_by(world, WHO["member"], key)
+    finally:
+        if plugin["enabled"]:
+            restored = world.admin(
+                "PUT", switch, json={"enabled": True, "revision": back.json()["revision"]}
+            )
+            assert restored.status_code == 200 and restored.json()["enabled"]
+
+
 @pytest.mark.parametrize("kind", HELLO_OUTCOMES)
 def test_hello_checks_people_separately_from_comment_creation(world: World, kind: str) -> None:
     """Compare the same caller on the same ticket through both entry points."""
     hello_allowed, core_allowed = HELLO_OUTCOMES[kind]
+    assert letter("plugin.hello.say_hello", kind) == ("Y" if hello_allowed else "-")
     assert letter("comment.create", kind) == ("Y" if core_allowed else "-")
-    (road,) = variant_roads(HELLO_VARIANT)
+    (road,) = declared_roads("plugin.hello.say_hello")
     (core,) = declared_roads("comment.create")
-    switch = f"/api/projects/{PROJECT}/plugins/hello"
-    rows = world.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
-    plugin = next(p for p in rows if p["id"] == "hello")
-    if not plugin["enabled"]:
-        enabled = world.admin("PUT", switch, json={"enabled": True, "revision": plugin["revision"]})
-        assert enabled.status_code == 200 and enabled.json()["enabled"]
-    try:
+    with hello_enabled(world):
         for who, _ in requests_of("comment.create", kind):
             key = world.ticket()
             got = world.send(who, "POST", f"/api/plugins/hello/tickets/{key}/say-hello")
@@ -3903,6 +3961,7 @@ def test_hello_checks_people_separately_from_comment_creation(world: World, kind
                 assert comment["bodyMarkdown"] == "Hello from the hello plugin: Hello, world"
             elif not core_allowed:
                 assert not comments and classify(got, "comment.create", kind, road) == "refused"
+                assert classify(got, "plugin.hello.say_hello", kind, road) == "refused"
             else:
                 assert not comments and got.status_code == 403
                 error = got.json()["error"]
@@ -3922,12 +3981,6 @@ def test_hello_checks_people_separately_from_comment_creation(world: World, kind
                 assert all(c["author"]["id"] == who.id for c in saved)
             else:
                 assert not saved and classify(direct, "comment.create", kind, core) == "refused"
-    finally:
-        if not plugin["enabled"]:
-            back = world.admin(
-                "PUT", switch, json={"enabled": False, "revision": enabled.json()["revision"]}
-            )
-            assert back.status_code == 200 and not back.json()["enabled"]
 
 
 def assert_ready(ticket: dict[str, Any], marked: bool) -> None:
@@ -4502,14 +4555,9 @@ def app_roads(app: Any) -> tuple[tuple[str, Any, tuple[str, ...]], ...]:
 _OWN = (
     "a plugin's own route, no catalogue action; its permission declaration comes with CL-845 step 9"
 )
-# A plugin write route that DOES perform a catalogue action but is no road (its guard differs from the core road's:
-# the core comment road is open to agents, this route is human only). It joins the door proof and `performed_actions`,
-# and its guard is a listed VARIANT of the action until a probe verifies it.
-PLUGIN_WRITE_ACTIONS: dict[tuple[str, str], tuple[str, ...]] = {
-    ("POST", "/api/plugins/hello/tickets/{ref}/say-hello"): (
-        "comment.create",
-    ),  # ctx.comment -> create_comment
-}
+# Plugin writes that perform a catalogue action without their own entry in ROADS must join the
+# door proof and have their guard covered separately. Hello now has its own action and road.
+PLUGIN_WRITE_ACTIONS: dict[tuple[str, str], tuple[str, ...]] = {}
 PLUGIN_WRITES_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/plugins/bitbucket/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
     ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): _OWN + " (sets the repo link)",
