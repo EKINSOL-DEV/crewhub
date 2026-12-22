@@ -79,16 +79,17 @@ An update of crewhub does not stop the server over a plugin of your own that was
 - **Nothing of it runs on the server:** no code, migration, route, timer or hook. It has no switch, and its pages are gone. The browser still loads its web part with the rest of the app, as it does for a plugin that is off, and shows nothing of it.
 - **Nothing of it is lost:** its tables, secrets and project switches stay, and it works again once it fits.
 - **It is told:** Settings > Plugins shows it as "Not running", with the reason and what helps, and an old link to its tab says so too. The log has one line at every start, `plugin <id>: left out (<reason>)`. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. The admins get one notification per plugin and version.
+- **You can ask beforehand.** `crewhub-plugin-check` of the new version says the same about everything in this section, without starting it: [with Compose](compose.md#update-it), [with a source installation](install-source.md#start-stop-and-recover). It runs no plugin, so it does not see one whose code fails, or whose migrations do (a gap in the numbers, a table that is not its own, an applied migration that was edited). Try a plugin you changed on a copy first.
 - **Everything else stops the start as before.** So does a plugin crewhub ships itself (`git`, `bitbucket`, `hello` and the two built-ins) that does not fit.
 
-**To rename a plugin**, for example `deploy` to `my-deploy`, change all of these. With only a part of them the server does not start, or the plugin fails when it is used:
+**To rename a plugin**, choose a name that was never used in this installation, and change all of these. With only a part of them the server does not start, or the plugin fails when it is used:
 
-1. the folder: `plugins/deploy` becomes `plugins/my-deploy`;
-2. the `id` in `plugin.json`: `my-deploy`;
-3. every table and index name in `migrations/*.sql`: `p_deploy_...` becomes `p_my_deploy_...` (a `-` in the id is a `_` here);
+1. the folder `plugins/<old name>`;
+2. the `id` in `plugin.json`;
+3. every table and index name in `migrations/*.sql`: each begins with `p_<name>_` (a `-` in the name is a `_` here);
 4. the same names in `plugin.py` and the rest of its code.
 
-- The new name has 2 to 24 characters. When the plugin has tables, it does not begin with the old name: `deploy-x` would overlap the old tables of `deploy`.
+- The new name has 2 to 24 characters. When the plugin has tables, it does not begin with the old name and a `-`: its tables would overlap the old ones.
 - **Take a name that no plugin had here before.** A plugin that was removed leaves its project switches, secrets and tables under its name, and a plugin that gets that name takes them over: it would be on at once in the projects where the old one was.
 - Under such a name the plugin is a new one: it starts with empty tables, is off in every project, and its secrets are entered again. What it kept stays under the old name.
 - A plugin that names the old id in `requires.features` needs the new id there too. For `reserved_id` it would otherwise start again, tied to crewhub's own feature of that name.

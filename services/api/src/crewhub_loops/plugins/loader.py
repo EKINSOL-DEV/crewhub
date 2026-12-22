@@ -350,6 +350,28 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
     return out
 
 
+def judge(
+    directory: Path, removed: Collection[str], recorded: Collection[str]
+) -> tuple[Found, tuple[fit.LeftOut, ...]]:
+    """Everything the start decides from the folders and the kept rows alone: which plugins load and
+    which are left out, or the `PluginError` that stops it. No plugin code runs. The start and the
+    check before an update (`plugins/check.py`) both ask this, so they give one answer."""
+    found = discover_plugins(directory, removed)
+    bundled.require_present([m.id for _, m in found], removed)  # L5, dormant until R2
+    return found, leave_out(found, recorded)
+
+
+def refuse_unloadable(found: Found, removed: Collection[str]) -> None:
+    """What the start refuses later on, while it loads, and what can be seen without running a
+    plugin: no `plugin.py`, an SDK 2 one that names the server's internals, plugins that need each
+    other in a cycle. For the check before an update; the start asks the same functions itself."""
+    for folder, manifest in found:
+        _refuse_source(manifest, folder / "plugin.py")
+    hook_load.refuse_cycle(
+        [m for _, m in found], {m.id for _, m in found if m.sdk != SDK_VERSION}, removed
+    )
+
+
 def _brings_migrations(folder: Path) -> bool:
     """Whether a package holds anything in `migrations/`. Fails closed: a folder that cannot be
     read, or an entry the runner would refuse, counts as migrations. Not `glob`, which can hide a
@@ -543,8 +565,8 @@ def _loader(manifest: PluginManifest, folder: Path, path: Path, module_name: str
     return _SourceOnly(module_name, str(path))
 
 
-def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
-    path = folder / "plugin.py"
+def _refuse_source(manifest: PluginManifest, path: Path) -> None:
+    """The refusals of `plugin.py` that need its text only."""
     if not path.is_file():
         raise PluginError(
             f"plugin {manifest.id}: there is no plugin.py",
@@ -560,6 +582,11 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
                 reason="hooks_invalid",
                 plugin=manifest.id,
             )
+
+
+def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
+    path = folder / "plugin.py"
+    _refuse_source(manifest, path)
     bundled_one = manifest.id in bundled.BUNDLED_BUILT_INS
     module_name = (
         loader_state.builtin_package(manifest.id)
@@ -655,15 +682,14 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         decisions_open = (
             read is not None
         )  # unreadable removals: no built-in gets the decision hooks
-        found = discover_plugins(directory, removed.keys())
-        _serve_bundled_from_source(found)  # before any plugin is imported
-        bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
         # CL-915: judged before anything of a plugin runs. Never added to `absent` below: a left-out
         # plugin may carry the id of a built-in feature, and that feature is there
-        registry.left_out = leave_out(
-            found,
+        found, registry.left_out = judge(
+            directory,
+            removed.keys(),
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
         )
+        _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
         for folder, manifest in found:

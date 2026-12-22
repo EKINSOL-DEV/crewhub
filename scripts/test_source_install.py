@@ -321,7 +321,8 @@ if tool == 'git':
         if 'fetch' in args:
             (dest / '.git/fetched').write_text(args[-1])
         elif args[2:4] == ['rev-parse', 'HEAD']:
-            print(os.environ.get('TEST_GIT_HEAD') or (dest / '.git/fetched').read_text())
+            fetched = dest / '.git/fetched'
+            print(os.environ.get('TEST_GIT_HEAD') or (fetched.read_text() if fetched.exists() else '0' * 40))
         elif args[2] == 'status':
             print(os.environ.get('TEST_GIT_DIRTY', ''), end='')
         elif args[2:] == ['remote', 'get-url', 'origin']:
@@ -336,6 +337,13 @@ elif tool == 'npm' and args == ['run', 'build']:
 elif tool == 'uv':
     if os.environ.get('TEST_FAIL_UV_STEP') in args:
         sys.exit(15)
+    env = pathlib.Path(os.environ['UV_PROJECT_ENVIRONMENT'])
+    if not (env / 'bin/python').exists():  # the environment that answers for the plugins
+        (env / 'bin').mkdir(parents=True)
+        (env / 'bin/python').symlink_to(sys.executable)
+        (env / 'pyvenv.cfg').write_text('home = ' + os.path.dirname(os.path.realpath(sys.executable)))
+        site = 'lib/python%d.%d/site-packages/crewhub_loops' % sys.version_info[:2]
+        shutil.copytree('src/crewhub_loops', env / site)
     if os.environ.get('TEST_UV_ENV'):
         pathlib.Path(os.environ['TEST_UV_ENV']).write_text(json.dumps({key: value for key, value in os.environ.items() if key.startswith('UV_')}))
 elif tool == 'node' and os.environ.get('TEST_NODE_VERSION') and '/tools/node/bin/' not in sys.argv[0]:
@@ -694,6 +702,70 @@ else:
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertTrue((self.install / "config.json").is_file())
 
+    def everything(self):
+        """Every file, link, mode, time and content of the installation, but not of `tools/`."""
+        found = {}
+        for path in sorted(self.install.rglob("*")):
+            name = path.relative_to(self.install)
+            if name.parts[0] == "tools":
+                continue
+            stat = path.lstat()
+            content = path.readlink() if path.is_symlink() else path.is_file() and path.read_bytes()
+            changed = None if path.is_dir() else stat.st_mtime_ns
+            found[str(name)] = (stat.st_mode, stat.st_ino, changed, content)
+        return found
+
+    def test_a_refusal_over_a_plugin_leaves_the_installation_untouched(self):
+        """CL-915. A stand-in answers for the check: 5 unless the plugin may be left out."""
+        self.env["TEST_GIT_HEAD"] = old = "1" * 40
+        self.assertEqual(self.run_install().returncode, 0)
+        source = self.install / "source"
+        (source / "plugins/git").mkdir(parents=True)
+        (self.install / "data/state").mkdir(parents=True)
+        (self.install / "data/state/crewhub.db").write_text("the data")
+        package = source / "services/api/src/crewhub_loops/plugins"
+        package.mkdir(parents=True)
+        (package / "check.py").write_text(
+            "import pathlib, sys\n"
+            "own = pathlib.Path(sys.prefix).parent\n"
+            "assert sys.flags.isolated and (own / 'plugins/git').is_dir()\n"
+            "assert sys.argv[1:4] == ['--plugins', str(own / 'plugins'), '--db'], sys.argv\n"
+            "assert pathlib.Path(sys.argv[4]).read_text() == 'the data'\n"
+            "sys.exit(0 if '--leave-out=-old' in sys.argv else 5)\n"
+        )
+        back = f'git -C "{self.install}/source" checkout {old}'
+
+        def refused():
+            before = self.everything()
+            self.log.unlink()
+            done = self.run_install()
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertEqual(self.everything(), before)
+            self.assertIn("Nothing was changed", done.stderr)
+            self.assertNotIn("npm", [call[0] for call in self.calls()])
+            return done.stderr
+
+        self.assertNotIn("Do not start", refused())  # the installed version itself: no way back
+        self.env["TEST_GIT_HEAD"] = "2" * 40
+        said = refused()
+        self.assertIn("Do not start CrewHub yet", said)
+        self.assertIn(back, said)
+        (self.install / ".crewhub-source-install").write_text("")  # made by an older installer
+        self.assertIn('/source" reflog', refused())
+        before = self.everything()
+        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked
+        failed = self.run_install()
+        self.assertEqual(failed.returncode, 15, failed.stderr)
+        self.assertIn("nothing is changed yet", failed.stdout)
+        self.assertEqual(self.everything(), before)
+        del self.env["TEST_FAIL_UV_STEP"]
+        self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
+        marker = self.install / ".crewhub-source-install"
+        self.assertEqual(marker.read_text().strip(), "2" * 40)
+        self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
+        self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
+        self.assertEqual(marker.read_text(), "")
+
     def test_paths_with_spaces_are_supported(self):
         self.install = self.root / "my install"
         result = self.run_install()
@@ -988,7 +1060,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "c13ef6846588e8f8c03b7dd08df0cd0bb789d6ca82b20914f34dc386e3405d8e",
+            "19fec4cd72ea925a5e0adb27adb32d48637e55786acf4a9797a2caa5c37c592f",
         )
 
 

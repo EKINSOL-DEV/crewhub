@@ -158,6 +158,23 @@ Fetch and check out the new reviewed commit explicitly, then rerun the installer
 with its full SHA. Schema migrations may prevent downgrades. To roll back,
 restore a matching backup and source version together.
 
+**Before it changes anything, the installer checks the plugins in `source/plugins`.**
+If one does not fit the new version, it stops and names it. The installed program and
+your data are as they were, but `source/` is already the new version. Do not start
+CrewHub before you did one of these. With the macOS service, do it before you log in
+again, because the service then starts by itself:
+
+- **Go back.** The message shows the command that checks out the installed commit.
+  Then start as usual. After the first update with this installer the commit is not
+  recorded yet; the message then shows how to find it.
+- **Go on.** Fix the plugin and rerun the installer. Or rerun it with
+  `--leave-out <plugin>`: CrewHub then starts without the plugin and
+  [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the
+  option every time you run the installer, as long as the plugin does not fit.
+
+If you went back on the `develop` branch, run
+`git -C ~/.local/share/crewhub-source/source checkout develop` before the next update.
+
 ## Data, backup and removal
 
 Everything lives under the chosen installation directory:

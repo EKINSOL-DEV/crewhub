@@ -107,6 +107,14 @@ def _graph(
     raise _cycle_refused(cycle)
 
 
+def refuse_cycle(
+    manifests: Sequence[PluginManifest], sdk2_ids: Collection[str], absent: Collection[str]
+) -> None:
+    """The refusal of `prepare` for plugins that need each other in a cycle, without loading one
+    (the check before an update, CL-915)."""
+    _graph(manifests, sdk2_ids, absent)
+
+
 def refuse_bad_capabilities(manifest: PluginManifest) -> None:
     """CL-858: an SDK 2 manifest's commands and host tasks held to the registry's own rule
     (`check_capabilities`: the one place it is written, which step 9 will change), at the moment the

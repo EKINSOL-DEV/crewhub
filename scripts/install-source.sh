@@ -6,12 +6,13 @@ umask 077
 fail() { printf 'crewhub: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service]
+Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service] [--leave-out PLUGIN]
 Install the browser app locally on Linux/macOS, then run it in this terminal.
 Requires Git, curl and uv. Python 3.13 and Node are provisioned locally if needed.
 Defaults: ~/.local/share/crewhub-source, owner admin, port 8091, ref develop.
 Re-running resumes installation without updating source or replacing configuration.
 --service installs and starts a macOS LaunchAgent instead of running in this terminal.
+--leave-out goes on although this version cannot run that plugin (repeat for more).
 HELP
 }
 install_dir=${HOME:?HOME is required}/.local/share/crewhub-source
@@ -22,12 +23,14 @@ commit=
 ref_given=no
 start=yes
 service=no
+leave_out=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --no-start) start=no; shift ;;
     --service) service=yes; shift ;;
-    --dir|--owner|--port|--ref|--commit)
+    --leave-out=?*) leave_out+=("$1"); shift ;;
+    --dir|--owner|--port|--ref|--commit|--leave-out)
       [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value"
       case "$1" in
         --dir) install_dir=$2 ;;
@@ -35,6 +38,7 @@ while [ $# -gt 0 ]; do
         --port) port=$2 ;;
         --ref) ref=$2; ref_given=yes ;;
         --commit) commit=$2 ;;
+        --leave-out) leave_out+=("--leave-out=$2") ;;
       esac
       shift 2 ;;
     *) fail "unknown option: $1 (use --help)" ;;
@@ -379,6 +383,49 @@ else
   )
   uv_bin=$install_dir/tools/uv
 fi
+export UV_CACHE_DIR="$install_dir/tools/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
+# CL-915: before anything changes, ask the new version which plugin it would not run. It answers
+# from an environment of its own in the download folder, beside a copy of the plugins: a program
+# trusts the plugins it ships only there. (An older checkout has no check.)
+if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ]; then
+  printf 'Checking the plugins against this version; nothing is changed yet…\n'
+  check_dir=$downloads/check
+  database=(--no-database)
+  [ ! -e "$install_dir/data/state/crewhub.db" ] || database=(--db "$install_dir/data/state/crewhub.db")
+  mkdir "$check_dir"
+  if [ -d "$install_dir/source/plugins" ]; then cp -RP "$install_dir/source/plugins" "$check_dir/plugins"; fi
+  (
+    cd "$install_dir/source/services/api"
+    export UV_PROJECT_ENVIRONMENT="$check_dir/.venv"
+    sync_args=(sync --quiet --locked --python 3.13 --no-dev --group build)
+    "$uv_bin" "${sync_args[@]}" --no-install-project --no-build
+    "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api
+  )
+  checked=0
+  # (Bash 3.2 calls an empty array unset, hence the +.)
+  "$check_dir/.venv/bin/python" -I -B -m crewhub_loops.plugins.check --plugins "$check_dir/plugins" \
+    "${database[@]}" ${leave_out[@]+"${leave_out[@]}"} || checked=$?
+  if [ "$checked" != 0 ]; then
+    installed=$(cat "$install_dir/.crewhub-source-install") # the commit; empty after an older installer
+    {
+      printf 'crewhub: stopped before the installation. Nothing was changed: not the installed program, not your data.\n'
+      if [ -e "$install_dir/crewhub" ] && [ "$installed" != "$(git -C "$install_dir/source" rev-parse HEAD)" ]; then
+        printf 'Do not start CrewHub yet. source/ is already the new version: the installed one may refuse to start\n'
+        printf 'with it, or change your data so that you cannot go back. First do one of these:\n'
+        if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then
+          printf -- '- Go back to the installed version, then start it as usual:\n'
+          printf '    git -C "%s/source" checkout %s\n' "$install_dir" "$installed"
+        else
+          printf -- '- Go back: check out the commit you had before the update, then start as usual. This lists them:\n'
+          printf '    git -C "%s/source" reflog\n' "$install_dir"
+        fi
+      fi
+      printf -- '- Go on: solve what is said above, then rerun the installer.\n'
+    } >&2
+    exit 1
+  fi
+fi
 # Locked dependencies need recent Node patches, not just major 22 or 24.
 node_ok() { node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a===22&&(b>22||b===22&&c>=2)||a===24&&b>=15||a>=26?0:1)' >/dev/null 2>&1 && command -v npm >/dev/null; }
 if ! node_ok; then
@@ -408,8 +455,6 @@ if ! node_ok; then
   hash -r
   node_ok || fail 'Node could not run; install a supported Node.js runtime and rerun'
 fi
-export UV_CACHE_DIR="$install_dir/tools/uv-cache"
-export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
 # Ignore inherited npm settings and user config that could select another registry
 # or enable audit/update requests. Package tarball URLs remain locked by package-lock.
 while IFS= read -r npm_setting; do unset "$npm_setting"; done < <(compgen -v | LC_ALL=C grep -i '^npm_config_')
@@ -423,6 +468,7 @@ export npm_config_audit=false
 export npm_config_update_notifier=false
 export npm_config_fund=false
 printf 'Installing locked dependencies and building the web app…\n'
+: > "$install_dir/.crewhub-source-install"  # from here until the end, no commit is installed
 (
   cd "$install_dir/source/services/api"
   # Install wheels first, including the build backend from uv.lock.
@@ -446,6 +492,7 @@ chmod 700 "$launcher_tmp"
 check_launcher
 mv -f "$launcher_tmp" "$install_dir/crewhub"
 launcher_tmp=
+git -C "$install_dir/source" rev-parse HEAD > "$install_dir/.crewhub-source-install"
 if [ "$service" = no ]; then
 printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'

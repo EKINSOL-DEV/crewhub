@@ -39,6 +39,7 @@ crewhub-hosts = "crewhub_loops.auth.hosts_cli:main"
 crewhub-setup-token = "crewhub_loops.auth.setup_token:main"
 crewhub-seed = "crewhub_loops.seed.features:main"
 crewhub-drain-check = "crewhub_loops.db.drain:main"
+crewhub-plugin-check = "crewhub_loops.plugins.check:main"
 
 # CL-536 slice 3: the build backend, LOCKED (with hashes) so that staging a release builds the project with `uv sync --locked --no-build-isolation`
 # from this lock and never downloads unlocked build tooling. Not a default group: the container image does not install it.

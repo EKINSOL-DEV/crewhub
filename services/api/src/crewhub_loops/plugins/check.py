@@ -1,0 +1,125 @@
+"""CL-915: `crewhub-plugin-check`: before an update, say which plugin this version would not run.
+
+The same judgement as the start (`loader.judge`), without the start: it reads each `plugin.json`
+and, from the database opened read-only, the removal records and the ids that keep tables here. Of
+the later refusals of the start it sees those that need no plugin code (`loader.refuse_unloadable`),
+not a plugin whose code or migrations fail. It runs no code of a plugin and migrates nothing.
+
+Exit codes: 0 every plugin runs, or each one that does not was named with `--leave-out`; 2 it cannot
+look; 3 the database was made by a newer version; 4 this version would not start at all; 5 a plugin
+would be left out. Never 1, which is also what a Python that fails ends with."""
+
+import argparse
+import os
+import sqlite3
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from crewhub_loops.db.migrate import EXIT_SCHEMA_NEWER, SchemaNewer, check_opened
+from crewhub_loops.plugins import loader
+from crewhub_loops.plugins.errors import PluginError
+
+EXIT_CANNOT_LOOK = 2
+EXIT_WOULD_NOT_START = 4
+EXIT_LEFT_OUT = 5
+
+
+def read_kept(conn: sqlite3.Connection) -> tuple[set[str], list[str]]:
+    """The built-ins an admin removed (as `bundled.read_removals` reads them), and the ids with a
+    `plugin_schema` row. A table this database does not have yet is empty: the start makes it."""
+    tables = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    removed: set[str] = set()
+    if "bundled_removals" in tables:
+        rows = conn.execute("SELECT plugin_id FROM bundled_removals WHERE restored_at IS NULL")
+        removed = {str(n) for (n,) in rows}
+    kept: list[str] = []
+    if "plugin_schema" in tables:
+        kept = [str(n) for (n,) in conn.execute("SELECT plugin_id FROM plugin_schema")]
+    return removed, kept
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    """Read-only. A database at rest (no `-wal`) is opened `immutable`: a plain read-only open of a
+    WAL database makes a `-wal` and a `-shm` and leaves them behind."""
+    real = Path(os.path.realpath(path))  # a symlink: the real file and its real sidecars
+    at_rest = "" if real.with_name(real.name + "-wal").exists() else "&immutable=1"
+    return sqlite3.connect(f"{real.as_uri()}?mode=ro{at_rest}", uri=True, timeout=5)
+
+
+def report(
+    directory: Path, removed: set[str], kept: list[str], accepted: Sequence[str]
+) -> tuple[int, list[str]]:
+    """The exit code and the lines to print."""
+    try:
+        found, left_out = loader.judge(directory, removed, kept)
+        loader.refuse_unloadable(found, removed)
+    except PluginError as exc:
+        return EXIT_WOULD_NOT_START, [f"this version would not start: {exc}"]
+    lines = [f"{p.message} [{'accepted' if p.id in accepted else p.reason}]" for p in left_out]
+    out = {p.id for p in left_out}
+    runs = {m.id for _, m in found}
+    lines += [
+        f"plugin {i}: " + ("nothing to leave out, it runs" if i in runs else "it is not installed")
+        for i in accepted
+        if i not in out
+    ]
+    if out - set(accepted):
+        # an ID may begin with a dash, and would then read as an option of its own
+        flags = " ".join(f"--leave-out{'=' if i[0] == '-' else ' '}{i}" for i in sorted(out))
+        lines.append(f"to go on without {'it' if len(out) == 1 else 'them'}: {flags}")
+        return EXIT_LEFT_OUT, lines
+    lines.append(f"plugins: {len(found)} fit this version, {len(out)} left out")
+    return 0, lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="crewhub-plugin-check",
+        description="Say which installed plugin this version of crewhub would not run."
+        " Reads only; changes nothing.",
+    )
+    parser.add_argument("--plugins", type=Path, help="the plugins folder (default: the server's)")
+    parser.add_argument("--db", type=Path, help="the database file (default: the server's)")
+    parser.add_argument(
+        "--leave-out",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="this plugin may be left out (repeat for more)",
+    )
+    args = parser.parse_args(argv)
+    directory, database = args.plugins, args.db
+    try:
+        if directory is None or database is None:
+            from crewhub_loops.settings import Settings
+
+            settings = Settings()
+            directory = directory or loader.plugins_dir(settings)
+            database = database or settings.db_path
+        if args.db is not None and not database.is_file():
+            raise FileNotFoundError("there is no database")
+        removed: set[str] = set()
+        kept: list[str] = []
+        if database.exists():  # none: a first start, which keeps nothing yet
+            conn = _open(database)
+            try:
+                check_opened(conn)
+                removed, kept = read_kept(conn)
+            finally:
+                conn.close()
+        code, lines = report(directory, removed, kept, args.leave_out)
+    except SchemaNewer as exc:
+        code, lines = EXIT_SCHEMA_NEWER, [str(exc)]
+    except (OSError, sqlite3.Error) as exc:
+        why = f"cannot check the plugins ({type(exc).__name__}: {exc}); the database is {database}"
+        code, lines = EXIT_CANNOT_LOOK, [why]
+    except Exception as exc:  # noqa: BLE001 - every way of not looking is exit 2, never "it fits"
+        code, lines = EXIT_CANNOT_LOOK, [f"cannot check the plugins: {type(exc).__name__}"]
+    for line in lines:
+        print(f"crewhub-plugin-check: {line}", file=sys.stderr if code else sys.stdout)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
