@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from source_errors import Refused, refuse_half_update
+from source_errors import Refused, refuse_half_update, way_out
 
 
 def valid_config(owner: str, port: int) -> None:
@@ -172,6 +172,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     if not after_backup:
         refuse_half_update(root, service=args.command == "serve")
+    if args.command in ("start", "serve") and not (root / "crewhub").exists():
+        installer, _ = way_out(root, service=args.command == "serve")
+        print(
+            f"crewhub: the start command {root / 'crewhub'} is missing. CrewHub starts anyway; "
+            f"this makes it again: {installer}",
+            file=sys.stderr,
+            flush=True,
+        )
     env = environment(root, owner, port)
     for path in (root / "data/state", root / "data/uploads", root / "run"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)

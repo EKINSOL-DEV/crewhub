@@ -165,10 +165,10 @@ If one does not fit the new version, it stops and names it. The installed progra
 your data are as they were, but `source/` is already the new version, so CrewHub
 refuses to start until you did one of these:
 
-- **Go back.** The message shows the command that checks out the installed commit.
-  Then start as usual. At the first update with this installer the commit is not
-  recorded yet; the message then shows how to find it. If it says so, rerun the
-  installer after the checkout.
+- **Go back.** The message shows two commands: one checks out the installed commit, the
+  other runs the installer of that version. Run both, and do not start CrewHub between
+  them. At the first update with this installer the commit is not recorded yet; the
+  message then shows how to find it.
 - **Go on.** Fix the plugin and rerun the installer. Or rerun it with
   `--leave-out <plugin>`: CrewHub then starts without the plugin and
   [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the
@@ -192,6 +192,11 @@ Update with the installer in `source/scripts/`, not with a file you saved earlie
 update with an older saved installer is cut off, CrewHub may start with a mix of the old
 and the new version and change your database without a copy. Do not start it and do not
 check out another version: first run the installer in `source/scripts/` to its end.
+Stop every `crewhub` command before an update, `users` and `setup-code` too: one that was
+already starting when the installer began is not held back.
+
+When the file `crewhub` is gone, the macOS service still starts. Its log then says so, with
+the command that makes the file again.
 
 If the installer cannot run now, this copies the database first and then tries to start
 what is there:

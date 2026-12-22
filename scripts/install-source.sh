@@ -119,17 +119,15 @@ if [ ! -e "$install_dir/.crewhub-source-install" ]; then
   ( set -C; : > "$install_dir/.crewhub-source-install" )
 fi
 mkdir -p "$install_dir/tools"
-# mkdir is portable and atomic; never build over a concurrent installation.
-mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is running; if it was interrupted, remove $install_dir/.install-lock and retry"
 cleanup() {
   trap '' HUP INT TERM # a second Ctrl-C must not leave the lock and the downloads behind
-  if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp"; fi
+  if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp" || :; fi
   if [ -n "${downloads:-}" ]; then
     # A read-only folder in the copy of a plugin cannot be removed.
     if [ -d "$downloads/check/plugins" ]; then chmod -R u+rwX "$downloads/check/plugins" || :; fi
     rm -rf "$downloads" || :
   fi
-  rmdir "$install_dir/.install-lock"
+  if [ -n "$locked" ]; then rmdir "$install_dir/.install-lock" || :; fi
   if [ -n "$unfinished" ]; then
     printf 'crewhub: the update is not finished. CrewHub refuses to start until this installer has run to its end.\n' >&2 || :
   fi
@@ -137,6 +135,7 @@ cleanup() {
 }
 # The launcher says what is installed (source_errors.half_updated): a commit, or `unfinished`. An
 # older installer writes no such line. Always a new whole file moved in place: a start may read it.
+# The sync is for a power cut: what comes next must not reach the disk before the launcher.
 write_launcher() {
   local text='#!/usr/bin/env bash
 # installed: '"$1"'
@@ -146,16 +145,24 @@ exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_r
   check_launcher
   launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX")
   printf '%s\n' "$text" > "$launcher_tmp"
-  [ "$(cat "$launcher_tmp")" = "$text" ] || fail 'cannot write the launcher'
+  [ "$(cat "$launcher_tmp"; printf x)" = "$text"$'\n'x ] || fail 'cannot write the launcher'
   chmod 700 "$launcher_tmp"
   check_launcher
   mv -f "$launcher_tmp" "$install_dir/crewhub"
   launcher_tmp=
+  sync
 }
 launcher_tmp=
+locked=
 downloads=
 unfinished=
 trap cleanup EXIT
+# mkdir is portable and atomic; never build over a concurrent installation. (A Ctrl-C between the
+# two steps would leave the lock behind.)
+trap '' HUP INT TERM
+mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is running; if it was interrupted, remove $install_dir/.install-lock and retry"
+locked=yes
+trap - HUP INT TERM
 downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX")
 fetch() {
   local url=$1 output=$2 hosts redirects=0 status next headers=$downloads/headers
@@ -416,8 +423,12 @@ export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
 # installed commit; one of an older installer names none, so it is marked now.
 new=$(git -C "$install_dir/source" rev-parse HEAD)
 installed=
-if [ -e "$install_dir/crewhub" ]; then
-  # One that cannot be read gets replaced, as one without the line.
+existing= # an installation, also when its launcher is gone: the macOS service does not need it
+for path in crewhub source/services/api/.venv data/state/crewhub.db; do
+  if [ -e "$install_dir/$path" ]; then existing=yes; fi
+done
+if [ -n "$existing" ]; then
+  # One that is missing or cannot be read gets replaced, as one without the line.
   installed=$(sed -n 's/^# installed: //p' "$install_dir/crewhub" 2>/dev/null) || installed=
   [ -n "$installed" ] || write_launcher unfinished
   [ "$installed" = "$new" ] || unfinished=yes
@@ -427,7 +438,7 @@ fi
 # trusts the plugins it ships only there. (An older checkout has no check.)
 if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ]; then
   printf 'Checking the plugins against this version; nothing is changed yet…\n'
-  [ -e "$install_dir/crewhub" ] || printf 'The first time this downloads Python and the packages: some minutes on a slow line.\n'
+  [ -n "$existing" ] || printf 'The first time this downloads Python and the packages: some minutes on a slow line.\n'
   check_dir=$downloads/check
   database=(--no-database)
   [ ! -e "$install_dir/data/state/crewhub.db" ] || database=(--db "$install_dir/data/state/crewhub.db")
@@ -450,18 +461,22 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
     unfinished= # the message below says what to do
     {
       printf 'crewhub: stopped before the installation. Nothing was changed: not the installed program, not your data.\n'
-      if [ -e "$install_dir/crewhub" ] && [ "$installed" != "$new" ]; then
+      if [ -n "$existing" ] && [ "$installed" != "$new" ]; then
         printf 'CrewHub does not start now: source/ is already the new version, and with it the installed one could\n'
         printf 'change your data so that you cannot go back. First do one of these:\n'
+        # Never "start as usual": an update that was cut off can have changed the program already.
+        printf -- '- Go back: check out the version you had, then run its installer. Do not start before that.\n'
         if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then
-          printf -- '- Go back to the installed version, then start it as usual:\n'
-          printf '    git -C "%s/source" checkout %s\n' "$install_dir" "$installed"
+          printf '    git -C %q checkout %s\n' "$install_dir/source" "$installed"
         else
-          again='start as usual'
-          [ -z "$installed" ] || again='rerun the installer' # an earlier update stopped halfway
-          printf -- '- Go back: check out the commit you had before the update, then %s. This lists them:\n' "$again"
-          printf '    git -C "%s/source" reflog\n' "$install_dir"
+          printf '    git -C %q reflog    # lists the commits; then: checkout <commit>\n' "$install_dir/source"
         fi
+        option=
+        [ "$service" = no ] || option=' --service'
+        printf '    bash %q --dir %q%s\n' "$install_dir/source/scripts/install-source.sh" "$install_dir" "$option"
+        printf -- '- No network now: without a checkout, this copies the database first and then tries to start what is there.\n'
+        printf '    %q %q --root %q start --after-backup\n' "$install_dir/source/services/api/.venv/bin/python" \
+          "$install_dir/source/clients/source_runtime.py" "$install_dir"
       fi
       printf -- '- Go on: solve what is said above, then rerun the installer.\n'
     } >&2
@@ -510,7 +525,7 @@ export npm_config_audit=false
 export npm_config_update_notifier=false
 export npm_config_fund=false
 printf 'Installing locked dependencies and building the web app…\n'
-if [ -e "$install_dir/crewhub" ]; then # also for a rerun of the same commit
+if [ -n "$existing" ]; then # also for a rerun of the same commit
   write_launcher unfinished
   unfinished=yes
 fi
@@ -525,10 +540,11 @@ fi
 ( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts --no-audit --no-fund; npm run build )
 python_bin=$install_dir/source/services/api/.venv/bin/python
 "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
+sync # all of the new version is on the disk before the launcher says so
 write_launcher "$new"
 unfinished=
 if [ "$service" = no ]; then
-printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"
+printf '\nInstalled. Start/restart: %q start\n' "$install_dir/crewhub"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'
 fi
 cleanup
