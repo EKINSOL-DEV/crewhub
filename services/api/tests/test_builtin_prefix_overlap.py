@@ -20,12 +20,13 @@ from crewhub_loops.settings import Settings
 from world_db import migrated
 
 SHIPPED = Path(__file__).resolve().parents[3] / "plugins"
-BUILT_INS = ("release-report", "watchdog-nudge")
+BUILT_INS = ("automations", "release-report", "watchdog-nudge")
 NEIGHBOURS = [  # a plugin's id, and the built-in it overlaps
     ("release", "release-report"),
     ("release-report-x", "release-report"),
     ("watchdog", "watchdog-nudge"),
     ("watchdog-nudge-x", "watchdog-nudge"),
+    ("automations-extra", "automations"),
 ]
 
 
@@ -36,7 +37,7 @@ def _distributions_read_once() -> None:
 
 @pytest.fixture
 def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The program's own plugins folder, with the two real built-ins and their real inventory."""
+    """The program's own plugins folder, with the real built-ins and their real inventory."""
     folder = tmp_path / "program"
     for name in BUILT_INS:
         shutil.copytree(SHIPPED / name, folder / name, ignore=shutil.ignore_patterns("__pycache__"))
@@ -126,6 +127,13 @@ def test_a_plugin_next_to_a_built_in_without_tables_starts(
         add(program, plugin_id, tables=state == "present with tables")
         expected.add(plugin_id)
     assert set(load(tmp_path, program, db).installed) == expected
+    if plugin_id == "automations-extra":
+        rows = db.query(
+            "SELECT plugin_id FROM plugin_schema WHERE plugin_id IN ('automations', 'automations-extra')"
+        )
+        assert [row["plugin_id"] for row in rows] == ([] if state == "present" else [plugin_id])
+        if state != "present":
+            assert db.query("SELECT * FROM p_automations_extra_notes") == []
 
 
 @pytest.mark.parametrize("left", ["present", "removed, row kept"])
@@ -200,14 +208,17 @@ def test_a_spared_built_in_uses_nothing_of_its_context_but_the_hooks(built_in: s
 
 
 @pytest.mark.parametrize("left", ["present", "removed, row kept"])
+@pytest.mark.parametrize(
+    ("plugin_id", "built_in"), [("release", "release-report"), ("automations-extra", "automations")]
+)
 def test_a_built_in_with_a_row_of_its_own_is_not_spared(
-    tmp_path: Path, program: Path, db: Database, left: str
+    tmp_path: Path, program: Path, db: Database, left: str, plugin_id: str, built_in: str
 ) -> None:
-    keep(db, "release-report")
+    keep(db, built_in)
     if left == "present":
-        add(program, "release", tables=True)
+        add(program, plugin_id, tables=True)
     else:
-        keep(db, "release")
+        keep(db, plugin_id)
     assert refused(tmp_path, program, db) == "prefix_overlap"
 
 

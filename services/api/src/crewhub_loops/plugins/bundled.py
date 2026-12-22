@@ -1,11 +1,11 @@
-"""CL-859 R1a: the two BUNDLED BUILT-INS, and the one exemption the loader makes for them.
+"""CL-859 R1a: the bundled built-ins, and the one exemption the loader makes for them.
 
-`release-report` and `watchdog-nudge` are ids the feature catalogue already uses for two built-in
+Automations, release reports and watchdog nudges already have catalogued built-in
 features (`domain/feature_inventory.py`), so the loader refuses any plugin carrying one
-(`reserved_id`). The two packages CL-859 ships under those ids are the ONE exception, and it is a
+(`reserved_id`). The packages shipped under those ids are the ONE exception, and it is a
 closed list, not a pattern:
 
-- the id is one of the two names of `BUNDLED_BUILT_INS` (exact strings: no prefix, no other
+- the id is one of the names of `BUNDLED_BUILT_INS` (exact strings: no prefix, no other
   catalogue id);
 - the folder is a real folder named like the id, directly inside the program's own `plugins/`
   directory, resolved from the installed package and NEVER from `CHL_PLUGINS_DIR` (an operator or
@@ -42,14 +42,14 @@ from crewhub_loops.plugins.errors import PluginError
 
 log = logging.getLogger(__name__)
 
-BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge"})
+BUNDLED_BUILT_INS: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
-# broken release and stops the start). Neither bundled decision is enforced during observation.
+# broken release and stops the start). No bundled decision is enforced during observation.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
 # The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
 # it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
 # are pinned by a test. A closed list: it grows with the package that ships.
-SHIPPED_BUNDLED: frozenset[str] = frozenset({"watchdog-nudge", "release-report"})
+SHIPPED_BUNDLED: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200
@@ -113,7 +113,7 @@ def trusted_root() -> Path | None:
 
 
 def inventory(root: Path) -> dict[str, dict[str, Any]]:
-    """The reviewed entries of `bundled.json`, by id, for the two closed names only; `{}` when the
+    """The reviewed entries of `bundled.json`, by id, for the closed names only; `{}` when the
     file is missing, too big, not JSON, or not of the expected shape."""
     path = root / INVENTORY_FILE
     try:

@@ -114,7 +114,7 @@ An exception there leaves the plugin rules below in force.
 - Every statement must begin with `CREATE`, `ALTER`, `DROP`, `INSERT`, `REPLACE INTO`, `UPDATE` or `DELETE` (leading comments are fine) and its target must be named `p_<id>_...`. An index is named `p_<id>_...` too. After the run the loader compares what exists with what existed: any new table, index or trigger not named with the prefix stops the start, in the main and in the temp schema.
 - A migration may NOT contain: `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`; any `TEMP` or `TEMPORARY` object (a temp table is searched before the core table of the same name, and would shadow it); **any `CREATE TRIGGER` or `CREATE VIEW`** (for both SDKs: a plugin makes tables and indexes only); **any schema-qualified name** (`main.x`, `temp.x`, anything of the form `a.b` outside a string or a comment); and `ALTER TABLE ... RENAME TO` a name without the prefix (`RENAME COLUMN` is fine).
 - A column may `REFERENCES` a core table (hello's `project_id` does). Reading core tables in an `INSERT ... SELECT` is allowed; writing them is not.
-- Data stays: switching a plugin off, or deploying without it, keeps its tables and rows. So an id may not overlap the id of a plugin that was installed here before, also after its removal (`notes` and later `notes-v2` stops the start); a rename picks a name that does not begin with, or continue, the old one. This holds for a plugin without tables too. The one exception is a built-in this program ships, unchanged, that has no tables: today `release-report` and `watchdog-nudge`. A plugin such as `release`, `release-report-extra` or `watchdog` starts next to it, with or without tables, and its kept tables do not stop the start. Tables it already named `p_release_report_...` stay its own. A built-in that has tables collides again: `git`, `bitbucket` and `hello` do.
+- Data stays: switching a plugin off, or deploying without it, keeps its tables and rows. So an id may not overlap the id of a plugin that was installed here before, also after its removal (`notes` and later `notes-v2` stops the start); a rename picks a name that does not begin with, or continue, the old one. This holds for a plugin without tables too. The one exception is a built-in this program ships, unchanged, that has no tables: today `automations`, `release-report` and `watchdog-nudge`. A plugin such as `automations-extra`, `release`, `release-report-extra` or `watchdog` starts next to it, with or without tables, and its kept tables do not stop the start. Tables it already named `p_release_report_...` stay its own. A built-in that has tables collides again: `git`, `bitbucket` and `hello` do.
 
 ## 5. The web part
 
@@ -192,7 +192,7 @@ Whoever reviews a plugin reads it like a pull request and checks that:
 
 The smallest plugin: a greeting per project, shown as a tab and as a ticket card, with a button that adds a comment. No secret, no outside host. Read the files in this order.
 
-1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts`. Hello, Bitbucket and Git all use SDK 2. The two built-in decision plugins also use SDK 2.
+1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts`. Hello, Bitbucket and Git all use SDK 2. The bundled decision plugins also use SDK 2.
 2. `migrations/001_greetings.sql`: one table, `p_hello_greetings(project_id PRIMARY KEY REFERENCES projects(id), text 1..200 characters, updated_at, updated_by REFERENCES principals(id))`.
 3. `plugin.py`: `register(ctx)` defines three routes: `GET /projects/{slug}/greeting` (reads the row with `ctx.read.query_one`, or the default "Hello, world"); `PUT /projects/{slug}/greeting` (calls `ctx.active_project`, then one upsert inside `with ctx.write() as tx:`, `updated_by` from `ctx.person`); `POST /tickets/{ref}/say-hello` (finds the ticket's project with `ctx.ticket(ref)`, then `ctx.comment(ref, actor_id=principal.id, text="Hello from the hello plugin: <greeting>")`). Both `{slug}` and `{ref}` routes get the 409 switch for free.
 4. `i18n/en.json`: the words, with keys such as `tab`, `title`, `greeting.label`, `ticket.say`.
@@ -238,7 +238,7 @@ A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
-**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.5.0`.
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.6.0`.
 
 Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version gives `invalid_manifest`. Two overlapping prefixes stop startup with `prefix_overlap`, also when one of the plugins has no tables. Section 4 gives the rule and its one exception, a built-in without tables. Resolve collisions before upgrading. Keep existing plugin data intact.
 
@@ -256,7 +256,7 @@ def register(ctx: Any) -> None:  # strict mypy runs on every plugin.py (scripts/
         return {"text": "Hello"}
 ```
 
-Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The five reserved decisions take one typed input and return an answer for core to validate. See the [hook contracts](plugin-api/hook-api.json) for the exact types.
+Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The reserved decisions take one typed input and return an answer for core to validate. See the [hook contracts](plugin-api/hook-api.json) for the exact types.
 
 **Hook availability**
 
@@ -271,8 +271,13 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 | `delivery_check` | collect | check a queued notification | reserved for `watchdog-nudge` comparison |
 | `compose_nudge` | collect | choose recipients and wording | reserved for `watchdog-nudge` comparison |
 | `compose_release_report` | collect | format a release summary | reserved for `release-report`, registered only |
+| `plan_automations` | collect | compare a proposed rule plan for one event | reserved for `automations`, offline comparison only |
 
-Registration does not switch either feature over. Core still sends notifications and creates release reports. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+Core still sends notifications, creates release reports and runs automations. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+
+The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
+
+The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 

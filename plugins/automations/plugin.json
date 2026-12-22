@@ -1,0 +1,11 @@
+{
+  "id": "automations",
+  "version": "0.1.0",
+  "title": "Automations",
+  "sdk": 2,
+  "requires": {"hooks": ">=2.6.0 <3.0.0"},
+  "commands": [],
+  "contributes": {},
+  "secrets": [],
+  "hosts": []
+}

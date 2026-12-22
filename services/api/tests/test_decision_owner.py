@@ -1,4 +1,4 @@
-"""Four watchdog decisions and one report decision, each with a single owner.
+"""Watchdog, report and automation decisions, each with a single owner.
 Only a genuine bundled built-in can register an owned decision and only `Session.run_targeted` runs it.
 
 The threat model: honest mistakes (a copy, a half-changed package, a second id added by hand, a
@@ -35,6 +35,7 @@ from crewhub_loops.hooks.nudge_views import (
     DECISION_HOOKS,
     DECISION_OWNERS,
     Allow,
+    AutomationDecision,
     Composition,
     Decline,
     DeliveryAnswer,
@@ -58,8 +59,10 @@ OWNERS = {
     "delivery_check": OWNER,
     "compose_nudge": OWNER,
     REPORT_HOOK: REPORT,
+    "plan_automations": "automations",
 }
 ANSWERS: dict[str, Callable[[], object]] = {
+    "plan_automations": lambda: AutomationDecision(rules=()),
     "on_observation": lambda: Decline(reason="x"),
     "on_planned_scan": lambda: Eligibility(items=()),
     "delivery_check": lambda: Allow(),
@@ -72,7 +75,11 @@ SCOPE_ARGS = {s.name: s.args for s in SPECS}
 
 
 def test_each_decision_has_exactly_one_bundled_owner():
-    assert DECISION_OWNERS == {"watchdog-nudge", "release-report"} == bundled.BUNDLED_BUILT_INS
+    assert (
+        DECISION_OWNERS
+        == {"automations", "watchdog-nudge", "release-report"}
+        == bundled.BUNDLED_BUILT_INS
+    )
     assert DECISION_HOOKS == frozenset(ANSWERS) == frozenset(OWNERS)
     assert nudge_views.DECISION_OWNER_BY_HOOK == OWNERS
 
@@ -230,7 +237,9 @@ def kwargs_of(hook: str) -> dict[str, Any]:
 
 def run(session: Any, hook: str, feature: str = OWNER, **more: Any) -> Targeted:
     project = (
-        {"project_id": "p1"} if hook in ("on_observation", "delivery_check", REPORT_HOOK) else {}
+        {"project_id": "p1"}
+        if hook in ("on_observation", "delivery_check", REPORT_HOOK, "plan_automations")
+        else {}
     )
     return session.run_targeted(hook, feature, **{**project, **more, **kwargs_of(hook)})
 
@@ -282,11 +291,18 @@ def test_report_composition_is_closed_to_every_other_feature(feature: str):
     assert got == Targeted("missing", reason="not_open")
 
 
-@pytest.mark.parametrize("hook", sorted(OWNERS))
-def test_both_owners_refuse_cross_registration_and_cross_dispatch(hook: str):
+@pytest.mark.parametrize(
+    ("hook", "other"),
+    [
+        (name, other)
+        for name, owner in sorted(OWNERS.items())
+        for other in sorted(DECISION_OWNERS)
+        if owner != other
+    ],
+)
+def test_owners_refuse_cross_registration_and_cross_dispatch(hook: str, other: str):
     owner = OWNERS[hook]
-    other = OWNER if owner == REPORT else REPORT
-    other_hook = "compose_nudge" if other == OWNER else REPORT_HOOK
+    other_hook = next(name for name, feature in OWNERS.items() if feature == other)
 
     def mixed(ctx: Any) -> None:
         ctx.hooks.register(marked(other_hook), marked(hook))
@@ -302,6 +318,35 @@ def test_both_owners_refuse_cross_registration_and_cross_dispatch(hook: str):
 
     _, session = world({other: {hook: decision_impl(hook)}}, on={"p1": {owner, other}})
     assert run(session, hook, other) == Targeted("missing", reason="not_open")
+
+
+def test_automation_registration_failure_discards_only_the_package():
+    with pytest.raises(PluginError, match="plan_automations is not open"):
+        prepare_with(
+            "automations",
+            {"automations"},
+            removals_read=False,
+            module=module_marking("plan_automations"),
+        )
+
+    def failed(ctx: Any) -> None:
+        ctx.hooks.register(marked("plan_automations"))
+        raise ValueError("unavailable")
+
+    prepared = prepare_with("automations", {"automations"}, module=module_calling(failed))
+    assert prepared.unavailable == {"automations": "register_failed"}
+    assert "automations" not in prepared.graph.absent
+    assert "plan_automations" not in prepared.registry.table.impls
+    (observer,) = prepared.registry.table.impls["on_event"]
+    assert observer.feature_id == "automations"
+    assert observer.fn is hook_load._automations_observed
+    prepared = prepare_with(
+        "automations", {"automations"}, module=module_marking("plan_automations")
+    )
+    assert [i.feature_id for i in prepared.registry.table.impls["on_event"]] == ["automations"]
+    assert [i.feature_id for i in prepared.registry.table.impls["plan_automations"]] == [
+        "automations"
+    ]
 
 
 def test_report_registration_requires_genuine_package_and_readable_removals():

@@ -2,6 +2,12 @@
   "format": 1,
   "plugins": [
     {
+      "id": "automations",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "b36096c3b306cf2d28fc569c431a4213f421b4cfbe70288591c241a972643055"
+    },
+    {
       "id": "release-report",
       "version": "0.1.0",
       "sdk": 2,
