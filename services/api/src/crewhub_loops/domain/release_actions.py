@@ -337,9 +337,13 @@ def patch_release(
             )  # fmt: skip
         if lead is not None:
             carrier = get_ticket(tx, str(release["ticket_id"]))
+            # A manual reassignment may already have put the requested lead on the carrier.
+            changes_hands = carrier["assignee_id"] != lead.id
 
             def assign_scope(tid: str, park: bool) -> AbstractContextManager[None]:
-                groups = ["assign", "bookkeeping"]
+                groups = ["bookkeeping"]
+                if changes_hands:
+                    groups.append("assign")
                 if park:
                     groups.append("park")
                 return _edit_scope(tx, tid, *groups)

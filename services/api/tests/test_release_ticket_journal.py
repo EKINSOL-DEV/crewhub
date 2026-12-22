@@ -12,7 +12,7 @@ from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tickets import get_ticket
 from test_archive_journal import family
-from test_park_kept_every_writer import draft_release, history, park, world
+from test_park_kept_every_writer import draft_release, history, park, set_release_lead, world
 
 
 @pytest.fixture
@@ -69,11 +69,13 @@ def test_draft_delete_and_edit_archive_each_family_under_the_right_action(
         public_url="https://example.invalid",
     )
     rid, carrier = made["id"], made["ticket_id"]
-    archived = ("structure", "bookkeeping", "wait")
+    archived = ("structure", "bookkeeping")
     restored = ("structure", "bookkeeping", "position")
-    # Clearing a parent's wait also clears the asker by trigger.
+    # Clearing a parent's wait also clears the asker by trigger. Its child has no wait.
     assert changes == [
-        updated(tid, "release.draft", *archived) for tid in (original, original, child)
+        updated(original, "release.draft", *archived, "wait"),
+        updated(original, "release.draft", *archived, "wait"),
+        updated(child, "release.draft", *archived),
     ]
     before = get_ticket(db, carrier)
     changes.clear()
@@ -90,8 +92,8 @@ def test_draft_delete_and_edit_archive_each_family_under_the_right_action(
     assert changes == [
         updated(original, "release.edit", *restored),
         updated(child, "release.edit", *restored),
-        updated(other, "release.edit", *archived),
-        updated(other, "release.edit", *archived),
+        updated(other, "release.edit", *archived, "wait"),
+        updated(other, "release.edit", *archived, "wait"),
         updated(sub, "release.edit", *archived),
         updated(carrier, "release.edit", "text"),
         updated(carrier, "release.edit", "text"),
@@ -118,11 +120,12 @@ def test_draft_delete_and_edit_archive_each_family_under_the_right_action(
     assert all(get_ticket(db, tid)["archived_at"] is None for tid in (original, child, other, sub))
 
 
+@pytest.mark.parametrize("parker", ["nick", "lead2"])
 def test_edit_of_parked_carrier_and_refusal_of_stale_or_unauthorized_edits(
-    db: Database, changes: list[wj.Entry]
+    db: Database, changes: list[wj.Entry], parker: str
 ) -> None:
     made, carrier = draft_release(db)
-    park(db, carrier, by="nick", assignee="lead")
+    park(db, carrier, by=parker, assignee="lead")
     changes.clear()
     for admin, rev in [(False, made["revision"]), (True, made["revision"] + 1)]:
         with pytest.raises(ApiError) as refused:
@@ -140,8 +143,31 @@ def test_edit_of_parked_carrier_and_refusal_of_stale_or_unauthorized_edits(
         revision=made["revision"],
         lead_id="lead2",
     )
-    assert changes == [updated(carrier, "release.edit", "assign", "bookkeeping", "park")]
-    assert get_ticket(db, carrier)["parked_kept_for"] == "lead2"
+    assignment = updated(carrier, "release.edit", "assign", "bookkeeping", "park")
+    after = get_ticket(db, carrier)
+    if parker == "lead2":
+        # Migration 050 clears the park when the ticket goes back to its parker.
+        assert changes == [assignment, assignment]
+        assert after["parked_until"] is None
+    else:
+        assert changes == [assignment]
+        assert after["parked_kept_for"] == "lead2"
+
+
+def test_requesting_the_current_assignee_only_bumps_the_carrier(
+    db: Database, changes: list[wj.Entry]
+) -> None:
+    made, carrier = draft_release(db)
+    park(db, carrier, by="nick", assignee="lead2")
+    before = get_ticket(db, carrier)
+    changes.clear()
+    set_release_lead(db, made, "lead2")
+    after = get_ticket(db, carrier)
+    assert changes == [updated(carrier, "release.edit", "bookkeeping")]
+    assert after["version"] == before["version"] + 1
+    assert after["parked_until"] == before["parked_until"] is not None
+    assert history(db, carrier, "assignee")[-1] == ("nick", "lead2", "lead2")
+    assert not history(db, carrier, "park_kept")
 
 
 def test_title_only_edit_leaves_the_description_intact_and_repeating_it_is_a_noop(
