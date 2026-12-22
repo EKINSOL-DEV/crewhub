@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import body_revisions, ticket_kind
+from crewhub_loops.domain import body_revisions, report_input, ticket_kind
 from crewhub_loops.domain.archive import archive_ticket_tx, new_batch_id
 from crewhub_loops.domain.common import (
     Reader,
@@ -517,6 +517,7 @@ def publish_release(
     is_admin: bool,
     revision: int,
     force: bool = False,
+    target: report_input.ReportInput | None = None,
 ) -> sqlite3.Row:
     """Publish. The requested lead agent, only while a publish request is open (else 403
     `publish_not_requested`); or an admin with `force` (the lead is down). Needs notes (409
@@ -524,7 +525,8 @@ def publish_release(
     against a versioned repo (its snapshot), a version (409 `version_required`). An already
     published release answers 200 with no event. The carrier goes to Review, waiting on the
     requester."""
-    with write_tx(db, bus) as tx:
+    pending = report_input.pending(db, target)
+    with write_tx(db, bus, after_commit=pending) as tx:
         party = load_party(tx, actor_id)
         release = _live(tx, release_id)
         if party is None:
@@ -578,7 +580,9 @@ def publish_release(
             release_report_after_publish,  # noqa: PLC0415 - cycle
         )
 
-        release_report_after_publish(tx, release_id)  # CL-498: a report, when the project wants one
+        written = release_report_after_publish(tx, release_id)
+        if pending is not None:
+            pending.written = written
         return get_release(tx, release_id)
 
 
