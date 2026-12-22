@@ -13,7 +13,7 @@ from typing import Any, Literal
 from crewhub_loops.domain import automation_run, automations
 from crewhub_loops.domain.tx import Tx
 
-Admission = Literal["paused", "missed", "already_run", "eligible", "recompute_quiet"]
+Admission = Literal["paused", "missed", "already_run", "eligible"]
 
 
 @dataclass(frozen=True)
@@ -80,8 +80,6 @@ def admission(tx: Tx, saved: MissedEvent, *, available: bool) -> Admission:
     reservation by the indexed pair before comparing the current views. A successful
     or partial run may itself have changed the ticket.
     """
-    if saved.kind == "ticket.quiet":
-        return "recompute_quiet"
     if not available:
         return "paused"
     row = tx.query_one(

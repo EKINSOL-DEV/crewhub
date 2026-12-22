@@ -256,7 +256,7 @@ def register(ctx: Any) -> None:  # strict mypy runs on every plugin.py (scripts/
         return {"text": "Hello"}
 ```
 
-Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The five reserved decisions take one typed input and return an answer for core to validate. See the [hook contracts](plugin-api/hook-api.json) for the exact types.
+Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The reserved decisions take one typed input and return an answer for core to validate. See the [hook contracts](plugin-api/hook-api.json) for the exact types.
 
 **Hook availability**
 
@@ -275,7 +275,7 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 
 Core still sends notifications, creates release reports and runs automations. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
 
-The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still owns both switches, transaction limits, savepoints and deduplication.
+The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules.
 
 The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 

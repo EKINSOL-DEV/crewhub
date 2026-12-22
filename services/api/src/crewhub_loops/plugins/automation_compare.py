@@ -50,13 +50,44 @@ def _facts(
     def ref(key: str, value: object) -> int:
         return refs.setdefault((key, value), len(refs) + 1)
 
-    def criteria(data: dict[str, Any]) -> tuple[int, ...]:
+    def when_of(when: dict[str, Any]) -> tuple[int, ...]:
+        errors: list[automations.Problem] = []
+        checked = automations._check_when(when, errors)
+        if errors:
+            raise ValueError("Invalid automation trigger")
+        # A move from any column is the only supported wildcard.
+        return tuple(ref(key, value) for key, value in checked.items() if value is not None)
+
+    def criteria(rule: automations.RuleView) -> tuple[int, ...]:
+        # Only encode the stored filter grammar. An unknown name must never be
+        # counted as a legitimate mismatch or aliased to an action reference.
         items: list[int] = []
-        for field, value in data.items():
-            if isinstance(value, dict):
-                items.extend(ref(f"{field}.{k}", v) for k, v in value.items())
-            elif value is not None:
+        for field, value in rule.filters.items():
+            if field in ("to", "by") and rule.when["type"] != "assigned":
+                raise ValueError("Unexpected assignment filter")
+            if field == "to":
+                target = automations._check_to(value)
+                if isinstance(target, str):
+                    raise ValueError("Invalid assignment target")
+                items.extend(ref(f"to.{k}", v) for k, v in target.items())
+            elif field in ("by", "madeBy"):
+                if not isinstance(value, dict) or len(value) != 1:
+                    raise ValueError("Invalid actor filter")
+                ((key, actor),) = value.items()
+                if not (
+                    (key == "kind" and actor in ("user", "agent"))
+                    or (key == "id" and isinstance(actor, str) and actor)
+                ):
+                    raise ValueError("Invalid actor filter")
+                items.append(ref(f"{field}.{key}", actor))
+            elif (
+                (field == "kind" and value in automations.KINDS)
+                or (field == "priority" and value in automations.PRIORITIES)
+                or (field in ("label", "template") and isinstance(value, str) and value)
+            ):
                 items.append(ref(field, value))
+            else:
+                raise ValueError("Invalid automation filter")
         return tuple(items)
 
     def action_of(action: dict[str, Any]) -> AutomationAction:
@@ -77,8 +108,8 @@ def _facts(
     rules = tuple(
         AutomationRule(
             position=r.position,
-            when=criteria(r.when),
-            filters=criteria(r.filters),
+            when=when_of(r.when),
+            filters=criteria(r),
             actions=tuple(action_of(a) for a in r.actions),
             stop_after=r.stop_after,
             has_checklist=r.id in ticket.checklists,

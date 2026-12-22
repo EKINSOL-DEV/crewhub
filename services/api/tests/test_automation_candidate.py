@@ -13,6 +13,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.domain import automation_replay as replay
 from crewhub_loops.domain import automations as rules
 from crewhub_loops.domain.feature_catalogue import project_catalogue
+from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks import Dispatcher
@@ -20,7 +21,7 @@ from crewhub_loops.hooks.nudge_views import AutomationDecision, AutomationFacts
 from crewhub_loops.plugins import bundled, hook_load, loader
 from crewhub_loops.plugins.automation_compare import compare, compare_candidate
 from crewhub_loops.plugins.errors import PluginError
-from test_decision_owner import Unit
+from test_decision_owner import Unit, marked, module_calling, prepare_with
 from test_hook_events import switch_automations
 from test_hooks_loading import bare
 
@@ -281,7 +282,7 @@ def test_invalid_or_incomplete_answers_are_never_agreement(ask, dispatcher):
         assert reasons == ["not_enabled"]
 
 
-def stored_event(db, *, quiet=False, active=True):
+def stored_event(db, *, moment="created", active=True):
     """The host creates the candidate in memory. An unavailable caller kept it for inspection."""
     ticket = create_ticket(db, None, actor_id="ada", project="alpha", title="Triage")
     with db.write() as conn:
@@ -290,13 +291,25 @@ def stored_event(db, *, quiet=False, active=True):
             " VALUES ('triage', ?, 'triage', 'mist', ?)",
             (ticket["project_id"], ticket["created_at"]),
         )
-        if quiet:
+        if moment == "quiet":
             conn.execute("UPDATE tickets SET status = 'review' WHERE id = ?", (ticket["id"],))
-    values = {"in": "review", "minutes": 15} if quiet else {}
+        if moment == "assigned":
+            conn.execute("UPDATE tickets SET assignee_id = 'leader' WHERE id = ?", (ticket["id"],))
+        if moment == "moved":
+            conn.execute("UPDATE tickets SET status = 'planned' WHERE id = ?", (ticket["id"],))
+    values = {
+        "quiet": {"in": "review", "minutes": 15},
+        "moved": {"from": "backlog", "to": "planned"},
+    }.get(moment, {})
+    payload = {
+        "quiet": {"status": "review", "minutes": 15},
+        "moved": values,
+        "assigned": {"changed": ["assignee"], "assignee": {"old": None, "new": "leader"}},
+    }.get(moment, {})
     admin = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
     raw = {
         "name": "Triage",
-        "when": {"type": "quiet" if quiet else "created", **values},
+        "when": {"type": moment, **values},
         "actions": [{"type": "add_label", "label": "triage"}],
         "state": "on" if active else "off",
     }
@@ -304,16 +317,22 @@ def stored_event(db, *, quiet=False, active=True):
     switch_automations(db, True, 0)
     with write_tx(db) as tx:
         tx.emit(
-            "ticket.quiet" if quiet else "ticket.created",
+            "ticket.updated" if moment == "assigned" else f"ticket.{moment}",
             actor_id="ada",
             ticket_id=ticket["id"],
-            payload={"status": "review", "minutes": 15} if quiet else {},
+            payload=payload,
         )
         return tx.automation_candidates.pop()
 
 
-def test_pause_compare_and_original_sequence_are_read_only_until_the_host_acts(project_db, ask):
-    event = stored_event(project_db)
+@pytest.mark.parametrize("moment", ["created", "moved", "assigned"])
+def test_pause_compare_and_original_sequence_are_read_only_until_the_host_acts(
+    project_db, ask, moment
+):
+    event = stored_event(project_db, moment=moment)
+    assert event["type"] == f"ticket.{moment}"
+    row = project_db.query_one("SELECT type FROM events WHERE seq = ?", (event["seq"],))
+    assert row["type"] == ("ticket.updated" if moment == "assigned" else event["type"])
     with write_tx(project_db) as tx:
         before = tx.conn.total_changes
         assert compare_candidate(tx, event, Path(), None) == "paused"
@@ -364,7 +383,7 @@ def test_an_off_rule_is_not_queued(project_db, ask):
 
 
 def test_no_old_quiet_event_is_replayed(project_db, ask):
-    event = stored_event(project_db, quiet=True)
+    event = stored_event(project_db, moment="quiet")
     with write_tx(project_db) as tx:
         assert replay.capture(tx, event) is None
         assert compare_candidate(tx, event, Path(), ask) == "match"
@@ -418,3 +437,68 @@ def test_automation_sdk_appears_only_on_the_existing_switch_when_loaded(project_
     assert [row for row in after if row.id != FEATURE] == [
         row for row in before if row.id != FEATURE
     ]
+
+
+def test_discarded_decision_keeps_the_legacy_observer_and_the_only_live_writer(project_db):
+    def fail(ctx):
+        ctx.hooks.register(marked(HOOK))
+        raise RuntimeError("unpublished")
+
+    prepared = prepare_with(FEATURE, {FEATURE}, module=module_calling(fail))
+    assert prepared.unavailable == {FEATURE: "register_failed"}
+    assert FEATURE not in prepared.contexts and not prepared.ordered
+    assert FEATURE not in prepared.graph.absent
+    assert set(prepared.registry.table.impls) == {"on_event"}
+    services = {}
+    hook_load.activate(prepared, services=services, db=project_db, states=FeatureStateStore())
+    dispatcher = services[hook_load.HOOKS_SERVICE_KEY]
+    event = stored_event(project_db)
+    project = event["project_id"]
+    observed = dispatcher.observation.snapshot()
+    assert observed["calls"][("on_event", FEATURE, project)] >= 1
+    assert not observed["mismatches"]
+    with dispatcher.session(Unit({project: {FEATURE}})) as session:
+        answer = session.run_targeted(HOOK, FEATURE, project_id=project, facts=None)
+        assert answer.status == "missing"
+    with write_tx(project_db) as tx:
+        tx.automation_candidates.append(event)
+    assert [r["outcome"] for r in project_db.query("SELECT outcome FROM automation_runs")] == ["ok"]
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"to": {"id": "guide"}},
+        {"to": {"role": None}},
+        {"to": {"kind": "agent", "unknown": "lead"}},
+        {"by": {"id": None}},
+        {"by": {"kind": "user", "id": "origin"}},
+        {"madeBy": {"role": "lead"}},
+        {"madeBy": None},
+        {"template": None},
+        {"to.id": "guide"},
+        {"agent": "guide"},
+    ],
+)
+def test_unknown_or_malformed_filters_are_refused_before_comparison(filters):
+    def unexpected(_):
+        pytest.fail("malformed criteria reached the decision package")
+
+    subject = rule(when={"type": "assigned"}, filters=filters)
+    assert (
+        compare([subject], replace(EVENT, type="assigned"), TICKET, PROJECT, unexpected)
+        == "refused"
+    )
+
+
+def test_actor_ids_roles_and_absent_assignment_facts_match_the_runner(ask):
+    roles = rule(
+        when={"type": "assigned"},
+        filters={"to": {"role": "lead"}, "by": {"id": "origin"}, "madeBy": {"kind": "user"}},
+    )
+    event = replace(EVENT, type="assigned", assignee_role="lead", actor_id="origin")
+    for current in (event, replace(event, assignee_role=None), replace(event, actor_id=None)):
+        assert compare([roles], current, TICKET, PROJECT, ask) == "match"
+    assert (
+        compare([rule(filters={"by": {"id": "origin"}})], EVENT, TICKET, PROJECT, ask) == "refused"
+    )

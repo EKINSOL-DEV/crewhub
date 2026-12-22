@@ -320,7 +320,7 @@ def test_owners_refuse_cross_registration_and_cross_dispatch(hook: str, other: s
     assert run(session, hook, other) == Targeted("missing", reason="not_open")
 
 
-def test_automation_registration_failure_leaves_no_decision_or_observer():
+def test_automation_registration_failure_discards_only_the_package():
     with pytest.raises(PluginError, match="plan_automations is not open"):
         prepare_with(
             "automations",
@@ -335,9 +335,11 @@ def test_automation_registration_failure_leaves_no_decision_or_observer():
 
     prepared = prepare_with("automations", {"automations"}, module=module_calling(failed))
     assert prepared.unavailable == {"automations": "register_failed"}
-    assert "automations" in prepared.graph.absent
+    assert "automations" not in prepared.graph.absent
     assert "plan_automations" not in prepared.registry.table.impls
-    assert "on_event" not in prepared.registry.table.impls
+    (observer,) = prepared.registry.table.impls["on_event"]
+    assert observer.feature_id == "automations"
+    assert observer.fn is hook_load._automations_observed
     prepared = prepare_with(
         "automations", {"automations"}, module=module_marking("plan_automations")
     )

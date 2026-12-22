@@ -272,8 +272,8 @@ def _with_automation_observer(
 ) -> list[Registration]:
     """The existing observer and the built-in decision use a single feature switch.
 
-    Keep the observer alone on installations without a package. A removed or unavailable
-    feature has no rank. Never combine a third-party registration with the observer.
+    Keep the observer alone if the package is missing or discarded. An explicit
+    removal still takes precedence. Never attach a third-party registration.
     """
     if rank is None:
         return regs
@@ -462,7 +462,9 @@ def prepare(
         graph = _graph(
             [m for m in manifests if m.id not in unavailable],
             sdk2_ids - set(unavailable),
-            set(absent) | set(unavailable),
+            # A failed decision package leaves the legacy automations observer in place.
+            # Its own registration, context, manifest and routes are still discarded.
+            set(absent) | (set(unavailable) - {AUTOMATIONS_ID}),
         )
         # what it required (or was required by) no longer gives depth: rank and order again
         ordered = sorted(
