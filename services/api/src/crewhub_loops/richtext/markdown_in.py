@@ -43,7 +43,8 @@ def _ends_quote(state: StateBlock, line: int, _end: int, silent: bool) -> bool:
     CommonMark would continue the quoted paragraph (a lazy continuation), and the stored document
     could not tell the author's words from the quoted ones. The parser asks this rule (`silent`)
     about exactly such a line; a table asks the same rules about its rows and is left alone. A deep
-    indent stays text and does not become a code block."""
+    indent is lowered to 3, so it makes no code block by itself; a line that starts a block (a list,
+    a heading, a fence) starts it."""
     if not silent or state.parentType != "blockquote":
         return False
     if state.sCount[line] - state.blkIndent > 3:
