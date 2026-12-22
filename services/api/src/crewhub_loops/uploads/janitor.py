@@ -62,9 +62,9 @@ def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool | None
         step(*args)
     except FileNotFoundError:  # a person removed it meanwhile
         return None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: a damaged row, its key is not one of ours
         swept.failed += 1
-        swept.why = exc.strerror or type(exc).__name__
+        swept.why = getattr(exc, "strerror", None) or str(exc)
         return False
     return True
 
@@ -82,10 +82,10 @@ def sweep(
     aside = list(store.iter_aside(root))
     # Read AFTER the folders were listed: an upload that finished in between has its row here.
     # One scan: `storage_key` has no index, so a query per file would read the table every time.
-    live = {
-        str(r["storage_key"]): r["deleted_at"] is None
-        for r in db.query("SELECT storage_key, deleted_at FROM attachments")
-    }
+    live: dict[str, bool] = {}
+    for r in db.query("SELECT storage_key, deleted_at FROM attachments"):
+        key = str(r["storage_key"])
+        live[key] = live.get(key, False) or r["deleted_at"] is None  # any live row keeps the file
     waiting = []
     for day, key, path in aside:
         if live.get(key) and _done(swept, store.bring_back, root, key, path):
@@ -140,7 +140,7 @@ def _tidy(
         ).fetchall():
             key = str(row["storage_key"])
             if row["deleted_at"] is not None:  # a person took it away: never set aside
-                gone = _done(swept, store.discard, root / key)
+                gone = _done(swept, store.remove, root, key)
             else:
                 # After an older backup this can be a file that was put on a ticket later.
                 gone = _done(swept, store.set_aside, root, key, today)
@@ -203,6 +203,7 @@ class Janitor:
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
         except Exception:
+            self._due = set()  # two rounds in a row, or nothing goes for its age
             log.exception("uploads janitor failed")
 
     def _news(self, what: str, number: int) -> bool:

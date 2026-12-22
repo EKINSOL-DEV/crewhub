@@ -9,17 +9,20 @@ afterEach(() => vi.unstubAllGlobals());
 
 const ID = "at_0CS8V5F5GE6X";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const refuse = (status: number, code: string, detail: unknown = null) => () => Promise.resolve(json(status, { error: { code, message: "no", detail } }));
+const FOREIGN = refuse(400, "attachment_foreign");
+const KEY_LIKE = refuse(400, "validation_error", { reason: "key_like" });
+const GATED = refuse(409, "dispatch_gated");
 const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise((done) => setTimeout(done)); });
 
-/** A chat with one file going up; `arrive` ends the upload, `answer` what a send gets (never, when it is not given). */
-function chat(answer?: Response) {
+/** A chat with one file going up; `arrive` ends the upload, `answers` what each send gets (a send without one waits for ever). */
+function chat(...answers: (() => Promise<Response>)[]) {
   const deleted: string[] = [];
   let arrive: (answer: Response) => void = () => {};
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     if (init?.method === "DELETE") { deleted.push(url); return Promise.resolve(new Response(null, { status: 204 })); }
     if (url.endsWith("/api/attachments")) return new Promise<Response>((done) => { arrive = done; });
-    if (init?.method === "POST" && answer) return Promise.resolve(answer);
-    return new Promise(() => {});
+    return (init?.method === "POST" && answers.shift()?.()) || new Promise(() => {});
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -46,7 +49,7 @@ it("deletes the file when its chip is removed, also when it was still going up",
   expect(early.result.current.draft.files).toEqual([]);
 });
 
-it("keeps a file that a sent message may already hold, and deletes it once the server refused that message", async () => {
+it("keeps a file that is in the message being sent, or in one whose answer was lost, whatever a later try gets", async () => {
   const waiting = chat();
   await waiting.uploaded();
   act(() => waiting.result.current.submit());
@@ -54,11 +57,35 @@ it("keeps a file that a sent message may already hold, and deletes it once the s
   await waiting.remove();
   expect(waiting.deleted).toEqual([]);
 
-  const refused = chat(json(400, { error: { code: "attachment_foreign", message: "Unknown attachment" } }));
-  await refused.uploaded();
-  act(() => refused.result.current.submit());
-  await settle();
-  expect(refused.result.current.draft.reason).toBe("attachment_foreign");
-  await refused.remove();
-  expect(refused.deleted).toEqual([`/api/attachments/${ID}`]);
+  // The first message arrived but its answer was lost; the changed text is a new message, and that one is refused.
+  const broken = () => Promise.reject(new TypeError("connection lost"));
+  const proxy = () => Promise.resolve(new Response("<html>Request timeout</html>", { status: 408 }));
+  for (const [lost, refusal] of [[broken, null], [broken, FOREIGN], [proxy, FOREIGN], [refuse(503, "busy"), FOREIGN], [broken, KEY_LIKE], [broken, GATED]] as const) {
+    const again = chat(lost, ...(refusal ? [refusal] : []));
+    await again.uploaded();
+    act(() => again.result.current.submit());
+    await settle();
+    expect(again.result.current.draft.error).toBe(true);
+    if (refusal) {
+      act(() => { again.result.current.updateDraft({ text: "changed" }); });
+      act(() => again.result.current.submit());
+      await settle();
+      expect(again.result.current.draft.reason ?? again.result.current.draft.gated).toBeTruthy(); // the second try was refused
+    }
+    await again.remove();
+    expect(again.deleted).toEqual([]);
+    expect(again.result.current.draft.files).toEqual([]);
+  }
+});
+
+it("deletes the file after a clear refusal: that message was not stored", async () => {
+  for (const refusal of [KEY_LIKE, refuse(403, "forbidden")]) {
+    const refused = chat(refusal);
+    await refused.uploaded();
+    act(() => refused.result.current.submit());
+    await settle();
+    expect(refused.result.current.draft.error).toBe(true);
+    await refused.remove();
+    expect(refused.deleted).toEqual([`/api/attachments/${ID}`]);
+  }
 });

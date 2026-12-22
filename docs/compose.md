@@ -108,7 +108,7 @@ then protects those files, but only for a while:
 - They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
   back, start CrewHub, and they return by themselves.
 - **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
-  computer's clock: one that stays wrong by weeks can end them early.
+  computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
 - With more than 10 files the database does not know, the clean-up stops, and the log says
   `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `<CHL_STATE_HOME>/uploads/.aside/LET-GO`
   to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
@@ -122,7 +122,8 @@ What you find afterwards depends on what you put back:
 - **Only the database:** newer attachments are protected as above. An attachment that was deleted after the
   backup is in the list again, but its file is gone.
 
-See the log, or make `LET-GO`, with these commands:
+See the log, or make `LET-GO`, with these commands. The second one works while CrewHub runs and the log has
+said `STOPPED`:
 
 ```sh
 docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml logs api

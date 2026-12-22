@@ -213,6 +213,36 @@ def test_a_draft_that_a_person_deleted_is_never_set_aside(world: World, monkeypa
     assert not db.query("SELECT id FROM attachments")
 
 
+def test_damaged_rows_never_cost_a_file(world: World) -> None:
+    outside = world.root.parent / "outside"
+    outside.write_text("not an upload")
+    twice, lost = world.file(1), world.file(2)
+    db = world.database(twice, drafts=("../outside", "../outside/."))
+    delete(db, "../outside")
+    with db.write() as conn:  # a second row for the same file, deleted and later in the table
+        conn.execute(
+            "INSERT INTO attachments (id, uploader_id, filename, mime, size, sha256, storage_key,"
+            " created_at, bound_at, deleted_at) VALUES ('at_z','ada','f','t',1,'',?,?,?,?)",
+            (twice, OLD, OLD, OLD),
+        )
+    world.start(db)
+    assert outside.exists() and world.there(twice)
+    assert set(world.aside()) == {lost}  # the round goes on after such a row
+
+
+def test_a_round_that_fails_does_not_count_as_one_of_the_two(world: World, monkeypatch) -> None:
+    lost = world.file(1)
+    world.start(world.database())
+    server = janitor.Janitor(world.database(), world.root)
+    on_day(monkeypatch, TODAY + timedelta(days=99))
+    server._run_once()
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "iter_stored", Mock(side_effect=RuntimeError))
+        server._run_once()
+    server._run_once()
+    assert set(world.aside()) == {lost}
+
+
 def test_drafts_that_cannot_be_moved_stay_drafts_and_are_no_alarm(
     world: World, monkeypatch, caplog
 ) -> None:

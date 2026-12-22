@@ -196,7 +196,7 @@ then protects those files, but only for a while:
 - They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
   back, start CrewHub, and they return by themselves.
 - **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
-  computer's clock: one that stays wrong by weeks can end them early.
+  computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
 - With more than 10 files the database does not know, the clean-up stops, and the log says
   `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `data/uploads/.aside/LET-GO`
   to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
