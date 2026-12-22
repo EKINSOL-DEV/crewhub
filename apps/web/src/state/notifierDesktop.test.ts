@@ -49,6 +49,18 @@ it("an event the server marked becomes a request to the app with its kind and ta
   expect(sent).toHaveLength(1);
 });
 
+it("sends both owner notices to the desktop app without a ticket or any page text", () => {
+  tell("authorized");
+  const notifier = createNotifier({ ...desktopEnv(() => undefined), background: () => true });
+  notifier.handle(event({ type: "restriction.updated", notify: "access_restriction", ticket: null, payload: { principalId: "person", event: "set" } }));
+  notifier.handle(event({ seq: 2, type: "lane.alert", notify: "coordinator_blocked", ticket: null, payload: { id: "lv_0123456789AB", name: "sample" } }));
+  vi.runAllTimers();
+  expect(sent).toEqual([
+    `crewhub-app:notify?k=access_restriction&t=restriction-1&n=${N}`,
+    `crewhub-app:notify?k=coordinator_blocked&t=lv_0123456789AB&n=${N}`,
+  ]);
+});
+
 it("the choice is made per call: the browser until the app announces itself, the app after", () => {
   const calls: string[] = [];
   const stub = (name: string): NotifierEnv => ({

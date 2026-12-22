@@ -5,7 +5,7 @@
 //!   `crewhub-app:state?n=<nonce>`                       ask for the notification permission state (answered by `eval`)
 //!   `crewhub-app:ask?n=<nonce>`                         ask macOS for the permission (the page sends it from the person's click)
 //!   `crewhub-app:test?n=<nonce>`                        post the test notification
-//!   `crewhub-app:notify?k=<kind>&t=<tag>&n=<nonce>`     post the notification of one event: `kind` is one of the nine server kinds, `tag` the opaque id the page uses to find its click handler
+//!   `crewhub-app:notify?k=<kind>&t=<tag>&n=<nonce>`     post the notification of one event: `kind` is one of the supported server kinds, `tag` the opaque id the page uses to find its click handler
 //!
 //! THE NONCE (the outside review FULL, round 1): the shell cannot see which FRAME navigated, so a request must prove it comes from the top document. At each page load the shell's one `eval` (the state announcement) gives the
 //! top page a per-start random value made in Rust (nothing from the page); every request must carry the current value and one without it is refused. A cross-origin frame cannot read the top page's state; the
@@ -24,8 +24,8 @@ const MAX_URL: usize = 160;
 /// The longest tag (a ticket ref such as `CL-453`, or an action id such as `aa_` and 12 letters).
 const MAX_TAG: usize = 40;
 
-/// The nine kinds the server marks an event with (`NOTIFY_TYPES` in `contracts/notifications.py`).
-pub const KINDS: [&str; 9] = [
+/// The kinds the server marks an event with (`NOTIFY_TYPES` in `contracts/notifications.py`).
+pub const KINDS: [&str; 11] = [
     "mention",
     "waiting_on_me",
     "new_ticket",
@@ -33,6 +33,8 @@ pub const KINDS: [&str; 9] = [
     "status_mine",
     "agent_done_question",
     "watchdog",
+    "coordinator_blocked",
+    "access_restriction",
     "agent_action_ambiguous",
     "agent_action_expired",
 ];
@@ -51,6 +53,8 @@ pub fn label(kind: &str) -> &'static str {
         "status_mine" => "Status changed",
         "agent_done_question" => "Agent update",
         "watchdog" => "Stalled agent",
+        "coordinator_blocked" => "Coordinator waiting for input",
+        "access_restriction" => "Access restriction changed",
         "agent_action_ambiguous" => "Needs a person: the restart outcome is unknown",
         "agent_action_expired" => "An agent action expired",
         _ => "Something needs you",
@@ -286,6 +290,17 @@ mod tests {
             assert_eq!(refused(&format!("crewhub-app:state?n={bad}")), "bad-nonce", "{bad}");
         }
         assert_eq!(refused(&format!("crewhub-app:notify?k=mention&t=CL-1")), "bad-nonce", "no n at all");
+    }
+
+    #[test]
+    fn owner_notices_use_fixed_words_without_page_content() {
+        for (kind, tag, body) in [
+            ("access_restriction", "restriction-1", "Access restriction changed"),
+            ("coordinator_blocked", "lv_0123456789AB", "Coordinator waiting for input"),
+        ] {
+            assert_eq!(ok(&format!("crewhub-app:notify?k={kind}&t={tag}&n={N}")), Request::Notify { kind });
+            assert_eq!(label(kind), body);
+        }
     }
 
     #[test]

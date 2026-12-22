@@ -293,7 +293,7 @@ while waiting for a child. `guards.rs` reads the text: no `.spawn()`, `.output()
 
 The page has NO capability (`capabilities/default.json` stays `"permissions": []`), no plugin is registered for it and nothing is injected into a window (`withGlobalTauri` is off). The one way the engine's page asks the app something is a reserved
 link, `crewhub-app:<verb>?<query>`: the page navigates to it, the shell's `on_navigation` recognises it BEFORE the link policy (`links::decide`), denies the navigation (the window stays on its page) and parses it against a fixed grammar
-(`apprequest.rs`): four verbs, `state`, `ask`, `test` and `notify?k=<kind>&t=<tag>` (the nine server kinds; a tag of letters, digits, `_`, `-`, at most 40), each with the nonce `n=<32 hex>`; nothing else (no other query name, no repeated name,
+(`apprequest.rs`): four verbs, `state`, `ask`, `test` and `notify?k=<kind>&t=<tag>` (the server kinds, including `access_restriction` and `coordinator_blocked`, with a tag of letters, digits, `_`, `-`, at most 40), each with the nonce `n=<32 hex>`; nothing else (no other query name, no repeated name,
 no fragment, no percent-escape, printable ASCII, at most 160 bytes).
 
 **Who may ask:** the shell cannot see which FRAME navigated, so a request must prove it comes from the top document. When the engine's page has finished loading, the shell's one `eval` (`tell_page_state`) gives the page the state and a per-start
