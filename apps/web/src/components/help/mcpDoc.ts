@@ -3,28 +3,48 @@
 import raw from "../../../../../docs/mcp.md?raw";
 
 export interface McpDoc {
-  short: string; // "In short": what it is, in two lines
-  clients: string[]; // the code blocks under "Client lines": the Claude Code line, then the Codex lines
-  key: string; // the first paragraph of "The key": which key it uses
-  never: string; // the first paragraph of "What it never does"
+  short: string;
+  local: string;
+  claude: string;
+  codex: string;
+  shared: string;
+  template: string;
+  verify: string;
+  key: string;
+  never: string;
 }
 
-function section(doc: string, heading: string): string | null {
-  const lines = doc.split("\n");
-  const at = lines.findIndex((l) => l.trim() === `## ${heading}`);
-  if (at < 0) return null;
-  const end = lines.findIndex((l, i) => i > at && l.startsWith("## "));
+function section(doc: string, heading: string): string {
+  const lines = doc.split(/\r?\n/);
+  const at = lines.findIndex((l) => l.trim() === heading);
+  if (at < 0) return "";
+  const end = lines.findIndex((l, i) => i > at && /^#{1,6} /.test(l));
   return lines.slice(at + 1, end < 0 ? undefined : end).join("\n").trim();
 }
-const firstParagraph = (text: string) => text.split(/\n\s*\n/)[0]?.replace(/\s*\n\s*/g, " ").trim() ?? "";
+
+function firstParagraph(text: string): string {
+  return text.split(/\n\s*\n|```/, 1)[0].replace(/\s*\n\s*/g, " ").trim();
+}
+
+// Scope each copy action to one example of its language under the intended heading.
+function example(text: string, language: "sh" | "toml"): string {
+  const blocks = [...text.matchAll(/^```(\w+)\n([\s\S]*?)^```$/gm)].filter((m) => m[1] === language);
+  return blocks.length === 1 ? blocks[0][2].trim() : "";
+}
 
 export function parseMcpDoc(doc: string = raw): McpDoc | null {
-  const short = section(doc, "In short");
-  const clients = section(doc, "Client lines");
-  const key = section(doc, "The key");
-  const never = section(doc, "What it never does");
-  if (short === null || clients === null || key === null || never === null) return null;
-  const blocks = [...clients.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => (m[1] ?? "").trim()).filter((b) => b !== "");
-  const out = { short: firstParagraph(short).replace(/\.\s+(?=\S)/g, ". "), clients: blocks, key: firstParagraph(key), never: firstParagraph(never) };
-  return out.short !== "" && out.clients.length > 0 && out.key !== "" && out.never !== "" ? out : null;
+  const local = section(doc, "## Client lines");
+  const shared = section(doc, "## Mac client with a shared stack");
+  const out = {
+    short: firstParagraph(section(doc, "## In short")),
+    local: firstParagraph(local),
+    claude: example(local, "sh"),
+    codex: example(local, "toml"),
+    shared: firstParagraph(shared),
+    template: example(shared, "toml"),
+    verify: firstParagraph(section(doc, "### Verify the connection with reads")),
+    key: firstParagraph(section(doc, "## The key")),
+    never: firstParagraph(section(doc, "## What it never does")),
+  };
+  return Object.values(out).every(Boolean) ? out : null;
 }
