@@ -5,6 +5,7 @@ the real app, one app for the module (each test makes its own tickets)."""
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -459,6 +460,115 @@ def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
     # When the doc is too big, the judge must not revive the quote from plain text.
     monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 1)
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def _comment(client: TestClient, key: str, **body: object) -> dict[str, Any]:
+    said = client.post(f"/api/tickets/{key}/comments", json=body)
+    assert said.status_code == 201, said.text
+    return dict(said.json()["comment"])
+
+
+def _mention_routes(client: TestClient, comment_id: str) -> list[str]:
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    rows = db.query(
+        "SELECT recipient_id FROM deliveries WHERE comment_id = ? AND reason = 'mention'",
+        (comment_id,),
+    )
+    return [str(row[0]) for row in rows]
+
+
+@pytest.mark.parametrize("quote", ["> earlier words", "> > earlier words\n> words"])
+def test_a_line_right_after_a_quote_reaches_its_reader(client: TestClient, quote: str) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    as_(client, CATALOG)
+    ask = "@loop-lead @member-a @outsider-a QUESTION: can you check this today?"
+    comment = _comment(client, key, bodyMarkdown=f"{quote}\n{ask}")
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert "loop-lead" in _mention_routes(client, comment["id"])
+    assert has_mention(db, comment["id"], MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (True, "mention")
+    assert _waiting_on(client, key) == MEMBER.id
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "> earlier words\n> {ask}",
+        "> > earlier words\n> {ask}",
+        "> earlier words\n```\n{ask}\n```",
+    ],
+    ids=["own marker", "nested quote", "code block after a quote"],
+)
+def test_a_quoted_line_and_code_after_a_quote_stay_inert(client: TestClient, markdown: str) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    as_(client, CATALOG)
+    ask = "@loop-lead @member-a @outsider-a QUESTION: can you check this today?"
+    comment = _comment(client, key, bodyMarkdown=markdown.format(ask=ask))
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    assert _mention_routes(client, comment["id"]) == []
+    assert not has_mention(db, comment["id"], MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _waiting_on(client, key) is None
+
+
+def test_saving_or_sending_back_a_printed_quote_tells_nobody(client: TestClient) -> None:
+    key = _press_ticket(client, assignee="catalog-lead")
+    as_(client, CATALOG)
+    ask = "@loop-lead @member-a @outsider-a QUESTION: today?"
+    markdown = f"> words\\\n> {ask}\n>\n> - item\n>   {ask}\n>\n> ```\n> {ask}\n> ```\n\nSeen."
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    comment = _comment(client, key, bodyMarkdown=markdown)
+    for sent in ({"bodyMarkdown": comment["bodyMarkdown"]}, {"body": comment["body"]}):
+        saved = client.patch(f"/api/comments/{comment['id']}", json=sent)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["comment"]["editedAt"] is None
+    # an editor's text may hold a line end of its own; its printed form is sent back as well
+    lines = {"type": "text", "text": f"words\n{ask}", "marks": [{"type": "code"}]}
+    typed = {"type": "text", "text": f"words\r{ask}"}
+    quote = {
+        "type": "blockquote",
+        "content": [{"type": "paragraph", "content": [part]} for part in (lines, typed)],
+    }
+    doc = {"type": "doc", "content": [quote]}
+    odd = _comment(client, key, body={"v": 1, "profile": "ticket", "doc": doc})
+    again = _comment(client, key, bodyMarkdown=odd["bodyMarkdown"])
+    for one in (comment, odd, again):
+        assert _mention_routes(client, one["id"]) == []
+        assert not has_mention(db, one["id"], MEMBER.id)
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _waiting_on(client, key) is None
+
+
+def test_a_mention_in_a_large_comment_gives_standing_and_a_quoted_one_does_not(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crewhub_loops.auth import write_boundary
+
+    key = _press_ticket(client)
+    href = "https://example.com/" + "a" * 2000
+    links = [
+        {"type": "text", "text": f"l{i} ", "marks": [{"type": "link", "attrs": {"href": href}}]}
+        for i in range(32)
+    ]
+
+    def said(handle: str) -> dict[str, object]:
+        return {
+            "type": "paragraph",
+            "content": [{"type": "text", "text": f"ask @{handle} "}, *links],
+        }
+
+    doc = {
+        "type": "doc",
+        "content": [{"type": "blockquote", "content": [said("outsider-a")]}, said("outsider-b")],
+    }
+    comment = _comment(client, key, body={"v": 1, "profile": "ticket", "doc": doc})
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    size = db.query_one("SELECT length(body_json) FROM comments WHERE id = ?", (comment["id"],))[0]
+    assert size > write_boundary.MENTION_JSON_MAX
+    assert _standing(client, key, "outsider-a") == (False, "no_standing")
+    assert _standing(client, key, "outsider-b") == (True, "mention")
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size - 1)
+    assert _standing(client, key, "outsider-b") == (False, "no_standing")
 
 
 def test_an_ordinary_author_cannot_suppress_mentions_with_copy_metadata(client: TestClient) -> None:
