@@ -730,7 +730,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     fs = deps.fs
     if fs.exists(new_rel):
         if _leftover_is_ours(deps, lay, tag):
-            fs.rmtree(new_rel)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
+            _remove_release(deps, lay, tag)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
         else:
             raise cmd.Refused(f"a release folder {tag} is already in {lay.xd / 'releases'} and this update did not make it: move it away, nothing was touched")
     jid = secrets.token_hex(8)
@@ -758,8 +758,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
             _mac_check_agents(cmd, deps, lay, deadline=stop_deadline)
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
-            fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
-            if fs.exists(new_rel):
+            if _remove_release(deps, lay, tag) and fs.exists(new_rel):  # the old release is still serving: a half-made new one is simply removed
                 deps.out(f"The half-made release could not be removed completely. Remove {new_rel} by hand before you try this release again.")
         _remove_assets(fs, work)
         if isinstance(exc, (cmd.Refused, service_extract.AssetsRefused)):
@@ -811,7 +810,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     except (cmd.Refused, service_backup.BackupFailed, OSError, service_fs.UnsafePath) as exc:
         why = str(exc) if isinstance(exc, (cmd.Refused, service_backup.BackupFailed)) else f"an error stopped the update ({type(exc).__name__})"
         running = _resume_old(cmd, deps, lay, jid, begin, lock, restore_from=None, reason=why)
-        fs.rmtree(new_rel)
+        _remove_release(deps, lay, tag)
         raise cmd.Refused(f"the update did not start: {why}; " + ("the old release is running again and nothing was changed" if running else DOWN)) from None
 
     # migrate behind the candidate mode (skipped when there is no database yet: the new release creates it on its first start)
@@ -852,6 +851,16 @@ def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001
         if "begin" not in phases or phases[-1] in ("rolled-back", "aborted"):
             return True
     return False
+
+
+def _remove_release(deps, lay, tag: str) -> bool:  # noqa: ANN001
+    """Remove a release folder this program made, but never the ACTIVE one: a second update at the same time can have finished with it while this one stood still
+    (CL-915). The pointer is read right before the removal; only a lock for the whole update would close the last moment between the two."""
+    if _pointer_tag(deps, lay) == tag:
+        deps.out(f"{tag} is the active release now, so another update finished it: its folder is kept.")
+        return False
+    deps.fs.rmtree(lay.xd / "releases" / tag)
+    return True
 
 
 def _remove_assets(fs, work: Path) -> None:  # noqa: ANN001

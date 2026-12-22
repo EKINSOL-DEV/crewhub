@@ -1280,6 +1280,22 @@ def test_a_plugin_the_new_release_would_not_run_stops_the_update_before_anything
     assert world.update_new() != 0 and world.active and world.pointer() == "v1"
 
 
+def test_an_update_that_stood_still_never_removes_the_release_another_one_made_active() -> None:
+    """CL-915. The order is forced: the first update builds, the second one finishes, and only then
+    does the build of the first one fail."""
+    world = World()
+
+    def build(release: Path, _uv: str) -> None:
+        world.fs.unlink(XD / "current")
+        world.fs.link(XD / "current", f"releases/{release.name}")
+        raise OSError("the build of the first one")
+
+    said: list[str] = []
+    assert world.update_new(build=build, out=said.append) != 0
+    assert world.pointer() == "v2" and world.fs.exists(XD / "releases/v2/RELEASE")
+    assert "v2 is the active release now" in "".join(said)
+
+
 def test_a_release_whose_support_files_cannot_be_installed_is_refused_before_anything_stops() -> (
     None
 ):
