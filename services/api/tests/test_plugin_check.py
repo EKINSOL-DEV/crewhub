@@ -52,7 +52,8 @@ def test_the_check_says_when_the_new_version_would_not_start(tmp_path: Path, db:
     code, said = asks(tmp_path, db, "git")
     assert code == 4 and "would not start" in said
     # what is in the way, and no advice that nobody can follow
-    assert "the kept tables p_git_tools_... are in the way" in said and "rename" not in said
+    assert "the kept tables p_git_tools_... are in the way. Report it to us" in said
+    assert "rename" not in said
 
 
 def test_the_check_sees_what_stops_a_start_without_running_a_plugin(

@@ -659,7 +659,9 @@ def _fetch_latest(cmd, deps, lay, manifest: dict) -> tuple[Path, Path] | None:  
 # ------------------------------------------------------------------------------------------------------------------------------ update
 PLUGIN_CHECK = "crewhub-plugin-check: "  # how the check begins each of its lines
 PLUGIN_CHECK_S = 120
-PLUGIN_CHECK_NO_START = 4  # its exit code for "this version would not start at all"
+# what its exit codes 4 and 5 say; every other one (a database it cannot read, a newer one, a Python that fails) is not about a plugin
+PLUGIN_CHECK_SAYS = {4: "the new release would not start here", 5: "the new release would not run every plugin"}
+UNTOUCHED = "The old release and its data were not touched."  # not "still runs": the update can be asked for while the service is stopped
 
 
 def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
@@ -672,14 +674,14 @@ def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
     argv = [str(release / ".venv" / "bin" / "python"), "-I", "-B", "-m", "crewhub_loops.plugins.check", "--no-offer", "--plugins", str(release / "plugins"), "--db", str(dbfile)]
     env = {"HOME": str(lay.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     try:
-        done = deps.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PLUGIN_CHECK_S, check=False)
+        done = deps.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=PLUGIN_CHECK_S, check=False)
     except (OSError, subprocess.SubprocessError):
-        raise cmd.Refused("the new release could not check the plugins; the old release still runs and nothing was changed") from None
+        raise cmd.Refused(f"the update is refused, because the new release could not check the plugins. {UNTOUCHED}") from None
     said = [line.removeprefix(PLUGIN_CHECK) for line in f"{done.stdout}\n{done.stderr}".splitlines() if line.startswith(PLUGIN_CHECK)]
     if done.returncode != 0:
         why = "".join(f"\n    {line}" for line in said) or f" its check of the plugins ended with exit code {done.returncode}"
-        what = "would not start here" if done.returncode == PLUGIN_CHECK_NO_START else "would not run every plugin"
-        raise cmd.Refused(f"the update is refused, because the new release {what}:{why}\nThe old release still runs and nothing was changed.")
+        what = PLUGIN_CHECK_SAYS.get(done.returncode, "the new release could not check the plugins")
+        raise cmd.Refused(f"the update is refused, because {what}:{why}\n{UNTOUCHED}")
     for line in said:
         deps.out(line)
 

@@ -27,6 +27,8 @@ SHIPPED_PLUGINS = frozenset(
     {"automations", "bitbucket", "git", "hello", "release-report", "watchdog-nudge"}
 )
 
+ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"
+
 # No name is suggested: a plugin that was here before may have left switches, secrets or tables
 # under it, and the renamed plugin would take them over.
 _NEW_NAME = (
@@ -101,7 +103,8 @@ def refuse_recorded_overlap(
                 if a in SHIPPED_PLUGINS:  # nobody can rename one of ours
                     advice = (
                         f". crewhub ships {a} itself, so a new name is no way out:"
-                        f" the kept tables {pr}... are in the way"
+                        f" the kept tables {pr}... are in the way."
+                        f" Report it to us with this output: {ISSUES}"
                     )
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"

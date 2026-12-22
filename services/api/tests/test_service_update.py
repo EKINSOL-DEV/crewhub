@@ -1263,12 +1263,12 @@ def test_a_plugin_the_new_release_would_not_run_stops_the_update_before_anything
     """CL-915: the old release keeps serving, and there is no option to go on."""
     world = World()
     check = "crewhub_loops.plugins.check"
-    for code, why in ((1, "would not run every plugin"), (4, "would not start here")):
+    for code, why in ((5, "would not run every plugin"), (4, "would not start"), (2, "could not")):
         world.run.when_has(check, "--no-offer", code=code, out="crewhub-plugin-check: the why\n")
         assert world.update_new() != 0
         said = capsys.readouterr().err
         assert why in said and "the why" in said
-        assert "The old release still runs and nothing was changed" in said
+        assert "The old release and its data were not touched" in said
         assert world.active and world.pointer() == "v1" and world.seen == []
         assert not world.fs.exists(XD / "releases/v2") and world.database()["rows"] == ["old"]
     world.run.when_has(check, out="crewhub-plugin-check: 5 fit\n")
