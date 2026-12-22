@@ -64,3 +64,20 @@ def test_a_line_end_inside_a_text_does_not_leave_the_quote(end: str) -> None:
     }
     printed = doc_to_markdown({"type": "doc", "content": [quote]})
     assert all(line.startswith(">") for line in printed.splitlines())
+
+
+def test_a_deeply_indented_reply_keeps_its_literal_block_marker() -> None:
+    for marker in ("- line", "# heading", "1. list", "```", "---", "~~~"):
+        expected = {"type": "paragraph", "content": [{"type": "text", "text": marker}]}
+        for indent in ("    ", "        ", "\t"):
+            doc = markdown_to_sanitized(f"> quoted\n{indent}{marker}\n\nnext").doc
+            assert doc is not None
+            quote, reply, after = doc["content"]
+            assert quote["type"] == "blockquote"
+            assert reply == expected
+            assert after["content"][0]["text"] == "next"
+
+    for separator, kind in (("\n   ", "heading"), ("\n\n    ", "codeBlock")):
+        doc = markdown_to_sanitized(f"> quoted{separator}# words").doc
+        assert doc is not None
+        assert doc["content"][1]["type"] == kind
