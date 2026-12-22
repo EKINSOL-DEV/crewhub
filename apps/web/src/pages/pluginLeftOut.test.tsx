@@ -7,14 +7,15 @@ import type { LeftOutPlugin } from "../plugins/types";
 
 const reasons: LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"];
 const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
-  id: `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [],
+  id: reason === "prefix_overlap" ? "scheduled-tasks-paused" : `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [],
 }));
+const who = { isAdmin: true };
 vi.mock("../api/plugins", () => ({
   usePlugins: () => ({ isPending: false, data: { plugins: [], leftOut, builtins: [], secretsKey: "ready" } }),
   useSwitchPlugin: () => ({}), useSetSecret: () => ({}), useRemoveSecret: () => ({}), pluginApi: () => ({}),
 }));
 vi.mock("../components/board/queries", () => ({ useProjectsAuthed: () => ({ data: { projects: [{ slug: "demo", name: "Demo" }] } }) }));
-vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: true }) }));
+vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: who.isAdmin }) }));
 vi.mock("../components/Toast", () => ({ useToast: () => ({ toast: () => undefined }) }));
 vi.mock("../components/board/ProjectHeader", () => ({ ProjectTabs: () => null }));
 vi.mock("../mobile/ProjectBarOnly", () => ({ ProjectBarOnly: () => null }));
@@ -33,9 +34,18 @@ it("each left-out plugin has a card that says it is not running, why and what he
     expect(card.getByText(renamed ? /stays under the old name/ : /runs again once it fits/)).toBeInTheDocument();
     expect(card.queryByText(/plugins\.leftOut|\{\w+\}/)).toBeNull(); // no missing word, no unfilled place
   }
+  expect(screen.getByText(/for example to my-p0: its folder, its id, and every p_p0_ name in its migrations and code/)).toBeInTheDocument();
+  expect(screen.getByText(/for example to my-scheduled-tasks-pause\./)).toBeInTheDocument(); // 24 characters: a longer id stops the start
+  expect(screen.queryByText(/ask one/)).toBeNull();
   expect(screen.getByText("Solve Plugin 0 first.")).toBeInTheDocument(); // the end of the chain, by the title of its card
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByTestId("plugins-none")).toBeNull();
+});
+
+it("somebody who is not an admin is told to ask one", () => {
+  who.isAdmin = false;
+  render(<SettingsPluginsPage />);
+  expect(screen.getAllByText("Only an admin can do this: ask one.")).toHaveLength(leftOut.length);
 });
 
 it("its old tab says that it is not running, not that it is unknown", () => {
