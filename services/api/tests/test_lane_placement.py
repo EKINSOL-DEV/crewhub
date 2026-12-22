@@ -1,8 +1,6 @@
 """CL-286 piece B: a lane says where its agent is started (`placement`: split, tab, space), the lead start hands it to the host as `where`, and a lead start can be answered `no_session`."""
 
-import shutil
 import sqlite3
-from pathlib import Path
 
 import pytest
 
@@ -10,12 +8,12 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import MIGRATIONS_DIR
 from crewhub_loops.domain import agents, inventory
 from crewhub_loops.domain import lead_starts as ls
 from crewhub_loops.timeutil import now_iso
+from migration_snapshot import restore_prefix
 from owner_id import OWNER_ID
-from world_db import migrated
+from world_db import migrated, on_conn
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 HOST = "hs_AAAAAAAAAAAA"
@@ -95,16 +93,11 @@ def test_the_lead_start_hands_the_lane_where_to_the_host_and_no_session_is_an_an
         ls.answer(db, None, HOST, ls.last_request(db, "boing")["id"], "no_such_word")
 
 
-def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes_read_split(
-    tmp_path: Path,
-) -> None:
-    old = tmp_path / "m"
-    old.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name.split("_")[0]) <= 59:
-            shutil.copy(path, old / path.name)
+def test_migration_060_keeps_every_request_widens_the_answer_check_and_old_lanes_read_split() -> (
+    None
+):
     db = Database(":memory:")
-    assert migrated(db, old) == 59
+    assert on_conn(db, restore_prefix, 59) == 59
     now = now_iso()
     with db.write() as conn:
         conn.execute(

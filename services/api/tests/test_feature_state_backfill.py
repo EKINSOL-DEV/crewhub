@@ -10,10 +10,8 @@
   row's identity) succeeds as before and the mirror equals the old reader right after EACH
   operation; a plugin row with a built-in ID never touches the built-in's row; a trigger error is
   not swallowed; none of the twelve triggers is missing.
-In memory: the database at 112 is built once per worker, in the setup of the module's first test (CL-875; the named exception of the migration
-tests, as in test_migration_107.py)."""
+The backfill runs on a private copy of the clean in-memory schema at 112."""
 
-import functools
 import re
 import sqlite3
 from collections.abc import Callable
@@ -25,7 +23,6 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import (
     MIGRATIONS_DIR,
-    _apply,
     _migrate_batch,
     current_version,
     discover,
@@ -38,32 +35,11 @@ from crewhub_loops.domain.feature_state_store import missing_triggers
 from crewhub_loops.domain.projects import create_project_tx
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed.config_loader import ReleaseSeed, _seed_release
+from migration_snapshot import restore_prefix
 from plugin_switch_world import switch_app
 
 TS = "2026-12-01T10:00:00.000Z"
 ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
-
-
-def _at(version: int) -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:", isolation_level=None)
-    conn.execute("BEGIN")
-    for number, path in discover(MIGRATIONS_DIR):
-        if number <= version:
-            _apply(conn, number, path)
-    conn.execute("COMMIT")
-    return conn
-
-
-@functools.cache
-def _at_112() -> sqlite3.Connection:
-    return _at(112)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _databases() -> None:
-    """CL-875: the databases above are built in the setup of this module's first test, in the worker that runs the module (no longer at import, on every worker), so no
-    test carries the build in its own time (CL-425). Cached per worker process; a test only reads them or copies them with `backup`, never hands them to an app."""
-    _at_112()
 
 
 class _Db:
@@ -96,7 +72,7 @@ _EMPTY = f"pr_{len(_VALUES) + 2}"
 
 def _world() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _at_112().backup(conn)
+    restore_prefix(conn, 112)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN")

@@ -1,7 +1,6 @@
 """CL-649 step A: migration 106 is ADD-ONLY (two tables of names, nothing that exists changes), and three lists are the same for each
 column: the code's list (contracts/common.py), the rows of the new table, and the words of the CHECK the column has today (until 107 and
-108 rebuild the tables onto these rows). In memory: the schema at 105 is built ONCE per worker, in the setup of the module's first test (CL-875) (the real runner on the
-real files, about 70 ms, the named exception of the migration tests, as in test_migration_073.py); every test reads it or the template."""
+108 rebuild the tables onto these rows). Migration 106 runs on a private copy of the clean in-memory schema at 105."""
 
 import functools
 import re
@@ -13,24 +12,16 @@ import pytest
 from conftest import template
 from crewhub_loops.contracts.common import HISTORY_FIELDS, DeliveryReason
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, _apply, discover
+from migration_snapshot import restore_prefix
 
 NEW_TABLES = {"ticket_history_fields", "delivery_reasons"}
 
 
-def _at(version: int) -> sqlite3.Connection:
-    """The database the real migration files make up to `version` (in memory; the files are only read)."""
-    conn = sqlite3.connect(":memory:", isolation_level=None)
-    conn.execute("BEGIN")
-    for number, path in discover(MIGRATIONS_DIR):
-        if number <= version:
-            _apply(conn, number, path)
-    conn.execute("COMMIT")
-    return conn
-
-
 @functools.cache
 def _before() -> sqlite3.Connection:
-    return _at(105)
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    restore_prefix(conn, 105)
+    return conn
 
 
 @functools.cache

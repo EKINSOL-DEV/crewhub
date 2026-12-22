@@ -4,8 +4,8 @@ database (a test's own `Database(":memory:")`, every `create_app` start) gets a 
 
 The real runner still runs for everything else: a file database, a database that already has tables (an old
 install a test builds by hand), a migration directory other than the repo's, or a stop before the head
-(`migrate(conn, before)`). `test_migration_chain.py` runs the real chain from scratch and checks that the template
-is exactly what it produces, so the copy can never drift from the files."""
+(`migrate(conn, before)`). `test_migration_chain.py` checks the real batch result and its copy against a second,
+independent upgrade from scratch that applies one file at a time."""
 
 import collections
 import fcntl
@@ -234,15 +234,20 @@ def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
 
 
 real_migrate = runner.migrate
-_template: sqlite3.Connection | None = None
+_template: tuple[int, sqlite3.Connection] | None = None
+
+
+def fresh_chain() -> tuple[int, sqlite3.Connection]:
+    """Keep the real runner's return value as well as the database it built in a single batch."""
+    global _template
+    if _template is None:
+        conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+        _template = real_migrate(conn), conn
+    return _template
 
 
 def template() -> sqlite3.Connection:
-    global _template
-    if _template is None:
-        _template = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
-        real_migrate(_template)
-    return _template
+    return fresh_chain()[1]
 
 
 def _empty_memory_database(conn: sqlite3.Connection) -> bool:
