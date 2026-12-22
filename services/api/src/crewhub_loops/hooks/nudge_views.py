@@ -1,4 +1,4 @@
-"""CL-859 W1: the typed views of the four watchdog decision hooks (declared only until W3).
+"""Typed views for watchdog decisions and the reserved release report hook.
 
 A decision hook is PURE: it is given one of these views, made of plain values (text, numbers, times
 as text, `None`), and answers with one of the answer types below. It is given no connection, no
@@ -6,32 +6,38 @@ clock and no setting, so the same view always gives the same answer, and core ca
 answer with its own at identical facts (the shadow of W3). Core validates every answer (type,
 length, no control character) and sends nothing from one that fails: a failure is a denial.
 
-TIMES are text in UTC in ONE format, `YYYY-MM-DDTHH:MM:SS.mmmZ` (milliseconds, a trailing `Z`: what
-`timeutil.to_iso` writes and `parse_iso` reads). A reader parses it once; two readers that parse the
-same text compare equal.
+Watchdog times use UTC text with milliseconds and a trailing Z in `YYYY-MM-DDTHH:MM:SS.mmmZ`
+format, as written by `timeutil.to_iso` and read by `parse_iso`. Release reports use the UTC day.
 
-The views carry the RAW inputs of the pure rules of `domain/nudge_policy.py` (counts, caps, times),
-never core's verdict on them, so the plugin that takes the decision over can evaluate the rules
-itself, and the shadow can compare its answer with core's. The plugin owns the policy AND the words
-(`compose_nudge`: wording, recipients and grouping); core executes and validates.
-
-Nothing here reads the server. The views are what `watchdog.Facts`, `nudge_policy` and
-`nudge_text` are made of today."""
+The watchdog views carry the inputs of `domain/nudge_policy.py` (counts, caps, times).
+The plugin evaluates the rules itself and the shadow compares its answer with core's.
+The plugin chooses the wording, recipients and grouping in `compose_nudge`. Core validates
+and executes each decision. The report views carry only display facts and plain text."""
 
 import collections.abc
 import dataclasses
 import enum
+import sys
 import types
 import typing
+import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 
-# The decision hooks, by name: no plugin registers one until the slice that calls them (W3), and
-# then only the built-in `watchdog-nudge` (`plugins.hook_load.collect` refuses the rest). A test
-# holds this set equal to the names of `specs.DECISION_SPECS`.
-DECISION_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
-# The ONE feature that may implement them (CL-859 W3b), and only as a genuine bundled built-in
-# (`plugins/bundled.py`). Closed: a second id is a decision of the coordinator, and a test pins it.
+# Every decision name is reserved, including report composition which has no owner yet.
+# The loader and dispatcher use the explicit pairs below to decide which ones can run.
+DECISION_HOOKS = frozenset(
+    {
+        "on_observation",
+        "on_planned_scan",
+        "delivery_check",
+        "compose_nudge",
+        "compose_release_report",
+    }
+)
+# Only the genuine watchdog built-in may implement the four watchdog decisions.
+# A second owner needs an explicit decision and a new pair. Tests pin both lists.
 DECISION_OWNERS = frozenset({"watchdog-nudge"})
 # Being eligible for one decision never authorises another. Keep the names above reserved even
 # if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
@@ -256,6 +262,87 @@ class Composition:
     groups: tuple[ComposedGroup, ...]
 
 
+def _report_text(value: str, limit: int) -> bool:
+    """Bound each plain text field before reading its characters."""
+    return (
+        type(value) is str
+        and len(value) <= limit
+        and all(
+            unicodedata.category(c)[0] != "C" and unicodedata.category(c) not in ("Zl", "Zp")
+            for c in value
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReleaseReportFacts:
+    """Display facts prepared by core after redaction, in published order."""
+
+    label: str
+    day: str
+    count: int
+    members: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        if not _report_text(self.label, 80):
+            raise ValueError("Invalid release report label")
+        if type(self.day) is not str or len(self.day) != 10:
+            raise ValueError("Invalid release report day")
+        try:
+            day = date.fromisoformat(self.day)
+        except ValueError:
+            raise ValueError("Invalid release report day") from None
+        if day.isoformat() != self.day:
+            raise ValueError("Invalid release report day")
+        if (
+            type(self.count) is not int
+            or not 0 <= self.count <= sys.maxsize
+            or type(self.members) is not tuple
+            or len(self.members) != min(self.count, 50)
+        ):
+            raise ValueError("Invalid release report preview")
+        for member in self.members:
+            if (
+                type(member) is not tuple
+                or len(member) != 2
+                or not _report_text(member[0], 40)
+                or not _report_text(member[1], 120)
+            ):
+                raise ValueError("Invalid release report member")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReleaseReportComposition:
+    """Plain report text. Core builds the rich document and chooses the keys-only fallback."""
+
+    title: str
+    summary: str
+    lines: tuple[str, ...]
+    bullets: tuple[str, ...]
+    keys_only: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            not _report_text(self.title, 120)
+            or not self.title.strip()
+            or not _report_text(self.summary, 500)
+            or not self.summary.strip()
+            or type(self.lines) is not tuple
+            or not 1 <= len(self.lines) <= 2
+            or any(not _report_text(line, 500) or not line.strip() for line in self.lines)
+        ):
+            raise ValueError("Invalid release report text")
+        if (
+            type(self.bullets) is not tuple
+            or type(self.keys_only) is not tuple
+            or len(self.bullets) != len(self.keys_only)
+            or len(self.bullets) > 50
+            or any(not _report_text(item, 161) for item in self.bullets)
+            or any(not _report_text(key, 40) for key in self.keys_only)
+        ):
+            raise ValueError("Invalid release report list")
+
+
 # The EXACT classes a decision hook may answer (CL-859 W3b): a bare answer base or any other
 # subclass
 # of it is refused by `run_targeted`, because a caller reads "not a Deny" as "send".
@@ -264,6 +351,7 @@ ANSWER_TYPES: dict[str, tuple[type, ...]] = {
     "on_planned_scan": (Eligibility,),
     "delivery_check": (Allow, Deny),
     "compose_nudge": (Composition,),
+    "compose_release_report": (ReleaseReportComposition,),
 }
 
 
@@ -286,6 +374,8 @@ VIEW_CLASSES: tuple[type, ...] = (
     ComposeInput,
     ComposedGroup,
     Composition,
+    ReleaseReportFacts,
+    ReleaseReportComposition,
 )
 # The classes a PLUGIN builds (its answers): a new REQUIRED field there would break a plugin that
 # builds one; a new field of a class core builds (a fact the plugin only reads) is an addition.
@@ -299,6 +389,7 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
         "Deny",
         "ComposedGroup",
         "Composition",
+        "ReleaseReportComposition",
     }
 )
 

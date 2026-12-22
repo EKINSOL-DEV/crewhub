@@ -1,5 +1,5 @@
-"""CL-859 W3b: the four decision hooks are open to ONE feature (`DECISION_OWNERS`), only as a genuine
-bundled built-in, and only `Session.run_targeted` runs them. In memory, no app, no database.
+"""Only the four watchdog decisions have an owner. Report composition is reserved and unowned.
+Only a genuine bundled built-in can register an owned decision and only `Session.run_targeted` runs it.
 
 The threat model: honest mistakes (a copy, a half-changed package, a second id added by hand, a
 generic way to call plugin code appearing), not a hostile edit of core."""
@@ -49,6 +49,7 @@ from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for, bare
 
 OWNER = "watchdog-nudge"
+REPORT_HOOK = "compose_release_report"
 ANSWERS: dict[str, Callable[[], object]] = {
     "on_observation": lambda: Decline(reason="x"),
     "on_planned_scan": lambda: Eligibility(items=()),
@@ -61,7 +62,7 @@ SCOPE_ARGS = {s.name: s.args for s in SPECS}
 def test_the_owners_of_the_decision_hooks_are_exactly_one_and_a_bundled_built_in():
     assert DECISION_OWNERS == frozenset({"watchdog-nudge"})  # a second id is the coordinator's word
     assert DECISION_OWNERS <= bundled.BUNDLED_BUILT_INS
-    assert DECISION_HOOKS == frozenset(ANSWERS)
+    assert DECISION_HOOKS == frozenset(ANSWERS) | {REPORT_HOOK}
     assert nudge_views.DECISION_OWNER_BY_HOOK == dict.fromkeys(ANSWERS, OWNER)
 
 
@@ -97,7 +98,7 @@ def module_marking(spec: str) -> ModuleType:
     return module
 
 
-@pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
+@pytest.mark.parametrize("hook", sorted(ANSWERS))
 def test_collect_takes_a_decision_hook_only_for_the_owner_and_refuses_it_otherwise(hook: str):
     manifest = manifest_of(OWNER)
     taken = hook_load.collect(
@@ -221,7 +222,7 @@ def run(session: Any, hook: str, feature: str = OWNER, **more: Any) -> Targeted:
     return session.run_targeted(hook, feature, **{**project, **more, **kwargs_of(hook)})
 
 
-@pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
+@pytest.mark.parametrize("hook", sorted(ANSWERS))
 def test_run_targeted_runs_the_one_named_implementation_and_gives_its_answer(hook: str):
     answer = ANSWERS[hook]()
     _, session = world({OWNER: {hook: decision_impl(hook, lambda: answer)}})
@@ -236,13 +237,34 @@ def test_session_call_never_runs_a_decision_hook_in_any_mode(hook: str, mode: Mo
 
     def answer() -> object:
         ran.append(hook)
-        return ANSWERS[hook]()
+        pytest.fail("A decision hook ran through generic dispatch")
 
     d, session = world({OWNER: {hook: decision_impl(hook, answer)}})
     d.set_mode(hook, mode)
     with pytest.raises(HookError, match="only through run_targeted"):
         session.call(hook, project_id="p1", **kwargs_of(hook))
     assert ran == []
+
+
+@pytest.mark.parametrize("feature", [OWNER, "release-report", "another"])
+def test_report_composition_is_reserved_even_for_an_enabled_builtin(feature: str):
+    def register_then_fail(ctx: Any) -> None:
+        ctx.hooks.register(marked(REPORT_HOOK))
+        raise ValueError("unavailable")
+
+    for module in (module_marking(REPORT_HOOK), module_calling(register_then_fail)):
+        with pytest.raises(PluginError, match="compose_release_report is not open") as refused:
+            prepare_with(feature, {feature}, module=module)
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", feature)
+
+    def unexpected() -> object:
+        pytest.fail("A reserved report hook ran")
+
+    _, session = world(
+        {feature: {REPORT_HOOK: decision_impl(REPORT_HOOK, unexpected)}}, on={"p1": {feature}}
+    )
+    got = session.run_targeted(REPORT_HOOK, feature, project_id="p1", facts=object())
+    assert got == Targeted("missing", reason="not_open")
 
 
 def test_a_mixed_registration_needs_every_pair_even_when_the_builtin_is_discarded(
@@ -411,7 +433,7 @@ def answer_subclass() -> Iterator[Callable[[str, type], type]]:
     assert all(ref() is None for ref in created)
 
 
-@pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
+@pytest.mark.parametrize("hook", sorted(ANSWERS))
 def test_only_the_exact_answer_classes_are_ok(
     hook: str, answer_subclass: Callable[[str, type], type]
 ):
@@ -524,15 +546,16 @@ def test_feature_id_and_spec_name_are_positional_only():
 
 
 @pytest.mark.parametrize("owner", [True, False])
-def test_a_decision_function_is_never_a_timer_or_a_route_handler(owner: bool):
+@pytest.mark.parametrize("hook", ["compose_nudge", REPORT_HOOK])
+def test_a_decision_function_is_never_a_timer_or_a_route_handler(owner: bool, hook: str):
     manifest = manifest_of(OWNER)
 
     def as_timer(ctx: Any) -> None:
-        fn = marked("compose_nudge")
+        fn = marked(hook)
         ctx.every(60, fn)
 
     def as_route(ctx: Any) -> None:
-        fn = marked("compose_nudge")
+        fn = marked(hook)
         ctx.router.get("/x")(fn)
 
     for register in (as_timer, as_route):

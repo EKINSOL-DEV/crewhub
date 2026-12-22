@@ -45,6 +45,7 @@ from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "plugins" / "watchdog-nudge"
+WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
 FILES = {"plugin.json", "plugin.py", "policy.py", "text.py", "decide.py"}
@@ -263,7 +264,7 @@ def test_the_context_is_used_for_one_thing_only_ctx_hooks_register():
 def test_register_hands_over_exactly_the_four_decision_hooks_and_a_stray_use_of_ctx_raises(
     pkg: SimpleNamespace,
 ):
-    assert sorted(pkg.hooks) == sorted(v.DECISION_HOOKS)
+    assert sorted(pkg.hooks) == sorted(WATCHDOG_HOOKS)
     ctx = FakeCtx()
     with pytest.raises(AttributeError):
         ctx.timers = []  # type: ignore[attr-defined]
@@ -303,7 +304,8 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
     registry = state.services["plugins"]
     assert [(b.id, b.state) for b in registry.builtins] == [("watchdog-nudge", "ok")]
     table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
-    for hook in v.DECISION_HOOKS:
+    assert "compose_release_report" not in table.impls
+    for hook in WATCHDOG_HOOKS:
         assert [i.feature_id for i in table.impls[hook]] == ["watchdog-nudge"], hook
     # the REAL collected owner: no timer, no route, nothing it keeps for later
     owner = registry.installed["watchdog-nudge"].context
@@ -316,7 +318,7 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
         hook
         for hook, impls in table.impls.items()
         if any(i.feature_id == "watchdog-nudge" for i in impls)
-    ) == sorted(v.DECISION_HOOKS)
+    ) == sorted(WATCHDOG_HOOKS)
     described = state.services[hook_load.HOOKS_SERVICE_KEY].registry.describe_installed()
     assert not [r for r in described["routes"] if r["feature"] == "watchdog-nudge"]
     assert not list(PACKAGE.rglob("*.pyc")), "the loader wrote bytecode into the package"

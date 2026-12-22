@@ -18,7 +18,8 @@ from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.watchdog_shadow import compare, digest
 from crewhub_loops.hooks.dispatch import Targeted
-from release_report_candidate.compose import Report, compose
+from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts
+from release_report_candidate.compose import compose
 from test_report_system import _published_release, _report_after, _world
 from world_db import migrated
 
@@ -40,7 +41,7 @@ def db() -> Iterator[Database]:
         database.close()
 
 
-def candidate(db: Database, release_id: str) -> Report:
+def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
     """Core's facts boundary. No release row, raw titles or write context leave it."""
     release = db.query_one(
         "SELECT version, title, number, published_at FROM releases WHERE id = ?", (release_id,)
@@ -51,7 +52,18 @@ def candidate(db: Database, release_id: str) -> Report:
         "SELECT key, title FROM release_tickets WHERE release_id = ? ORDER BY position",
         (release_id,),
     )
-    return compose(
+    facts = ReleaseReportFacts(
+        label=reports.copied(label, 80),
+        day=release["published_at"][:10],
+        count=len(members),
+        members=tuple(
+            (reports.plain(row["key"], 40), reports.copied(row["title"], 120))
+            for row in members[: reports.FACTS_SHOWN]
+        ),
+    )
+    result = compose(label=facts.label, day=facts.day, count=facts.count, members=facts.members)
+    # The bounded preview must preserve the candidate's independent truncation behavior.
+    assert result == compose(
         label=reports.copied(label, 10_000),
         day=release["published_at"][:10],
         count=len(members),
@@ -60,9 +72,18 @@ def candidate(db: Database, release_id: str) -> Report:
             for row in members[: reports.FACTS_SHOWN]
         ),
     )
+    return ReleaseReportComposition(
+        title=result.title,
+        summary=result.summary,
+        lines=result.lines,
+        bullets=result.bullets,
+        keys_only=result.keys_only,
+    )
 
 
-def matches_saved(db: Database, release_id: str, report: Report, bullets: tuple[str, ...]) -> None:
+def matches_saved(
+    db: Database, release_id: str, report: ReleaseReportComposition, bullets: tuple[str, ...]
+) -> None:
     (saved,) = db.query("SELECT * FROM reports")
     assert (saved["source"], saved["source_ref"], saved["author_id"]) == (
         "release",
@@ -318,7 +339,7 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
     core = tuple(saved)
 
     def payload(value: object) -> tuple[str, str, str, str]:
-        if not isinstance(value, Report):
+        if type(value) is not ReleaseReportComposition:
             raise TypeError("Expected a release report")
         items = value.keys_only if kind == "keys_only" else value.bullets
         body, text = reports.facts_body(list(value.lines), list(items))
