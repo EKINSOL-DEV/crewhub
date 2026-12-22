@@ -12,7 +12,7 @@ it("finds every part of the section in the real docs/mcp.md", () => {
   expect(doc?.codex).toBe('[mcp_servers.crewhub]\ncommand = "crewhub"\nargs = ["mcp"]');
   expect(doc?.shared).toContain("Keep agent credentials on the shared machine");
   expect(doc?.shared).toContain("Replace the placeholder");
-  expect(doc?.template).toBe('[mcp_servers.crewhub_shared]\ncommand = "operator-provided-stdio-alias"');
+  expect(doc?.template).toBe('[mcp_servers.crewhub_shared]\ncommand = "operator-provided-stdio-command"');
   expect(doc?.verify).toContain("`me`");
   expect(doc?.verify).toContain("`show_ticket`");
   expect(doc?.key).toContain("agent-<name>.key");

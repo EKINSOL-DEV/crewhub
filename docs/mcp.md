@@ -30,14 +30,14 @@ args = ["mcp"]
 ## Mac client with a shared stack
 
 The owner must authorize the Mac and the operator must set up access. Keep agent credentials on the shared machine.
-Replace the placeholder with the local command alias your operator supplies.
+Replace the placeholder with the executable name or path your operator provides. A shell alias alone will not work.
 
-CrewHub does not install this alias. Once the alias is available on your Mac, add this entry to Codex.
+Once the executable is available on your Mac, add this entry to Codex.
 You do not need a local CrewHub instance.
 
 ```toml
 [mcp_servers.crewhub_shared]
-command = "operator-provided-stdio-alias"
+command = "operator-provided-stdio-command"
 ```
 
 ### Transport requirements
@@ -49,10 +49,10 @@ Keep the agent settings and credentials on the stack machine. Do not copy them t
 
 ### Verify the connection with reads
 
-Check the agent with `me` and a known shared ticket with `show_ticket`. Stop if either differs from
+Select the shared entry in Codex. Check the agent with `me` and a known shared ticket with `show_ticket`. Stop if either differs from
 what you expect. Listing tools alone cannot verify the connection.
 
-1. Select the shared entry. `crewhub mcp --list-tools` prints the bundled catalogue and exits. MCP `tools/list`
+1. `crewhub mcp --list-tools` prints the bundled catalogue and exits. MCP `tools/list`
    discovers tools over stdio. Neither contacts the API or verifies which stack will answer.
 2. Call `me` and compare `principal.id`, `principal.kind` and `principal.role` with the designated agent. Stop
    on a mismatch. The role alone does not establish write access.
@@ -106,7 +106,7 @@ before deciding whether any action remains.
 ### Move or retire a client
 
 For a dedicated Mac mini, have the operator provision that device separately. Reuse the client entry with its
-provisioned alias, leave all CrewHub credentials in place on the stack machine and repeat the read checks.
+provisioned executable, leave all CrewHub credentials in place on the stack machine and repeat the read checks.
 When retiring a device, disconnect its session, remove its client entry and have the operator revoke its
 transport access. The operator revokes an unused agent credential or rotates it on the stack machine if needed.
 After rotation, verify the expected identity again with `me`.
