@@ -226,6 +226,10 @@ def _inline(nodes: list[Node]) -> list[str]:
         for mark in want[keep:]:
             if mark == "link":
                 open_link[0] = link_now
+                while buf and not buf[-1]:
+                    buf.pop()
+                if buf and buf[-1].endswith("!"):  # `![` would start an image
+                    buf[-1] = buf[-1][:-1] + "\\!"
                 buf.append("[")
             else:
                 buf.append(_DELIMITER[mark])

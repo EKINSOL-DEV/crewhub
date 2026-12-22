@@ -43,7 +43,8 @@ def _ends_quote(state: StateBlock, line: int, _end: int, silent: bool) -> bool:
     CommonMark would continue the quoted paragraph (a lazy continuation), and the stored document
     could not tell the author's words from the quoted ones. The parser asks this rule (`silent`)
     about exactly such a line; a table asks the same rules about its rows and is left alone. A deep
-    indent stays text and does not become a code block."""
+    indent is lowered to 3, so it makes no code block by itself; a line that starts a block (a list,
+    a heading, a fence) starts it."""
     if not silent or state.parentType != "blockquote":
         return False
     if state.sCount[line] - state.blkIndent > 3:
@@ -267,6 +268,19 @@ def _merge_text(nodes: list[Node]) -> None:
             i += 1
 
 
+def _plain(children: list[Token]) -> str:
+    """The words of an image description. Its source still holds the escapes, and storing those
+    would add new ones at every save."""
+    return "".join(
+        _plain(tok.children or [])
+        if tok.type == "image"
+        else " "
+        if tok.type in ("softbreak", "hardbreak")
+        else tok.content
+        for tok in children
+    )
+
+
 def _inline(children: list[Token]) -> list[Node]:
     out: list[Node] = []
     stack: list[dict[str, Any] | None] = []  # open marks; None for a link we refuse
@@ -327,9 +341,10 @@ def _inline(children: list[Token]) -> list[Node]:
             case "strong_close" | "em_close" | "s_close" | "link_close":
                 stack.pop()
             case "image":
-                # one token, alt text in `content`; anything but an attachment image is dropped
+                # one token, its words in the children; all but an attachment image is dropped
                 if profiles.IMAGE_SRC_RE.fullmatch(str(tok.attrGet("src") or "")):
-                    alt = profiles.CONTROL_RE.sub("", tok.content)[: profiles.MAX_ALT]
+                    alt = _plain(tok.children or [])
+                    alt = profiles.CONTROL_RE.sub("", alt)[: profiles.MAX_ALT]
                     attrs = {"src": str(tok.attrGet("src")), **({"alt": alt} if alt else {})}
                     out.append({"type": "image", "attrs": attrs})
                 else:

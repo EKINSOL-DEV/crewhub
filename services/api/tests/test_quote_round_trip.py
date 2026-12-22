@@ -29,6 +29,23 @@ def test_a_printed_quote_reads_back_as_the_same_document(markdown: str) -> None:
     assert markdown_to_sanitized(printed).doc == doc
 
 
+def test_a_link_right_after_an_exclamation_mark_keeps_its_words() -> None:
+    link = {"type": "link", "attrs": {"href": "https://example.com/a"}}
+    words = [
+        {"type": "text", "text": "done!"},
+        {"type": "text", "text": "ask @member-a", "marks": [link]},
+    ]
+    doc = {"type": "doc", "content": [{"type": "paragraph", "content": words}]}
+    assert markdown_to_sanitized(doc_to_markdown(doc)).doc == doc
+
+
+@pytest.mark.parametrize("words", ["shot_1 [a] *b* <c> &amp; `d`", "ends in \\\\", "wow!"])
+def test_an_image_description_does_not_change_when_it_is_saved_again(words: str) -> None:
+    image = {"src": "/api/attachments/at_0123456789AB/raw", "alt": words}
+    doc = {"type": "doc", "content": [{"type": "image", "attrs": image}]}
+    assert markdown_to_sanitized(doc_to_markdown(doc)).doc == doc
+
+
 @pytest.mark.parametrize("end", ["\n", "\r", "\r\n"])
 def test_a_line_end_inside_a_text_does_not_leave_the_quote(end: str) -> None:
     text = f"one{end}two"
