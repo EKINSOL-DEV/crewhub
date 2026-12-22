@@ -139,10 +139,11 @@ def unlink_link(home: Path, path: Path, starts: str) -> bool:
         os.close(parent)
 
 
-def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, delete: bool) -> list[str]:
+def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, delete: bool, links: bool = False) -> list[str]:
     """Walk the folder `dir_fd` (named `rel`, relative to its root) WITHOUT following links. `visit(rel_path, is_dir, is_link) -> bool` says whether the entry is
     owned (may be deleted). With `delete`, owned files are unlinked and a folder is removed when everything in it went; without it nothing changes. Returns the
-    relative paths that STAY (not owned, links, or folders that still hold such things); the walk and the delete are the same code, so the list is the truth."""
+    relative paths that STAY (not owned, links, or folders that still hold such things); the walk and the delete are the same code, so the list is the truth.
+    `links`: a link is an entry like a file: the link itself goes, never what it points to."""
     stays: list[str] = []
     with os.scandir(dir_fd) as it:
         entries = sorted(it, key=lambda e: e.name)
@@ -150,6 +151,10 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
         path = f"{rel}/{entry.name}" if rel else entry.name
         is_link = entry.is_symlink()
         is_dir = entry.is_dir(follow_symlinks=False)
+        if is_link and links and visit(path, is_dir, is_link):
+            if delete:
+                os.unlink(entry.name, dir_fd=dir_fd)
+            continue
         if is_link or not (is_dir or entry.is_file(follow_symlinks=False)) or not visit(path, is_dir, is_link):
             stays.append(path)
             continue
@@ -165,7 +170,7 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
         try:
             if delete:
                 os.fchmod(child, 0o700)  # a read-only release folder: write access back, on the descriptor
-            inner = walk_fd(child, path, visit, delete=delete)
+            inner = walk_fd(child, path, visit, delete=delete, links=links)
         finally:
             os.close(child)
         stays += inner
@@ -174,7 +179,7 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
     return stays
 
 
-def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool] | None = None, *, delete: bool = True) -> list[str]:
+def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool] | None = None, *, delete: bool = True, links: bool = False) -> list[str]:
     """Delete the folder `target` (a whole release, or the owned part of a data folder) through descriptors. `visit` None = everything in it. Returns what stays.
     The folder itself is removed too when nothing stays. A link on the way raises UnsafePath."""
     parent = open_chain(home, target.parent)
@@ -190,7 +195,7 @@ def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool]
         try:
             if delete:
                 os.fchmod(fd, 0o700)
-            stays = walk_fd(fd, "", visit or (lambda _p, _d, _l: True), delete=delete)
+            stays = walk_fd(fd, "", visit or (lambda _p, _d, _l: True), delete=delete, links=links)
         finally:
             os.close(fd)
         if delete and not stays:
@@ -449,8 +454,9 @@ class RealFs:
             os.close(parent)
 
     def rmtree(self, path: Path) -> None:
-        """Remove a folder THIS run made (a half-staged release): through descriptors, a link on the way refuses."""
-        rmtree_at(self.home, path)
+        """Remove a folder THIS run made (a half-staged release): through descriptors, a link on the way refuses. The links IN it go too (a venv has them:
+        with one left, the folder stays and the same release can never be staged again)."""
+        rmtree_at(self.home, path, links=True)
         fd = open_chain(self.home, path.parent)
         if fd is not None:
             try:

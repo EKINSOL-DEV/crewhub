@@ -759,6 +759,8 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
             fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
+            if fs.exists(new_rel):
+                deps.out(f"The half-made release could not be removed completely. Remove {new_rel} by hand before you try this release again.")
         _remove_assets(fs, work)
         if isinstance(exc, (cmd.Refused, service_extract.AssetsRefused)):
             raise cmd.Refused(str(exc)) from None

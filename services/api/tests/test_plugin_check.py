@@ -99,3 +99,7 @@ def test_without_a_database_the_plugins_themselves_are_still_judged(tmp_path: Pa
     assert check.main(asked) == 0
     add(tmp_path, "-notes", requires={"hooks": ">=9.0.0"}, sdk=2)
     assert check.main(asked) == 5
+
+
+def test_no_plugins_folder_is_no_plugins_as_at_the_start(tmp_path: Path) -> None:
+    assert check.main(["--plugins", str(tmp_path / "none"), "--no-database"]) == 0

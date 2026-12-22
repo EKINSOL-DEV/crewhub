@@ -59,3 +59,22 @@ def test_realfs_matches_the_interface_the_power_cut_test_runs(tmp_path: Path) ->
     assert fs.read_bytes(outside) == b"source" and fs.sha256(outside)
     fs.rmtree(a / "d")
     assert not fs.exists(a / "d")
+
+
+def test_a_refused_release_goes_completely_and_can_be_staged_again(tmp_path: Path) -> None:
+    """CL-915: a venv holds links. One that stayed kept the folder, and the retry then failed."""
+    fs = service_fs.RealFs(tmp_path)
+    python, shared = tmp_path / "python", tmp_path / "shared"
+    python.write_text("not ours")
+    shared.mkdir()
+    (shared / "note").write_text("not ours")
+    release = tmp_path / "releases/v2"
+    for _ in range(2):
+        (release / ".venv/bin").mkdir(parents=True)
+        (release / ".venv/lib").mkdir()
+        (release / ".venv/bin/python").symlink_to(python)
+        (release / ".venv/lib64").symlink_to("lib")
+        (release / "shared").symlink_to(shared)
+        fs.rmtree(release)
+        assert not release.exists()
+    assert python.read_text() == (shared / "note").read_text() == "not ours"
