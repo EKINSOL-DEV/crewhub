@@ -16,12 +16,15 @@ no write scope covers, as pairs (writer, table), and the tables of other databas
 their pins (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS (B3b) compares
 the closed automation actions with their declared governed effects, through helpers and triggers.
 REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
+FROZEN_TABLES verifies that three legacy tables have no row writers or new schema changes.
 """
 
 from __future__ import annotations
 
 import ast
 import dataclasses
+import hashlib
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable
@@ -244,6 +247,95 @@ def check_reference_tables(
         rows = conn.execute(f'SELECT id FROM main."{table}" ORDER BY id')  # noqa: S608
         if [row[0] for row in rows] != sorted(ids):
             problems.append(f"{table}: rows differ from the original seed")
+    return problems
+
+
+# Keep these three names independent of the catalogue. A missing declaration must fail.
+FROZEN_KEYS = {"agent_actions": "id", "remote_sessions": "session", "import_ledger": "source_key"}
+# A direct schema catalogue edit could also change one of these tables without
+# its name in the statement. In that case the frozen schema cannot be proven.
+_FROZEN_WRITE_TARGETS = frozenset(FROZEN_KEYS) | {"sqlite_master", "sqlite_schema"}
+# DROP TRIGGER and DROP INDEX can change the schema without naming their table.
+_FROZEN_OBJECTS = set(FROZEN_KEYS) | {
+    "uq_agent_actions_open_lane", "idx_agent_actions_lane", "idx_agent_actions_state",
+    "uq_action_client", "trg_agent_actions_ins", "trg_agent_actions_bound",
+    "trg_agent_actions_finished", "trg_agent_actions_del", "trg_action_client_bound",
+}
+# The DDL mentioning these objects, including validation triggers and foreign key
+# references, in statement order per core file. Migration 028 adds client_id and
+# 029 adds the two lease columns. The drain in 029 only reads the actions table.
+# Pin the complete statements so a rebuild cannot silently erase historical rows
+# while yielding exactly the same columns and empty tables on a new installation.
+_FROZEN_DDL = {
+    "001_init.sql": "949fe514212ef98e16141dabc3e6322455fcbb2575c6b38ccc3ca85c5415777f",
+    "024_agents_schema.sql": "67f92a719cf2ffb12088b03ea3e59dfc6aaab422c115284fe754bed1f357962f",
+    "028_admin_scope.sql": "509e44460333689c837fe8c948154b378228828a3b3268143030eb515e52b43a",
+    "029_action_lease_boot.sql": "ae670f1ae17e5af7a234c594fced70b2e495ca5839e0c1a988afebafa6df54c7",
+    "082_remote_sessions.sql": "a8850e3985fd05635de5853ed6127b0c2002b7f75e55250bed17a651a9738eef",
+}
+
+
+def _frozen_ddl(sql: str) -> set[str]:
+    words = ws.sqlite_words(sql.lstrip("\ufeff"))
+    if not words or words.split(maxsplit=1)[0].upper() not in ws.DDL_VERBS:
+        return set()
+    return _FROZEN_OBJECTS.intersection(re.findall(r"\w+", words.lower()))
+
+
+def check_frozen_migrations(migrations: Iterable[tuple[str, str]]) -> list[str]:
+    """Include plugin migrations and transient writes, even a trigger dropped before startup."""
+    problems = []
+    history: dict[str, list[str]] = {}
+    for path, script in migrations:
+        for sql in statements(script):
+            for _, table in sorted(ws.write_targets(sql)):
+                if table in _FROZEN_WRITE_TARGETS:
+                    problems.append(f"{table}: migration write in {path}")
+            if _frozen_ddl(sql):
+                history.setdefault(path, []).append(ws.strip_comments(sql).strip())
+    for path in sorted(history.keys() | _FROZEN_DDL.keys()):
+        ddl = "\0".join(history.get(path, []))
+        if hashlib.sha256(ddl.encode()).hexdigest() != _FROZEN_DDL.get(path):
+            problems.append(f"{path}: unexpected or missing frozen schema DDL")
+    return problems
+
+
+def check_frozen_tables(fresh: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
+    """Check only the freshly migrated scratch schema. Older databases may contain records."""
+    problems = []
+    tables = _FROZEN_WRITE_TARGETS
+    for writer, hits in sorted(cws.governed_sites(scanner, tables, {}).items()):
+        for table in sorted(hits):
+            problems.append(f"{table}: application writer {writer}")
+    for writer, unit in sorted(scanner.funcs.items()):
+        for sql in sorted(unit.ddl):
+            for name in sorted(_frozen_ddl(sql)):
+                problems.append(f"{name}: application schema change in {writer}")
+    # Include every trigger chain even when no application function starts it.
+    for source, hits in sorted(cws.trigger_closure(fresh, tables).items()):
+        for table in sorted(hits):
+            problems.append(f"{table}: trigger write from {source}")
+    for table, key in FROZEN_KEYS.items():
+        declaration = cat.EXEMPT.get(table)
+        if declaration is None or key not in declaration.columns:
+            problems.append(f"{table}: missing frozen table declaration")
+            continue
+        # A cascade or SET action writes the child even without a SQL trigger.
+        for fk in fresh.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (table,)):
+            if any(action not in ("NO ACTION", "RESTRICT") for action in (fk[5], fk[6])):
+                problems.append(f"{table}: mutating foreign key from {fk[2]}")
+        columns = fresh.execute(
+            "SELECT name, type, pk, hidden FROM pragma_table_xinfo(?, 'main') ORDER BY cid", (table,)
+        )
+        types = {"expected_revision": "INTEGER", "attempt": "INTEGER", "lease_boot_expires": "REAL"}
+        expected = [
+            (name, types.get(name, "TEXT"), int(name == key), 0) for name in declaration.columns
+        ]
+        if [tuple(row) for row in columns] != expected:
+            problems.append(f"{table}: unexpected frozen columns or primary key")
+            continue
+        if fresh.execute(f'SELECT 1 FROM main."{table}" LIMIT 1').fetchone():
+            problems.append(f"{table}: unexpected rows on a fresh install")
     return problems
 
 
@@ -662,6 +754,8 @@ def main() -> int:
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
         "WRITE_INVENTORY": inventory(conn, scanner),
         "REFERENCE_TABLES": check_reference_tables(conn, scanner, reference_migrations()),
+        "FROZEN_TABLES": check_frozen_tables(conn, scanner)
+        + check_frozen_migrations(reference_migrations()),
         "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
         "BITES": _bites(conn, core, owner) + roads.bites(),
     }

@@ -215,6 +215,9 @@ class Fn:
     holds: bool = False  # opens a transaction or a connection write itself
     calls: set[str] = field(default_factory=set)  # bare names of everything it calls
     takes_tx: bool = False
+    # Keep resolved schema changes separate from row writes. The frozen-table check
+    # also needs to see DDL such as a DROP, rename or temporary trigger.
+    ddl: set[str] = field(default_factory=set)
 
     @property
     def ident(self) -> str:
@@ -1211,6 +1214,7 @@ class Scanner:
         elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
             return
         elif verb in DDL_VERBS:
+            unit.ddl.add(text)
             temp_target = re.match(
                 r"CREATE\s+TEMP(?:ORARY)?\s|DROP\s+\w+\s+(?:IF\s+EXISTS\s+)?temp\.", text, re.I
             )

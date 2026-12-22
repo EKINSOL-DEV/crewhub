@@ -111,6 +111,14 @@ It rejects application writers, writes through triggers and foreign key actions 
 change a name. Any new name or writer requires a fresh review. This exemption covers only
 the names. Operations such as creating an owner request keep their own checks.
 
+**Legacy tables without writers.** Audit and inventory still read old `agent_actions` records after
+the executor was removed. Remote work sessions were retired, leaving `remote_sessions` in the
+schema. The import ledger (`import_ledger`) is currently unused. Existing rows can stay in all
+three. The inventory checks a fresh in-memory schema for empty tables, their original columns
+and keys, triggers and foreign key actions. It checks application and migration SQL for new
+writes or schema changes, including changes later undone in the same migration. Introducing a
+writer requires a new review of the affected table. The check never opens an installed database.
+
 **Turning it off (no new image).** Set `CHL_WRITE_JOURNAL=off` for the API (`compose.yaml` passes it on: put it in the env file or the shell
 that starts compose, then recreate the api service). Any other value, or none, leaves it on. It is read at every write, but a running container
 keeps the environment it was created with, so in practice it takes effect at the **next start** of the api container.

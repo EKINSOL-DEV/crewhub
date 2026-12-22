@@ -139,6 +139,29 @@ EXEMPT: dict[str, Exempt] = {
     "delivery_reasons": Exempt(
         "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)
     ),
+    # FROZEN_TABLES requires the original schema history and no path that writes a row.
+    # Existing installations may retain records. No installation data is inspected.
+    "agent_actions": Exempt(
+        "Migration 055 retired the executor. Audit and inventory still read old actions.",
+        (
+            "id", "kind", "lane_id", "target_agent_id", "params", "params_hash",
+            "expected_revision", "state", "requested_by", "delegation_id", "ticket_id",
+            "confirmed_by", "confirmed_at", "quiet_by", "quiet_at", "crons", "executor",
+            "attempt", "attempt_id", "lease_until", "before", "after", "result", "created_at",
+            "finished_at", "client_id", "lease_boot_expires", "lease_boot_id",
+        ),
+    ),
+    "remote_sessions": Exempt(
+        "Remote work sessions were retired. The table from migration 082 remains.",
+        (
+            "session", "host_id", "alias", "label", "state", "problem", "task_id", "added_by",
+            "added_at", "verified_at",
+        ),
+    ),
+    "import_ledger": Exempt(
+        "The legacy import ledger from migration 001 is currently unused.",
+        ("source_key", "ticket_id", "checksum", "imported_at"),
+    ),
 }  # fmt: skip
 
 # A plugin's own tables (the migrations of `plugins/<id>/migrations`): each is named `p_<id>_...`
@@ -237,7 +260,6 @@ PLUGIN_TABLES: dict[str, Exempt] = {
 # forgotten.
 PENDING: frozenset[str] = frozenset(
     {
-        "agent_actions",
         "agent_keys",
         "agent_lanes",
         "agent_login_state",
@@ -275,7 +297,6 @@ PENDING: frozenset[str] = frozenset(
         "host_tasks",
         "host_tools",
         "hosts",
-        "import_ledger",
         "inventory_files",
         "labels",
         "lane_alerts",
@@ -316,7 +337,6 @@ PENDING: frozenset[str] = frozenset(
         "reader_reads",
         "release_tickets",
         "releases",
-        "remote_sessions",
         "restriction_events",
         "report_comments",
         "report_revisions",
