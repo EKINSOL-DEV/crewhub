@@ -1,6 +1,7 @@
 """CL-887: signal handling, request drain and app shutdown use one server's deadline."""
 
 import signal
+import threading
 import socket
 from types import SimpleNamespace
 from typing import cast
@@ -244,9 +245,14 @@ def test_nothing_changes_when_no_thread_is_left(ending):
 
 
 def test_an_idle_login_thread_is_not_a_job(monkeypatch, caplog):
-    pools: list[object] = []
-    monkeypatch.setattr(shutdown, "_pools", pools)
+    every, before = threading.enumerate, set(threading.enumerate())
+    # An earlier test can have left a thread of its own: only the one made here counts.
+    monkeypatch.setattr(
+        serve.threading, "enumerate", lambda: [t for t in every() if t not in before]
+    )
+    monkeypatch.setattr(shutdown, "_pools", [])
     shutdown.process_pool(1, "login").submit(int).result()
+    assert len(serve._jobs()) == 1
     clock = ShutdownClock(hold_database=lambda _: True)
     serve.end_itself(clock, failed=False, leave=pytest.fail)
     assert not caplog.records
