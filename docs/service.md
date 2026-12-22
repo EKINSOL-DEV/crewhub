@@ -206,6 +206,11 @@ If a watcher is missing after an older updater reported success, run `crewhub se
 
 **What the update checks.** The updater waits for shutdown before checking that the ports are free. On Linux it waits up to 30 seconds for the systemd service to be inactive and its main process to exit. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled for up to 95 seconds on macOS and 60 seconds on Linux); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
 
+**A plugin that the new release would not run stops the update (CL-915).** After building the new release and before stopping anything, the update asks it to judge the plugins against your database
+([what does not fit](plugins.md#a-plugin-that-no-longer-fits-is-left-out)). If one does not fit, the update is refused: it names the plugin, the reason and what to do, removes the new release's folder and leaves the old one running. There is no option to go on without the plugin.
+For a plugin crewhub ships itself that clashes with tables kept from a removed plugin, it names the kept tables that are in the way.
+An older `crewhub` that updates to the first release with this check does not ask yet; the new release then leaves the plugin out when it starts.
+
 **`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
 The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh
 the install's own `crewhub` wrapper and its inventory record without restarting the service or changing units or plists. It leaves unfamiliar wrappers alone.

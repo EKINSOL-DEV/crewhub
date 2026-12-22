@@ -2,7 +2,7 @@
 
 THE ORDER (the coordinator's: stop, backup, migrate, flip ONE pointer, start; every name below is a STEP in `UPDATE_STEPS`, and the code calls `step(name)` at each boundary):
 (1) refuse early; VERIFY the signed release (`service_extract`: SHA256SUMS signed by the key pinned at install, the tarball's digest, slice 2's member check) and EXTRACT it
-into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
+into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched), and ask it which plugin it would not run (CL-915); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
 launcher refuses every ordinary start from here), the units are stopped, BOTH ports must refuse connections, the owner lock is TAKEN; (3) BACKUP: a verified archive and a
 one-run proof, made DURABLE (files and folder) before the migration is journaled (no verified archive: nothing changed, the old release starts again); (4) MIGRATE through the
 launcher's CANDIDATE mode (the one-shot token, the inherited lock; it never listens), then `integrity_check` and the schema must be the new release's; (5) COMMIT: the ONE pointer
@@ -657,6 +657,33 @@ def _fetch_latest(cmd, deps, lay, manifest: dict) -> tuple[Path, Path] | None:  
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ update
+PLUGIN_CHECK = "crewhub-plugin-check: "  # how the check begins each of its lines
+PLUGIN_CHECK_S = 120
+PLUGIN_CHECK_NO_START = 4  # its exit code for "this version would not start at all"
+
+
+def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
+    """CL-915: ask the NEW release, with its own python, which plugin it would not run, while the old one still serves. It reads the live database read-only and runs no plugin. Anything
+    but a clean answer refuses the update: after the migration there is no way back but a restore. No database yet: nothing is kept, so there is nothing to clash with.
+    `-I -B`: the caller's environment does not count, and nothing is written into the release (its tree was hashed)."""
+    dbfile = lay.xs / "state" / "crewhub.db"
+    if not deps.fs.exists(dbfile):
+        return
+    argv = [str(release / ".venv" / "bin" / "python"), "-I", "-B", "-m", "crewhub_loops.plugins.check", "--no-offer", "--plugins", str(release / "plugins"), "--db", str(dbfile)]
+    env = {"HOME": str(lay.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    try:
+        done = deps.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PLUGIN_CHECK_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise cmd.Refused("the new release could not check the plugins; the old release still runs and nothing was changed") from None
+    said = [line.removeprefix(PLUGIN_CHECK) for line in f"{done.stdout}\n{done.stderr}".splitlines() if line.startswith(PLUGIN_CHECK)]
+    if done.returncode != 0:
+        why = "".join(f"\n    {line}" for line in said) or f" its check of the plugins ended with exit code {done.returncode}"
+        what = "would not start here" if done.returncode == PLUGIN_CHECK_NO_START else "would not run every plugin"
+        raise cmd.Refused(f"the update is refused, because the new release {what}:{why}\nThe old release still runs and nothing was changed.")
+    for line in said:
+        deps.out(line)
+
+
 def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     if getattr(args, "latest", False):
         if args.tarball is not None:
@@ -720,6 +747,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         version, commit = service_extract.extract_release(fs, verified, new_rel, tag)
         _check_support(cmd, deps, lay, new_rel, manifest["port"])
         deps.build(new_rel, uv)
+        _check_plugins(cmd, deps, lay, new_rel)
         tree = deps.tree_hash(new_rel)
         service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
         if lay.names.darwin:

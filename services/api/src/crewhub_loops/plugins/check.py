@@ -20,6 +20,14 @@ from crewhub_loops.db.migrate import EXIT_SCHEMA_NEWER, SchemaNewer, check_opene
 from crewhub_loops.plugins import loader
 from crewhub_loops.plugins.errors import PluginError
 
+# what to do, for the reasons whose sentence does not say it (the others say what to rename)
+_NEWER = "install a version of the plugin made for this version of crewhub"
+_STEP = {
+    "hook_version": _NEWER,
+    "sdk_version": _NEWER,
+    "requires_left_out": "solve that plugin first",
+}
+
 EXIT_CANNOT_LOOK = 2
 EXIT_WOULD_NOT_START = 4
 EXIT_LEFT_OUT = 5
@@ -48,15 +56,18 @@ def _open(path: Path) -> sqlite3.Connection:
 
 
 def report(
-    directory: Path, removed: set[str], kept: list[str], accepted: Sequence[str]
+    directory: Path, removed: set[str], kept: list[str], accepted: Sequence[str], offer: bool = True
 ) -> tuple[int, list[str]]:
-    """The exit code and the lines to print."""
+    """The exit code and the lines to print. `offer`: name `--leave-out` as a way to go on."""
     try:
         found, left_out = loader.judge(directory, removed, kept)
         loader.refuse_unloadable(found, removed)
     except PluginError as exc:
         return EXIT_WOULD_NOT_START, [f"this version would not start: {exc}"]
     lines = [f"{p.message} [{'accepted' if p.id in accepted else p.reason}]" for p in left_out]
+    lines += [
+        f"plugin {p.id}: what to do: {_STEP[p.reason]}" for p in left_out if p.reason in _STEP
+    ]
     out = {p.id for p in left_out}
     runs = {m.id for _, m in found}
     lines += [
@@ -65,9 +76,10 @@ def report(
         if i not in out
     ]
     if out - set(accepted):
-        # an ID may begin with a dash, and would then read as an option of its own
-        flags = " ".join(f"--leave-out{'=' if i[0] == '-' else ' '}{i}" for i in sorted(out))
-        lines.append(f"to go on without {'it' if len(out) == 1 else 'them'}: {flags}")
+        if offer:
+            # an ID may begin with a dash, and would then read as an option of its own
+            flags = " ".join(f"--leave-out{'=' if i[0] == '-' else ' '}{i}" for i in sorted(out))
+            lines.append(f"to go on without {'it' if len(out) == 1 else 'them'}: {flags}")
         return EXIT_LEFT_OUT, lines
     lines.append(f"plugins: {len(found)} fit this version, {len(out)} left out")
     return 0, lines
@@ -87,6 +99,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[],
         metavar="ID",
         help="this plugin may be left out (repeat for more)",
+    )
+    parser.add_argument(
+        "--no-offer",
+        action="store_true",
+        help="do not name --leave-out as a way to go on (`crewhub service update` has none)",
     )
     args = parser.parse_args(argv)
     directory, database = args.plugins, args.db
@@ -108,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 removed, kept = read_kept(conn)
             finally:
                 conn.close()
-        code, lines = report(directory, removed, kept, args.leave_out)
+        code, lines = report(directory, removed, kept, args.leave_out, not args.no_offer)
     except SchemaNewer as exc:
         code, lines = EXIT_SCHEMA_NEWER, [str(exc)]
     except (OSError, sqlite3.Error) as exc:

@@ -97,10 +97,15 @@ def refuse_recorded_overlap(
         for r in recorded:
             if migrations.prefixes_overlap(a, r):
                 pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
+                advice = f": {_rename(a)}{_NEW_NAME}"
+                if a in SHIPPED_PLUGINS:  # nobody can rename one of ours
+                    advice = (
+                        f". crewhub ships {a} itself, so a new name is no way out:"
+                        f" the kept tables {pr}... are in the way"
+                    )
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
-                    f" a plugin that was installed here before and keeps its tables:"
-                    f" {_rename(a)}{_NEW_NAME}",
+                    f" a plugin that was installed here before and keeps its tables{advice}",
                     reason="prefix_overlap",
                     plugin=a,
                 )

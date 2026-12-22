@@ -37,6 +37,11 @@ def test_the_check_names_what_the_start_would_leave_out(
     code, said = asks(tmp_path, db)
     assert code == 5 and f"[{reason}]" in said and f"--leave-out {plugin_id}" in said
     assert [(p.id, p.reason) for p in load(tmp_path, db).left_out] == [(plugin_id, reason)]
+    # an update cannot go on without it: no offer, and every reason says what to do
+    lines = check.report(tmp_path, set(), ["notes"], (), offer=False)[1]
+    assert "--leave-out" not in str(lines) and (
+        "rename the" in str(lines) or "install a" in str(lines)
+    )
     # named on purpose: go on
     assert asks(tmp_path, db, plugin_id)[0] == 0
 
@@ -46,6 +51,8 @@ def test_the_check_says_when_the_new_version_would_not_start(tmp_path: Path, db:
     add(tmp_path, "git")  # one of ours: naming it does not help
     code, said = asks(tmp_path, db, "git")
     assert code == 4 and "would not start" in said
+    # what is in the way, and no advice that nobody can follow
+    assert "the kept tables p_git_tools_... are in the way" in said and "rename" not in said
 
 
 def test_the_check_sees_what_stops_a_start_without_running_a_plugin(
