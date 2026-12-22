@@ -5,9 +5,11 @@ this FILE from `source/`, because the installed program may be incomplete then."
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 TMP = ".copy-in-progress.tmp"
+LOCKED_S = 30
 
 
 class CopyFailed(Exception):  # noqa: N818
@@ -52,12 +54,24 @@ def copy(database: Path, final: Path, *, if_damaged: Path | None = None) -> Path
     never piles up. The caller keeps a second copy away (a lock). Damage in the database itself
     raises `Damaged`, or makes the copy under the name `if_damaged`."""
     tmp = final.parent / TMP
+    locked_since: float | None = None
+
+    def waiting(status: int, _remaining: int, _total: int) -> None:
+        # Python itself tries again for ever. A copy that goes on is never stopped here.
+        nonlocal locked_since
+        if status not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            locked_since = None
+        elif locked_since is None:
+            locked_since = time.monotonic()
+        elif time.monotonic() - locked_since > LOCKED_S:
+            raise TimeoutError(f"another program keeps the database locked, for {LOCKED_S} s now")
+
     _remove_half(final.parent)
     try:
         tmp.touch(mode=0o600, exist_ok=False)
         source, target = read_only(database), sqlite3.connect(tmp)
         try:
-            source.backup(target)
+            source.backup(target, progress=waiting)
             if is_whole(target):
                 target.execute("PRAGMA journal_mode = DELETE")  # one file: put back by a plain copy
             elif is_whole(source):
