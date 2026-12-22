@@ -267,6 +267,25 @@ def _automations_observed(event_type: str) -> None:
     dispatcher's view (`Observation.mismatches`) before step 14 lets the dispatcher decide."""
 
 
+def _with_automation_observer(
+    regs: list[Registration], rank: int | None, genuine: bool
+) -> list[Registration]:
+    """The existing observer and the built-in decision use a single feature switch.
+
+    Keep the observer alone on installations without a package. A removed or unavailable
+    feature has no rank. Never combine a third-party registration with the observer.
+    """
+    if rank is None:
+        return regs
+    if genuine:
+        for index, reg in enumerate(regs):
+            if reg.feature_id == AUTOMATIONS_ID:
+                regs[index] = replace(reg, impls=(*reg.impls, _automations_observed))
+                return regs
+    regs.append(Registration(AUTOMATIONS_ID, (_automations_observed,), rank))
+    return regs
+
+
 def report_observer(services: Mapping[str, object]) -> Callable[[], None]:
     """What the loader calls ONCE when the server stops: the observation as one INFO line. In
     memory only (no table, no route); never raises, the log call included."""
@@ -454,7 +473,7 @@ def prepare(
     for _, manifest in ordered:  # every route check, before anything is published or migrated
         ctx = contexts[manifest.id]
         refuse_routes(loader_state.of(ctx).reviewed, ctx)
-    regs.append(Registration(AUTOMATIONS_ID, (_automations_observed,), graph.ranks[AUTOMATIONS_ID]))
+    _with_automation_observer(regs, graph.ranks.get(AUTOMATIONS_ID), AUTOMATIONS_ID in isolated)
     registry = Registry(SPECS)
     refused: HookRegistrationError | None = None
     try:
@@ -536,10 +555,11 @@ def _discard(
     refused: HookRegistrationError | None = None
     try:
         scratch.publish(
-            [
-                registration(ctx, reviewed, rank, impls=impls),
-                Registration(AUTOMATIONS_ID, (_automations_observed,), 0),
-            ]
+            _with_automation_observer(
+                [registration(ctx, reviewed, rank, impls=impls)],
+                0,
+                manifest.id == AUTOMATIONS_ID,
+            )
         )
     except HookRegistrationError as exc:
         refused = exc

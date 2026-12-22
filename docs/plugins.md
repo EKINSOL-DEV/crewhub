@@ -238,9 +238,9 @@ A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
-**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.5.0`.
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.6.0`.
 
-Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version gives `invalid_manifest`. An ID such as `release` or `release-report-extra` overlaps the built-in `release-report` prefix and stops startup with `prefix_overlap`. Resolve collisions before upgrading. Keep existing plugin data intact.
+Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version gives `invalid_manifest`. An ID such as `release` or `release-report-extra` overlaps the built-in `release-report` prefix and stops startup with `prefix_overlap`. The same applies to IDs such as `automations-extra` that overlap the new `automations` package. Resolve collisions before upgrading. Keep existing plugin data intact.
 
 The loader calls a synchronous `register(ctx)` once per plugin. It must return `None`. An async function, generator or return value fails registration. During registration, `ctx.hooks.register(fn)` collects marked functions for validation. The loader rejects unknown hooks, invalid arguments, duplicate implementations, coroutines and core-only phases or wrappers. Registration closes as soon as the function returns.
 
@@ -271,8 +271,13 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 | `delivery_check` | collect | check a queued notification | reserved for `watchdog-nudge` comparison |
 | `compose_nudge` | collect | choose recipients and wording | reserved for `watchdog-nudge` comparison |
 | `compose_release_report` | collect | format a release summary | reserved for `release-report`, registered only |
+| `plan_automations` | collect | compare a proposed rule plan for one event | reserved for `automations`, offline comparison only |
 
-Registration does not switch either feature over. Core still sends notifications and creates release reports. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+Core still sends notifications, creates release reports and runs automations. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+
+The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still owns both switches, transaction limits, savepoints and deduplication.
+
+The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 

@@ -148,7 +148,7 @@ def _may_switch_scheduled(reader: Reader, view: ProjectView, project_id: str) ->
 
 
 def _plugins(registry: PluginRegistry) -> list[Installed]:
-    """The installed plugins that are PLUGINS: CL-859 R1a, the two bundled built-ins are the
+    """The installed plugins that are PLUGINS: CL-859 R1a, the bundled built-ins are the
     existing built-in entries (one switch, one card), never a second entry of the plugin list."""
     return [i for i in registry.list() if i.manifest.id not in BUNDLED_BUILT_INS]
 
@@ -217,6 +217,7 @@ def _project_switches(
     the predicates. A switch with no state was never set: its default, revision 0, no actor."""
     states = store.read(reader, project_id, {i.manifest.id for i in _plugins(registry)})
     available = _available(registry)
+    sdks = _sdks(registry)
     out: list[CatalogueEntry] = []
     may = _may_switch_feature(reader, view, project_id)
     for feature in features.REGISTRY.values():
@@ -230,11 +231,7 @@ def _project_switches(
             None if s is None else s.updated_at,
             None if s is None else s.updated_by,
         )
-        out.append(
-            _feature_entry(
-                shown, "project", _PROJECT_FEATURE_ROUTE, available, may, _sdks(registry)
-            )
-        )
+        out.append(_feature_entry(shown, "project", _PROJECT_FEATURE_ROUTE, available, may, sdks))
     for entry_id, system, label, route, may_switch in (
         (
             AUTOMATIONS_ID,
@@ -260,6 +257,7 @@ def _project_switches(
                 route,
                 available,
                 may_switch(reader, view, project_id),
+                sdks.get(entry_id),
             )
         )
     may_plugin = _may_switch_plugin(reader, view, project_id)
@@ -308,6 +306,7 @@ def _settings_entry(
     route: str,
     available: Mapping[str, str],
     can_change: bool | None,
+    sdk: int | None,
 ) -> CatalogueEntry:
     return CatalogueEntry(
         id=entry_id,
@@ -321,7 +320,7 @@ def _settings_entry(
         revision=0 if state is None else state.revision,
         updated_at=None if state is None else state.updated_at,
         updated_by=None if state is None else state.updated_by,
-        meta=built_in_meta(entry_id, available),
+        meta=built_in_meta(entry_id, available, sdk),
         write_route=route,
         can_change=can_change,
     )

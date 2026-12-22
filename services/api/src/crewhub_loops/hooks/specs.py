@@ -89,11 +89,27 @@ COMPOSE_RELEASE_REPORT = HookSpec(
         " implementation may register this hook."
     ),
 )
+PLAN_AUTOMATIONS = HookSpec(
+    "plan_automations",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.AutomationDecision,
+    scope=Scope.PROJECT,
+    declared_only=True,
+    doc=(
+        "Compare one event against up to 50 enabled automation rules. Only the bundled"
+        " automations package may implement this hook. AutomationFacts uses per-call"
+        " references and condition identifiers. Return the ordered rule indices, results"
+        " and one boolean per action of each matching rule. Core validates the entire plan."
+        " Quiet detection, action content and execution stay in core."
+    ),
+)
 DECISION_SPECS = (
     ON_OBSERVATION,
     ON_PLANNED_SCAN,
     DELIVERY_CHECK,
     COMPOSE_NUDGE,
     COMPOSE_RELEASE_REPORT,
+    PLAN_AUTOMATIONS,
 )
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS, *DECISION_SPECS)

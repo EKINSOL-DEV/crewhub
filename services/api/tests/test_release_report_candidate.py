@@ -140,7 +140,7 @@ def test_the_program_package_alone_is_genuine_and_collection_defaults_to_closed(
     assert bundled.is_bundled(PACKAGE, manifest)
     with monkeypatch.context() as override, pytest.raises(PluginError) as refused:
         override.setattr(bundled, "program_plugins_dir", lambda: PACKAGE.parent / "other")
-        loader.discover_plugins(PACKAGE.parent)
+        loader.discover_plugins(PACKAGE.parent, {"automations"})
     assert (refused.value.reason, refused.value.plugin) == ("reserved_id", FEATURE)
     ctx = bare(manifest)
     with pytest.raises(PluginError, match="compose_release_report is not open") as closed:
@@ -200,12 +200,16 @@ def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
 
     monkeypatch.setattr(loader, "read_manifest", guarded)
     found = loader.discover_plugins(PACKAGE.parent, {FEATURE})
-    assert found.genuine == {"watchdog-nudge"}
+    assert found.genuine == {"automations", "watchdog-nudge"}
     assert FEATURE not in {m.id for _, m in found}
     bundled.require_present(found.genuine, ())
     removed = bundled.Removal(FEATURE, "admin", STAMP, "removed", 1)
     states = bundled.builtin_states(found.genuine, {FEATURE: removed}, {})
-    assert [(b.id, b.state) for b in states] == [(FEATURE, "removed"), ("watchdog-nudge", "ok")]
+    assert [(b.id, b.state) for b in states] == [
+        ("automations", "ok"),
+        (FEATURE, "removed"),
+        ("watchdog-nudge", "ok"),
+    ]
 
 
 def prepare_report(db: Database) -> hook_load.Prepared:

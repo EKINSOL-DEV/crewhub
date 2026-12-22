@@ -647,9 +647,22 @@
       "reverse": true,
       "scope": "installation",
       "status": "called"
+    },
+    {
+      "args": [
+        "facts"
+      ],
+      "doc": "Compare one event against up to 50 enabled automation rules. Only the bundled automations package may implement this hook. AutomationFacts uses per-call references and condition identifiers. Return the ordered rule indices, results and one boolean per action of each matching rule. Core validates the entire plan. Quiet detection, action content and execution stay in core.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "plan_automations",
+      "result": "AutomationDecision",
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
     }
   ],
-  "version": "2.5.0",
+  "version": "2.6.0",
   "views": {
     "Allow": {
       "base": "DeliveryAnswer",
@@ -657,6 +670,147 @@
       "fields": {},
       "kw_only": true,
       "order": []
+    },
+    "AutomationAction": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "kind": {
+          "required": true,
+          "type": "str"
+        },
+        "skill": {
+          "required": true,
+          "type": "int | None"
+        },
+        "target": {
+          "required": true,
+          "type": "int | None"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "kind",
+        "target",
+        "skill"
+      ]
+    },
+    "AutomationDecision": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "rules": {
+          "required": true,
+          "type": "tuple[tuple[int, str, tuple[bool, ...]], ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "rules"
+      ]
+    },
+    "AutomationFacts": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "agents": {
+          "required": true,
+          "type": "tuple[tuple[int, bool, bool, bool, bool], ...]"
+        },
+        "allowed_labels": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "conditions": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "creator": {
+          "required": true,
+          "type": "int | None"
+        },
+        "people": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "rules": {
+          "required": true,
+          "type": "tuple[AutomationRule, ...]"
+        },
+        "skills": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "ticket_labels": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "ticket_open": {
+          "required": true,
+          "type": "bool"
+        },
+        "waiting_on": {
+          "required": true,
+          "type": "int | None"
+        },
+        "waiting_on_person": {
+          "required": true,
+          "type": "bool"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "conditions",
+        "rules",
+        "allowed_labels",
+        "ticket_labels",
+        "agents",
+        "skills",
+        "people",
+        "creator",
+        "waiting_on",
+        "waiting_on_person",
+        "ticket_open"
+      ]
+    },
+    "AutomationRule": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "actions": {
+          "required": true,
+          "type": "tuple[AutomationAction, ...]"
+        },
+        "filters": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        },
+        "has_checklist": {
+          "required": true,
+          "type": "bool"
+        },
+        "position": {
+          "required": true,
+          "type": "int"
+        },
+        "stop_after": {
+          "required": true,
+          "type": "bool"
+        },
+        "when": {
+          "required": true,
+          "type": "tuple[int, ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "position",
+        "when",
+        "filters",
+        "actions",
+        "stop_after",
+        "has_checklist"
+      ]
     },
     "ComposeInput": {
       "base": null,

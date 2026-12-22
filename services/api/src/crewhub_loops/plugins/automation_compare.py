@@ -1,0 +1,192 @@
+"""Offline comparison of the automation planner with the host's decision for one event.
+
+The caller supplies the same enabled rules and fresh event, ticket and project views the
+runner uses. The package sees call-local references and equality conditions only. An answer
+contains no action payload and can never be passed to the host's action writer.
+"""
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
+
+from crewhub_loops.domain import automation_run, automations
+from crewhub_loops.domain.tx import Tx
+from crewhub_loops.hooks.nudge_views import (
+    AutomationAction,
+    AutomationDecision,
+    AutomationFacts,
+    AutomationRule,
+)
+
+Comparison = Literal["match", "difference", "refused", "unavailable", "malformed"]
+
+
+def _facts(
+    ordered: list[automations.RuleView],
+    event: automations.EventView,
+    ticket: automations.TicketView,
+    project: automations.ProjectView,
+) -> AutomationFacts:
+    # Each equality is represented by one local integer. Include only facts a rule
+    # references. Even when a project has many labels, size depends on the rules alone.
+    current = {
+        "type": event.type,
+        "from": event.from_status,
+        "to": event.to_status,
+        "in": event.quiet_in,
+        "minutes": event.quiet_minutes,
+        "to.kind": event.assignee_kind,
+        "to.role": event.assignee_role,
+        "by.id": event.actor_id,
+        "by.kind": event.actor_kind,
+        "kind": ticket.kind,
+        "priority": ticket.priority,
+        "template": ticket.template,
+        "madeBy.id": ticket.made_by_id,
+        "madeBy.kind": ticket.made_by_kind,
+    }
+    refs: dict[tuple[str, object], int] = {}
+
+    def ref(key: str, value: object) -> int:
+        return refs.setdefault((key, value), len(refs) + 1)
+
+    def criteria(data: dict[str, Any]) -> tuple[int, ...]:
+        items: list[int] = []
+        for field, value in data.items():
+            if isinstance(value, dict):
+                items.extend(ref(f"{field}.{k}", v) for k, v in value.items())
+            elif value is not None:
+                items.append(ref(field, value))
+        return tuple(items)
+
+    def action_of(action: dict[str, Any]) -> AutomationAction:
+        target = skill = None
+        kind = action["type"]
+        if kind == "add_label":
+            target = ref("label", action["label"])
+        elif kind in ("ask", "send_to"):
+            agent = project.lead_id if action["agent"] == automations.LEAD else action["agent"]
+            if agent is not None:
+                target = ref("agent", agent)
+            if action.get("skill") is not None:
+                skill = ref("skill", action["skill"])
+        elif kind == "ask_person" and action["person"] != automations.CREATOR:
+            target = ref("person", action["person"])
+        return AutomationAction(kind=kind, target=target, skill=skill)
+
+    rules = tuple(
+        AutomationRule(
+            position=r.position,
+            when=criteria(r.when),
+            filters=criteria(r.filters),
+            actions=tuple(action_of(a) for a in r.actions),
+            stop_after=r.stop_after,
+            has_checklist=r.id in ticket.checklists,
+        )
+        for r in ordered
+    )
+    creator = ref("person", ticket.made_by_id) if ticket.made_by_kind == "user" else None
+    waiter = ref("person", ticket.waiting_on) if ticket.waiting_on is not None else None
+
+    def present(field: str, values: frozenset[str]) -> tuple[int, ...]:
+        return tuple(index for (k, v), index in refs.items() if k == field and v in values)
+
+    labels = present("label", ticket.labels)
+    conditions = tuple(i for (k, v), i in refs.items() if k in current and v == current[k])
+    agents = tuple(
+        (i, a.enabled, a.role == "lead", a.external, a.in_project)
+        for (k, v), i in refs.items()
+        if k == "agent" and isinstance(v, str) and (a := project.agents.get(v)) is not None
+    )
+    return AutomationFacts(
+        conditions=conditions + labels,
+        rules=rules,
+        allowed_labels=present("label", project.labels),
+        ticket_labels=labels,
+        agents=agents,
+        skills=present("skill", project.skills),
+        people=present("person", project.people),
+        creator=creator,
+        waiting_on=waiter,
+        waiting_on_person=ticket.waiting_on_person,
+        ticket_open=ticket.open,
+    )
+
+
+def compare(
+    enabled: list[automations.RuleView],
+    event: automations.EventView,
+    ticket: automations.TicketView,
+    project: automations.ProjectView,
+    ask: Callable[[AutomationFacts], object],
+) -> Comparison:
+    """Compare every rule and action index, preserving the host's original input.
+
+    The caller has already checked the project switch. A skipped or failed targeted
+    read returns None. Never count that as parity, even for an empty plan.
+    """
+    try:
+        if len(enabled) > automations.PER_PROJECT or event.type not in automations.WHEN_TYPES:
+            return "refused"
+        ordered = sorted(enabled, key=lambda rule: rule.id)
+        index = {r.id: i for i, r in enumerate(ordered)}
+        if len(index) != len(ordered) or any(
+            not 1 <= len(r.actions) <= automations.ACTIONS_MAX
+            or any(automation_run._refused(a) is not None for a in r.actions)
+            for r in ordered
+        ):
+            return "refused"
+        facts = _facts(ordered, event, ticket, project)
+        expected = tuple(
+            (index[item.rule.id], item.result, tuple(a.verdict == "would" for a in item.actions))
+            for item in automations.plan(enabled, event, ticket, project)
+        )
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return "refused"
+    try:
+        reply = ask(facts)
+    except Exception:  # noqa: BLE001 - a failed comparison cannot fail the caller
+        return "unavailable"
+    if reply is None:
+        return "unavailable"
+    if type(reply) is not AutomationDecision:
+        return "malformed"
+    try:
+        reply.__post_init__()
+    except (AttributeError, TypeError, ValueError):
+        return "malformed"
+    return "match" if reply.rules == expected else "difference"
+
+
+def compare_candidate(
+    tx: Tx,
+    candidate: dict[str, Any],
+    skills_dir: Path,
+    ask: Callable[[AutomationFacts], object] | None,
+) -> Comparison | Literal["off", "paused"]:
+    """Offline equivalent of the runner's view construction, before it executes any action.
+
+    No caller is installed in write_tx. Replay and observation may read existing snapshots
+    but only the host's active engine owns effects, budgets and transaction timing.
+    """
+    try:
+        if candidate["type"] not in automation_run.WHEN_OF or "automation" in candidate["payload"]:
+            return "refused"
+        context = automation_run._context(tx, candidate)
+        if context is None:
+            return "off"
+        if ask is None:
+            return "paused"
+        ticket, project, event, rows = context
+        if candidate["project_id"] != project["id"] or len(rows) > automations.PER_PROJECT:
+            return "refused"
+        enabled = [automations._rule_view(row) for row in rows]
+        return compare(
+            enabled,
+            event,
+            automations._ticket_view(tx, ticket["id"]),
+            automations._project_view(tx, project, enabled, skills_dir),
+            ask,
+        )
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return "refused"
