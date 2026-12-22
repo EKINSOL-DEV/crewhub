@@ -827,6 +827,7 @@ def update_ticket(
             require_active(ticket)  # both wake a lane
         sets: dict[str, Any] = {}
         put_on_record = False  # an agent put a person-wait on the ticket: its asker is recorded
+        asker_intent = None
         history: list[tuple[HistoryField, Any, Any]] = []
 
         for name, history_field in _SIMPLE_FIELDS.items():
@@ -853,9 +854,12 @@ def update_ticket(
                 if name == "waiting_on_id":  # an agent's change of a wait follows `waits` (CL-134)
                     from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
 
-                    put_on_record = waits.check_agent_wait_change(
-                        tx, actor_id, ticket, changes[name]
-                    )
+                    target = changes[name]
+                    put_on_record = waits.check_agent_wait_change(tx, actor_id, ticket, target)
+                    if tx.write_journal_on and put_on_record:
+                        asker_intent = waits.AskerIntent(
+                            ticket_id, actor_id, target, "ticket.set_wait"
+                        )
                 if name == "assignee_id" and subtasks.is_subtask(ticket):
                     # assigning a subtask is as restricted as creating one (CL-111)
                     parent_row = tx.query_one(
@@ -970,12 +974,15 @@ def update_ticket(
             if put_on_record and "waiting_on_id" in sets:
                 from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
 
-                with (
-                    waits._wait_scope(tx, ticket_id, "ticket.set_wait")
-                    if patch is not None
-                    else nullcontext()
+                if (
+                    patch is None
+                    or "wait" not in patch.groups
+                    or "ticket.set_wait" not in patch.actions
                 ):
-                    waits.record_asker(tx, ticket_id, actor_id)
+                    asker_intent = None
+                waits.record_asker(
+                    tx, ticket_id, actor_id, person_id=sets["waiting_on_id"], intent=asker_intent
+                )
         label_actions: tuple[str, ...] = ()
         if label_change is not None:
             label_actions = _write_labels(

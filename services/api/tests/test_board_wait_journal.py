@@ -7,12 +7,12 @@ from typing import Any
 import pytest
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import automation_run, waits
+from crewhub_loops.domain import automation_run, features, ready_for_deploy, waits
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
+from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID, ReadyRemoval, clear_awaiting_deploy
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from test_park_in_planned import T0, park_it
 from test_park_kept_every_writer import history, world
 
@@ -27,6 +27,11 @@ def observed_scopes(monkeypatch: pytest.MonkeyPatch) -> list[wj.Scope | None]:
 
     monkeypatch.setattr(wj, "_covered", observe)
     return scopes
+
+
+def ready_deletion(tid: str, action: str) -> wj.Scope:
+    entry = wj.Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID, actions=(action,))
+    return wj.Scope((action,), (entry,))
 
 
 def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_scope(
@@ -82,11 +87,142 @@ def test_the_move_bumps_once_and_only_the_explicit_wait_and_asker_get_the_wait_s
         expected = {("tickets", "update", "covered"): 1 + updates}
         if move_action == "ticket.move_work":
             expected[("ticket_labels", "delete", "covered")] = 1
-            assert scopes == [move, move, wait, wait]
+            assert scopes == [move, ready_deletion(tid, move_action), wait, wait]
+            assert not covered(move, "ticket_labels", "delete", tid, AWAITING_DEPLOY_ID, "*", None)
         else:
             assert scopes == [move] + [wait] * updates
         assert wj.counts() == expected
     assert history(db, tid, "waiting_on") == [("a1", None, "nick"), ("a1", "nick", None)]
+    assert history(db, tid, "labels") == [("a1", ["awaiting-deploy"], [])]
+
+
+@pytest.mark.parametrize(
+    ("status", "rejected", "action"),
+    [
+        ("backlog", False, "ticket.move_plan"),
+        ("planned", False, "ticket.move_plan"),
+        ("review", False, "ticket.move_work"),
+        ("done", False, "ticket.close"),
+        ("done", True, "ticket.reject"),
+    ],
+)
+def test_ready_survives_reordering_and_leaves_under_the_checked_move_only(
+    monkeypatch: pytest.MonkeyPatch, status: str, rejected: bool, action: str
+) -> None:
+    db, _ = world()
+    ticket = create_ticket(
+        db,
+        None,
+        actor_id="nick",
+        project="demo",
+        title="Ready",
+        status="in_progress",
+        label_ids=[AWAITING_DEPLOY_ID, "lb_smoke"],
+    )
+    tid = ticket["id"]
+    scopes = observed_scopes(monkeypatch)
+    reordered = move_ticket(
+        db,
+        None,
+        tid,
+        actor_id="nick",
+        version=ticket["version"],
+        status="in_progress",
+        after_id=None,
+    )
+    (reorder,) = scopes
+    assert reorder and reorder.actions == ("ticket.reorder",)
+    assert not history(db, tid, "labels")
+    scopes.clear()
+    moved = move_ticket(
+        db,
+        None,
+        tid,
+        actor_id="nick",
+        version=reordered["version"],
+        status=status,
+        after_id=None,
+        resolution="rejected" if rejected else None,
+        reason="Duplicate" if rejected else None,
+    )
+    assert moved["status"] == status
+    move, deletion = scopes
+    assert move and move.actions == (action,) and len(move.footprint) == 1
+    assert move.footprint[0].table == "tickets"
+    assert deletion == ready_deletion(tid, action)
+    assert history(db, tid, "labels") == [("nick", ["awaiting-deploy", "smoke"], ["smoke"])]
+
+
+def test_an_explicit_unmark_and_its_version_bump_have_distinct_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = world()
+    features.set_feature(db, None, "demo", features.DEPLOY, True, revision=0, actor_id="nick")
+    ticket = create_ticket(
+        db,
+        None,
+        actor_id="nick",
+        project="demo",
+        title="Ready",
+        status="in_progress",
+        label_ids=[AWAITING_DEPLOY_ID],
+    )
+    tid = ticket["id"]
+    scopes = observed_scopes(monkeypatch)
+    for _ in range(2):
+        ticket = ready_for_deploy.set_ready(
+            db, None, tid, actor_id="lead", version=ticket["version"], ready=False
+        )
+    deletion, bump = scopes
+    assert deletion == ready_deletion(tid, "ticket.mark_ready")
+    assert bump and bump.actions == ("ticket.mark_ready",)
+    (entry,) = bump.footprint
+    assert entry.object_id == tid and entry.table == "tickets" and entry.columns == {"bookkeeping"}
+    assert history(db, tid, "labels") == [("lead", ["awaiting-deploy"], [])]
+
+
+@pytest.mark.parametrize(
+    ("via", "actions"),
+    [
+        ("missing", None),
+        ("other_ticket", ("ticket.mark_ready",)),
+        ("unknown", ("ticket.mark_ready",)),
+        ("publish", ("ticket.mark_ready",)),
+        ("move:in_progress>in_progress:open", ("ticket.reorder",)),
+        ("move:in_progress>done:plain", ("ticket.reject",)),
+        ("move:in_progress>review:open", ("ticket.move_plan",)),
+        ("move:in_progress>review:open", ()),
+        ("move:in_progress>review:open", ("ticket.move_work", "ticket.mark_ready")),
+        ("move:in_progress>review:open", ["ticket.move_work"]),
+        ("move:in_progress>review:open", (["ticket.move_work"],)),
+    ],
+)
+def test_invalid_ready_removal_cannot_inherit_an_outer_label_scope(
+    via: str, actions: Any, strict_on: None
+) -> None:
+    db, _ = world()
+    ticket = create_ticket(
+        db,
+        None,
+        actor_id="nick",
+        project="demo",
+        title="Ready",
+        status="in_progress",
+        label_ids=[AWAITING_DEPLOY_ID],
+    )
+    tid = ticket["id"]
+    removal = None if via == "missing" else ReadyRemoval(tid, via, actions)
+    if via == "other_ticket":
+        removal = ReadyRemoval("other", "unmark", actions)
+    wj.sandbox(db)  # Deliberately pass invalid evidence under a matching outer scope.
+    outer = ready_deletion(tid, "ticket.mark_ready")
+    with write_tx(db) as tx, wj.authorize(tx, outer.actions, outer.footprint):
+        assert clear_awaiting_deploy(tx, tid, "nick", removal=removal)
+        assert not clear_awaiting_deploy(tx, tid, "nick", removal=removal)
+    rows, off = wj.sandbox_take()
+    assert not off
+    assert [(table, op, obj) for table, op, obj, _ in rows] == [("ticket_labels", "delete", tid)]
+    assert history(db, tid, "labels") == [("nick", ["awaiting-deploy"], [])]
 
 
 def test_a_reorder_keeps_the_park_and_leaves_the_ticket_unclaimed(

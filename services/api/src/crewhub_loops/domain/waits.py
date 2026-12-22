@@ -21,7 +21,6 @@ a move to Done. A person's own comment never asks (v1).
 import json
 import re
 import sqlite3
-from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -187,12 +186,38 @@ def _is_open(ticket: sqlite3.Row) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AskerIntent:
+    """The question a caller checked. A generic scope carries no such evidence."""
+
+    ticket_id: str
+    asker_id: str
+    person_id: str
+    action: Literal[
+        "comment.create", "card.ask", "ticket.progress", "ask_person", "ticket.set_wait"
+    ]
+
+    def matches(self, ticket_id: str, asker_id: str, person_id: str | None) -> bool:
+        if not person_id or person_id == asker_id:
+            return False
+        if (self.ticket_id, self.asker_id, self.person_id) != (
+            ticket_id,
+            asker_id,
+            person_id,
+        ):
+            return False
+        if asker_id == "system":
+            return self.action == "ask_person"
+        return self.action in ("comment.create", "card.ask", "ticket.progress", "ticket.set_wait")
+
+
 def _wait_scope(
     tx: Tx,
     ticket_id: str,
     action: Literal[
         "ticket.withdraw_wait",
         "ticket.progress",
+        "ask_person",
         "ticket.set_wait",
         "comment.create",
         "card.ask",
@@ -202,7 +227,7 @@ def _wait_scope(
     *,
     bookkeeping: bool = False,
 ) -> AbstractContextManager[None]:
-    """The asker update and migration 046 affect the wait. Only a version bump needs bookkeeping."""
+    """The wait change includes migration 046. Only a version bump needs bookkeeping."""
     if not tx.write_journal_on:
         return nullcontext()
     actions = (action,)
@@ -220,13 +245,12 @@ def park_for_question(
     action: Literal["comment.create", "card.ask", "ticket.progress"],
 ) -> bool:
     """Only the wait change bumps the version. An automation uses park_on independently."""
-    return park_on(
-        tx,
-        ticket,
-        actor_id,
-        person_id,
-        scope_for=lambda tid, bump: _wait_scope(tx, tid, action, bookkeeping=bump),
+    intent = (
+        AskerIntent(str(ticket["id"]), actor_id, person_id, action)
+        if tx.write_journal_on and action in ("comment.create", "card.ask", "ticket.progress")
+        else None
     )
+    return park_on(tx, ticket, actor_id, person_id, intent=intent)
 
 
 def park_for_progress(tx: Tx, ticket: sqlite3.Row, actor_id: str, person_id: str) -> bool:
@@ -240,7 +264,7 @@ def park_on(
     person_id: str,
     *,
     flag: dict[str, Any] | None = None,
-    scope_for: Callable[[str, bool], AbstractContextManager[None]] | None = None,
+    intent: AskerIntent | None = None,
 ) -> bool:
     """Set the wait on `person_id`; True when it changed. Nothing when the ticket is not open,
     already waits on that person, or waits on another person. `flag` (an automation's) goes into
@@ -250,10 +274,19 @@ def park_on(
     if is_person(tx, ticket["waiting_on_id"]):
         return False  # another person's wait, enabled or not: a person decides
     ticket_id = str(ticket["id"])
-    with scope_for(ticket_id, True) if scope_for is not None else nullcontext():
+    if (
+        not isinstance(intent, AskerIntent)
+        or intent.action == "ticket.set_wait"
+        or not intent.matches(ticket_id, actor_id, person_id)
+    ):
+        intent = None
+    with (
+        _wait_scope(tx, ticket_id, intent.action, bookkeeping=True)
+        if intent is not None
+        else authorize(tx, (), ())
+    ):
         change_ticket(tx, ticket_id, {"waiting_on_id": person_id})
-    with scope_for(ticket_id, False) if scope_for is not None else nullcontext():
-        record_asker(tx, ticket_id, actor_id)
+    record_asker(tx, ticket_id, actor_id, person_id=person_id, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], person_id)
     tx.emit(
         "ticket.updated",
@@ -264,10 +297,31 @@ def park_on(
     return True
 
 
-def record_asker(tx: Tx, ticket_id: str, asker_id: str) -> None:
+def record_asker(
+    tx: Tx,
+    ticket_id: str,
+    asker_id: str,
+    *,
+    person_id: str | None = None,
+    intent: AskerIntent | None = None,
+) -> None:
     """Put `asker_id` on record as the asker of the ticket's wait, right after the write that set
     it (the trigger of migration 046 cleared the previous asker with the change)."""
-    tx.execute("UPDATE tickets SET waiting_asker_id = ? WHERE id = ?", (asker_id, ticket_id))
+    # Never borrow an enclosing action, even when it also covers this ticket's wait.
+    # An empty inner scope observes an unsupported write without changing its outcome.
+    actions: tuple[str, ...] = ()
+    effects: tuple[Entry, ...] = ()
+    if (
+        tx.write_journal_on
+        and isinstance(intent, AskerIntent)
+        and intent.matches(ticket_id, asker_id, person_id)
+    ):
+        actions = (intent.action,)
+        effects = (
+            Entry("tickets", "update", ticket_id, columns=frozenset({"wait"}), actions=actions),
+        )
+    with authorize(tx, actions, effects):
+        tx.execute("UPDATE tickets SET waiting_asker_id = ? WHERE id = ?", (asker_id, ticket_id))
 
 
 def check_agent_wait_change(
@@ -622,8 +676,13 @@ def set_wait(
         scope = nullcontext()
     with scope:
         change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)
-        if put_on_record:
-            record_asker(tx, ticket_id, actor_id)
+    if put_on_record:
+        intent = (
+            AskerIntent(ticket_id, actor_id, new_id, "ticket.set_wait")
+            if tx.write_journal_on and explicit_move and card_action is None and new_id is not None
+            else None
+        )
+        record_asker(tx, ticket_id, actor_id, person_id=new_id, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], new_id)
     tx.emit(
         "ticket.updated",

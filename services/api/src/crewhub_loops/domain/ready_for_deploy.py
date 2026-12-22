@@ -17,6 +17,7 @@ from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
     AWAITING_DEPLOY_ID,
+    ReadyRemoval,
     clear_awaiting_deploy,
     set_awaiting_deploy,
 )
@@ -87,24 +88,15 @@ def set_ready(
             )
         ticket_id = str(ticket["id"])
         actions = ("ticket.mark_ready",)
-        with authorize(  # CL-853 S4: an explicit Ready change is `ticket.mark_ready`'s alone (§2.7)
-            tx,
-            actions,
-            (
-                Entry(
-                    "ticket_labels",
-                    "insert" if ready else "delete",
-                    ticket_id,
-                    key=AWAITING_DEPLOY_ID,
-                    actions=actions,
-                ),
-            ),
-        ):
-            changed = (
-                set_awaiting_deploy(tx, ticket_id, actor_id)
-                if ready
-                else clear_awaiting_deploy(tx, ticket_id, actor_id)
+        if ready:
+            label = Entry(
+                "ticket_labels", "insert", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions
             )
+            with authorize(tx, actions, (label,)):
+                changed = set_awaiting_deploy(tx, ticket_id, actor_id)
+        else:
+            removal = ReadyRemoval(ticket_id, "unmark", actions) if tx.write_journal_on else None
+            changed = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
         if not changed:
             return ticket
         bookkeeping = Entry(

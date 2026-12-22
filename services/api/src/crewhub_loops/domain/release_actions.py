@@ -32,8 +32,8 @@ from crewhub_loops.domain.common import (
 from crewhub_loops.domain.deliveries import settle_obsolete
 from crewhub_loops.domain.features import REGISTRY, RELEASES
 from crewhub_loops.domain.labels import (
-    AWAITING_DEPLOY_ID,
     AWAITING_DEPLOY_NAME,
+    ReadyRemoval,
     clear_awaiting_deploy,
 )
 from crewhub_loops.domain.projects import require_active_project
@@ -478,11 +478,10 @@ def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -
     # leaving In progress ends "awaiting deploy" here too (a publish is a way out of In progress)
     cleared = False
     if carrier["status"] == "in_progress":
-        label = Entry(
-            "ticket_labels", "delete", ticket_id, key=AWAITING_DEPLOY_ID, actions=_PUBLISH_ACTIONS
+        removal = (
+            ReadyRemoval(ticket_id, "publish", _PUBLISH_ACTIONS) if tx.write_journal_on else None
         )
-        with authorize(tx, _PUBLISH_ACTIONS, (label,)):
-            cleared = clear_awaiting_deploy(tx, ticket_id, actor_id)
+        cleared = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
     if carrier["status"] != "review":
         tx.add_history(ticket_id, actor_id, "status", carrier["status"], "review")
     if carrier["waiting_on_id"] != new_wait:
