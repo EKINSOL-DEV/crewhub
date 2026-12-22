@@ -292,9 +292,11 @@ def _is_repo_prefix(directory: Path) -> tuple[str, ...] | None:
     return None
 
 
-def migrate(conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR) -> int:
+def migrate(
+    conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR, before: Any = None
+) -> int:
     if not _empty_memory_database(conn):
-        return real_migrate(conn, directory)
+        return real_migrate(conn, directory, before)
     if directory != runner.MIGRATIONS_DIR:
         names = _is_repo_prefix(directory)
         if names is None:
@@ -332,11 +334,13 @@ def settled_template() -> sqlite3.Connection:
     return _settled[0]
 
 
-def _fresh_aware(conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR) -> int:
+def _fresh_aware(
+    conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR, before: Any = None
+) -> int:
     if directory == runner.MIGRATIONS_DIR and _empty_memory_database(conn):
         settled_template().backup(conn)
         return runner.current_version(conn)
-    return _real_fresh_aware(conn, directory)
+    return _real_fresh_aware(conn, directory, before)
 
 
 def _discover(directory: Path = runner.MIGRATIONS_DIR) -> list[Any]:

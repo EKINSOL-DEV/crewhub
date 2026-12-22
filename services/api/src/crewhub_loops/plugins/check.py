@@ -5,9 +5,13 @@ and, from the database opened read-only, the removal records and the ids that ke
 the later refusals of the start it sees those that need no plugin code (`loader.refuse_unloadable`),
 not a plugin whose code or migrations fail. It runs no code of a plugin and migrates nothing.
 
+With `--before-build` (the installer) it also asks, when something will migrate, what
+`migration_copy` asks at the start: room for the copy, and a database that is not damaged.
+
 Exit codes: 0 every plugin runs, or each one that does not was named with `--leave-out`; 2 it cannot
 look; 3 the database was made by a newer version; 4 this version would not start at all; 5 a plugin
-would be left out. Never 1, which is also what a Python that fails ends with."""
+would be left out; 6 the database cannot be copied and migrated.
+Never 1, which is also what a Python that fails ends with."""
 
 import argparse
 import os
@@ -16,6 +20,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from crewhub_loops import checked_copy, migration_copy
 from crewhub_loops.db.migrate import EXIT_SCHEMA_NEWER, SchemaNewer, check_opened
 from crewhub_loops.plugins import loader
 from crewhub_loops.plugins.errors import PluginError
@@ -31,6 +36,7 @@ _STEP = {
 EXIT_CANNOT_LOOK = 2
 EXIT_WOULD_NOT_START = 4
 EXIT_LEFT_OUT = 5
+EXIT_NO_COPY = 6
 
 
 def read_kept(conn: sqlite3.Connection) -> tuple[set[str], list[str]]:
@@ -85,6 +91,17 @@ def report(
     return 0, lines
 
 
+def look_before_build(
+    conn: sqlite3.Connection, database: Path, plugins: Path, damaged_ok: bool
+) -> None:
+    """Refuse now, while the installed program still works, what the first start would refuse."""
+    if migration_copy.is_pending(conn, plugins):
+        migration_copy.refuse_without_room(database, database.parent, extra=migration_copy.BUILD)
+        print("Looking whether the database is whole; a large one can take minutes…", flush=True)
+        if not damaged_ok and not checked_copy.is_whole(conn):
+            raise migration_copy.BackupGateRefused(migration_copy.DAMAGED)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="crewhub-plugin-check",
@@ -111,6 +128,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="do not name --leave-out as a way to go on (`crewhub service update` has none)",
     )
+    parser.add_argument("--before-build", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--migrate-damaged", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     directory, database = args.plugins, args.db
     try:
@@ -130,11 +149,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 check_opened(conn)
                 removed, kept = read_kept(conn)
+                if args.before_build:
+                    look_before_build(conn, database, directory, args.migrate_damaged)
             finally:
                 conn.close()
         code, lines = report(directory, removed, kept, args.leave_out, not args.no_offer)
     except SchemaNewer as exc:
         code, lines = EXIT_SCHEMA_NEWER, [str(exc)]
+    except migration_copy.BackupGateRefused as exc:
+        code, lines = EXIT_NO_COPY, [str(exc)]
     except (OSError, sqlite3.Error) as exc:
         why = f"cannot check the plugins ({type(exc).__name__}: {exc}); the database is {database}"
         code, lines = EXIT_CANNOT_LOOK, [why]

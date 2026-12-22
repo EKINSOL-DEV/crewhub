@@ -7,10 +7,13 @@ import re
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
 log = logging.getLogger(__name__)
+
+Before = Callable[[int, int], None]
 
 
 def _say(level: int, message: str, *args: object) -> None:
@@ -278,15 +281,19 @@ def _apply(conn: sqlite3.Connection, number: int, path: Path) -> None:
     conn.execute(f"PRAGMA user_version = {number}")
 
 
-def migrate(conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR) -> int:
+def migrate(
+    conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR, before: Before | None = None
+) -> int:
     """Apply every pending migration; return the resulting `user_version`. Idempotent.
 
     `conn` must be in autocommit mode (`isolation_level=None`). The whole pending batch is ONE
     `BEGIN IMMEDIATE` transaction: the write lock is taken first (the wait is bounded by the
     connection's `busy_timeout`; a longer-held lock fails the batch with nothing applied), so no
     other writer interleaves with a rebuild, and either every pending migration applies or none
-    does. The drain predicate (CL-75) runs inside it too, but since CL-233 it always says drained
-    (docs/deploy.md, "Drain check"). The version is re-read inside the lock, so a concurrent process
+    does. `before(from, to)` runs inside that lock, before the first statement of the batch (CL-926:
+    the copy of the database); what it raises rolls back. The drain predicate (CL-75) runs inside it
+    too, but since CL-233 it always says drained (docs/deploy.md, "Drain check"). The version is
+    re-read inside the lock, so a concurrent process
     that got there first finds nothing left and neither checks nor refuses. A batch with nothing
     pending does nothing, and says so: one INFO line `migrations: nothing pending at version N`
     (CL-153), so a deploy without migrations still has a runner line for its checklist.
@@ -323,7 +330,7 @@ def migrate(conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR) -> int:
     if was_on:
         conn.execute("PRAGMA foreign_keys = OFF")
     try:
-        return _migrate_batch(conn, pending)
+        return _migrate_batch(conn, pending, before)
     finally:
         if was_on:
             # a rollback that itself raised left the transaction open (PRAGMA is a no-op inside)
@@ -333,7 +340,9 @@ def migrate(conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR) -> int:
             conn.execute("PRAGMA foreign_keys = ON")
 
 
-def _migrate_batch(conn: sqlite3.Connection, pending: list[tuple[int, Path]]) -> int:
+def _migrate_batch(
+    conn: sqlite3.Connection, pending: list[tuple[int, Path]], before: Before | None = None
+) -> int:
     from crewhub_loops.db.drain import require_drained
 
     conn.execute("BEGIN IMMEDIATE")
@@ -355,6 +364,9 @@ def _migrate_batch(conn: sqlite3.Connection, pending: list[tuple[int, Path]]) ->
                 "migrations: batch start from=%d to=%d count=%d (BEGIN IMMEDIATE)",
                 start_version, todo[-1][0], len(todo),
             )  # fmt: skip
+            stage = "copy"
+            if before is not None:
+                before(start_version, todo[-1][0])
             stage = "drain"
             require_drained(conn)
             stage = "foreign_key_baseline"
@@ -495,7 +507,9 @@ def settle_seeded_account(conn: sqlite3.Connection) -> bool:
     return removed
 
 
-def migrate_fresh_aware(conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR) -> int:
+def migrate_fresh_aware(
+    conn: sqlite3.Connection, directory: Path = MIGRATIONS_DIR, before: Before | None = None
+) -> int:
     """`migrate()` for the two places that OPEN the application's database: the server
     (`api/main.py` `build_state`) and the admin tools (`auth/cli_common.py` `open_db`). Whichever
     creates a database, it is fresh only once, so the rule lives here and cannot drift. The schema
@@ -504,7 +518,7 @@ def migrate_fresh_aware(conn: sqlite3.Connection, directory: Path = MIGRATIONS_D
     use plain `migrate()`. Accepted: a crash between the migrations (committed) and the cleanup
     leaves the seeded row in that database for good (it is no longer fresh at its next open)."""
     fresh = current_version(conn) == 0
-    version = migrate(conn, directory)
+    version = migrate(conn, directory, before)
     if fresh:
         settle_seeded_account(conn)
     return version
