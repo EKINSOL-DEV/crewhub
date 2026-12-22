@@ -4896,6 +4896,9 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     }
     assert set(verification.open_cells()) == expected
     assert not (permission_check.ENFORCING and (expected or verification.VARIANTS))
+    # A form in FORM_CEILING may do more than the action its write is recorded under. Enforcing the
+    # recorded action would refuse what the form allows today: settle those entries first (CL-853).
+    assert not (permission_check.ENFORCING and FORM_CEILING), sorted(FORM_CEILING)
 
 
 if __name__ == "__main__":  # `uv run python tests/test_permission_parity.py --write`
