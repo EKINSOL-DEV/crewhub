@@ -77,8 +77,8 @@ An update of crewhub does not stop the server over a plugin of your own that was
 | `requires_left_out` | it needs, in `requires.features`, a plugin that is left out; the message names the chain | solve that plugin first |
 
 - **Nothing of it runs on the server:** no code, migration, route, timer or hook. It has no switch, and its pages are gone. The browser still loads its web part with the rest of the app, as it does for a plugin that is off, and shows nothing of it.
-- **Nothing of it is lost:** its tables, secrets and project switches stay, and it works again once it fits. 
-- **It is told:** the log has one line at every start, `plugin <id>: left out (<reason>)`. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. The admins get one notification per plugin and version.
+- **Nothing of it is lost:** its tables, secrets and project switches stay, and it works again once it fits.
+- **It is told:** Settings > Plugins shows it as "Not running", with the reason and what helps, and an old link to its tab says so too. The log has one line at every start, `plugin <id>: left out (<reason>)`. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. The admins get one notification per plugin and version.
 - **Everything else stops the start as before.** So does a plugin crewhub ships itself (`git`, `bitbucket`, `hello` and the two built-ins) that does not fit.
 
 **To rename a plugin**, for example `deploy` to `my-deploy`, change all of these. With only a part of them the server does not start, or the plugin fails when it is used:

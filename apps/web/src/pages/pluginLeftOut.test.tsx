@@ -1,0 +1,46 @@
+/* CL-915: a plugin the server left out is shown as not running, with what helps, on its settings card and on its old tab. */
+import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+import { I18N } from "../i18n";
+import type { LeftOutPlugin } from "../plugins/types";
+
+const reasons: LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"];
+const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
+  id: `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [],
+}));
+vi.mock("../api/plugins", () => ({
+  usePlugins: () => ({ isPending: false, data: { plugins: [], leftOut, builtins: [], secretsKey: "ready" } }),
+  useSwitchPlugin: () => ({}), useSetSecret: () => ({}), useRemoveSecret: () => ({}), pluginApi: () => ({}),
+}));
+vi.mock("../components/board/queries", () => ({ useProjectsAuthed: () => ({ data: { projects: [{ slug: "demo", name: "Demo" }] } }) }));
+vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: true }) }));
+vi.mock("../components/Toast", () => ({ useToast: () => ({ toast: () => undefined }) }));
+vi.mock("../components/board/ProjectHeader", () => ({ ProjectTabs: () => null }));
+vi.mock("../mobile/ProjectBarOnly", () => ({ ProjectBarOnly: () => null }));
+vi.mock("../mobile/layout", () => ({ usePageLayout: () => false }));
+
+import PluginTabPage from "./PluginTab";
+import SettingsPluginsPage from "./SettingsPlugins";
+
+it("each left-out plugin has a card that says it is not running, why and what helps, and no switch", () => {
+  render(<SettingsPluginsPage />);
+  for (const plugin of leftOut) {
+    const card = within(screen.getByTestId(`plugin-left-out-${plugin.id}`));
+    expect(card.getByText("Not running")).toBeInTheDocument();
+    for (const part of ["why", "help"]) expect(I18N.en[`plugins.leftOut.${part}.${plugin.reason}`]).toBeTruthy();
+    expect(card.queryByText(/plugins\.leftOut|\{\w+\}/)).toBeNull(); // no missing word, no unfilled place
+  }
+  expect(screen.getByText("Solve Plugin 0 first.")).toBeInTheDocument(); // the end of the chain, by the title of its card
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByTestId("plugins-none")).toBeNull();
+});
+
+it("its old tab says that it is not running, not that it is unknown", () => {
+  render(
+    <MemoryRouter initialEntries={["/p/demo/x/p0/main"]}>
+      <Routes><Route path="/p/:slug/x/:plugin/:tab" element={<PluginTabPage />} /></Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("plugin-left-out")).toHaveTextContent("The Plugin 0 plugin is not running");
+});

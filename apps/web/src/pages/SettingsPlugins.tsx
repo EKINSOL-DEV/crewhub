@@ -9,7 +9,7 @@ import { Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
 import { PluginSecrets } from "../plugins/PluginSecrets";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
-import type { PluginOut } from "../plugins/types";
+import type { LeftOutPlugin, PluginOut } from "../plugins/types";
 import { useSession } from "../state/session";
 
 function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string; name: string }) {
@@ -55,17 +55,42 @@ function Contributes({ tabs, cards }: { tabs: number; cards: number }) {
   return <>{tabText}, {cardText}</>;
 }
 
+/* The reasons whose own text leaves a fact out (which plugin, which versions): the server's sentence says it. */
+const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hook_version", "sdk_version"];
+
+/* CL-915: installed and not running, because it no longer fits this version. It has no switch and no secrets here: nothing of it runs. */
+function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly LeftOutPlugin[] }) {
+  const { t } = useT();
+  const named = (id = "") => all.find((p) => p.id === id)?.title ?? id; /* the title its own card has */
+  const words = { id: plugin.id, needs: named(plugin.chain[0]), root: named(plugin.chain[plugin.chain.length - 1]) };
+  return (
+    <Card as="section" aria-labelledby={`plugin-${plugin.id}-title`} data-testid={`plugin-left-out-${plugin.id}`}>
+      <Card.Header title={plugin.title} titleId={`plugin-${plugin.id}-title`} action={<Chip tone="warn">{t("plugins.leftOut.chip")}</Chip>} />
+      <Card.Body className="stack">
+        <p>{t(`plugins.leftOut.why.${plugin.reason}`, words)}</p>
+        <p>{t(`plugins.leftOut.help.${plugin.reason}`, words)}</p>
+        {WITH_DETAILS.includes(plugin.reason) ? <p className="hint">{t("plugins.leftOut.details", { message: plugin.message })}</p> : null}
+        <p className="muted">{t("plugins.leftOut.kept", { version: plugin.version })}</p>
+      </Card.Body>
+    </Card>
+  );
+}
+
 export default function SettingsPluginsPage() {
   const { t } = useT();
   const plugins = usePlugins();
   const projects = useProjectsAuthed().data?.projects ?? [];
   const list = plugins.data?.plugins ?? [];
+  const leftOut = plugins.data?.leftOut ?? [];
   const { isAdmin } = useSession();
   const keyState = plugins.data?.secretsKey ?? "missing";
   return (
     <div data-testid="settings-plugins">
       <p className="page-sub plugin-intro">{t("plugins.intro")}</p>
-      {plugins.isPending ? null : list.length === 0 ? (
+      {leftOut.map((plugin) => (
+        <LeftOutCard key={plugin.id} plugin={plugin} all={leftOut} />
+      ))}
+      {plugins.isPending || (list.length === 0 && leftOut.length > 0) ? null : list.length === 0 ? (
         <Card>
           <Card.Body>
             <p data-testid="plugins-none">{t("plugins.none")}</p>
