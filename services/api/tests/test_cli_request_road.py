@@ -22,6 +22,7 @@ import pytest
 from crewhub_loops.auth.write_boundary import COVERED, exempt_by_route
 from crewhub_loops.contracts.comments import CommentOut
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
+from crewhub_loops.richtext.profiles import TICKET
 from crewhub_loops.richtext.sanitize import sanitize_doc
 from owner_id import OWNER_ID
 
@@ -499,10 +500,15 @@ def test_a_single_comment_that_cannot_fit_never_advances_or_leaks_a_partial_reco
     result = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1})
     assert result["isError"] and "structuredContent" not in result
     assert result["content"][0]["text"] == mcp.DATA_NOTICE
-    text = result["content"][1]["text"]
-    assert "[cut:" in text and "comment" in text
-    assert "private text" not in text and "WzUxXQ" not in text and row["id"] not in text
+    # The whole text: the comment's ID, and neither its words nor the server cursor.
+    assert result["content"][1]["text"] == TOO_LARGE.format(row["id"])
     assert len(fake.calls) == 1
+
+
+TOO_LARGE = (
+    "[cut: one comment too large] {0} is not shown. To read on, keep the same ref, limit 1 and"
+    " input cursor, with afterComment {0}. Report this comment as not read."
+)
 
 
 def rich_comment(row: dict[str, Any], text: str) -> dict[str, Any]:
@@ -589,33 +595,49 @@ def test_large_comment_needs_a_complete_normal_rich_body(
         result = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1})
         assert result["isError"] and "structuredContent" not in result
         assert result["content"][0]["text"] == mcp.DATA_NOTICE
-        assert result["content"][1]["text"] == "[cut: one comment too large]"
+        assert result["content"][1]["text"] == TOO_LARGE.format(row["id"])
         assert len(fake.calls) == 1
 
 
-def test_large_comment_keeps_attachments_at_the_utf8_limit_and_refuses_one_byte_over(
+def test_the_largest_comment_the_api_takes_is_read_whole_and_the_next_one_is_reached(
     mcp: Any,
 ) -> None:
-    root, reply = visible_comments(2)
-    text = "é" * 70_000
-    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [root, rich_comment(reply, text)]})
+    root, large, last = visible_comments(3)
+    # Fill the API's own limit for one comment document, to the byte.
+    empty = len(json.dumps(rich_comment(large, "x")["body"]["doc"], separators=(",", ":"))) - 1
+    extra, odd = divmod(TICKET.max_bytes - empty, 2)
+    row = rich_comment(large, "é" * extra + "x" * odd)
+    row["attachments"] = [{**row["attachments"][0], "filename": "n" * 200}] * 100
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [root, row, last]})
     args = {"ref": "CL-314", "limit": 1, "afterComment": root["id"]}
-    first = json.loads(fake.call("ticket_comments", args)["content"][1]["text"])
-    # Fill the available space, including the actual notice, attachment and cursor.
-    size = len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode())
-    extra, odd = divmod(mcp.RESULT_MAX_CHARS - size, 2)
-    text += "é" * extra + "x" * odd
-    row = rich_comment(reply, text)
-    fake.answer["comments"] = [root, row]
-    exact = fake.call("ticket_comments", args)["content"][1]["text"]
-    assert len(exact.encode()) == mcp.RESULT_MAX_CHARS
-    assert json.loads(exact)["comments"] == [{k: v for k, v in row.items() if k != "bodyMarkdown"}]
-
-    fake.answer["comments"] = [root, rich_comment(reply, text + "x")]
     result = fake.call("ticket_comments", args)
-    assert result["isError"] and "structuredContent" not in result
-    assert result["content"][1]["text"] == "[cut: one comment too large]"
-    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1", None)] * 3
+    text = result["content"][1]["text"]
+    assert not result["isError"] and len(text.encode()) > mcp.RESULT_MAX_CHARS
+    chunk = json.loads(text)
+    assert chunk["comments"] == [{k: v for k, v in row.items() if k != "bodyMarkdown"}]
+    after = fake.call("ticket_comments", {**args, "afterComment": chunk["afterComment"]})
+    assert json.loads(after["content"][1]["text"])["comments"] == [last]
+
+
+def test_a_comment_over_the_upper_limit_is_refused_and_can_be_passed(mcp: Any) -> None:
+    root, large, last = visible_comments(3)
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [root, rich_comment(large, "x"), last]})
+    args = {"ref": "CL-314", "limit": 1, "afterComment": root["id"]}
+    limit = 384 * 1024
+    row = rich_comment(large, "x" * 200_000)
+    fake.answer["comments"][1] = row
+    size = len(fake.call("ticket_comments", args)["content"][1]["text"].encode())
+    row["attachments"][0]["filename"] += "x" * (limit - size)
+    exact = fake.call("ticket_comments", args)
+    assert not exact["isError"] and len(exact["content"][1]["text"].encode()) == limit
+
+    row["attachments"][0]["filename"] += "x"
+    over = fake.call("ticket_comments", args)
+    assert over["isError"] and "structuredContent" not in over
+    assert over["content"][1]["text"] == TOO_LARGE.format(large["id"])
+    after = fake.call("ticket_comments", {**args, "afterComment": large["id"]})
+    assert json.loads(after["content"][1]["text"])["comments"] == [last]
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1", None)] * 4
 
 
 def test_a_cut_multi_root_page_never_offers_its_server_cursor(

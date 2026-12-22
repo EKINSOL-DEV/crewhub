@@ -134,8 +134,31 @@ def _mentions(
     return viewer in extract_mention_handles(body_text or "", doc)
 
 
-def relevance(reader: Reader, viewer: str, events: Sequence[sqlite3.Row]) -> dict[int, str]:
-    """`seq -> notify type` for the events (rows of `stream._SELECT`) that concern `viewer`."""
+def _last_naming(
+    reader: Reader, viewer: str, ticket_ids: Sequence[str], edited: Sequence[sqlite3.Row]
+) -> dict[str, int]:
+    """`comment id -> seq` of the last edit that newly named `viewer`. Only that event tells of the
+    mention, so a person who catches up on the comment and its edits hears of it once."""
+    if not edited:
+        return {}
+    tm, cm = (", ".join("?" for _ in some) for some in (ticket_ids, edited))
+    sql = (
+        "SELECT seq, payload FROM events WHERE +type = 'comment.updated'"  # noqa: S608
+        f" AND ticket_id IN ({tm}) AND json_extract(payload, '$.commentId') IN ({cm}) ORDER BY seq"
+    )
+    out: dict[str, int] = {}
+    for row in reader.query(sql, (*ticket_ids, *(c["id"] for c in edited))):
+        payload = json.loads(row["payload"])
+        if viewer in (payload.get("newMentions") or []):
+            out[str(payload["commentId"])] = int(row["seq"])
+    return out
+
+
+def relevance(
+    reader: Reader, viewer: str, events: Sequence[sqlite3.Row], *, edits_sent: bool = True
+) -> dict[int, str]:
+    """`seq -> notify type` for the events (rows of `stream._SELECT`) that concern `viewer`.
+    `edits_sent`: this reader also gets `comment.updated`, so an edit can tell of its own names."""
     types, dnd = prefs_of(reader, viewer)
     if dnd is not None or not any(types.values()):
         return {}
@@ -160,24 +183,29 @@ def relevance(reader: Reader, viewer: str, events: Sequence[sqlite3.Row]) -> dic
     comment_ids = [
         c
         for e in candidates
-        if e["type"] == "comment.created"
+        if (
+            e["type"] == "comment.created"
+            or (e["type"] == "comment.updated" and payloads[int(e["seq"])].get("newMentions"))
+        )
         and isinstance(c := payloads[int(e["seq"])].get("commentId"), str)
     ]
     comments: dict[str, sqlite3.Row] = {}
     if comment_ids:
         cm = ", ".join("?" for _ in comment_ids)
         sql = (
-            "SELECT c.id, c.body_json, c.body_text, c.author_id = 'system' OR EXISTS ("  # noqa: S608
+            "SELECT c.id, c.body_json, c.body_text, c.edited_at, c.author_id = 'system' OR EXISTS ("  # noqa: S608
             " SELECT 1 FROM grill_summaries g WHERE g.comment_id = c.id"
             " AND g.ticket_id = c.ticket_id) AS generated FROM comments c"
             f" WHERE c.kind = 'normal' AND c.deleted_at IS NULL AND c.id IN ({cm})"
         )
         comments = {r["id"]: r for r in reader.query(sql, tuple(comment_ids))}
+    edited = [c for c in comments.values() if c["edited_at"]] if edits_sent else []
+    named_last = _last_naming(reader, viewer, ids, edited)
     for e in candidates:
         ticket = tickets.get(e["tid"])
         if ticket is None:
             continue
-        matched = _matches(viewer, e, payloads[int(e["seq"])], ticket, bodies, comments)
+        matched = _matches(viewer, e, payloads[int(e["seq"])], ticket, bodies, comments, named_last)
         chosen = next((t for t in NOTIFY_TYPES if t in matched and types[t]), None)
         if chosen is not None:
             out[int(e["seq"])] = chosen
@@ -249,6 +277,7 @@ def _matches(
     ticket: sqlite3.Row,
     bodies: dict[str, sqlite3.Row],
     comments: dict[str, sqlite3.Row],
+    named_last: dict[str, int],
 ) -> set[str]:
     mine = viewer in (ticket["created_by"], ticket["assignee_id"])
     waiting = ticket["waiting_on_id"] == viewer
@@ -286,10 +315,20 @@ def _matches(
         if comment is not None:
             if mine or waiting:
                 found.add("comment_on_mine")
-            if not comment["generated"] and _mentions(
-                viewer, comment["body_json"], comment["body_text"], comment=True
+            if (
+                not comment["generated"]
+                and comment["id"] not in named_last  # that edit tells it
+                and _mentions(viewer, comment["body_json"], comment["body_text"], comment=True)
             ):
                 found.add("mention")
+    elif kind == "comment.updated":  # a changed answer names who it mentions for the first time
+        comment = comments.get(str(payload.get("commentId")))
+        if (
+            comment is not None
+            and named_last.get(comment["id"]) == int(e["seq"])
+            and _mentions(viewer, comment["body_json"], comment["body_text"], comment=True)
+        ):
+            found.add("mention")
     elif kind == "ticket.progress" and payload.get("kind") in ("done", "question"):
         if ticket["created_by"] == viewer or waiting:
             found.add("agent_done_question")

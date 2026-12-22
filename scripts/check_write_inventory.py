@@ -18,6 +18,9 @@ the closed automation actions with their declared governed effects, through help
 EDIT_HISTORY verifies the sole history inserts beside edits to live records.
 REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
 FROZEN_TABLES verifies that three legacy tables have no row writers or new schema changes.
+BITES plants misses for GOVERNED_TABLES and WRITE_INVENTORY only. The API tests plant those of the
+other four: `test_write_edit_history.py`, `test_write_reference_tables.py`,
+`test_write_frozen_tables.py` and `test_write_inventory.py` (SYSTEM_ACTIONS).
 """
 
 from __future__ import annotations

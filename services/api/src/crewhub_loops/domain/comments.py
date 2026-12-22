@@ -396,8 +396,12 @@ def update_comment_in_tx(
     body_text: str,
     extra: CommentHook | None = None,
     from_editor: bool = False,
+    announce: bool = False,
 ) -> sqlite3.Row:
-    """`update_comment` inside the caller's transaction (a grill answer is edited in one)."""
+    """`update_comment` inside the caller's transaction (a grill answer is edited in one).
+    `announce`: the stored event names the people this text mentions and the previous one did not.
+    Only a changed answer that was not sent yet does that; an ordinary edit tells nobody. A person
+    who was taken out and is named again counts as new, and is told again."""
     row = get_comment(tx, comment_id)
     require_active_project(tx, _comment_project_id(tx, row))
     if row["kind"] != "normal" or row["author_id"] != actor_id or row["deleted_at"]:
@@ -411,6 +415,10 @@ def update_comment_in_tx(
             return row
     if body_text == row["body_text"] and dumps(body) == row["body_json"]:
         return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
+    new_mentions: list[str] = []
+    if announce:
+        before = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
+        new_mentions = [h for h in comment_mention_handles(body_text, body) if h not in before]
     now = now_iso()
     tx.execute(
         "UPDATE comments SET body_json = ?, body_text = ?, edited_at = ? WHERE id = ?",
@@ -427,7 +435,11 @@ def update_comment_in_tx(
         "comment.updated",
         actor_id=actor_id,
         ticket_id=str(row["ticket_id"]),
-        payload={"commentId": comment_id, "parentId": row["parent_id"]},
+        payload={
+            "commentId": comment_id,
+            "parentId": row["parent_id"],
+            **({"newMentions": new_mentions} if new_mentions else {}),
+        },
     )
     updated = get_comment(tx, comment_id)
     if extra is not None:

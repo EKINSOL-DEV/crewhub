@@ -329,6 +329,7 @@ def answer(
                 actor_id=actor_id,
                 body=body,
                 body_text=body_text,
+                announce=True,
             )
         tx.execute(  # the list, never parsed back from the text (NULL: none chosen)
             "UPDATE ticket_grill SET chosen = ? WHERE question_comment_id = ?",

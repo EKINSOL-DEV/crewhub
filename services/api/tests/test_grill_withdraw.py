@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from comment_notices import has_mention
+from comment_notices import has_mention, told_by_an_edit, told_on_catching_up
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
@@ -684,6 +684,57 @@ def test_editing_a_copied_label_preserves_it_and_only_addresses_new_mentions(
     edit(extended)
     assert not has_mention(db, reply, MEMBER.id)
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
+
+
+def test_a_person_named_when_a_held_answer_is_changed_is_told_once(client: TestClient) -> None:
+    key = _press_ticket(client)
+    _ask(client, key, PRESS_LEAD, ["Which colour?", "Later?"])
+    for text in ("Yes", "Yes, @member-a decides", "Yes, @member-a decides today"):
+        _answer(client, key, 1, text)
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"]
+    assert told_by_an_edit(db, ticket, MEMBER.id) == [True, False]
+    assert told_by_an_edit(db, ticket, "member-b") == [False, False]
+    assert told_on_catching_up(db, ticket, MEMBER.id) == ["comment.updated"]
+    _answer(client, key, 1, "Yes")
+    assert told_on_catching_up(db, ticket, MEMBER.id) == []  # the name is gone again
+    for text in ("Yes, @member-a", "Yes", "Yes, @member-a"):  # named anew: the last edit tells
+        _answer(client, key, 1, text)
+    assert told_by_an_edit(db, ticket, MEMBER.id) == [False] * 5 + [True]
+    assert told_on_catching_up(db, ticket, MEMBER.id) == ["comment.updated"]
+    _answer(client, key, 2, "No")
+    assert not has_mention(db, _summary_id(client, key), MEMBER.id)
+
+    # An edit that names somebody else tells only them.
+    key = _press_ticket(client)
+    _ask(client, key, PRESS_LEAD, ["Who goes?", "Later?"])
+    for text in ("@member-a goes", "@member-a and @member-b go"):
+        _answer(client, key, 1, text)
+    ticket = db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"]
+    assert told_on_catching_up(db, ticket, MEMBER.id) == ["comment.created"]
+    assert told_on_catching_up(db, ticket, "member-b") == ["comment.updated"]
+
+
+def test_an_ordinary_edit_or_a_copied_label_tells_nobody(client: TestClient) -> None:
+    key = _press_ticket(client)
+    _ask(
+        client,
+        key,
+        PRESS_LEAD,
+        [{"question": "Who?", "options": ["Ask @member-a", "Other"]}, "Later?"],
+    )
+    for text in ("Nobody", "Ask @member-a"):
+        _answer(client, key, 1, text)
+    made = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": "Hello"})
+    comment = made.json()["comment"]["id"]
+    edited = client.patch(f"/api/comments/{comment}", json={"bodyMarkdown": "Hello @member-a"})
+    assert edited.status_code == 200
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"]
+    assert told_by_an_edit(db, ticket, MEMBER.id) == [False, False]
+    sql = "SELECT payload FROM events WHERE type = 'comment.updated' AND ticket_id = ?"
+    stored = db.query(sql, (ticket,))
+    assert len(stored) == 2 and not [r for r in stored if "newMentions" in r["payload"]]
 
 
 def test_a_mixed_answer_can_address_the_same_person_as_its_label(client: TestClient) -> None:

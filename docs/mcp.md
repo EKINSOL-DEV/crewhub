@@ -77,7 +77,10 @@ that page. For the first page, keep omitting `cursor`.
 If one thread still exceeds 256 KiB of UTF-8 text, read the JSON text after the data notice. Each chunk
 contains visible comments in order and has no `structuredContent`. If a normal comment is too large on
 its own, the notice may say that MCP omitted the Markdown copy (`bodyMarkdown`). Read the complete rich
-text in `body`. The comment retains its attachments and metadata.
+text in `body`. The comment retains its attachments and metadata. Such a chunk may be up to 128 KiB larger,
+which is enough for the longest text the API accepts. A comment with very many attachments, or with no
+text at all, can still be too large. The error then names that comment: pass its ID as `afterComment` to
+read on after it, and report that comment as not read.
 
 On a partial chunk, pass its `afterComment` unchanged on the next call with `limit` still set to 1.
 Only the final chunk supplies `nextCursor`. That chunk may be empty. Drop `afterComment` before advancing
@@ -85,7 +88,7 @@ to the next page, or stop if `nextCursor` is null.
 
 The client uses `afterComment` locally. It checks the last visible ID again on each fresh request.
 There is no saved snapshot. If visibility or the thread changes, discard the chunks and restart the page.
-Report an incomplete read if a single comment cannot fit, the API response exceeds the 8 MiB transport
+Report an incomplete read if a single comment cannot fit, or if the API response exceeds the 8 MiB transport
 limit or cannot be decoded, or a retry still fails.
 
 ### Writes and failures

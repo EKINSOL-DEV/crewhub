@@ -21,7 +21,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.cursor import CursorBox
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain.event_visibility import Viewer, stream_clause
+from crewhub_loops.domain.event_visibility import Viewer, sent_payload, stream_clause
 from crewhub_loops.domain.event_visibility import event_visibility_sql as event_visibility_sql
 from crewhub_loops.domain.notifications import (
     ACCESS_RESTRICTION,
@@ -215,7 +215,7 @@ def _where(after: int, flt: EventFilter) -> tuple[str, dict[str, Any]]:
 def _envelope(
     row: sqlite3.Row, recipients: list[str], notify: str | None, opens: str | None = None
 ) -> dict[str, Any]:
-    payload = json.loads(row["payload"])
+    payload = sent_payload(row)
     if row["type"] == "delivery.created" and isinstance(payload.get("recipientId"), str):
         recipients = sorted({*recipients, payload["recipientId"]})
     env: dict[str, Any] = {
@@ -256,7 +256,12 @@ def fetch_events(
                 _RECIPIENTS.replace("@MARKS@", marks), tuple(r["seq"] for r in rows)
             ):
                 recipients.setdefault(r["event_seq"], []).append(r["recipient_id"])
-        notes = relevance(reader, flt.notify_for, rows) if flt.notify_for and rows else {}
+        edits = not flt.types or "comment.updated" in flt.types
+        notes = (
+            relevance(reader, flt.notify_for, rows, edits_sent=edits)
+            if flt.notify_for and rows
+            else {}
+        )
         opens: dict[int, str] = {}
         if flt.notify_for and rows:  # CL-772: the owner's ticketless notice (else nothing is read)
             owner = flt.owner_settings.owner_user_id if flt.owner_settings else None
