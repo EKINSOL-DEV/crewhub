@@ -326,10 +326,11 @@ def _creation_scope(
     needed: tuple[str, ...] | None = None if own else ()
     if base is not None and actions:
         needed = (base,)
-    required = None
     if base is not None and actions and creation.has_wait and creation.status != "done":
         actions += ("ticket.set_wait",)
-        required = (base, "ticket.set_wait")
+    # A compound insert needs every action on the ticket itself. Ready belongs to
+    # a separate label row and is added to the scope only after this entry is built.
+    required = actions if len(actions) > 1 else None
     entries = [
         Entry(
             "tickets",
