@@ -22,6 +22,7 @@ from crewhub_loops.watchdog import shadow_setup
 from test_park_kept_every_writer import world
 from test_release_report_candidate import FEATURE, HOOK, prepare_report, refuse_full_text_once
 from test_release_report_recovery import _at, _draft, _publish
+from test_release_report_retry import _failed
 
 
 @pytest.fixture
@@ -666,3 +667,233 @@ def test_interrupted_second_ask_accounts_for_the_unfinished_suffix_before_exit(
     }
     assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == ["worker_failed"]
     assert not stopped(db)
+
+
+def fresh_copy(db: Database, fresh: Database) -> None:
+    with db.exclusive("copy the report evidence") as src, fresh.exclusive("fresh reader") as dest:
+        src.backup(dest)
+        assert dest.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not dest.execute("PRAGMA foreign_key_check").fetchall()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("gap", ["none", "offer", "receipt", "dequeue", "late", "confirmation"])
+def test_only_a_timely_accounted_drain_survives_a_fresh_read(state, monkeypatch, retry, gap):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(shadow_setup, "time", clock)
+    (boot,) = db.query("SELECT boot_id FROM builtin_shadow_boots")
+    boot_id = boot[0]
+    interrupt = KeyboardInterrupt()
+
+    with monkeypatch.context() as fault:
+        if gap == "offer":
+            original = Pending.__call__
+
+            def lost(pending):
+                if pending.written is not None:
+                    raise interrupt
+                original(pending)
+
+            fault.setattr(Pending, "__call__", lost)
+            with pytest.raises(KeyboardInterrupt):
+                publish(db, source, monkeypatch, retry)
+        else:
+            publish(db, source, monkeypatch, retry)
+
+        if gap == "receipt":
+
+            def no_ack(receipt):
+                assert sum(counters(db).values()) == 1
+                raise interrupt
+
+            fault.setattr(ev._Commit, "__call__", no_ack)
+        if gap == "dequeue":
+            take = observer._take
+
+            def no_batch():
+                samples, losses = take()
+                assert len(samples) == 1 and not losses
+                raise interrupt
+
+            fault.setattr(observer, "_take", no_batch)
+        if gap in ("receipt", "dequeue"):
+            with pytest.raises(KeyboardInterrupt):
+                observer.drain()
+
+    observer.drain()
+
+    def refuse(conn):
+        if gap == "late":
+            assert conn.execute("SELECT stopped_at FROM builtin_shadow_boots").fetchone()[0]
+            clock.monotonic = lambda: 1.0
+        if gap == "confirmation":
+            row = conn.execute("SELECT report_confirmed_count FROM builtin_shadow_boots").fetchone()
+            if row[0] is not None:
+                raise WriteDropped
+        if conn.execute("SELECT id FROM builtin_shadow_taints").fetchone():
+            raise WriteDropped
+
+    marker = commit_guard.set(refuse) if gap in ("late", "confirmation") else None
+    try:
+        finished = observer.finish(deadline=1.0)
+    finally:
+        if marker is not None:
+            commit_guard.reset(marker)
+    assert finished is (gap == "none")
+    # No cleanup or second finish before this independent snapshot.
+    with closing(Database(":memory:")) as fresh:
+        fresh_copy(db, fresh)
+        kind = "keys_only" if retry else "full"
+        expected = {} if gap in ("offer", "dequeue") else {(kind, "equal"): 1}
+        assert counters(fresh) == expected
+        if gap in ("late", "confirmation"):
+            assert stopped(fresh) and not fresh.query("SELECT id FROM builtin_shadow_taints")
+        assert ev.report_drain_confirmed(fresh, boot_id) is (gap == "none")
+        assert not ev.window(fresh).ready
+        assert not reports.retry_due_release_report(fresh, Bus())
+        assert len(fresh.query("SELECT id FROM reports")) == 1
+        assert len(fresh.query("SELECT seq FROM events WHERE type='report.created'")) == 1
+    assert observer.finish(deadline=2.0) is finished
+    assert counters(db) == expected
+
+
+def test_a_stop_is_not_a_confirmation_and_watchdog_boots_cannot_gain_one(state):
+    db = state.db
+    old = ev.start_boot(db, owner=FEATURE)
+    sample = ev.Result(FEATURE, HOOK, "full", "equal")
+    ev.record_batch(db, old, [sample], owner=FEATURE, stop=True)
+    watchdog = ev.start_boot(db)
+    ev.record_batch(db, watchdog, [], stop=True)
+    live = ev.start_boot(db, owner=FEATURE)
+    for boot in (old, watchdog, live):
+        assert not ev.report_drain_confirmed(db, boot)
+    for boot in (watchdog, live):
+        with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
+            conn.execute(
+                "UPDATE builtin_shadow_boots SET report_confirmed_count = 1 WHERE boot_id = ?",
+                (boot,),
+            )
+
+
+@pytest.mark.parametrize("late_loss", [False, True])
+def test_new_evidence_invalidates_the_write_once_confirmation(state, monkeypatch, late_loss):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    assert observer.finish(deadline=float("inf"))
+    (row,) = db.query(
+        "SELECT boot_id, report_confirmed_count, accounted_at FROM builtin_shadow_boots"
+    )
+    boot, count, accounted = row
+    assert (count, accounted) == (1, None)
+    for replacement in (None, 2):
+        with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
+            conn.execute(
+                "UPDATE builtin_shadow_boots SET report_confirmed_count = ?", (replacement,)
+            )
+    assert ev.report_drain_confirmed(db, boot)
+    if late_loss:
+        ev.record_batch(db, boot, [], [(FEATURE, "worker_failed", "")], owner=FEATURE)
+    else:
+        ev.record_batch(db, boot, [ev.Result(FEATURE, HOOK, "full", "equal")], owner=FEATURE)
+    assert not ev.report_drain_confirmed(db, boot)
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_an_interrupted_second_receipt_is_never_replayed(state, monkeypatch, read_fails):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    _failed(db, monkeypatch, number=2)
+    _at(monkeypatch, 4 * 86400)
+    assert observer.drain() == 1
+    assert reports.retry_due_release_report(db, None, target=source)
+    assert source.expected == 2
+
+    def interrupted(receipt):
+        assert counters(db) == {("full", "equal"): 2}
+        raise SystemExit
+
+    def unreadable(*args):
+        raise RuntimeError
+
+    with monkeypatch.context() as fault, pytest.raises(SystemExit):
+        fault.setattr(ev._Commit, "__call__", interrupted)
+        if read_fails:
+            fault.setattr(ev, "report_progress", unreadable)
+        observer.drain()
+    assert observer.drain() == 0
+    assert not observer.finish(deadline=float("inf"))
+    assert not stopped(db)
+    assert counters(db) == {("full", "equal"): 2}
+    assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == ["worker_failed"]
+
+
+@pytest.mark.parametrize("kind,outcome", [("unknown", "equal"), ("full", "skipped")])
+def test_unsupported_outcomes_cannot_be_confirmed_even_when_counts_match(state, kind, outcome):
+    db = state.db
+    boot = ev.start_boot(db, owner=FEATURE)
+    ev.record_batch(db, boot, [ev.Result(FEATURE, HOOK, kind, outcome)], owner=FEATURE, stop=True)
+    with pytest.raises(RuntimeError, match="Unconfirmed"):
+        ev.confirm_report_drain(db, boot, 1, lambda: True)
+    assert not ev.report_drain_confirmed(db, boot)
+
+
+def test_unreadable_rollback_cannot_make_a_later_commit_look_unchanged(state, monkeypatch):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    _failed(db, monkeypatch, number=2)
+    _failed(db, monkeypatch, number=3)
+    _at(monkeypatch, 4 * 86400)
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 3)
+    assert reports.retry_due_release_report(db, None, target=source)
+    assert source.expected == 2
+
+    def drop_two(conn):
+        assert conn.execute("SELECT SUM(count) FROM builtin_shadow").fetchone()[0] == 2
+        raise WriteDropped
+
+    def unreadable(*args):
+        raise RuntimeError
+
+    marker = commit_guard.set(drop_two)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(ev, "report_progress", unreadable)
+            assert observer.drain() is None
+    finally:
+        commit_guard.reset(marker)
+    assert not counters(db)
+    assert reports.retry_due_release_report(db, None, target=source)
+    assert source.expected == 3
+
+    # One new comparison and the pending loss sum to two, the size of the
+    # rolled-back batch. That earlier batch was never acknowledged.
+    def interrupt_receipt(receipt):
+        assert counters(db) == {("full", "equal"): 1}
+        assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == [
+            "worker_failed"
+        ]
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault, pytest.raises(KeyboardInterrupt):
+        fault.setattr(ev._Commit, "__call__", interrupt_receipt)
+        observer.drain()
+    observer.drain()
+    assert not observer.finish(deadline=float("inf"))
+    with closing(Database(":memory:")) as fresh:
+        fresh_copy(db, fresh)
+        (boot,) = fresh.query("SELECT boot_id FROM builtin_shadow_boots")
+        assert counters(fresh) == {("full", "equal"): 1}
+        assert not ev.report_drain_confirmed(fresh, boot[0])
+        assert not stopped(fresh)
+        assert not reports.retry_due_release_report(fresh, None)
+        assert len(fresh.query("SELECT id FROM reports")) == 3
+        assert len(fresh.query("SELECT seq FROM events WHERE type='report.created'")) == 3
