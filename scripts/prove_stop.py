@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How the real server stops (CL-917): as process 1 like in a container, and as an ordinary process
-like under systemd, launchd or the desktop app. Linux only, about a minute.
+like under systemd, launchd or the desktop app. About a minute. A Mac runs only the ordinary ones.
 
     services/api/.venv/bin/python -B scripts/prove_stop.py [folder for its temporary data]
 
@@ -245,13 +245,14 @@ def ask(url: str) -> None:
 
 def main() -> int:
     parent = sys.argv[1] if len(sys.argv) > 1 else None
+    cases = [c for c in CASES if c.alone or sys.platform == "linux"]
     work = Path(tempfile.mkdtemp(prefix="crewhub-stop.", dir=parent))
     try:
         with ThreadPoolExecutor(5) as pool:
-            results = list(pool.map(lambda c: run(c, work / c.name), CASES))
+            results = list(pool.map(lambda c: run(c, work / c.name), cases))
     finally:
         shutil.rmtree(work)  # made by this run, above
-    wrong = [f"{c.name}: {w}" for c, result in zip(CASES, results, strict=True) for w in result]
+    wrong = [f"{c.name}: {w}" for c, result in zip(cases, results, strict=True) for w in result]
     print(*wrong, sep="\n")
     print("FAILED" if wrong else "OK")
     return bool(wrong)
