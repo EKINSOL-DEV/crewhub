@@ -278,7 +278,7 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     assert len(copies(current)) == 1  # it is enough for the plugin too
     migration_copy.say_copies(current)
     assert f"{before.name}: 2026-01-01 00:00 UTC, database version {known}\n" in caplog.text
-    assert f"`cp {before.parent}/<the copy> {current.db_path}.new && rm" in caplog.text
+    assert f"`cp {before.parent}/COPY.db {current.db_path}.new && rm" in caplog.text
     assert f"&& mv {current.db_path}.new {current.db_path}`" in caplog.text
     assert (
         "the OLDEST copy that was made AFTER you last used the version you go back to"
@@ -339,6 +339,39 @@ def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
     assert kept == {f"kept-3-{name}": whole for name, whole in named.items()}
 
 
+def test_a_wrong_older_copy_put_back_does_not_cost_the_one_with_more_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(state_dir=tmp_path / "state")
+    settings.state_dir.mkdir(mode=0o700)
+    steps = tmp_path / "steps"
+    steps.mkdir()
+    table = "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, what)"
+    (steps / "001_a.sql").write_text(f"{table};")
+    upgrade(settings, steps)
+
+    def work(month: str) -> None:
+        with closing(sqlite3.connect(settings.db_path)) as conn:
+            conn.execute("INSERT INTO events (what) VALUES (?)", (month,))
+            conn.commit()
+
+    work("january")
+    (steps / "002_b.sql").write_text("DROP TABLE none_such;")
+    with suppress(sqlite3.Error):
+        upgrade(settings, steps)  # it fails, the person goes back to the older version and works on
+    work("february")
+    (steps / "002_b.sql").write_text("CREATE TABLE b (x);")
+    upgrade(settings, steps)  # the program migrates; say that a plugin fails after it
+    january, february = (settings.state_dir / "backup" / name for name in copies(settings))
+    for end in ("-wal", "-shm"):
+        Path(f"{settings.db_path}{end}").unlink(missing_ok=True)
+    settings.db_path.write_bytes(january.read_bytes())  # the wrong one, and once more
+    upgrade(settings, steps)
+    assert february.exists(), "the only copy with the work of february is gone"
+    with closing(sqlite3.connect(february)) as conn:
+        assert conn.execute("SELECT count(*) FROM events").fetchone() == (2,)
+
+
 def test_an_update_ends_only_when_the_server_has_really_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -356,7 +389,7 @@ def test_an_update_ends_only_when_the_server_has_really_started(
 
 
 def test_a_failure_says_its_cause_and_the_way_back_only_where_that_helps(
-    current: Settings,
+    current: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (current.plugins_dir / "notes/migrations/002_more.sql").write_text(
         "CREATE TABLE p_notes_b (x);"
@@ -365,6 +398,13 @@ def test_a_failure_says_its_cause_and_the_way_back_only_where_that_helps(
     with pytest.raises(BackupGateRefused, match="File exists.*Solve that and start again") as said:
         step(current)
     assert "The way back" not in str(said.value)
+
+    def locked(_path: Path) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(migration_copy.checked_copy, "read_only", locked)
+    with pytest.raises(BackupGateRefused, match="database is locked.*Start again"):
+        step(current)  # and not: nothing to do, and a plugin that migrates without a copy
 
 
 def version_of_program(database: Path) -> int:

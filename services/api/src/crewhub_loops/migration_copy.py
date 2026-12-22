@@ -125,9 +125,9 @@ def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> N
         log.warning("migrations: the database was damaged already. The risk: %s", RISK)
     seconds = time.monotonic() - began
     log.info("migrations: the database is copied and checked in %.0f s: %s", seconds, final)
-    state = (_state(final) or ())[:2]
-    # The first copy of a state always stays, the new one replaces only a later one of that state.
-    _remove([p for p in made if state and (_state(p) or ())[:2] == state][1:])
+    state = _state(final)
+    # The new copy replaces only one that knows the same work, and never the first of those.
+    _remove([p for p in made if state and _state(p) == state][1:])
 
 
 State = tuple[int, list[tuple[str, int]], list[tuple[str, int]]]
@@ -201,7 +201,7 @@ def say_copies(settings: Settings) -> None:
     if not lines:
         return
     # `cp` first: when it fails, the database that is there still has its -wal
-    how = f"`cp {shlex.quote(str(folder))}/<the copy> {old}.new"
+    how = f"`cp {shlex.quote(str(folder))}/COPY.db {old}.new"
     how += f" && rm -f {old}-wal {old}-shm && mv {old}.new {old}`"
     if settings.state_dir == Path("/state"):  # a path inside the container says nothing to a person
         how = "docs/compose.md has the steps"
@@ -217,8 +217,8 @@ def say_copies(settings: Settings) -> None:
 def is_due(settings: Settings) -> bool:
     """Whether something of an existing database waits for this step. Read-only. When only a plugin
     waits, a copy in the open set is enough if nobody has worked since: the plugins and the counters
-    are as they are now (work in CrewHub writes `events`, which counts). The step before this start
-    made it, or a start that failed; launchd gives a start 60 seconds, so it is not made again."""
+    are as they are now (most work moves a counter; work in a plugin alone may not). The step before
+    this start made it, or a start that failed. launchd gives a start 60 seconds: not made again."""
     from crewhub_loops.plugins import loader  # noqa: PLC0415
 
     if not settings.db_path.is_file():
@@ -240,9 +240,10 @@ def is_due(settings: Settings) -> bool:
                 " changed. Keep that file, and put a copy from the folder `backup` beside it, or"
                 " your own backup, in its place."
             ) from None
-        # the start opens it again and says what is wrong
-        log.warning("migrations: could not look at the database (%s)", type(exc).__name__)
-        return False
+        raise BackupGateRefused(  # else a plugin could migrate without a copy
+            f"migrations: REFUSED: could not look at the database ({exc}). Nothing was changed."
+            " Start again."
+        ) from None
 
 
 def run(settings: Settings, lock: OwnerLock | None, *, damaged_ok: bool = False) -> None:

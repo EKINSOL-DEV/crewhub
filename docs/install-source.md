@@ -207,11 +207,12 @@ migration failed, the new program is already installed. With the macOS service, 
 back:
 
 ```sh
-git -C ~/.local/share/crewhub-source/source checkout <the commit you had>
+git -C ~/.local/share/crewhub-source/source checkout COMMIT
 bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
 ```
 
-`git -C ~/.local/share/crewhub-source/source reflog` lists the commits you had.
+`git -C ~/.local/share/crewhub-source/source reflog` lists the commits you had; put the number of the
+one before the update in the place of `COMMIT`.
 
 **When the version you had refuses the database** ("made by a newer version"), the program had
 migrated already and something after it failed, for example a plugin. Then put a copy back, while
@@ -219,11 +220,12 @@ CrewHub is stopped and before you run the installer of the older version:
 
 1. Copy the folder `data/uploads/` to a safe place: with the older database the older version removes
    the uploaded files that this database does not know.
-2. The message lists the copies with their times and gives the command. Take the **oldest copy that
+2. The message lists the copies with their times and gives the command, with
+   `COPY.db` in the place of the name. Take the **oldest copy that
    was made after you last used the version you go back to**. What you did after that time is then
    gone. After a good start the copies are called `kept-...` and there is no message; the command is
    then, in `data/state/`:
-   `cp backup/<the copy> crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db`.
+   `cp backup/COPY.db crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db`.
 
 ## When an update stops halfway
 

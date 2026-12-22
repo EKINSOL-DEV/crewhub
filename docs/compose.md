@@ -169,10 +169,11 @@ API then makes no copy, and its log says so at every start.
    docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml down
    ```
 
-2. In the folder of the source, find the commit you had (`git reflog` lists them) and check it out:
+2. In the folder of the source, find the commit you had (`git reflog` lists them) and check it out,
+   with its number in the place of `COMMIT`:
 
    ```sh
-   git checkout <the commit you had>
+   git checkout COMMIT
    ```
 
 3. **Only when the version you had refuses the database** ("made by a newer version"), or when the new
@@ -185,11 +186,12 @@ API then makes no copy, and its log says so at every start.
    the older version removes the uploaded files that this database does not know.
 
    ```sh
-   cd <your CHL_STATE_HOME>/state
-   cp backup/<the copy> crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db
+   cd YOUR_CHL_STATE_HOME/state
+   ls backup
+   cp backup/COPY.db crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db
    ```
 
-   Is your user id (`id -u`) not 1000, then use `sudo` for each of the three, and after it
+   Is your user id (`id -u`) not 1000, then use `sudo` for `ls` and each of the three, and after it
    `sudo chown 1000:1000 crewhub.db`.
 
 4. In the folder of the source again, build that version and start it:
