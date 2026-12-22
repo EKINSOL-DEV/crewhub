@@ -7,6 +7,7 @@ An agent's ordinary standing says nothing about separately delegated credentials
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast, get_args
 
@@ -62,6 +63,9 @@ class _Snapshot:
         comparisons = model.preview(
             self.state, self.projects, owner_id=self.owner, retain_agent_work=retain_agent_work
         )
+        return self.describe(comparisons)
+
+    def describe(self, comparisons: tuple[model.ProjectPreview, ...]) -> Report:
         return Report(
             self.state,
             self.last_restriction_seq,
@@ -277,3 +281,21 @@ def compare_stored(app: AppState, caller: Principal) -> ComparisonReports:
     # The model rejects seeded or custom policies before either full report is built.
     retained = snapshot.report(retain_agent_work=True)
     return ComparisonReports(snapshot.report(retain_agent_work=False), retained)
+
+
+def compare_initial_work(app: AppState, caller: Principal) -> ComparisonReports:
+    """Offline owner report. Recheck all first revisions before comparing any of them."""
+    with app.db.reading() as reader:
+        snapshot = owner_snapshot(reader, caller, app.settings.owner_user_id)
+        switch = reader.query_one(
+            "SELECT value FROM global_features WHERE key = ?", (access.ENFORCED_KEY,)
+        )
+        if switch is not None and json.loads(str(switch["value"])) is not False:
+            raise ValueError("Role enforcement must be off")
+    retained = model.initial_work_preview(
+        snapshot.state,
+        snapshot.projects,
+        owner_id=snapshot.owner,
+        revisions={pid: details[1] for pid, details in snapshot.details.items()},
+    )
+    return ComparisonReports(snapshot.report(retain_agent_work=False), snapshot.describe(retained))
