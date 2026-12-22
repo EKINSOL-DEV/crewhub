@@ -39,7 +39,7 @@ from crewhub_loops.domain.hook_events import event_declarations
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
-from crewhub_loops.hooks.errors import HookRegistrationError
+from crewhub_loops.hooks.errors import HookRegistrationError, classify
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import check_job
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS, owns_decision
@@ -65,6 +65,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 HOOKS_SERVICE_KEY = "hooks"  # where the loader keeps the dispatcher in `state.services`
+
+
+def guard_refused(error: Exception) -> bool:
+    """Only the loader translates the hook API's explicit refusal into a core decision."""
+    return classify(error) == "refusal"
 
 
 def dependency_ranks(

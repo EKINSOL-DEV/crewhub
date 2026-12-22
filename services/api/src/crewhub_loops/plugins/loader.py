@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
 from fastapi.routing import APIRoute
@@ -53,6 +53,10 @@ from crewhub_loops.plugins.source_scan import internal_references
 from crewhub_loops.semver import satisfies
 from crewhub_loops.settings import Settings
 
+if TYPE_CHECKING:
+    from crewhub_loops.domain.feature_enablement import Graph
+    from crewhub_loops.domain.plugin_permissions import PluginPolicy
+
 MAX_MANIFEST_BYTES = 16 * 1024
 log = logging.getLogger(__name__)
 
@@ -69,6 +73,18 @@ class Installed:
     folder: Path
     version_applied: int = 0
     context: ContextBase | None = None
+    permission_policy: "PluginPolicy | None" = None
+
+    def current_review(self) -> ReviewedManifest | None:
+        """Only the loader can attest to the reviewed manifest of a still-loaded context."""
+        try:
+            return loader_state.of(self.context).reviewed if self.context else None
+        except KeyError:
+            return None  # The loader already discarded this context.
+
+    @staticmethod
+    def guard_refused(error: Exception) -> bool:
+        return hook_load.guard_refused(error)
 
 
 @dataclass
@@ -85,6 +101,7 @@ class PluginRegistry:
     # CL-859 R1a: the health list of the bundled built-ins
     builtins: list["bundled.BuiltinState"] = field(default_factory=list)
     abandoned_timers: list["_WorkerCompletion"] = field(default_factory=list)
+    enablement_graph: "Graph | None" = None
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -633,6 +650,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             decisions_open=decisions_open,  # W3b: the decision hooks, only when removals were read
             absent=removed.keys(),
         )
+        registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             _migrate_sdk2(state, registry, manifest, folder)

@@ -77,15 +77,13 @@ def _switch_and_read(
     project_id = str(get_project(state.db, slug)["id"])
     try:
         feature_switch.switch(
-            state.db,
-            state.bus,
+            state,
             slug=slug,
             feature_id=feature_id,
             enabled=body.enabled,
             revision=body.revision,
             principal=principal,
             installed=installed,
-            owner_user_id=state.settings.owner_user_id,
         )
     except ApiError as exc:
         if exc.code == "version_conflict":

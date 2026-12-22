@@ -5,7 +5,7 @@ manifest object a plugin can reach."""
 
 from dataclasses import dataclass
 
-from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.contracts.plugins import Channel, PluginManifest
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,8 @@ class ReviewedManifest:
     hosts: tuple[str, ...]
     installation_wide: tuple[str, ...]
     secrets: tuple[str, ...]
+    channel: Channel
+    prerequisites: tuple[tuple[str, str], ...]
 
     @classmethod
     def of(cls, manifest: PluginManifest) -> "ReviewedManifest":
@@ -30,4 +32,6 @@ class ReviewedManifest:
             tuple(manifest.hosts),
             tuple(manifest.installation_wide),
             tuple(manifest.secrets),
+            manifest.channel,
+            tuple(sorted(manifest.requires.features.items())),
         )

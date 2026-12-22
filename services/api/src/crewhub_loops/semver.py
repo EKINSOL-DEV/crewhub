@@ -111,3 +111,32 @@ def satisfies(version: str, version_range: str) -> bool:
         if not {">=": c >= 0, "<=": c <= 0, ">": c > 0, "<": c < 0, "=": c == 0}[op]:
             return False
     return True
+
+
+def _next_patch(patch: str) -> str:
+    """Increment a canonical decimal string, including one too long to convert to int."""
+    prefix = patch.rstrip("9")
+    carry = prefix[:-1] + str(int(prefix[-1]) + 1) if prefix else "1"
+    return carry + "0" * (len(patch) - len(prefix))
+
+
+def includes_range(approved: str, requested: str) -> bool:
+    """Whether every version accepted by the new prerequisite already satisfied the old one.
+
+    On the stable sequence the truth of each comparator changes only at its core or the
+    next patch. Prereleases are admitted only for named cores. Within each such sequence,
+    start at '-0' and test each prerelease bound and its immediate successor (append '.0').
+    These points cover the first value of every region of constant truth, even for an
+    exclusive endpoint or a gap containing no stable version.
+    """
+    if approved == requested:
+        return True
+    candidates = {"0.0.0"}
+    for _, bound in _comparators(approved) + _comparators(requested):
+        (major, minor, patch), pre = parse(bound)
+        core = f"{major}.{minor}.{patch}"
+        candidates.add(core)
+        candidates.add(f"{major}.{minor}.{_next_patch(patch)}")
+        if pre:
+            candidates.update((core + "-0", bound, bound.partition("+")[0] + ".0"))
+    return all(not satisfies(v, requested) or satisfies(v, approved) for v in candidates)

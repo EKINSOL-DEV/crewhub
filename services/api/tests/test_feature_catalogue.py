@@ -20,6 +20,7 @@ from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import Installed, PluginRegistry, discover_plugins
 from crewhub_loops.settings import Settings
+from plugin_switch_world import switch_app
 
 ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
 
@@ -60,7 +61,9 @@ def test_the_catalogue_values_equal_their_sources(
 ) -> None:
     monkeypatch.delenv("CHL_SCHEDULED_TASKS_FORCE_OFF", raising=False)
     features.set_feature(project_db, None, "alpha", "releases", True, revision=0, actor_id="ada")
-    plugin_service.set_enabled(project_db, None, "alpha", "hello", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(
+        switch_app(project_db), "alpha", "hello", True, revision=0, principal=ADA
+    )
     # different values in the two settings: swapped readers would fail
     automations.put_settings(project_db, None, principal=ADA, slug="alpha", enabled=True, version=0)
     automations.put_settings(

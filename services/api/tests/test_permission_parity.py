@@ -505,14 +505,14 @@ def hello_enabled(w: World) -> Iterator[None]:
         yield
         return
     on, changed = plugins.set_enabled(
-        app.db, app.bus, PROJECT, "hello", True, revision=revision, actor_id=OWNER_ID
+        app, PROJECT, "hello", True, revision=revision, principal=WHO["admin"]
     )
     assert on
     try:
         yield
     finally:
         restored, _ = plugins.set_enabled(
-            app.db, app.bus, PROJECT, "hello", False, revision=changed, actor_id=OWNER_ID
+            app, PROJECT, "hello", False, revision=changed, principal=WHO["admin"]
         )
         assert not restored
 

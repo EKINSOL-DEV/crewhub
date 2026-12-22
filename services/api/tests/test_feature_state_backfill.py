@@ -38,6 +38,7 @@ from crewhub_loops.domain.feature_state_store import missing_triggers
 from crewhub_loops.domain.projects import create_project_tx
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed.config_loader import ReleaseSeed, _seed_release
+from plugin_switch_world import switch_app
 
 TS = "2026-12-01T10:00:00.000Z"
 ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
@@ -234,9 +235,9 @@ def _by_feature(db: Database, check: Callable[..., int]) -> None:
 
 
 def _by_plugin(db: Database, check: Callable[..., int]) -> None:
-    plugin_service.set_enabled(db, None, "alpha", "hello", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(switch_app(db), "alpha", "hello", True, revision=0, principal=ADA)
     check()
-    plugin_service.set_enabled(db, None, "alpha", "hello", False, revision=1, actor_id="ada")
+    plugin_service.set_enabled(switch_app(db), "alpha", "hello", False, revision=1, principal=ADA)
     check()
 
 
@@ -317,7 +318,7 @@ def _by_identity_changes(db: Database, check: Callable[..., int]) -> None:
     check()  # renamed to another switch
     _raw(db, "UPDATE project_features SET key = 'agent_limit' WHERE key = 'milestones'")
     check()  # out of the mirrored set
-    plugin_service.set_enabled(db, None, "alpha", "hello", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(switch_app(db), "alpha", "hello", True, revision=0, principal=ADA)
     check()
     _raw(db, "UPDATE project_plugins SET plugin_id = 'hello-two' WHERE plugin_id = 'hello'")
     check()
@@ -352,8 +353,8 @@ def _by_ignored_moves(db: Database, check: Callable[..., int]) -> None:
     )
     features.set_feature(db, None, "alpha", "releases", True, revision=0, actor_id="ada")
     features.set_feature(db, None, "alpha", "milestones", True, revision=0, actor_id="ada")
-    plugin_service.set_enabled(db, None, "alpha", "hello", True, revision=0, actor_id="ada")
-    plugin_service.set_enabled(db, None, "alpha", "other", True, revision=0, actor_id="ada")
+    plugin_service.set_enabled(switch_app(db), "alpha", "hello", True, revision=0, principal=ADA)
+    plugin_service.set_enabled(switch_app(db), "alpha", "other", True, revision=0, principal=ADA)
     for project in ("alpha", "gamma"):
         automations.put_settings(db, None, principal=ADA, slug=project, enabled=True, version=0)
         scheduled_tasks.put_settings(db, None, principal=ADA, slug=project, enabled=True, version=0)
