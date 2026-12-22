@@ -251,6 +251,12 @@ def test_the_stop_signal_ends_the_process_after_the_database_is_held(monkeypatch
 def test_a_job_does_not_change_how_the_process_ended(ending, signals):
     ending.end(terminated=True)
     assert signals == [signal.SIGTERM] and ending.happened[-2:] == ["log out", 0]
+    # Ctrl-C and then SIGTERM, to the server only: with 0 systemd would leave it down.
+    try:
+        raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        ending.end(terminated=True)
+    assert signals == [signal.SIGTERM] * 2
 
 
 def test_process_never_ends_itself_before_the_stop_said_its_lines(ending):

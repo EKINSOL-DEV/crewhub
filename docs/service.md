@@ -357,7 +357,7 @@ When the desktop app itself is killed, its server notices that and stops by itse
 |---|---|
 | 0 | The stop was asked for. With `The process ends itself` in the log, a job was cut off, but no open write |
 | 1 or 3 | The start or the stop failed. The log says why |
-| 137 | Docker ended it after fifteen seconds. With `The database is still in use` in the log, a write that was open was undone. Without that line something is wrong |
+| 137 | Docker ended it after fifteen seconds. With `The database is still in use` in the log, the database was still busy, with a long read or a write; a write that was not finished, if there was one, was undone. Without that line something is wrong |
 
 This table is for Docker. As a service, in the desktop app or in a terminal the stop signal itself ends the server, after the same steps: systemd and launchd call that a clean stop when they
 asked for it, and start the server again when they did not. When a write is still open after the twenty seconds, systemd ends the server and shows `failed (timeout)`: that write was undone.

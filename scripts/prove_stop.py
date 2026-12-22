@@ -78,6 +78,8 @@ CASES = [
          before=4.5, alone=True, again=1.2, job="short"),
     Case("a-mixed", "alone: SIGTERM and Ctrl-C at once", -15, 7.5, (OPEN,), (ERROR,), 1, before=9,
          alone=True, again=0.05, job="long", then=signal.SIGINT),
+    Case("a-both", "alone: Ctrl-C and SIGTERM at once, with a job", -15, 4.3, (ITSELF,),
+         (OPEN, ERROR), 0, signal.SIGINT, alone=True, again=0.05, job="sleep", then=signal.SIGTERM),
     Case("a-task", "alone: a task that ignores the stop, asked again", -15, 5.9, (), (), before=7,
          alone=True, again=6, job="task"),
     Case("a-thread", "alone: a thread the loop waits for, asked again", -15, 5.9, (), (), before=7,

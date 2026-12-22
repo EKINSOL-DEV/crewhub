@@ -398,7 +398,7 @@ def end_itself(
         log.error("The server ended with an error", exc_info=error)
     log.warning("The process ends itself: %d job(s) did not stop", len(jobs))
     logging.shutdown()  # every line above is out before the process is gone
-    if terminated and error is None:
+    if terminated and isinstance(error, KeyboardInterrupt | None):
         signal.raise_signal(signal.SIGTERM)
     leave(_exit_code(error, failed=failed))
 
