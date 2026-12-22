@@ -129,7 +129,8 @@ _ADMIN_RIGHT = frozenset(
 )
 
 
-def _mapping(actor: Standing, kinds: tuple[str, ...]) -> tuple[Grant, ...]:
+def mapped_grants(actor: Standing, kinds: tuple[str, ...]) -> tuple[Grant, ...]:
+    """The same standard mapping for an initial preview and later changes of standing."""
     source = "standard" if actor.principal.kind == "user" else "legacy"
     return tuple(
         sorted(
@@ -318,7 +319,7 @@ def _principal(
     owner = p.id == owner_id and actor.enabled and p.via == "session"
     kinds = check.caller_kinds(p, designated_lead=p.id == project.lead_id)
     if proposal is None:
-        proposal = _mapping(actor, kinds) if state == "unseeded" else stored
+        proposal = mapped_grants(actor, kinds) if state == "unseeded" else stored
     live = _held(stored, kinds, actor)
     candidate = _held(proposal, kinds, actor)
     # The simulation adds only the named work to the standard mapping, never to an
