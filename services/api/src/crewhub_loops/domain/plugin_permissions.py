@@ -27,7 +27,7 @@ from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.semver import includes_range
 
 if TYPE_CHECKING:
-    from crewhub_loops.plugins.loader import Installed
+    from crewhub_loops.plugins.loader import Installed, PluginRegistry
 
 log = logging.getLogger(__name__)
 
@@ -111,15 +111,20 @@ class AccessRequest:
         return True
 
 
-def require_session(reader: Reader, actor: Principal) -> None:
+def require_person(reader: Reader, actor: Principal) -> None:
     if (
         not actor.is_human
-        or actor.via != "session"
         or actor.bound_user is not None
         or actor.restricted
         or project_access.is_restricted(reader, actor.id)
     ):
         raise ApiError("forbidden", "A signed-in person is required")
+
+
+def require_session(reader: Reader, actor: Principal) -> None:
+    require_person(reader, actor)
+    if actor.via != "session":
+        raise ApiError("forbidden", "A signed-in session is required")
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +187,7 @@ def require_ready(
     approval: Approval | None,
     consent: GuardConsent | None,
     checks: Checks,
+    disabling: bool = False,
 ) -> None:
     """For both enablement review and the check in the proposed write transaction."""
     plugin = request.plugin.id
@@ -194,7 +200,9 @@ def require_ready(
     agent_access.require_human_admin(reader, approval.admin_id)
     require_active_project(reader, request.project_id)
     guards = request.guard_names
-    if plugin == "intake" and not any(p.required for p in request.permissions):
+    if disabling:
+        guards = frozenset({request.before_disable}) if request.before_disable else frozenset()
+    elif plugin == "intake" and not any(p.required for p in request.permissions):
         raise ApiError("conflict", "Plugin intake needs its refusing checks")
     if guards:
         if (
@@ -227,7 +235,9 @@ class PluginPolicy:
         object.__setattr__(self, "checks", MappingProxyType(dict(self.checks)))
         object.__setattr__(self, "decisions", MappingProxyType(dict(self.decisions)))
 
-    def review(self, app: AppState, tx: Tx, project_id: str) -> AccessRequest:
+    def review(
+        self, app: AppState, tx: Tx, project_id: str, *, disabling: bool = False
+    ) -> AccessRequest:
         request = AccessRequest(project_id, self.plugin, self.permissions, self.before_disable)
         decision = self.decisions.get(project_id)
         require_ready(
@@ -237,16 +247,22 @@ class PluginPolicy:
             approval=decision[0] if decision else None,
             consent=decision[1] if decision else None,
             checks=self.checks,
+            disabling=disabling,
         )
         return request
 
 
-def _policy(app: AppState, plugin: str) -> tuple["Installed", PluginPolicy | None]:
-    registry = app.services.get("plugins")
+def _installed(app: AppState, plugin: str) -> "Installed":
+    registry: PluginRegistry | None = app.services.get("plugins")
     item = registry.get(plugin) if registry is not None else None
     if item is None:
         raise ApiError("not_found", f"Plugin {plugin} is not installed")
-    policy: PluginPolicy | None = item.permission_policy
+    return item
+
+
+def _policy(app: AppState, plugin: str) -> tuple["Installed", PluginPolicy | None]:
+    item = _installed(app, plugin)
+    policy = item.permission_policy
     if policy is not None and (
         item.current_review() != policy.plugin or policy.plugin.id != plugin
     ):
@@ -258,8 +274,8 @@ def check_switch(
     app: AppState, tx: Tx, project_id: str, plugin: str, *, enabling: bool, disabling: bool
 ) -> None:
     """After compare, before either adapter writes. Existing plugins keep their switches."""
-    item, policy = _policy(app, plugin)
     if enabling:
+        _, policy = _policy(app, plugin)
         if policy is None:
             if plugin == "intake":
                 raise ApiError("forbidden", "Plugin intake needs its checks and owner opt-in")
@@ -267,23 +283,47 @@ def check_switch(
         if project_access.access_state(tx) != "active":
             raise ApiError("forbidden", f"Plugin {plugin} needs active project access")
         policy.review(app, tx, project_id)
-    elif disabling and policy is not None and policy.before_disable is not None:
-        policy.review(app, tx, project_id)
-        check = policy.checks[plugin, policy.before_disable]
-        change = Change(plugin, policy.plugin.channel, project_id, "plugin.switch", None)
-        try:
-            accepted = check(change)
-        except Exception as exc:
-            if not item.guard_refused(exc):
-                # The sole exception to fail-closed is the feature's own crash on switch-off.
-                log.warning("Plugin %s check crashed during switch-off", plugin)
-                return
-            accepted = False
-        if accepted is not True:
-            raise ApiError("conflict", f"Plugin {plugin} refused switch-off")
+        return
+    if not disabling:
+        return
+    item = _installed(app, plugin)
+    policy = item.permission_policy
+    if policy is None or policy.before_disable is None:
+        return
+    check = policy.checks.get((plugin, policy.before_disable))
+    if not callable(check):
+        raise ApiError("conflict", f"Plugin {plugin} is missing a switch-off check")
+
+    # A stale review has no authority to run code or veto removal of access.
+    # An authorized, current veto still has to answer explicitly.
+    if (
+        item.current_review() != policy.plugin
+        or policy.plugin.id != plugin
+        or project_access.access_state(tx) != "active"
+    ):
+        log.warning("Plugin %s inactive check skipped during switch-off", plugin)
+        return
+    try:
+        policy.review(app, tx, project_id, disabling=True)
+    except ApiError as exc:
+        if exc.code not in {"forbidden", "owner_only"}:
+            raise
+        log.warning("Plugin %s expired approval skipped during switch-off", plugin)
+        return
+    change = Change(plugin, policy.plugin.channel, project_id, "plugin.switch", None)
+    try:
+        accepted = check(change)
+    except Exception as exc:
+        if not item.guard_refused(exc):
+            # The sole exception to fail-closed is the feature's own crash on switch-off.
+            log.warning("Plugin %s check crashed during switch-off", plugin)
+            return
+        accepted = False
+    if accepted is not True:
+        raise ApiError("conflict", f"Plugin {plugin} refused switch-off")
 
 
-def _authorize(tx: Tx, actor: Principal, change: Change) -> None:
+def _authorize(tx: Tx, actor: Principal, project_id: str, action: str) -> None:
     """Only unconditional project rights of a current person can pass this first adapter."""
     require_session(tx, actor)
     row = tx.query_one(
@@ -295,12 +335,12 @@ def _authorize(tx: Tx, actor: Principal, change: Change) -> None:
         raise ApiError("forbidden", "Current project access is required")
     held = {
         grant.role
-        for grant in project_access.live_roles(tx, change.project_id)
+        for grant in project_access.live_roles(tx, project_id)
         if grant.principal_id == actor.id
     }
     roles = tuple(role for role in permission_roles.ROLES if role.id in held)
     decision = permission_check.decide_by_roles(
-        change.action, permission_check.caller_kinds(actor), lambda _: roles
+        action, permission_check.caller_kinds(actor), lambda _: roles
     )
     if decision.outcome != "allow":
         raise ApiError("forbidden", "This change needs permission in this project")
@@ -343,6 +383,7 @@ def checked_write(
                 log.warning("Plugin %s notification failed", plugin)
 
     with write_tx(app.db, app.bus, after_commit=committed) as tx:
+        _authorize(tx, actor, project_id, action)
         item, policy = _policy(app, plugin)
         if policy is None:
             raise ApiError("forbidden", f"Plugin {plugin} has no approved policy")
@@ -352,7 +393,6 @@ def checked_write(
         rule = request.permission(action, status)
         if rule is None:
             raise ApiError("forbidden", f"Plugin {plugin} did not declare this change")
-        _authorize(tx, actor, change)
         _check_enabled(app, tx, request)
         yield tx
         for name in sorted(rule.guards):

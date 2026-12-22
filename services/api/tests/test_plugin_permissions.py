@@ -250,13 +250,13 @@ def test_only_a_checked_commit_notifies(app: AppState, result: str) -> None:
 
 def test_a_grant_never_replaces_project_rights_or_the_switch(app: AppState) -> None:
     request = _install(app)
-    cases: tuple[tuple[Principal, AccessRequest, Status], ...] = (
-        (MEMBER, replace(request, project_id="pr_2"), "review"),
-        (replace(MEMBER, role="admin"), request, "review"),
-        (MEMBER, request, "planned"),
-        (MEMBER, request, "review"),
+    cases: tuple[tuple[Principal, AccessRequest, Status, str], ...] = (
+        (MEMBER, replace(request, project_id="pr_2"), "review", "needs permission in this project"),
+        (replace(MEMBER, role="admin"), request, "review", "Current project access"),
+        (MEMBER, request, "planned", "demo did not declare"),
+        (MEMBER, request, "review", "demo is unavailable"),
     )
-    for actor, req, status in cases:
+    for actor, req, status, message in cases:
         if actor is MEMBER and status == "review" and req is request:
             with app.db.write() as conn:
                 conn.execute("UPDATE project_plugins SET enabled=0 WHERE project_id='pr_1'")
@@ -267,7 +267,7 @@ def test_a_grant_never_replaces_project_rights_or_the_switch(app: AppState) -> N
             {req.project_id: (Approval(app, ADMIN, req), GuardConsent(app, OWNER, req))},
         )
         with (
-            pytest.raises(ApiError),
+            pytest.raises(ApiError, match=message),
             checked_write(app, actor, req.project_id, "demo", action=RULE.action, status=status),
         ):
             pytest.fail("No write should be reached")
@@ -286,9 +286,16 @@ def test_unknown_or_installation_actions_and_ambiguous_checks_are_refused() -> N
 
 
 @pytest.mark.parametrize(
-    "reason", ["inactive", "owner changed", "changed plugin", "unloaded", "archived"]
+    ("reason", "message"),
+    [
+        ("inactive", "Current project access"),
+        ("owner changed", "Only the owner"),
+        ("changed plugin", "demo needs a current review"),
+        ("unloaded", "demo needs a current review"),
+        ("archived", "project is archived"),
+    ],
 )
-def test_a_stale_approval_cannot_admit_a_write(app: AppState, reason: str) -> None:
+def test_a_stale_approval_cannot_admit_a_write(app: AppState, reason: str, message: str) -> None:
     request = _install(app)
     approval = Approval(app, ADMIN, request)
     consent = GuardConsent(app, OWNER, request)
@@ -309,7 +316,7 @@ def test_a_stale_approval_cannot_admit_a_write(app: AppState, reason: str) -> No
         request.plugin, request.permissions, {KEY: lambda _: True}, {"pr_1": (approval, consent)}
     )
     with (
-        pytest.raises(ApiError),
+        pytest.raises(ApiError, match=message),
         checked_write(app, MEMBER, "pr_1", "demo", action=RULE.action, status="review"),
     ):
         pytest.fail("A stale decision was accepted")
@@ -409,3 +416,64 @@ def test_intake_never_inherits_a_switch_without_explicit_opt_in(app: AppState, r
     with pytest.raises(ApiError, match="intake needs"):
         _switch(app, route, True, 0, plugin="intake")
     assert state_of(app.db, "pr_1", "intake") == (False, 0)
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+def test_a_human_admin_key_can_switch_but_never_approve(app: AppState, route: str) -> None:
+    request = _install(app)
+    person = replace(ADMIN, via="key")
+    _switch(app, route, False, 1, person)
+    _switch(app, route, True, 2, person)
+    assert state_of(app.db, "pr_1", "demo") == (True, 3)
+    with pytest.raises(ApiError, match="session"):
+        Approval(app, person, request)
+    with pytest.raises(ApiError, match="session"):
+        GuardConsent(app, replace(OWNER, via="key"), request)
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+@pytest.mark.parametrize(
+    "reason", ["discarded", "former admin", "owner changed", "inactive", "unrelated"]
+)
+def test_a_stale_policy_cannot_run_or_trap_switch_off(
+    app: AppState, route: str, reason: str
+) -> None:
+    request = replace(_install(app), before_disable="working")
+    item = app.services["plugins"].get("demo")
+    calls: list[Change] = []
+
+    def check(change: Change) -> bool:
+        calls.append(change)
+        return True
+
+    item.permission_policy = PluginPolicy(
+        request.plugin,
+        request.permissions,
+        {("demo", "working"): check},
+        {"pr_1": (Approval(app, ADMIN, request), GuardConsent(app, OWNER, request))},
+        before_disable="working",
+    )
+    if reason == "discarded":
+        loader_state.forget(item.context)
+    elif reason == "former admin":
+        with app.db.write() as conn:
+            conn.execute("UPDATE users SET disabled=1 WHERE principal_id='kim'")
+    elif reason == "owner changed":
+        app.settings = Settings.model_construct(owner_user_id=ADMIN.id)
+    elif reason == "inactive":
+        with app.db.write() as conn:
+            conn.execute("UPDATE global_features SET value='false' WHERE key='roles_enforced'")
+    with pytest.raises(ApiError, match="Admin only"):
+        _switch(app, route, False, 1, MEMBER)
+    _switch(app, route, False, 1, OWNER)
+    assert state_of(app.db, "pr_1", "demo") == (False, 2)
+    assert len(calls) == (1 if reason == "unrelated" else 0)
+
+
+def test_an_unauthorized_writer_cannot_see_plugin_availability(app: AppState) -> None:
+    _install(app)
+    with (
+        pytest.raises(ApiError, match="needs permission in this project"),
+        checked_write(app, MEMBER, "pr_2", "unknown", action=RULE.action, status="review"),
+    ):
+        pytest.fail("A missing project right admitted a write")

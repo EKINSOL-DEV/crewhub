@@ -45,7 +45,7 @@ def set_enabled(
     revision)."""
     actor_id = principal.id
     with write_tx(app.db, app.bus) as tx:
-        plugin_permissions.require_session(tx, principal)
+        plugin_permissions.require_person(tx, principal)
         require_human_admin(tx, actor_id)
         project = get_project(tx, slug)
         project_id = str(project["id"])
