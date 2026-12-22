@@ -7,9 +7,9 @@ when it is switched off: the plugin's data stays either way."""
 import sqlite3
 from typing import Any
 
-from crewhub_loops.api.bus import Bus
-from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, settings_store
+from crewhub_loops.api.state import AppState
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.domain import audit, plugin_permissions, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -31,24 +31,32 @@ def state_of(reader: Reader, project_id: str, plugin_id: str) -> tuple[bool, int
 
 
 def set_enabled(
-    db: Database,
-    bus: Bus | None,
+    app: AppState,
     slug: str,
     plugin_id: str,
     enabled: bool,
     *,
     revision: int,
-    actor_id: str,
+    principal: Principal,
 ) -> tuple[bool, int]:
     """A human admin switches `plugin_id` on or off for ONE project. Compare-and-swap on
     `revision` (0 for a
     plugin never switched here); audited `plugins.enable` / `plugins.disable`. Returns (enabled,
     revision)."""
-    with write_tx(db, bus) as tx:
+    actor_id = principal.id
+    with write_tx(app.db, app.bus) as tx:
+        plugin_permissions.require_session(tx, principal)
         require_human_admin(tx, actor_id)
         project = get_project(tx, slug)
         project_id = str(project["id"])
         require_active_project(tx, project_id)  # an archived project's settings are frozen
+
+        def review() -> None:
+            current, _ = state_of(tx, project_id, plugin_id)
+            plugin_permissions.check_switch(
+                app, tx, project_id, plugin_id, enabling=enabled, disabling=current and not enabled
+            )
+
         new_revision = settings_store.cas_write(
             tx,
             "project_plugins",
@@ -58,6 +66,7 @@ def set_enabled(
             actor_id=actor_id,
             now=now_iso(),
             conflict="The plugin was switched by someone else",
+            before_write=review,
         )
         evidence: dict[str, Any] = {"plugin": plugin_id, "revision": new_revision}
         audit.record(

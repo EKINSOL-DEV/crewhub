@@ -127,13 +127,12 @@ def switch_plugin(
     if plugin_id in BUNDLED_BUILT_INS:  # CL-859 R1a: switched on the Features page
         raise ApiError("not_found", "This is a built-in feature: switch it on the Features page")
     enabled, revision = plugin_service.set_enabled(
-        state.db,
-        state.bus,
+        state,
         slug,
         plugin_id,
         body.enabled,
         revision=body.revision,
-        actor_id=principal.id,
+        principal=principal,
     )
     return _out(state, item, enabled, revision)
 

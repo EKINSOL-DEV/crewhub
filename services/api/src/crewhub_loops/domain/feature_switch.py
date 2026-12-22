@@ -9,6 +9,7 @@ from collections.abc import Callable, Container
 from typing import Any
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.domain import automations, scheduled_tasks
 from crewhub_loops.domain import features as feature_service
@@ -26,35 +27,27 @@ def system_of(feature_id: str, installed: Container[str]) -> str | None:
     return None if found is None else found[0]
 
 
-def _features(
-    db: Any, bus: Any, slug: str, key: str, enabled: bool, revision: int, **w: Any
-) -> None:
+def _features(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
     feature_service.set_feature(
-        db,
-        bus,
+        app.db,
+        app.bus,
         slug,
         key,
         enabled,
         revision=revision,
         actor_id=w["principal"].id,
         authorization=w["principal"],
-        owner_user_id=w["owner_user_id"],
+        owner_user_id=app.settings.owner_user_id,
     )
 
 
-def _plugins(
-    db: Any, bus: Any, slug: str, key: str, enabled: bool, revision: int, **w: Any
-) -> None:
-    plugin_service.set_enabled(
-        db, bus, slug, key, enabled, revision=revision, actor_id=w["principal"].id
-    )
+def _plugins(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
+    plugin_service.set_enabled(app, slug, key, enabled, revision=revision, principal=w["principal"])
 
 
 def _settings_of(put: Callable[..., Any]) -> Callable[..., None]:
-    def adapter(
-        db: Any, bus: Any, slug: str, key: str, enabled: bool, revision: int, **w: Any
-    ) -> None:
-        put(db, bus, principal=w["principal"], slug=slug, enabled=enabled, version=revision)
+    def adapter(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
+        put(app.db, app.bus, principal=w["principal"], slug=slug, enabled=enabled, version=revision)
 
     return adapter
 
@@ -68,8 +61,7 @@ ADAPTERS: dict[str, Callable[..., None]] = {
 
 
 def switch(
-    db: Any,
-    bus: Any,
+    app: AppState,
     *,
     slug: str,
     feature_id: str,
@@ -77,7 +69,6 @@ def switch(
     revision: int,
     principal: Principal,
     installed: Container[str],
-    owner_user_id: str,
 ) -> None:
     """Switch one feature of a project: compare-and-swap on `revision` in the owning service.
     An ID that is no switch of a project is a 404; a service's own refusal (403, 404, 409) stays."""
@@ -85,6 +76,4 @@ def switch(
     if found is None:
         raise ApiError("not_found", "No such feature")
     system, key = found
-    ADAPTERS[system](
-        db, bus, slug, key, enabled, revision, principal=principal, owner_user_id=owner_user_id
-    )
+    ADAPTERS[system](app, slug, key, enabled, revision, principal=principal)
