@@ -156,7 +156,9 @@ run `git -C ~/.local/share/crewhub-source/source pull --ff-only` and then
 `bash ~/.local/share/crewhub-source/source/scripts/install-source.sh`. An installation pinned with `--commit` uses a detached checkout.
 Fetch and check out the new reviewed commit explicitly, then rerun the installer
 with its full SHA. Schema migrations may prevent downgrades. To roll back,
-restore a matching backup and source version together.
+restore a matching backup and source version together, and first
+[copy the uploaded files](#when-an-update-stops-halfway): an older version removes
+attachments that the older database does not know.
 
 **Before it changes anything, the installer checks the plugins in `source/plugins`.**
 If one does not fit the new version, it stops and names it. The installed program and
@@ -198,17 +200,23 @@ what is there:
 ~/.local/share/crewhub-source/crewhub start --after-backup
 ```
 
-If that prints nothing, `crewhub` itself is the broken part: use the longer line that the
-message shows. A copy that was cut off stays as `data/.copy-in-progress.tmp`; the next try
-removes it, and you may remove it when no copy is being made.
+If that prints nothing, `crewhub` itself is the broken part. This does the same without it:
 
-It can still fail, because the program itself may be incomplete. If it starts, the
+```sh
+~/.local/share/crewhub-source/source/services/api/.venv/bin/python \
+  ~/.local/share/crewhub-source/source/clients/source_runtime.py \
+  --root ~/.local/share/crewhub-source start --after-backup
+```
+
+The start can still fail, because the program itself may be incomplete. If it starts, the
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
 database, not the uploaded files. Every try makes one more copy; the oldest is from
-before the update. To go back to it:
+before the update. A copy that was cut off stays as `data/.copy-in-progress.tmp`; the next
+try removes it, and you may remove it when no copy is being made. To go back to a copy:
 
-1. Stop CrewHub.
+1. Stop CrewHub. Then copy the folder `data/uploads/` to a safe place: the older version
+   removes attachments that the older database does not know.
 2. Check out the earlier commit in `source/` and run the installer of that version.
 3. Remove `crewhub.db-wal` and `crewhub.db-shm` from `data/state/` if they are there,
    and put the copy in the place of `data/state/crewhub.db`.
