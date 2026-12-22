@@ -266,6 +266,49 @@ def tool_listing() -> list[dict[str, Any]]:
     return out
 
 
+def _has_rich_comment(row: dict[str, Any]) -> bool:
+    """Only a live normal comment with its canonical ticket document has a Markdown copy."""
+    body = row.get("body")
+    markdown = row.get("bodyMarkdown")
+    author = row.get("author")
+    attachments = row.get("attachments")
+    if (
+        row.get("kind") != "normal" or row.get("systemCode") is not None
+        or "deletedAt" not in row or row["deletedAt"] is not None
+        or not isinstance(row.get("createdAt"), str) or not row["createdAt"]
+        or not isinstance(author, dict) or author.get("kind") not in ("user", "agent", "system")
+        or not isinstance(author.get("id"), str) or not isinstance(author.get("displayName"), str)
+        or not isinstance(attachments, list) or not all(isinstance(a, dict) for a in attachments)
+        or not isinstance(markdown, str) or not markdown.strip()
+        or not isinstance(body, dict) or "system" in body
+        or type(body.get("v")) is not int or body["v"] != 1 or body.get("profile") != "ticket"
+    ):
+        return False
+    doc = body.get("doc")
+    if not isinstance(doc, dict) or doc.get("type") != "doc":
+        return False
+    # The API sanitizes the document. Check that the retained tree itself has text,
+    # including inside nested blocks, before dropping its derived representation.
+    stack = [(doc, "")]
+    has_text = False
+    while stack:
+        node, parent = stack.pop()
+        if not isinstance(node, dict) or not isinstance(node.get("type"), str) or not node["type"]:
+            return False
+        children = node.get("content", [])
+        if not isinstance(children, list):
+            return False
+        if node["type"] == "text":
+            text = node.get("text")
+            if parent not in ("paragraph", "heading", "codeBlock"):
+                return False
+            if not isinstance(text, str) or not text or children:
+                return False
+            has_text |= bool(text.strip())
+        stack.extend((child, node["type"]) for child in children)
+    return has_text
+
+
 def _comment_chunk(data: Any, arguments: dict[str, Any]) -> tuple[str, bool]:
     """Text only. Locate the anchor again in this call's visible rows, never a saved page."""
     if arguments.get("limit") != 1:
@@ -307,12 +350,12 @@ def _comment_chunk(data: Any, arguments: dict[str, Any]) -> tuple[str, bool]:
 
     # Each valid ID has the same encoded length. Budget the envelope and each whole
     # record once, including the separator, without repeatedly serializing the prefix.
-    partial = {
+    partial: dict[str, Any] = {
         "notice": "[cut: partial thread] Keep the same ref, limit 1 and input cursor. Use this afterComment.",
         "afterComment": rows[0]["id"],
         "comments": [],
     }
-    final = {
+    final: dict[str, Any] = {
         "notice": "Final suffix only. Drop afterComment before following nextCursor.",
         "nextCursor": cursor,
         "comments": [],
@@ -328,6 +371,25 @@ def _comment_chunk(data: Any, arguments: dict[str, Any]) -> tuple[str, bool]:
         used += needed
         end += 1
     if end == start and start < len(rows):
+        # Try only the first unread row, and only when it cannot fit on its own.
+        # Keep the canonical body and every other field, including attachments.
+        row = rows[start]
+        if _has_rich_comment(row):
+            if start + 1 < len(rows):
+                chunk = {**partial, "afterComment": row["id"]}
+            elif start:
+                chunk = final
+            else:
+                chunk = {**final, "notice": "One visible comment."}
+            notice = chunk["notice"] + " Omitted bodyMarkdown. Read the complete rich text in body."
+            retained = {k: v for k, v in row.items() if k != "bodyMarkdown"}
+            text = json.dumps(
+                {**chunk, "notice": notice, "comments": [retained]},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            if len(text.encode("utf-8")) <= RESULT_MAX_CHARS:
+                return text, False
         return "[cut: one comment too large]", True
     if end == len(rows):
         if not start or final_size > RESULT_MAX_CHARS:

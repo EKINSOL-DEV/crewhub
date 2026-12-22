@@ -13,12 +13,16 @@ import os
 import re
 import secrets
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from crewhub_loops.auth.write_boundary import COVERED, exempt_by_route
+from crewhub_loops.contracts.comments import CommentOut
+from crewhub_loops.richtext.markdown_out import doc_to_markdown
+from crewhub_loops.richtext.sanitize import sanitize_doc
 from owner_id import OWNER_ID
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -499,6 +503,119 @@ def test_a_single_comment_that_cannot_fit_never_advances_or_leaks_a_partial_reco
     assert "[cut:" in text and "comment" in text
     assert "private text" not in text and "WzUxXQ" not in text and row["id"] not in text
     assert len(fake.calls) == 1
+
+
+def rich_comment(row: dict[str, Any], text: str) -> dict[str, Any]:
+    node = {"type": "text", "text": text, "marks": [{"type": "bold"}]}
+    clean = sanitize_doc({"type": "doc", "content": [{"type": "paragraph", "content": [node]}]})
+    attachment = {
+        "id": "at_000000000033",
+        "filename": "notes.txt",
+        "mime": "text/plain",
+        "size": 20,
+        "url": "/api/attachments/at_000000000033/raw",
+    }
+    return CommentOut.model_validate(
+        {
+            **row,
+            "kind": "normal",
+            "author": {"id": "reader", "kind": "user", "displayName": "Reader"},
+            "createdAt": "2026-03-01T10:00:00Z",
+            "body": clean.envelope,
+            "bodyMarkdown": doc_to_markdown(clean.doc),
+            "attachments": [attachment],
+        }
+    ).dump()
+
+
+@pytest.mark.parametrize(("large", "count"), [(0, 1), (0, 2), (1, 2)])
+def test_large_comment_keeps_the_complete_body_and_position(
+    mcp: Any, large: int, count: int
+) -> None:
+    # The only visible row may be a reply to a filtered root.
+    rows = visible_comments(2)[1:] if count == 1 else visible_comments(count)
+    next_cursor = None if large else "WzUxXQ"
+    rows[large] = rich_comment(rows[large], "é" * 70_000)
+    original = deepcopy(rows)
+    expected = deepcopy(rows)
+    del expected[large]["bodyMarkdown"]
+    fake = Fake(mcp, {"nextCursor": next_cursor, "comments": rows})
+    args = {"ref": "CL-314", "limit": 1, "cursor": "WzUwXQ"}
+    for i, row in enumerate(expected):
+        result = fake.call("ticket_comments", args)
+        assert not result["isError"] and "structuredContent" not in result
+        assert result["content"][0]["text"] == mcp.DATA_NOTICE
+        text = result["content"][1]["text"]
+        assert len(text.encode()) <= mcp.RESULT_MAX_CHARS
+        chunk = json.loads(text)
+        assert chunk["comments"] == [row]
+        assert ("bodyMarkdown" in chunk["notice"]) == (i == large)
+        if i + 1 < count:
+            assert "nextCursor" not in chunk and chunk["afterComment"] == row["id"]
+            args["afterComment"] = chunk["afterComment"]
+        else:
+            assert "afterComment" not in chunk and chunk["nextCursor"] == next_cursor
+            assert ("suffix" in chunk["notice"]) == bool(i)
+    assert rows == original
+    assert (
+        fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1&cursor=WzUwXQ", None)] * count
+    )
+
+
+def test_large_comment_needs_a_complete_normal_rich_body(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", 1500)
+    comment = rich_comment(visible_comments(1)[0], "visible text")
+    body = comment["body"]
+    for change in (
+        {"kind": "system"},
+        {"author": None},
+        {"attachments": [None]},
+        {"systemCode": "delivery"},
+        {"deletedAt": comment["createdAt"]},
+        {"body": None},
+        {"body": {**body, "profile": "other"}},
+        {"body": {**body, "v": True}},
+        {"body": {**body, "doc": {"type": "doc", "content": []}}},
+        {"body": {**body, "doc": {"type": "doc", "content": [{"type": "paragraph"}]}}},
+        {"body": {**body, "doc": {"type": "doc", "content": [None]}}},
+        {"body": {**body, "doc": {"type": "doc", "content": body["doc"]["content"][0]["content"]}}},
+        {"bodyMarkdown": ["a" * 1600]},
+        {"bodyMarkdown": " " * 1600},
+    ):
+        row = {**comment, "bodyMarkdown": "a" * 1600, **change}
+        fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [row]})
+        result = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1})
+        assert result["isError"] and "structuredContent" not in result
+        assert result["content"][0]["text"] == mcp.DATA_NOTICE
+        assert result["content"][1]["text"] == "[cut: one comment too large]"
+        assert len(fake.calls) == 1
+
+
+def test_large_comment_keeps_attachments_at_the_utf8_limit_and_refuses_one_byte_over(
+    mcp: Any,
+) -> None:
+    root, reply = visible_comments(2)
+    text = "é" * 70_000
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [root, rich_comment(reply, text)]})
+    args = {"ref": "CL-314", "limit": 1, "afterComment": root["id"]}
+    first = json.loads(fake.call("ticket_comments", args)["content"][1]["text"])
+    # Fill the available space, including the actual notice, attachment and cursor.
+    size = len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode())
+    extra, odd = divmod(mcp.RESULT_MAX_CHARS - size, 2)
+    text += "é" * extra + "x" * odd
+    row = rich_comment(reply, text)
+    fake.answer["comments"] = [root, row]
+    exact = fake.call("ticket_comments", args)["content"][1]["text"]
+    assert len(exact.encode()) == mcp.RESULT_MAX_CHARS
+    assert json.loads(exact)["comments"] == [{k: v for k, v in row.items() if k != "bodyMarkdown"}]
+
+    fake.answer["comments"] = [root, rich_comment(reply, text + "x")]
+    result = fake.call("ticket_comments", args)
+    assert result["isError"] and "structuredContent" not in result
+    assert result["content"][1]["text"] == "[cut: one comment too large]"
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1", None)] * 3
 
 
 def test_a_cut_multi_root_page_never_offers_its_server_cursor(
