@@ -42,6 +42,23 @@ def creations(monkeypatch: pytest.MonkeyPatch) -> list[wj.Scope]:
     return scopes
 
 
+def _assert_insert_needs_every_action(scope: wj.Scope) -> None:
+    """Replay the actual footprint with each ticket action missing in turn."""
+    insert = scope.footprint[0]
+    required = tuple(a for a in scope.actions if a != "ticket.mark_ready")
+
+    def covered(candidate: wj.Scope) -> bool:
+        return wj._covered(
+            candidate, "tickets", "insert", insert.object_id, None, "*", insert.value
+        )
+
+    assert covered(wj.Scope(required, scope.footprint))
+    for missing in required:
+        partial = tuple(a for a in scope.actions if a != missing)
+        assert not covered(wj.Scope(partial, scope.footprint)), missing
+    assert not covered(wj.Scope(scope.actions, scope.footprint, own_state=True))
+
+
 def test_nested_creations_keep_their_own_status_actor_project_and_labels(
     db: Database, creations: list[wj.Scope]
 ) -> None:
@@ -73,6 +90,8 @@ def test_nested_creations_keep_their_own_status_actor_project_and_labels(
         "ticket.subtask",
         "ticket.create_override_rules",
     }
+    _assert_insert_needs_every_action(first)
+    _assert_insert_needs_every_action(second)
     assert [(e.object_id, e.value, e.key) for e in first.footprint] == [
         (parent["id"], "planned", None),
         (parent["id"], None, "lb_smoke"),
@@ -105,6 +124,9 @@ def test_ready_has_its_own_action_and_a_system_seed_cannot_borrow_one(
     assert regular.actions == ("ticket.create", "ticket.move_work", "ticket.mark_ready")
     ticket, ready = regular.footprint
     assert ticket.actions == ("ticket.create",)
+    _assert_insert_needs_every_action(regular)
+    assert not ready.permits(wj.Scope(("ticket.create", "ticket.move_work"), regular.footprint))
+    assert ready.permits(wj.Scope(("ticket.mark_ready",), regular.footprint))
     assert ready.actions == ("ticket.mark_ready",) and ready.key == "lb_awaiting_deploy"
     assert system.actions == ("seed_feature",) and not system.own_state
     seeded, smoke = system.footprint
@@ -214,6 +236,7 @@ def test_quick_ask_milestone_and_release_carrier_keep_their_actions(
     assert quick.actions == ("ticket.quick_ask",)
     assert prepared.actions == ("milestone.members",)
     assert set(held.actions) == {"ticket.create", "milestone.members"}
+    _assert_insert_needs_every_action(held)
     assert carrier.actions == ("release.draft",)
     assert {e.object_id for e in carrier.footprint} == {draft["ticket_id"]}
     release_label = db.query_one(
@@ -458,7 +481,7 @@ def test_tutorial_setup_stops_if_the_label_lookup_loses_the_transaction(
         ("review", "ticket.move_work"),
     ],
 )
-def test_initial_wait_needs_both_creation_and_wait_but_gives_no_withdrawal_claim(
+def test_initial_wait_needs_creation_move_and_wait_but_gives_no_withdrawal_claim(
     db: Database, creations: list[wj.Scope], status: str, move: str
 ) -> None:
     ticket = create_ticket(
@@ -475,7 +498,8 @@ def test_initial_wait_needs_both_creation_and_wait_but_gives_no_withdrawal_claim
     (scope,) = creations
     assert scope.actions == ("ticket.create", move, "ticket.set_wait")
     (insert,) = scope.footprint
-    assert insert.required_actions == ("ticket.create", "ticket.set_wait")
+    _assert_insert_needs_every_action(scope)
+    assert insert.required_actions == ("ticket.create", move, "ticket.set_wait")
     for action in scope.actions:
         assert not insert.permits(wj.Scope((action,), scope.footprint))
     assert not insert.permits(wj.Scope(("ticket.create", move), scope.footprint))
