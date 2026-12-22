@@ -42,6 +42,8 @@ def test_park_replace_and_unpark_change_the_ticket_once_each() -> None:
 def test_the_park_update_excludes_other_tickets_columns_and_actions(
     action: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A previous test with a partial schema can leave the journal off outside strict mode.
+    wj.revive()
     db, _ = world()
     tid = planned(db, "waiting")
     if action == "ticket.unpark":
@@ -59,6 +61,7 @@ def test_the_park_update_excludes_other_tickets_columns_and_actions(
         park_it(db, tid, at=T0, until=T0 + timedelta(hours=1))
     else:
         unpark(db, None, tid, actor_id="a1", version=get_ticket(db, tid)["version"])
+    assert len(scopes) == 1, f"The journal must judge exactly one {action} update"
     (scope,) = scopes
     assert scope is not None and scope.actions == (action,)
     (entry,) = scope.footprint
