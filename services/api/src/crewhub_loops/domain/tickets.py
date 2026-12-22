@@ -162,7 +162,12 @@ class _Creation:
     overrides: bool
     seed_id: str | None
     has_extra: bool
-    has_template_or_wait: bool
+    has_template: bool
+    has_wait: bool
+
+    @property
+    def has_template_or_wait(self) -> bool:
+        return self.has_template or self.has_wait
 
     def system_seed(self, actor: str | None) -> bool:
         return (
@@ -321,7 +326,20 @@ def _creation_scope(
     needed: tuple[str, ...] | None = None if own else ()
     if base is not None and actions:
         needed = (base,)
-    entries = [Entry("tickets", "insert", ticket_id, value=creation.status, actions=needed)]
+    required = None
+    if base is not None and actions and creation.has_wait and creation.status != "done":
+        actions += ("ticket.set_wait",)
+        required = (base, "ticket.set_wait")
+    entries = [
+        Entry(
+            "tickets",
+            "insert",
+            ticket_id,
+            value=creation.status,
+            actions=needed,
+            required_actions=required,
+        )
+    ]
     keys = {str(label["id"]) for label in labels}
     if tutorial:
         keys.update(_tutorial_label_ids(tx))
@@ -400,6 +418,10 @@ def create_ticket_in_tx(
     require_assignable(tx, waiting_on_id, "waitingOnId")
     require_human_party_in_tutorial(tx, project_row, assignee_id, "assigneeId")
     require_human_party_in_tutorial(tx, project_row, waiting_on_id, "waitingOnId")
+    if waiting_on_id is not None and status != "done":
+        from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
+
+        waits.check_initial_wait(tx, actor_id, str(project_row["id"]), assignee_id, waiting_on_id)
     labels = resolve_labels(tx, str(project_row["id"]), label_ids)
     parent_row: sqlite3.Row | None = None
     if parent is not None:
@@ -433,7 +455,8 @@ def create_ticket_in_tx(
         overrides=bool(rule_overrides),
         seed_id=seed_id,
         has_extra=extra is not None or milestone_id is not None or held is not None,
-        has_template_or_wait=template is not None or waiting_on_id is not None,
+        has_template=template is not None,
+        has_wait=waiting_on_id is not None,
     )
     if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
         actor = load_party(tx, actor_id)

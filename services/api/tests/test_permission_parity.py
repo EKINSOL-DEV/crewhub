@@ -2776,6 +2776,8 @@ IN_ROAD_VARIANTS = frozenset(
         "project.feature_switch:plugin-system",
         "release.delete:published",
         "ticket.create:fields-assignee-wait-links",
+        "ticket.set_wait:creation-person-wait",
+        "ticket.mark_ready:creation-label",
         "ticket.mark_ready:generic-patch-label",
         "ticket.milestone:transfer-and-clear",
         "ticket.set_wait:replace-person-wait",
@@ -3141,6 +3143,16 @@ def read_ticket(w: World, key: str) -> dict[str, Any]:
 
 
 def _create_with_fields(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    assignee = who.id if who.kind == "agent" else WHO["agent"].id
+    return _create_waiting_ticket(w, who, assignee)
+
+
+def _initial_person_wait(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    assignee = who.id if state == "assignee" and who.kind == "agent" else None
+    return _create_waiting_ticket(w, who, assignee)
+
+
+def _create_waiting_ticket(w: World, who: Principal, assignee: str | None) -> Any:
     other = w.ticket()
     title = f"Follow-up {next(COUNTER)}"
     got = w.send(
@@ -3151,18 +3163,19 @@ def _create_with_fields(w: World, who: Principal, state: str | None, road: Road)
             "title": title,
             "project": PROJECT,
             "priority": "high",
-            "assigneeId": WHO["agent"].id,
+            "assigneeId": assignee,
             "waitingOnId": "member-a",
             "links": [{"type": "ticket", "ref": other}],
         },
     )
     wrote(got, lambda b: b["ticket"]["title"] == title, 201)
     db = w.client.app.state.chl.db  # type: ignore[attr-defined]
-    rows = db.query("SELECT id FROM tickets WHERE title = ?", (title,))
+    rows = db.query("SELECT id, waiting_asker_id FROM tickets WHERE title = ?", (title,))
     assert len(rows) == (1 if got.status_code == 201 else 0)
     if rows:
         ticket = read_ticket(w, rows[0]["id"])
-        assert ticket["priority"] == "high" and ticket["assignee"]["id"] == WHO["agent"].id
+        assert ticket["priority"] == "high" and rows[0]["waiting_asker_id"] is None
+        assert (ticket["assignee"] or {}).get("id") == assignee
         assert ticket["waitingOn"]["id"] == "member-a"
         assert [(link["type"], link["ref"]) for link in ticket["links"]] == [("ticket", other)]
     return got
@@ -3648,15 +3661,6 @@ def _delete_published(w: World, who: Principal, state: str | None, road: Road) -
     return got
 
 
-@pytest.mark.parametrize("kind", PROBED)
-def test_create_with_fields_checks_creation_only(world: World, kind: str) -> None:
-    """The create road accepts several fields. Its result checks the create ceiling.
-    A separate decision on wait standing at creation is still outstanding."""
-    name = "ticket.create:fields-assignee-wait-links"
-    (road,) = variant_roads(name)
-    check_variant(world, name, road, kind, _create_with_fields)
-
-
 def _change_admin(w: World, who: Principal, state: str | None, road: Road, *, disable: bool) -> Any:
     before = new_person(w, role="admin" if disable else "member")
     fields = {"disabled": True} if disable else {"role": "admin"}
@@ -3667,12 +3671,75 @@ def _change_admin(w: World, who: Principal, state: str | None, road: Road, *, di
     return got
 
 
-@pytest.mark.parametrize("kind", PROBED)
-@pytest.mark.parametrize("disable", [False, True], ids=["promote", "disable"])
-def test_change_admin_through_patch(world: World, kind: str, disable: bool) -> None:
-    name = "settings.users_admin:promote-disable-password"
-    (road,) = variant_roads(name)
-    check_variant(world, name, road, kind, functools.partial(_change_admin, disable=disable))
+# An admin editing their own account has a separate rule. The redirect to the
+# password-change form is a specific validation outcome, never a permission pin.
+ADMIN_VARIANT = "settings.users_admin:promote-disable-password"
+ACCOUNT_CASES = [
+    (kind, who) for kind in PROBED for who, _ in requests_of("settings.users_admin", kind)
+]
+
+
+def test_admin_variant_covers_both_admins_and_each_other_caller() -> None:
+    assert ADMIN_VARIANT in VARIANT_PROBES and ADMIN_VARIANT not in VARIANTS_LISTED
+    expected = {(kind, WHO[kind]) for kind in ALL_KINDS if kind not in DOOR_KINDS}
+    expected.add(("admin", ADMIN2))
+    assert len(ACCOUNT_CASES) == len(expected) and set(ACCOUNT_CASES) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "actor"),
+    ACCOUNT_CASES,
+    ids=["owner" if who == WHO["admin"] else kind for kind, who in ACCOUNT_CASES],
+)
+def test_account_patch_redirects_both_admins_and_refuses_other_callers(
+    world: World, kind: str, actor: Principal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service requests a digest before the transaction checks authorization.
+    Return an inert marker there. The real hasher must never run for this test."""
+    (road,) = variant_roads(ADMIN_VARIANT)
+    if actor.is_admin:
+        # Seed the second admin through the same fixture as the promotion tests.
+        assert world.send(actor, "GET", "/api/users").status_code == 200
+    ident = actor.id if actor.is_human else OWNER_ID
+    url = f"/api/users/{ident}"
+    state = world.client.app.state.chl  # type: ignore[attr-defined]
+    service = state.services["auth"]
+    sample = "synthetic form field"
+
+    def inert_digest(value: str) -> str:
+        assert actor.is_admin and value == sample
+        return "unused test marker"
+
+    def unexpected_hash(*args: object, **kwargs: object) -> None:
+        pytest.fail("the form check reached the password hasher")
+
+    def version() -> int:
+        row = state.db.query_one("SELECT cred_version FROM users WHERE principal_id = ?", (ident,))
+        assert row is not None
+        return int(row["cred_version"])
+
+    monkeypatch.setattr(service, "hash_password", inert_digest)
+    monkeypatch.setattr(service, "_hash", unexpected_hash)
+    before = read_person(world, ident)
+    original_version = version()
+    got = world.send(actor, "PATCH", url, json={"password": sample, "displayName": "Rejected"})
+    assert sent_road(world.client.app, got) == road
+    assert version() == original_version and read_person(world, ident) == before
+    if not actor.is_admin:
+        assert classify(got, "settings.users_admin", kind, road) == "refused"
+        return
+    assert got.status_code == 400
+    error = got.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["message"] == "Change your own password through POST /api/auth/password"
+
+    # The same admin can edit their own display name when the form omits that field.
+    changed = world.send(actor, "PATCH", url, json={"displayName": "Renamed"})
+    assert changed.status_code == 200
+    assert read_person(world, ident) == {**before, "displayName": "Renamed"}
+    restored = world.send(actor, "PATCH", url, json={"displayName": before["displayName"]})
+    assert restored.status_code == 200 and read_person(world, ident) == before
+    assert version() == original_version
 
 
 @pytest.mark.parametrize("actor", [WHO["admin"], ADMIN2], ids=["owner", "admin"])
@@ -3778,12 +3845,43 @@ def _image_write(w: World, who: Principal, state: str | None, road: Road) -> Any
     return got
 
 
-@pytest.mark.parametrize("kind", PROBED)
+HELLO_VARIANT = "comment.create:plugin-hello-say-hello-person-only"
+# Independent of the core ceiling. Each pair is (Hello write, core write).
+HELLO_OUTCOMES = {
+    "member": (True, True),
+    "admin": (True, True),
+    "agent": (False, True),
+    "designated_lead": (False, True),
+    "operator": (False, True),
+    "router": (False, True),
+    "admin_key": (False, False),
+    "service": (False, False),
+}
+
+
+def test_only_the_hello_entry_point_requires_a_person(world: World) -> None:
+    assert set(HELLO_OUTCOMES) == set(ALL_KINDS) - set(DOOR_KINDS)
+    assert HELLO_VARIANT in VARIANTS_LISTED and HELLO_VARIANT not in VARIANT_PROBES
+    (hello,) = variant_roads(HELLO_VARIANT)
+    (core,) = declared_roads("comment.create")
+    app = world.client.app
+    routes = {
+        (method, route.path): route
+        for route in iter_api_routes(app)
+        for method in route.methods or ()
+    }
+    assert cat.is_plugin_route(app, routes[hello]) and not cat.is_plugin_route(app, routes[core])
+    assert _depends_on(routes[hello].dependant, deps.require_human)
+    assert not _depends_on(routes[core].dependant, deps.require_human)
+
+
+@pytest.mark.parametrize("kind", HELLO_OUTCOMES)
 def test_hello_checks_people_separately_from_comment_creation(world: World, kind: str) -> None:
-    """The plugin deliberately checks for a person before creating a comment.
-    Verify its effect and preserve the difference from the core action as open."""
-    name = "comment.create:plugin-hello-say-hello-person-only"
-    (road,) = variant_roads(name)
+    """Compare the same caller on the same ticket through both entry points."""
+    hello_allowed, core_allowed = HELLO_OUTCOMES[kind]
+    assert letter("comment.create", kind) == ("Y" if core_allowed else "-")
+    (road,) = variant_roads(HELLO_VARIANT)
+    (core,) = declared_roads("comment.create")
     switch = f"/api/projects/{PROJECT}/plugins/hello"
     rows = world.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
     plugin = next(p for p in rows if p["id"] == "hello")
@@ -3796,28 +3894,98 @@ def test_hello_checks_people_separately_from_comment_creation(world: World, kind
             got = world.send(who, "POST", f"/api/plugins/hello/tickets/{key}/say-hello")
             assert sent_road(world.client.app, got) == road
             comments = world.admin("GET", f"/api/tickets/{key}/comments").json()["comments"]
-            if kind in {"member", "admin"}:
-                assert letter("comment.create", kind) == "Y"
+            if hello_allowed:
                 assert got.status_code == 201 and len(comments) == 1
                 comment = comments[0]
                 assert (
                     comment["id"] == got.json()["commentId"] and comment["author"]["id"] == who.id
                 )
                 assert comment["bodyMarkdown"] == "Hello from the hello plugin: Hello, world"
-            elif kind in {"admin_key", "service"}:
-                assert letter("comment.create", kind) == "-"
+            elif not core_allowed:
                 assert not comments and classify(got, "comment.create", kind, road) == "refused"
             else:
-                assert letter("comment.create", kind) == "Y" and name in VARIANTS_LISTED
                 assert not comments and got.status_code == 403
                 error = got.json()["error"]
                 assert error["code"] == "forbidden" and error["message"] == "Humans only"
+
+            url = f"/api/tickets/{key}/comments"
+            direct = world.send(who, "POST", url, json={"bodyMarkdown": "Direct comment"})
+            assert sent_road(world.client.app, direct) == core
+            saved = world.admin("GET", url).json()["comments"]
+            if core_allowed:
+                assert direct.status_code == 201
+                expected = {c["id"]: c["bodyMarkdown"] for c in comments}
+                ident = direct.json()["comment"]["id"]
+                assert ident not in expected
+                expected[ident] = "Direct comment"
+                assert {c["id"]: c["bodyMarkdown"] for c in saved} == expected
+                assert all(c["author"]["id"] == who.id for c in saved)
+            else:
+                assert not saved and classify(direct, "comment.create", kind, core) == "refused"
     finally:
         if not plugin["enabled"]:
             back = world.admin(
                 "PUT", switch, json={"enabled": False, "revision": enabled.json()["revision"]}
             )
             assert back.status_code == 200 and not back.json()["enabled"]
+
+
+def assert_ready(ticket: dict[str, Any], marked: bool) -> None:
+    assert ticket["status"] == "in_progress" and ticket["readyForDeploy"] is marked
+    assert {label["id"] for label in ticket["labels"]} == (
+        {"lb_awaiting_deploy"} if marked else set()
+    )
+
+
+def _edit_ready_labels(
+    w: World, who: Principal, state: str | None, road: Road, *, adding: bool = True
+) -> Any:
+    key = w.ticket(status="in_progress")
+    if not adding:
+        marked = w.admin(
+            "POST",
+            f"/api/tickets/{key}/ready-for-deploy",
+            json={"version": w.version(key), "ready": True},
+        )
+        assert marked.status_code == 200, marked.text
+        w.changed(key)
+    before = read_ticket(w, key)
+    assert_ready(before, not adding)
+    got = w.patch(key, who, labels=["lb_awaiting_deploy"] if adding else [])
+    saved = read_ticket(w, key)
+    if got.status_code < 300:
+        assert got.status_code == 200 and saved["version"] == before["version"] + 1
+        assert_ready(got.json()["ticket"], adding)
+        assert_ready(saved, adding)
+    else:
+        assert_ready(saved, not adding)
+        assert saved["version"] == before["version"]
+    return got
+
+
+def _create_ready_ticket(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    title = f"Prepared for deployment {next(COUNTER)}"
+    got = w.send(
+        who,
+        "POST",
+        "/api/tickets",
+        json={
+            "project": PROJECT,
+            "title": title,
+            "status": "in_progress",
+            "labels": ["lb_awaiting_deploy"],
+        },
+    )
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    rows = db.query("SELECT id FROM tickets WHERE title = ?", (title,))
+    if got.status_code < 300:
+        assert got.status_code == 201 and len(rows) == 1
+        assert got.json()["ticket"]["id"] == rows[0]["id"]
+        assert_ready(got.json()["ticket"], True)
+        assert_ready(read_ticket(w, rows[0]["id"]), True)
+    else:
+        assert not rows
+    return got
 
 
 VARIANT_PROBES: dict[str, VariantProbe] = {
@@ -3846,8 +4014,13 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
     "settings.users:change-road": _change_person,
     "settings.users:restriction-roads": _restrict_or_convert,
+    ADMIN_VARIANT: functools.partial(_change_admin, disable=False),
     "ticket.archive:archive-done-road": _archive_done,
     "ticket.link:links-and-blockers-roads": _ticket_link,
+    "ticket.create:fields-assignee-wait-links": _create_with_fields,
+    "ticket.set_wait:creation-person-wait": _initial_person_wait,
+    "ticket.mark_ready:creation-label": _create_ready_ticket,
+    "ticket.mark_ready:generic-patch-label": _edit_ready_labels,
     "ticket.milestone:transfer-and-clear": _transfer,
     "ticket.set_wait:move-road": _wait_move,
     "ticket.set_wait:replace-person-wait": _change_person_wait,
@@ -3857,6 +4030,12 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
 
 def variant_roads(name: str) -> set[Road]:
     action = name.split(":")[0]
+    # Ready is a field on the create and edit forms. Judge it against the Ready
+    # ceiling while exercising the actual form, separate from the dedicated POST.
+    if name in ("ticket.mark_ready:creation-label", "ticket.set_wait:creation-person-wait"):
+        return set(declared_roads("ticket.create"))
+    if name == "ticket.mark_ready:generic-patch-label":
+        return set(declared_roads("ticket.set_fields"))
     if name in IN_ROAD_VARIANTS:
         return set(declared_roads(action))
     return {r for r, group in ROAD_COVERAGE[action].items() if group == name}
@@ -3880,12 +4059,18 @@ def test_a_variant_against_its_guard(world: World, name: str, road: Road, kind: 
 # Extra branches share one road with their main probe. Keep the required branches
 # independent of the functions and parameters that exercise them.
 REQUIRED_EXTRA = {
+    (ADMIN_VARIANT, "disable-admin"),
+    ("ticket.mark_ready:generic-patch-label", "remove-ready"),
     ("ticket.set_wait:replace-person-wait", "clear-wait"),
     ("ticket.milestone:transfer-and-clear", "clear-milestone"),
     ("ticket.milestone:transfer-and-clear", "patch-without-target"),
     ("milestone.members:transfer-source-check", "attach-without-target"),
 }
 EXTRA_PROBES: dict[tuple[str, str], VariantProbe] = {
+    (ADMIN_VARIANT, "disable-admin"): functools.partial(_change_admin, disable=True),
+    ("ticket.mark_ready:generic-patch-label", "remove-ready"): functools.partial(
+        _edit_ready_labels, adding=False
+    ),
     ("ticket.set_wait:replace-person-wait", "clear-wait"): functools.partial(
         _change_person_wait, clear=True
     ),
@@ -3925,7 +4110,7 @@ def check_variant(world: World, name: str, road: Road, kind: str, run: VariantPr
 
 def variants_complete(pending: set[str], cells: list[VariantCase], extras: list[ExtraCase]) -> bool:
     """Derive coverage independently of the parameter list. A variant on several roads
-    needs each road, and an in-road variant needs the primary road, for every caller."""
+    needs each road. A field needs its form's road for every caller."""
     done = set(VARIANT_PROBES)
     if pending & done or pending | done != REQUIRED_VARIANTS:
         return False
@@ -3937,9 +4122,14 @@ def variants_complete(pending: set[str], cells: list[VariantCase], extras: list[
         for kind in ALL_KINDS
         if kind not in DOOR_KINDS
     }
+    forms = {
+        "ticket.mark_ready:creation-label": (("POST", "/api/tickets"),),
+        "ticket.set_wait:creation-person-wait": (("POST", "/api/tickets"),),
+        "ticket.mark_ready:generic-patch-label": (("PATCH", "/api/tickets/{ref}"),),
+    }
     for name in IN_ROAD_VARIANTS & done:
         action = name.split(":")[0]
-        for road in declared_roads(action):
+        for road in forms.get(name, declared_roads(action)):
             expected.update((name, road, k) for k in ALL_KINDS if k not in DOOR_KINDS)
     required = {
         (name, branch, kind)
@@ -3959,6 +4149,11 @@ def variants_complete(pending: set[str], cells: list[VariantCase], extras: list[
 def test_a_partial_probe_cannot_clear_a_variant() -> None:
     pending = set(VARIANTS_LISTED)
     assert not variants_complete(pending, VARIANT_CELLS[1:], EXTRA_CELLS)
+    # A dedicated Ready request cannot stand in for the label field on either form.
+    for field in ("ticket.mark_ready:creation-label", "ticket.mark_ready:generic-patch-label"):
+        (dedicated,) = declared_roads("ticket.mark_ready")
+        wrong = [(name, dedicated if name == field else road, k) for name, road, k in VARIANT_CELLS]
+        assert not variants_complete(pending, wrong, EXTRA_CELLS)
     assert not variants_complete(pending, VARIANT_CELLS, EXTRA_CELLS[1:])
     for name, branch in REQUIRED_EXTRA:
         without_branch = [case for case in EXTRA_CELLS if case[:2] != (name, branch)]

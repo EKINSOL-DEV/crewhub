@@ -43,8 +43,8 @@ _QUESTION_LINE = re.compile(
 )
 
 
-def _is_lead(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
-    lead = reader.query_one("SELECT lead_id FROM projects WHERE id = ?", (ticket["project_id"],))
+def _is_lead(reader: Reader, actor_id: str, project_id: str) -> bool:
+    lead = reader.query_one("SELECT lead_id FROM projects WHERE id = ?", (project_id,))
     return lead is not None and lead["lead_id"] == actor_id
 
 
@@ -57,7 +57,7 @@ def _is_member_agent(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool
     """The lead or a member agent of the ticket's project, now. Only the asker's own claim to
     withdraw uses it; the assignee and the lead need no membership row (`agent_projects` is
     informational: a project may have none, CL-150)."""
-    if _is_lead(reader, actor_id, ticket):
+    if _is_lead(reader, actor_id, ticket["project_id"]):
         return True
     return (
         reader.query_one(
@@ -73,12 +73,16 @@ def may_ask(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
     with no `agent_projects` row: CL-150), the project's lead (`projects.lead_id`) or an operator.
     Anyone else, a project member included, is refused. A stale assignment of an agent removed from
     the project does not arise: removing a member hands its open tickets to the lead (CL-152)."""
+    return _may_ask(reader, actor_id, ticket["project_id"], ticket["assignee_id"])
+
+
+def _may_ask(reader: Reader, actor_id: str, project_id: str, assignee_id: str | None) -> bool:
     party = load_party(reader, actor_id)
     if party is None or party.kind != "agent" or party.disabled:
         return False
     return (
-        actor_id == ticket["assignee_id"]
-        or _is_lead(reader, actor_id, ticket)
+        actor_id == assignee_id
+        or _is_lead(reader, actor_id, project_id)
         or _is_operator(reader, actor_id)
     )
 
@@ -284,8 +288,34 @@ def check_agent_wait_change(
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may change a person's wait",
         )
+    return _check_agent_target(
+        reader, actor_id, ticket["project_id"], ticket["assignee_id"], new_id
+    )
+
+
+def check_initial_wait(
+    reader: Reader,
+    actor_id: str,
+    project_id: str,
+    assignee_id: str | None,
+    waiting_on_id: str,
+) -> None:
+    """Check the proposed assignment before insert. An initial wait has no prior
+    asker to replace and confers no withdrawal claim (migration 046)."""
+    actor = load_party(reader, actor_id)
+    if actor is not None and actor.kind == "agent":
+        _check_agent_target(reader, actor_id, project_id, assignee_id, waiting_on_id)
+
+
+def _check_agent_target(
+    reader: Reader,
+    actor_id: str,
+    project_id: str,
+    assignee_id: str | None,
+    new_id: str | None,
+) -> bool:
     if is_person(reader, new_id):
-        if not may_ask(reader, actor_id, ticket):
+        if not _may_ask(reader, actor_id, project_id, assignee_id):
             raise ApiError(
                 "forbidden",
                 "Only the ticket's assignee, the project lead or an operator may wait on a person",
@@ -375,7 +405,7 @@ def may_withdraw(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
     if (
         actor_id == ticket["assignee_id"]
         or _is_operator(reader, actor_id)
-        or _is_lead(reader, actor_id, ticket)
+        or _is_lead(reader, actor_id, ticket["project_id"])
     ):
         return True
     return actor_id == ticket["waiting_asker_id"] and _is_member_agent(reader, actor_id, ticket)
@@ -437,7 +467,7 @@ def may_withdraw_round(reader: Reader, actor_id: str, ticket: sqlite3.Row, asker
         return user is not None and not user["disabled"] and user["role"] == "admin"
     if party.kind != "agent" or party.disabled:
         return False
-    if _is_lead(reader, actor_id, ticket) or _is_operator(reader, actor_id):
+    if _is_lead(reader, actor_id, ticket["project_id"]) or _is_operator(reader, actor_id):
         return True
     # the asker keeps its standing while it is a member, or still the ticket's assignee (the
     # assignment itself gives standing, CL-150)
