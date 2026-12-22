@@ -177,6 +177,35 @@ Test it in memory, the way the existing tests do (read them first; they are the 
 - `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); it also lints and format-checks the Python of `plugins/` and runs strict mypy on each `plugin.py`, so run it on your plugin and add your plugin's own test.
 - Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
 
+### Inspect synthetic comparison evidence offline
+
+With the API development environment already installed, run the example from the repository root.
+
+```sh
+cd services/api
+uv run --offline --no-sync python ../../scripts/offline_evidence.py --example
+```
+
+The example compares synthetic answers in memory without loading any plugin. One sample per
+watchdog hook covers 4 of 26 required categories, so the historical window remains incomplete.
+The report example reverses the order of two keys. Only the keys-only rendering changes.
+Look for one match under `release_report.by_variant.full` and one match and one difference under
+`keys_only`. The fixture marks all three samples as processed, including the differing answer.
+A confirmed drain alone says nothing about agreement.
+
+The watchdog window ends at the latest watchdog run. Only consecutive, cleanly stopped runs that
+compared all four hooks count. An open, tainted or incomplete run breaks the window. Check
+`missing_coverage`, `non_equal` and `limit` before interpreting the result. The latest report run
+is counted independently. With no watchdog run, `watchdog.has_run` is false. With no report
+run, `release_report` is null.
+
+For a trusted synthetic fixture, replace `--example` with a filename such as `sample.synthetic.sqlite`
+in the current directory. Use the three aggregate tables, format marker and version from
+`example()` in the script. The file must have no write bits, links or journal sidecars and use
+rollback format. Limits are 2 MiB and 512 runs. Never supply an application database or backup.
+Exit 0 means the tool produced a summary. Unsupported input returns 2. This command never starts
+a worker, measures a live installation or authorizes a switch.
+
 ## 9. What review checks
 
 Whoever reviews a plugin reads it like a pull request and checks that:
