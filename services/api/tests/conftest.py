@@ -1966,14 +1966,14 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
     a test's window (a module or session fixture, the app's start and stop, a thread between
     tests) are judged with the next test, or at the end of the session. A write transaction run
     while the journal was off or failed fails the test unless it is on the pinned off-tests
-    list. Off (no option): nothing is recorded."""
+    list. Off (no option): nothing is recorded, but every test still starts with a live journal."""
     from crewhub_loops.domain import write_journal as _wj
 
+    _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     mode = _wj_mode(request.config)
     if not mode:
         yield
         return
-    _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     yield
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
