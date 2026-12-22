@@ -561,6 +561,19 @@
       "args": [
         "facts"
       ],
+      "doc": "Compose plain text from ReleaseReportFacts for one project. Core supplies a redacted label (up to 80 characters), a UTC day (YYYY-MM-DD), the total ticket count and the first 50 tickets in release order. Each pair holds a key (up to 40 characters) and a redacted title (up to 120). Return a title (up to 120), a summary (up to 500), one or two lines (up to 500 each) and a bullet (up to 161) and fallback key (up to 40) per listed ticket. Core validates and saves the report. No plugin can register this hook yet.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "compose_release_report",
+      "result": "ReleaseReportComposition",
+      "reverse": false,
+      "scope": "project",
+      "status": "declared_only"
+    },
+    {
+      "args": [
+        "facts"
+      ],
       "doc": "A queued nudge or notice is about to be sent, settled or shown: allow or deny. The server will ask one named implementation, and a failure is a denial.",
       "firstresult": false,
       "kind": "collect",
@@ -636,7 +649,7 @@
       "status": "called"
     }
   ],
-  "version": "2.3.0",
+  "version": "2.4.0",
   "views": {
     "Allow": {
       "base": "DeliveryAnswer",
@@ -1115,6 +1128,69 @@
         "window_min",
         "last_notice_at",
         "notice_waiting"
+      ]
+    },
+    "ReleaseReportComposition": {
+      "base": null,
+      "built_by": "plugin",
+      "fields": {
+        "bullets": {
+          "required": true,
+          "type": "tuple[str, ...]"
+        },
+        "keys_only": {
+          "required": true,
+          "type": "tuple[str, ...]"
+        },
+        "lines": {
+          "required": true,
+          "type": "tuple[str, ...]"
+        },
+        "summary": {
+          "required": true,
+          "type": "str"
+        },
+        "title": {
+          "required": true,
+          "type": "str"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "title",
+        "summary",
+        "lines",
+        "bullets",
+        "keys_only"
+      ]
+    },
+    "ReleaseReportFacts": {
+      "base": null,
+      "built_by": "core",
+      "fields": {
+        "count": {
+          "required": true,
+          "type": "int"
+        },
+        "day": {
+          "required": true,
+          "type": "str"
+        },
+        "label": {
+          "required": true,
+          "type": "str"
+        },
+        "members": {
+          "required": true,
+          "type": "tuple[tuple[str, str], ...]"
+        }
+      },
+      "kw_only": true,
+      "order": [
+        "label",
+        "day",
+        "count",
+        "members"
       ]
     },
     "SendGate": {

@@ -102,6 +102,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
     assert {s["name"]: s["status"] for s in api["specs"]} == {
         "after_event": "called",
         "compose_nudge": "declared_only",
+        "compose_release_report": "declared_only",
         "delivery_check": "declared_only",
         "on_event": "called",
         "on_observation": "declared_only",

@@ -72,5 +72,27 @@ COMPOSE_NUDGE = HookSpec(
         " them. It will ask one named implementation, and a failure sends nothing."
     ),
 )
-DECISION_SPECS = (ON_OBSERVATION, ON_PLANNED_SCAN, DELIVERY_CHECK, COMPOSE_NUDGE)
+COMPOSE_RELEASE_REPORT = HookSpec(
+    "compose_release_report",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.ReleaseReportComposition,
+    scope=Scope.PROJECT,
+    declared_only=True,
+    doc=(
+        "Compose plain text from ReleaseReportFacts for one project. Core supplies a redacted"
+        " label (up to 80 characters), a UTC day (YYYY-MM-DD), the total ticket count and the"
+        " first 50 tickets in release order. Each pair holds a key (up to 40 characters) and a"
+        " redacted title (up to 120). Return a title (up to 120), a summary (up to 500), one or"
+        " two lines (up to 500 each) and a bullet (up to 161) and fallback key (up to 40) per"
+        " listed ticket. Core validates and saves the report. No plugin can register this hook yet."
+    ),
+)
+DECISION_SPECS = (
+    ON_OBSERVATION,
+    ON_PLANNED_SCAN,
+    DELIVERY_CHECK,
+    COMPOSE_NUDGE,
+    COMPOSE_RELEASE_REPORT,
+)
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS, *DECISION_SPECS)
