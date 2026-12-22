@@ -813,7 +813,8 @@ def _clear_retry(tx: Tx, release_id: str) -> None:
 
 
 _DUE_RELEASE_REPORT = (
-    "SELECT r.id, r.state, r.deleted_at,"
+    "SELECT r.id, r.state, r.deleted_at, r.report_retry_at,"
+    " r.report_retry_label, r.report_retry_step,"
     " EXISTS (SELECT 1 FROM reports"
     " WHERE source = 'release' AND source_ref = r.id) AS saved"
     " FROM releases r WHERE r.report_retry_at <= ?"
@@ -837,29 +838,62 @@ def retry_due_release_report(
     sees the new deadline or the completed report. No historical release is inferred
     to need a report. A disabled project must not block other projects in the queue.
     """
-    with (
-        report_input.pending(db, target) as pending,
-        write_tx(db, bus, after_commit=pending) as tx,
-    ):
-        now = utcnow()
-        due = tx.query_one(_DUE_RELEASE_REPORT, (to_iso(now),))
-        if due is None:
-            return False
-        release_id = str(due["id"])
-        if due["saved"] or due["deleted_at"] is not None or due["state"] != "published":
-            _clear_retry(tx, release_id)
+    due = None
+    try:
+        with (
+            report_input.pending(db, target) as pending,
+            write_tx(db, bus, after_commit=pending) as tx,
+        ):
+            now = utcnow()
+            due = tx.query_one(_DUE_RELEASE_REPORT, (to_iso(now),))
+            if due is None:
+                return False
+            release_id = str(due["id"])
+            if due["saved"] or due["deleted_at"] is not None or due["state"] != "published":
+                _clear_retry(tx, release_id)
+                return True
+            facts = publication_facts(tx, release_id)
+            if facts is None:
+                tx.execute(
+                    "UPDATE releases SET report_retry_at = ? WHERE id = ?",
+                    (to_iso(now + timedelta(minutes=5)), release_id),
+                )
+            else:
+                written = _write_publication(tx, facts)
+                if pending is not None:
+                    pending.capture(written)
             return True
-        facts = publication_facts(tx, release_id)
-        if facts is None:
-            tx.execute(
-                "UPDATE releases SET report_retry_at = ? WHERE id = ?",
-                (to_iso(now + timedelta(minutes=5)), release_id),
-            )
-        else:
-            written = _write_publication(tx, facts)
-            if pending is not None:
-                pending.capture(written)
-        return True
+    except Exception:
+        if due is not None:
+            # A full rollback loses any in-transaction backoff. Yield the queue to
+            # other projects, preserving the original exception if storage is down.
+            with suppress(Exception):
+                _defer_unchanged_retry(db, due)
+        raise
+
+
+def _next_retry(previous: int | None) -> tuple[int, str]:
+    step = 0 if previous is None else min(previous + 1, 6)
+    return step, to_iso(utcnow() + timedelta(seconds=min(60 * 2**step, 3600)))
+
+
+def _defer_unchanged_retry(db: Database, due: sqlite3.Row) -> None:
+    """Never recreate a cleared marker or delay another worker's updated retry."""
+    with write_tx(db, None) as tx:
+        tx.execute(
+            "UPDATE releases SET report_retry_step = ?, report_retry_at = ?"
+            " WHERE id = ? AND state = 'published' AND deleted_at IS NULL"
+            " AND report_retry_at = ? AND report_retry_label = ? AND report_retry_step = ?"
+            " AND NOT EXISTS (SELECT 1 FROM reports WHERE source = 'release'"
+            " AND source_ref = releases.id)",
+            (
+                *_next_retry(due["report_retry_step"]),
+                due["id"],
+                due["report_retry_at"],
+                due["report_retry_label"],
+                due["report_retry_step"],
+            ),
+        )
 
 
 def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
@@ -902,12 +936,11 @@ def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
                 continue
             # Keep the original display label only until a report exists. This is
             # internal delivery state and does not change the release revision.
-            step = 0 if facts.retry_step is None else min(facts.retry_step + 1, 6)
-            retry_at = utcnow() + timedelta(seconds=min(60 * 2**step, 3600))
+            step, retry_at = _next_retry(facts.retry_step)
             tx.execute(
                 "UPDATE releases SET report_retry_label = ?, report_retry_step = ?,"
                 " report_retry_at = ? WHERE id = ?",
-                (facts.label, step, to_iso(retry_at), release_id),
+                (facts.label, step, retry_at, release_id),
             )
             # The report rolled back cleanly. Keep its contents out of the warning and
             # keep a failing log handler from aborting publication.

@@ -124,6 +124,8 @@ class Watchdog:
             self._retention()
             self._report_retention(moment)
             self._retry_release_report(moment)
+            if self._stop.is_set():
+                return
             reader_log.flush(self._db)  # F4: the viewer keys' counted minute, one transaction
             automation_quiet.tick(self._db, self._bus, now=moment)  # CL-312 7a: never raises
             self._scheduled(moment)  # CL-497 S4: never raises
@@ -207,10 +209,12 @@ class Watchdog:
                 except Exception as probe:
                     if isinstance(probe, sqlite3.ProgrammingError):
                         self._stop.set()
-                        return
             # Keep report contents out of the log. Even a failed handler must stay local.
             with suppress(Exception):
-                log.warning("release report retry failed")
+                if isinstance(exc, sqlite3.Error):
+                    log.warning("release report retry failed (database)")
+                else:
+                    log.warning("release report retry failed (processing)")
 
     def _report_retention(self, moment: datetime) -> None:
         """CL-498 S9: the daily sweep that ARCHIVES (never deletes) old reports. The day of each

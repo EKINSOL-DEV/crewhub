@@ -162,7 +162,7 @@ def test_an_idle_tick_opens_no_report_transaction_and_a_clock_rewind_cannot_run_
     writes.assert_not_called()
 
 
-def test_a_retry_rolls_back_independently_and_the_next_tick_recovers(
+def test_a_retry_rolls_back_independently_and_recovers_after_backoff(
     pending: tuple[Database, str],
     monkeypatch: pytest.MonkeyPatch,
     scheduled: Mock,
@@ -180,15 +180,61 @@ def test_a_retry_rolls_back_independently_and_the_next_tick_recovers(
         failure.setattr(reports, "_write_publication", interrupt)
         tick(worker, failure, 120)
     assert (
-        "release report retry failed" in caplog.text and "private report content" not in caplog.text
+        "release report retry failed (processing)" in caplog.text
+        and "private report content" not in caplog.text
     )
     scheduled.assert_called_once_with(moment(120))
     (run,) = db.query("SELECT outcome FROM watchdog_runs")
     assert run[0] != "error"
-    assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
+    assert _pending(db, rid) == ("1.2.3", 1, to_iso(moment(240)))
     assert not db.query("SELECT id FROM reports")
     assert not db.query("SELECT seq FROM events WHERE type='report.created'")
     tick(worker, monkeypatch, 240)
+    assert len(db.query("SELECT seq FROM events WHERE type='report.created'")) == 1
+
+
+def test_a_broken_record_cannot_block_a_later_report(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, first = pending
+    _at(monkeypatch, 1)
+    second = _published_release(db, 2, "second", ["Another"])
+    with monkeypatch.context() as limited:
+        limited.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 0)
+        _report_after(db, second)
+    read = reports.publication_facts
+
+    def broken(tx, rid):
+        if rid == first:
+            raise RuntimeError
+        return read(tx, rid)
+
+    monkeypatch.setattr(reports, "publication_facts", broken)
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    tick(worker, monkeypatch, 120)
+    tick(worker, monkeypatch, 240)
+    assert _pending(db, second) == (None, None, None)
+    assert _pending(db, first) == ("1.2.3", 1, to_iso(moment(240)))
+    tick(worker, monkeypatch, 360)
+    assert _pending(db, first) == ("1.2.3", 2, to_iso(moment(600)))
+
+
+def test_another_worker_can_finish_between_rollback_and_backoff(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, rid = pending
+    defer = reports._defer_unchanged_retry
+    write = reports._write_publication
+
+    def race(database, due):
+        monkeypatch.setattr(reports, "_write_publication", write)
+        reports.retry_due_release_report(database, Bus())
+        defer(database, due)
+
+    monkeypatch.setattr(reports, "_defer_unchanged_retry", race)
+    monkeypatch.setattr(reports, "_write_publication", Mock(side_effect=RuntimeError))
+    tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, 120)
+    assert _pending(db, rid) == (None, None, None)
     assert len(db.query("SELECT seq FROM events WHERE type='report.created'")) == 1
 
 
@@ -271,7 +317,7 @@ def test_bad_retry_sql_and_a_failing_warning_handler_leave_the_watchdog_running(
             Mock(side_effect=sqlite3.ProgrammingError("private binding")),
         )
         tick(worker, failure, 120)
-    assert warnings == [("release report retry failed", None)]
+    assert warnings == [("release report retry failed (database)", None)]
     assert not worker._stop.is_set()
     scheduled.assert_called_once_with(moment(120))
     assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
@@ -280,13 +326,15 @@ def test_bad_retry_sql_and_a_failing_warning_handler_leave_the_watchdog_running(
 
 
 def test_a_database_closed_before_recovery_stops_the_runner(
-    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch, scheduled: Mock
 ) -> None:
     db, _ = pending
     worker = Watchdog(db, Bus(), Settings.model_construct())
     monkeypatch.setattr(worker, "_report_retention", lambda _: db.close())
     tick(worker, monkeypatch, 120)
     assert worker._stop.is_set()
+    scheduled.assert_not_called()
+    runner.reader_log.flush.assert_not_called()
 
 
 def test_another_writer_can_resolve_the_due_record_between_the_read_and_the_lock(
