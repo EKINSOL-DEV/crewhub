@@ -22,6 +22,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -705,6 +706,80 @@ class _ReportWriteError(Exception):
     """Distinguish a writer failure from an error in the savepoint itself."""
 
 
+@dataclass(frozen=True, slots=True)
+class Publication:
+    """Core keeps the identities. Only the four display fields may reach a composer."""
+
+    project_id: str
+    project_slug: str
+    release_id: str
+    label: str
+    day: str
+    count: int
+    members: tuple[tuple[str, str], ...]
+    retry_step: int | None
+
+
+def publication_facts(reader: Reader, release_id: str) -> Publication | None:
+    """Capture in the publisher's transaction. Later edits cannot reconstruct these facts."""
+    from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
+    from crewhub_loops.domain.releases import all_smoke
+
+    # A retry needs a live publication. Even an archived or deleted report counts as saved.
+    release = reader.query_one(
+        "SELECT r.project_id, p.slug AS project_slug, r.version, r.title, r.number, r.published_at"
+        ", r.report_retry_label, r.report_retry_step, r.report_retry_at"
+        " FROM releases r JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL"
+        " WHERE r.id = ? AND r.state = 'published' AND r.deleted_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM bundled_removals"
+        " WHERE plugin_id = 'release-report' AND restored_at IS NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM reports WHERE source = 'release' AND source_ref = r.id)",
+        (release_id,),
+    )
+    if release is None or not (
+        feature_enabled(reader, str(release["project_id"]), RELEASE_REPORT)
+        and feature_enabled(reader, str(release["project_id"]), RELEASES)
+    ):
+        return None
+    label = release["report_retry_label"]
+    # A partial marker cannot safely be treated as a fresh publication.
+    if not (
+        (label is None)
+        == (release["report_retry_at"] is None)
+        == (release["report_retry_step"] is None)
+    ):
+        return None
+    if label is None:
+        # Only the initial decision depends on today's smoke labels, including those
+        # on members outside the preview. Eligibility is fixed once a retry is pending.
+        ids = reader.query(
+            "SELECT ticket_id FROM release_tickets WHERE release_id = ?", (release_id,)
+        )
+        if all_smoke(reader, [str(row["ticket_id"]) for row in ids]):
+            return None
+        count = len(ids)
+        label = copied(release["version"] or release["title"] or f"#{release['number']}", 80)
+    else:
+        (size,) = reader.query(
+            "SELECT count(*) AS n FROM release_tickets WHERE release_id = ?", (release_id,)
+        )
+        count = int(size["n"])
+    preview = reader.query(
+        "SELECT key, title FROM release_tickets WHERE release_id = ? ORDER BY position LIMIT ?",
+        (release_id, FACTS_SHOWN),
+    )
+    return Publication(
+        project_id=str(release["project_id"]),
+        project_slug=str(release["project_slug"]),
+        release_id=release_id,
+        label=label,
+        day=str(release["published_at"])[:10],
+        count=count,
+        retry_step=release["report_retry_step"],
+        members=tuple((plain(m["key"], 40), copied(m["title"], 120)) for m in preview),
+    )
+
+
 def release_report_after_publish(tx: Tx, release_id: str) -> None:
     """CL-498 (the owner, Q2): a report for a PUBLISHED release when the project's `release_report`
     flag is on (written ON for every new project; an admin switches it off) and its `releases`
@@ -713,36 +788,64 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
     its savepoint rolls back successfully. A release made only of smoke tickets gets
     none (smoke data is not announced). The text is facts: the version or title, the date, the
     count and the tickets as `KEY title` text lines."""
-    from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
-    from crewhub_loops.domain.releases import all_smoke
+    facts = publication_facts(tx, release_id)
+    if facts is None:
+        return
+    _write_publication(tx, facts)
 
-    # A retry needs a live publication. Even an archived or deleted report counts as saved.
-    release = tx.query_one(
-        "SELECT r.*, p.slug AS project_slug FROM releases r JOIN projects p ON p.id = r.project_id"
-        " WHERE r.id = ? AND r.state = 'published' AND r.deleted_at IS NULL"
-        " AND NOT EXISTS (SELECT 1 FROM reports WHERE source = 'release' AND source_ref = r.id)",
+
+def _clear_retry(tx: Tx, release_id: str) -> None:
+    tx.execute(
+        "UPDATE releases SET report_retry_label = NULL, report_retry_step = NULL,"
+        " report_retry_at = NULL WHERE id = ?",
         (release_id,),
     )
-    if release is None or not (
-        feature_enabled(tx, str(release["project_id"]), RELEASE_REPORT)
-        and feature_enabled(tx, str(release["project_id"]), RELEASES)
-    ):
-        return
-    members = tx.query(
-        "SELECT ticket_id, key, title FROM release_tickets WHERE release_id = ? ORDER BY position",
-        (release_id,),
-    )
-    if all_smoke(tx, [str(m["ticket_id"]) for m in members]):
-        return
-    label = copied(str(release["version"] or release["title"] or f"#{release['number']}"), 80)
-    count = len(members)
-    when = str(release["published_at"])[:10]
+
+
+def retry_due_release_report(db: Database, bus: Bus | None) -> bool:
+    """Process at most one due record. The scheduler stays disconnected until the move.
+
+    The same write transaction selects and resolves the record, so a second worker
+    sees the new deadline or the completed report. No historical release is inferred
+    to need a report. A disabled project must not block other projects in the queue.
+    """
+    with write_tx(db, bus) as tx:
+        now = utcnow()
+        due = tx.query_one(
+            "SELECT r.id, r.state, r.deleted_at,"
+            " EXISTS (SELECT 1 FROM reports"
+            " WHERE source = 'release' AND source_ref = r.id) AS saved"
+            " FROM releases r WHERE r.report_retry_at <= ?"
+            " AND r.report_retry_label IS NOT NULL AND r.report_retry_step IS NOT NULL"
+            " ORDER BY r.report_retry_at, r.id LIMIT 1",
+            (to_iso(now),),
+        )
+        if due is None:
+            return False
+        release_id = str(due["id"])
+        if due["saved"] or due["deleted_at"] is not None or due["state"] != "published":
+            _clear_retry(tx, release_id)
+            return True
+        facts = publication_facts(tx, release_id)
+        if facts is None:
+            tx.execute(
+                "UPDATE releases SET report_retry_at = ? WHERE id = ?",
+                (to_iso(now + timedelta(minutes=5)), release_id),
+            )
+        else:
+            _write_publication(tx, facts)
+        return True
+
+
+def _write_publication(tx: Tx, facts: Publication) -> None:
+    release_id = facts.release_id
+    label, when, count = facts.label, facts.day, facts.count
     tickets = f"{count} ticket{'' if count == 1 else 's'}"
     lines = [f"Release {label} was published on {when} (UTC) with {tickets}."]
-    shown = [f"{plain(m['key'], 40)} {copied(m['title'], 120)}" for m in members[:FACTS_SHOWN]]
     if count > FACTS_SHOWN:
         lines.append(f"And {count - FACTS_SHOWN} more.")
-    keys_only = [plain(m["key"], 40) for m in members[:FACTS_SHOWN]]
+    shown = [f"{key} {title}" for key, title in facts.members]
+    keys_only = [key for key, _ in facts.members]
     for attempt, bullets in enumerate((shown, keys_only)):
         body, text = facts_body(lines, bullets)
         try:
@@ -750,7 +853,7 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
                 try:
                     create_report_in_tx(
                         tx,
-                        str(release["project_slug"]),
+                        facts.project_slug,
                         actor_id=SYSTEM,
                         title=f"Release {label}",
                         summary=f"Release {label} published: {tickets}",
@@ -772,8 +875,20 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
                 and cause.detail.get("reason") == "key_like"
             ):
                 continue
+            # Keep the original display label only until a report exists. This is
+            # internal delivery state and does not change the release revision.
+            step = 0 if facts.retry_step is None else min(facts.retry_step + 1, 6)
+            retry_at = utcnow() + timedelta(seconds=min(60 * 2**step, 3600))
+            tx.execute(
+                "UPDATE releases SET report_retry_label = ?, report_retry_step = ?,"
+                " report_retry_at = ? WHERE id = ?",
+                (facts.label, step, to_iso(retry_at), release_id),
+            )
             # The report rolled back cleanly. Keep its contents out of the warning and
             # keep a failing log handler from aborting publication.
             with suppress(Exception):
                 logger.warning("reports: no report for release %s", release_id)
+        else:
+            if facts.retry_step is not None:
+                _clear_retry(tx, release_id)
         return
