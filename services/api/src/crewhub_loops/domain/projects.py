@@ -261,6 +261,9 @@ def create_project_tx(
                 "new": initial,
             },
         )
+    from crewhub_loops.domain import project_access_seed  # import cycle through features
+
+    project_access_seed.new_project(tx, project_id, actor_id=actor_id or "system", saved=now)
     return project_id
 
 

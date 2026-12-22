@@ -41,7 +41,7 @@ from crewhub_loops.domain import delegations, inventory
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.project_rules import validate_project_key, validate_slug
 from crewhub_loops.domain.repos import insert_repo, report_backfill, split_full_name
-from crewhub_loops.domain.tx import DISPATCH_KEY
+from crewhub_loops.domain.tx import DISPATCH_KEY, Tx, write_tx
 from crewhub_loops.ids import OWNER_UNSET, PREFIXES, PRINCIPAL_ID_RE, new_id
 from crewhub_loops.settings import LEAD_NAME_PATTERN, LEAD_SESSION_PATTERN, Settings
 from crewhub_loops.timeutil import now_iso
@@ -359,11 +359,13 @@ def insert_agent(conn: sqlite3.Connection, agent: AgentSeed, now: str) -> bool:
     return True
 
 
-def insert_project(conn: sqlite3.Connection, project: ProjectSeed, now: str) -> None:
+def insert_project(tx: Tx, project: ProjectSeed, now: str, *, actor_id: str = "system") -> None:
     """Insert a project at the end of the admin order, with its release settings if it has any."""
-    sort = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM projects").fetchone()[0]
+    from crewhub_loops.domain import project_access_seed
+
+    sort = tx.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM projects").fetchone()[0]
     project_id = new_id(PREFIXES["project"])
-    conn.execute(
+    tx.execute(
         "INSERT INTO projects (id, slug, key, name, lead_id, herdr_session, sort,"
         " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
@@ -379,7 +381,8 @@ def insert_project(conn: sqlite3.Connection, project: ProjectSeed, now: str) -> 
         ),
     )
     if project.release is not None:
-        _seed_release(conn, project_id, project.release, now)
+        _seed_release(tx.conn, project_id, project.release, now)
+    project_access_seed.new_project(tx, project_id, actor_id=actor_id, saved=now)
 
 
 # A database is only "fresh" enough to be gated when none of these holds a row (a database of an
@@ -579,7 +582,8 @@ def seed_all(
     outcome: SeedOutcome
     # One `BEGIN IMMEDIATE` decides and writes: two starts at once cannot both see "no marker" and
     # "empty" and then both bootstrap, and a start cannot mark a database another one just filled.
-    with db.write() as conn:
+    with write_tx(db) as tx:
+        conn = tx.conn
         if conn.execute("SELECT 1 FROM meta WHERE key = ?", (ADOPTED_KEY,)).fetchone() is not None:
             insert_users(conn, users, now)
             _note_lead_env(conn, settings, chosen_name, chosen_session)
@@ -609,7 +613,7 @@ def seed_all(
             insert_users(conn, config.users, now)
             agents = sum(insert_agent(conn, a, now) for a in config.agents)
             for project in config.projects:
-                insert_project(conn, project, now)
+                insert_project(tx, project, now)
             _write_marker(conn, now)
             if deferred:
                 conn.execute(

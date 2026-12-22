@@ -23,7 +23,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import SchemaNewer, current_version, discover, newer_allowed
 from crewhub_loops.domain.common import Reader, require_lead_agent
 from crewhub_loops.domain.project_rules import RESERVED_SLUGS
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.seed.config_loader import (
     AgentSeed,
     ConfigError,
@@ -99,14 +99,14 @@ def import_missing(db: Database, config_dir: Path, *, dry_run: bool = False) -> 
     """Insert (or, with `dry_run`, only list) the missing agents and projects in one transaction."""
     config = load_config(config_dir, existing_ok=True)
     now = now_iso()
-    with db.write() as conn:
-        plan = plan_missing(Tx(conn), config)
+    with write_tx(db) as tx:
+        plan = plan_missing(tx, config)
         if dry_run:
             return plan
         for agent in plan.agents:
-            insert_agent(conn, agent, now)
+            insert_agent(tx.conn, agent, now)
         for project in plan.projects:
-            insert_project(conn, project, now)
+            insert_project(tx, project, now)
     return plan
 
 

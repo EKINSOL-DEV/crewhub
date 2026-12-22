@@ -21,8 +21,11 @@ if TYPE_CHECKING:
     from crewhub_loops.domain.project_access_preview import PrincipalPreview
 
 
-def _version(ordinary: standing.Report, retained: standing.Report | None) -> str:
-    """Bind every page to the same mode, revisions, restrictions and comparison results.
+def comparison_version(
+    ordinary: standing.Report, retained: standing.Report | None, *, owner_id: str
+) -> str:
+    """Bind the pages and seed confirmation to one owner's exact comparison and role mapping.
+    A disabled principal can change roles while every action stays denied.
     Each immutable decision tuple can be shared by thousands of principals. Compute its
     content digest once per call. Object identities never contribute to the version."""
     digest = hashlib.sha256()
@@ -31,6 +34,7 @@ def _version(ordinary: standing.Report, retained: standing.Report | None) -> str
     def add(fields: tuple[object, ...]) -> None:
         digest.update(json.dumps(fields, separators=(",", ":")).encode())
 
+    add((owner_id, retained is not None))
     for report in (ordinary, retained):
         if report is None:
             continue
@@ -44,9 +48,27 @@ def _version(ordinary: standing.Report, retained: standing.Report | None) -> str
         )
         for project in report.projects:
             view = project.comparison
-            add((project.slug, view.project_id, project.revision, view.archived, view.basis))
+            add(
+                (
+                    project.slug,
+                    view.project_id,
+                    project.revision,
+                    view.archived,
+                    view.basis,
+                    project.retired_lead_id,
+                )
+            )
             for person in view.principals:
-                add((person.principal_id, person.enabled))
+                add(
+                    (
+                        person.principal_id,
+                        person.kinds,
+                        person.enabled,
+                        person.member,
+                        person.admin_right,
+                        [(g.principal_id, g.role, g.source) for g in person.proposed],
+                    )
+                )
                 for rows in (person.actions, person.transitions):
                     key = id(rows)
                     if key not in groups:
@@ -108,7 +130,7 @@ def preview_page(
             ordinary = standing.preview_stored(app, caller)
     except ValueError:
         raise ApiError("conflict", "This access comparison is unavailable") from None
-    version = _version(ordinary, retained)
+    version = comparison_version(ordinary, retained, owner_id=caller.id)
     if request.version is not None and request.version != version:
         raise ApiError("stale", "Project access changed. Start the preview again.")
     # Keep projects with no changes and reserve a row even for an empty project.
