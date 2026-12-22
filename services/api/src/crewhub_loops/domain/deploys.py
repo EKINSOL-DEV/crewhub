@@ -29,7 +29,7 @@ from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deploy_head import SHA_RE, resolver
-from crewhub_loops.domain.features import DEPLOY, require_feature
+from crewhub_loops.domain.features import DEPLOY, open_deploy, require_feature
 from crewhub_loops.domain.projects import get_project, get_project_by_id, require_active_project
 from crewhub_loops.domain.ready_for_deploy import ready_ids, ready_tickets
 from crewhub_loops.domain.repos import release_target_of
@@ -154,11 +154,7 @@ def _precheck(reader: Reader, slug: str) -> tuple[sqlite3.Row, Any]:
     repo = release_target_of(reader, str(project["id"]))
     if repo is None:
         raise ApiError("no_repo", "The project has no release repo to deploy from", status=409)
-    if reader.query_one(
-        "SELECT 1 FROM deploys WHERE project_id = ?"
-        " AND state IN ('requested', 'running', 'cancelling')",
-        (project["id"],),
-    ):
+    if open_deploy(reader, str(project["id"])):
         raise ApiError("deploy_in_flight", "A deploy of this project is already open", status=409)
     if not ready_tickets(reader, str(project["id"])):
         raise ApiError("empty", "No ticket is ready for deploy", status=409)

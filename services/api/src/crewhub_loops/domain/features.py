@@ -227,6 +227,43 @@ def milestones_in_use(reader: Reader, project_id: str) -> dict[str, int]:
     }
 
 
+def open_deploy(reader: Reader, project_id: str) -> bool:
+    """Match the one-open-deploy index, including cancellation awaiting confirmation."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM deploys WHERE project_id = ?"
+            " AND state IN ('requested', 'running', 'cancelling')",
+            (project_id,),
+        )
+        is not None
+    )
+
+
+def draft_release(reader: Reader, project_id: str) -> sqlite3.Row | None:
+    return reader.query_one(
+        "SELECT id FROM releases WHERE project_id = ? AND state = 'draft'", (project_id,)
+    )
+
+
+def _require_unused(reader: Reader, project_id: str, key: str) -> None:
+    if key == DEPLOY and open_deploy(reader, project_id):
+        raise ApiError(
+            "deploy_in_flight", "Finish or cancel the open deploy before switching Deploy off"
+        )
+    if key == RELEASES and draft_release(reader, project_id) is not None:
+        raise ApiError(
+            "draft_exists", "Publish or withdraw the draft release before switching Releases off"
+        )
+    if key == MILESTONES:
+        use = milestones_in_use(reader, project_id)
+        if any(use.values()):
+            raise ApiError(
+                "feature_in_use",
+                "Milestones cannot be switched off while work is held or waiting to be sent",
+                use,
+            )
+
+
 @delegated_write("features.set", "slug")
 def set_feature(
     db: Database,
@@ -277,19 +314,12 @@ def set_feature(
 
         seen: dict[str, FeatureState] = {}
 
-        def milestones_not_in_use() -> None:
+        def check_switch() -> None:
             """After the compare, before the write: a stale revision is answered first."""
-            row = _row(tx, project_id, key)
-            seen["before"] = _state(feature, row)  # what the audit row of a person's write shows
-            if feature.key == MILESTONES and not checked and _state(feature, row).value is True:
-                use = milestones_in_use(tx, project_id)
-                if any(use.values()):
-                    raise ApiError(
-                        "feature_in_use",
-                        "Milestones cannot be switched off while work is held or waiting to be"
-                        " sent",
-                        use,
-                    )
+            before = _state(feature, _row(tx, project_id, key))
+            seen["before"] = before
+            if checked is False and before.value is True:
+                _require_unused(tx, project_id, key)
 
         new_revision = settings_store.cas_write(
             tx,
@@ -300,7 +330,7 @@ def set_feature(
             actor_id=actor_id,
             now=now,
             conflict="The feature was changed by someone else",
-            before_write=milestones_not_in_use,
+            before_write=check_switch,
         )
         if feature.key == RELEASES:
             # An admin decided: the one-time release seed must not overwrite it later.
