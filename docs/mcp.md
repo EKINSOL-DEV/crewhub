@@ -2,8 +2,8 @@
 
 ## In short
 
-Claude Code or Codex can use crewhub through this small local server: it offers crewhub's tools and acts as one of your agents, with that agent's own key, never yours.
-Every crewhub rule applies as it does for the agent itself.
+Claude Code and Codex can use crewhub tools through MCP. Each request uses the designated agent's
+key and permissions.
 
 `crewhub mcp` runs beside the stack. It speaks MCP over standard input and output using the standard library
 (`clients/crewhub_mcp.py`). It calls the same local API as the CLI over the Unix socket or the checked macOS
@@ -12,7 +12,8 @@ even though the API will refuse those writes.
 
 ## Client lines
 
-Use these examples only when the intended stack runs on the same machine as the client.
+Use these examples only when crewhub runs on the same machine as your client.
+Set `CREWHUB_AGENT` to the designated agent's name in the environment of the process that runs `crewhub mcp`.
 
 ```sh
 claude mcp add crewhub -- crewhub mcp
@@ -26,25 +27,30 @@ command = "crewhub"
 args = ["mcp"]
 ```
 
-Set `CREWHUB_AGENT` to the designated agent's name in the environment of the process that runs `crewhub mcp`.
-
 ## Mac client with a shared stack
 
-Use this arrangement only after the owner has authorized the device and the operator has provisioned access.
-The client starts a private tailnet transport on the Mac. The other end runs one fixed command, `crewhub mcp`,
-beside the shared stack with the operator-selected agent and instance. It carries stdio only. It must offer no
-interactive shell, arbitrary commands, job execution, port or socket forwarding. Reserve stdout for MCP messages.
-Keep the agent settings and credentials on the stack machine. Do not copy them to either Mac.
+The owner must authorize the Mac and the operator must set up access. Keep agent credentials on the shared machine.
+Replace the placeholder with the local command alias your operator supplies.
 
-The operator supplies a local executable alias for this transport. Replace the placeholder below with that alias.
-CrewHub does not install it. A shared client needs only this entry and no local CrewHub instance.
+CrewHub does not install this alias. Once the alias is available on your Mac, add this entry to Codex.
+You do not need a local CrewHub instance.
 
 ```toml
 [mcp_servers.crewhub_shared]
 command = "operator-provided-stdio-alias"
 ```
 
+### Transport requirements
+
+The client starts a private tailnet transport on the Mac. The other end runs one fixed command, `crewhub mcp`,
+beside the shared stack with the operator-selected agent and instance. It carries stdio only. It must offer no
+interactive shell, arbitrary commands, job execution, port or socket forwarding. Reserve stdout for MCP messages.
+Keep the agent settings and credentials on the stack machine. Do not copy them to either Mac.
+
 ### Verify the connection with reads
+
+Check the agent with `me` and a known shared ticket with `show_ticket`. Stop if either differs from
+what you expect. Listing tools alone cannot verify the connection.
 
 1. Select the shared entry. `crewhub mcp --list-tools` prints the bundled catalogue and exits. MCP `tools/list`
    discovers tools over stdio. Neither contacts the API or verifies which stack will answer.
