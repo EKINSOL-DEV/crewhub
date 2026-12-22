@@ -326,6 +326,8 @@ class ProjectAccessRevisedPayload(Response):
     revision: int
     plan_kind: str
     operation_id: str
+    on_behalf_of: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    delegation_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProjectAccessLeadTriagePayload(Response):

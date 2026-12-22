@@ -11,19 +11,27 @@ does not happen. Nothing of a person's call changes (no delegated request), nor 
 import dataclasses
 import importlib
 import inspect
+import json
 import pkgutil
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 import pytest
 
 import crewhub_loops.domain as domain_package
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
+from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, delegated_in_flight
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, project_access, project_access_seed, projects
+from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 from world_db import migrated
@@ -402,6 +410,78 @@ def delegations_wrapped(write: delegations.DelegatedWrite) -> Callable[..., Any]
     """The decorated function as the module exposes it (the wrapper), found by its name: the registry holds the function as written."""
     module = importlib.import_module(write.function.__module__)
     return getattr(module, write.function.__name__)  # type: ignore[no-any-return]
+
+
+def test_delegated_project_and_first_access_revision_share_one_confirmation() -> None:
+    with closing(world()) as db:
+        app = AppState(Settings.model_construct(owner_user_id=OWNER), db, Bus())
+        page = preview_page(app, OWNER_P, PermissionPreviewRequest())
+        project_access_seed.seed(app, OWNER_P, expected_version=page.version)
+        kwargs = RECIPES["projects.create"](db)
+
+        def create() -> sqlite3.Row:
+            return projects.create_project(
+                db,
+                bus=app.bus,
+                actor_id=ASK.id,
+                owner_user_id=OWNER,
+                authorization=ASK,
+                strict_lead=True,
+                **kwargs,
+            )
+
+        with pytest.raises(ApiError) as waiting:
+            create()
+        assert waiting.value.code == "confirmation_required"
+        ident = waiting.value.detail["delegationId"]
+        with write_tx(db) as tx:
+            delegations.confirm(tx, ident, OWNER_P, OWNER)
+
+        # A missing revision event must also undo the consumption and the first audit.
+        with db.write() as conn:
+            conn.execute(
+                "CREATE TEMP TRIGGER skip_revision BEFORE INSERT ON events"
+                " WHEN NEW.type='project-access.revised' BEGIN SELECT RAISE(IGNORE); END"
+            )
+        with pytest.raises(ApiError, match="Incomplete"):
+            create()
+        assert not db.query("SELECT 1 FROM projects")
+        assert not db.query("SELECT 1 FROM audit_entries WHERE delegation_id=?", (ident,))
+        assert db.query("SELECT 1 FROM delegations WHERE id=? AND consumed_at IS NULL", (ident,))
+        with db.write() as conn:
+            conn.execute("DROP TRIGGER skip_revision")
+
+        pid = create()["id"]
+        (revision,) = project_access.revisions(db, pid)
+        assert revision.saved_by == ASK.id
+        created, revised = db.query(
+            "SELECT type, actor_id, payload FROM events WHERE project_id=? ORDER BY seq", (pid,)
+        )
+        assert (created["type"], revised["type"]) == ("project.created", "project-access.revised")
+        assert created["actor_id"] == revised["actor_id"] == ASK.id
+        attribution = {"onBehalfOf": OWNER, "delegationId": ident}
+        assert attribution.items() <= json.loads(created["payload"]).items()
+        payload = json.loads(revised["payload"])
+        assert payload == {
+            "projectId": pid,
+            "revision": 1,
+            "planKind": "new_project",
+            "operationId": revision.operation_id,
+            **attribution,
+        }
+        assert ProjectAccessRevisedPayload.model_validate(payload).dump() == payload
+        audits = db.query(
+            "SELECT action, actor_id, on_behalf_of FROM audit_entries"
+            " WHERE delegation_id=? ORDER BY id",
+            (ident,),
+        )
+        assert [tuple(row) for row in audits] == [
+            ("delegation.consume", ASK.id, OWNER),
+            ("projects.create", ASK.id, OWNER),
+        ]
+        with pytest.raises(ApiError) as replay:
+            create()
+        assert replay.value.code == "delegation_used"
 
 
 # -- the enforcement (point 1) ---------------------------------------------------------------------------------------------------------------------------------------------

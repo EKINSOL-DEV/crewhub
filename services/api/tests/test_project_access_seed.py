@@ -12,6 +12,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
 from crewhub_loops.domain import project_access as access
@@ -289,6 +290,21 @@ def _create(app: AppState) -> str:
     return str(project["id"])
 
 
+def _direct_revision_event(db: Database, pid: str, first: access.Revision) -> None:
+    (event,) = db.query(
+        "SELECT * FROM events WHERE type='project-access.revised' AND project_id=?", (pid,)
+    )
+    assert event["actor_id"] == first.saved_by
+    payload = json.loads(event["payload"])
+    assert payload == {
+        "projectId": pid,
+        "operationId": first.operation_id,
+        "planKind": "new_project",
+        "revision": 1,
+    }
+    assert ProjectAccessRevisedPayload.model_validate(payload).dump() == payload
+
+
 def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppState) -> None:
     operation = _seed_empty(app)
     db = app.db
@@ -301,14 +317,7 @@ def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppS
     (first,) = access.revisions(db, pid)
     assert (first.revision, first.plan_kind, first.saved_by) == (1, "new_project", OWNER.id)
     assert first.operation_id != operation
-    (event,) = db.query("SELECT * FROM events WHERE type='project-access.revised'")
-    assert (event["project_id"], event["actor_id"]) == (pid, OWNER.id)
-    assert json.loads(event["payload"]) == {
-        "projectId": pid,
-        "operationId": first.operation_id,
-        "planKind": "new_project",
-        "revision": 1,
-    }
+    _direct_revision_event(db, pid, first)
     expected = _initial_roles("leader")
     assert set(access.live_roles(db, pid)) == expected
     chosen = (restriction.Grant("beta", "viewer"),)
@@ -406,6 +415,7 @@ def test_import_maps_only_current_project_facts_and_keeps_old_history(app: AppSt
     pid = projects.get_project(db, "gamma")["id"]
     (first,) = access.revisions(db, pid)
     assert (first.plan_kind, first.saved_by) == ("new_project", "system")
+    _direct_revision_event(db, pid, first)
     assert set(access.live_roles(db, pid)) == _initial_roles("third") | {
         access.RoleRow("leader", "viewer", "legacy", 1),
         access.RoleRow("global", "viewer", "legacy", 1),
@@ -452,4 +462,5 @@ def test_deferred_project_records_the_owner_and_final_lead(app: AppState) -> Non
     pid = projects.get_project(app.db, "gamma")["id"]
     (first,) = access.revisions(app.db, pid)
     assert (first.plan_kind, first.saved_by) == ("new_project", OWNER.id)
+    _direct_revision_event(app.db, pid, first)
     assert access.RoleRow("chosen", "lead_agent", "legacy", 1) in access.live_roles(app.db, pid)
