@@ -3,6 +3,7 @@
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import timedelta
 
 import pytest
 
@@ -19,6 +20,7 @@ from crewhub_loops.hooks.dispatch import Targeted
 from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts
 from crewhub_loops.plugins import bundled, hook_load, loader, loader_state
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.timeutil import parse_iso
 from test_bundled_builtins import removal
 from test_hooks_loading import bare
 from test_release_report_candidate import FEATURE, HOOK, PACKAGE
@@ -28,7 +30,9 @@ from world_db import migrated
 db = candidate.db
 
 
-def committed_facts(db: Database, release: str, *, keys_only: bool = False) -> reports.Publication:
+def committed_facts(
+    db: Database, release: str, *, keys_only: bool = False, retry: bool = False
+) -> reports.Publication:
     """Keep the one snapshot the writer saw, including when its first savepoint rolled back."""
     read_facts = reports.publication_facts
     captured: list[reports.Publication | None] = []
@@ -42,11 +46,14 @@ def committed_facts(db: Database, release: str, *, keys_only: bool = False) -> r
         scoped.setattr(reports, "publication_facts", capture)
         if keys_only:
             attempts = candidate.refuse_full_text_once(scoped, after_write=True)
-        _report_after(db, release)
+        if retry:
+            assert reports.retry_due_release_report(db, None)
+        else:
+            _report_after(db, release)
         if keys_only:
             assert len(attempts) == 2
     (publication,) = captured
-    assert publication is not None
+    assert publication is not None and publication.release_id == release
     assert reports.publication_facts(db, release) is None
     return publication
 
@@ -111,6 +118,12 @@ def test_loaded_decision_matches_the_committed_attempt_without_writing(
 ) -> None:
     release = _published_release(db, 1, "1.2.3", [f"Part {i}" for i in range(count)])
     publication = committed_facts(db, release, keys_only=keys_only)
+    assert_loaded_report(db, publication, count, keys_only=keys_only)
+
+
+def assert_loaded_report(
+    db: Database, publication: reports.Publication, count: int, *, keys_only: bool
+) -> None:
     before = db.query_one("SELECT total_changes()")
     answer = replay(db, publication)
     assert answer.status == "ok" and type(answer.value) is ReleaseReportComposition
@@ -163,3 +176,65 @@ def test_a_removed_package_or_unreadable_removals_cannot_supply_a_decision(
             replay(db, publication)
         assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", FEATURE)
     assert db.query_one("SELECT total_changes()") == before
+
+
+@pytest.mark.parametrize("keys_only", [False, True])
+def test_loaded_decision_matches_recovery_after_edits_and_late_smoke_labels(
+    db: Database, monkeypatch: pytest.MonkeyPatch, keys_only: bool
+) -> None:
+    release = _published_release(db, 1, "1.2.3", [f"Part {i}" for i in range(52)])
+    clock = parse_iso(candidate.STAMP)
+    monkeypatch.setattr(reports, "utcnow", lambda: clock)
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE releases SET published_at = ?, version = ?, title = ? WHERE id = ?",
+            (candidate.STAMP, None if keys_only else "1.2.3", "Original " + "a1" * 20, release),
+        )
+        # The only non-smoke ticket is outside the first fifty shown in a report.
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id)"
+            " SELECT ticket_id, 'lb_smoke' FROM release_tickets WHERE release_id = ? AND position < 52",
+            (release,),
+        )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 0)
+        _report_after(db, release)
+    assert not db.query("SELECT id FROM reports")
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE releases SET version = '2.0.0', title = 'Edited' WHERE id = ?", (release,)
+        )
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id)"
+            " SELECT ticket_id, 'lb_smoke' FROM release_tickets WHERE release_id = ? AND position = 52",
+            (release,),
+        )
+    clock += timedelta(minutes=1)
+    publication = committed_facts(db, release, keys_only=keys_only, retry=True)
+    assert publication.label == ("Original [redacted]" if keys_only else "1.2.3")
+    assert publication.day == "2026-03-01" and publication.count == 52
+    assert_loaded_report(db, publication, 52, keys_only=keys_only)
+    assert not reports.retry_due_release_report(db, None)
+
+
+def test_removing_smoke_labels_cannot_turn_an_omission_into_pending_work(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = _published_release(db, 1, "1.2.3", ["Smoke test"])
+    clock = parse_iso(candidate.STAMP)
+    monkeypatch.setattr(reports, "utcnow", lambda: clock)
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO ticket_labels (ticket_id, label_id)"
+            " SELECT ticket_id, 'lb_smoke' FROM release_tickets WHERE release_id = ?",
+            (release,),
+        )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 0)
+        _report_after(db, release)
+    with db.write() as conn:
+        assert conn.execute("DELETE FROM ticket_labels WHERE label_id = 'lb_smoke'").rowcount == 1
+    clock += timedelta(days=1)
+    assert not reports.retry_due_release_report(db, None)
+    assert not db.query("SELECT id FROM reports")
+    assert not db.query("SELECT seq FROM events WHERE type = 'report.created'")
