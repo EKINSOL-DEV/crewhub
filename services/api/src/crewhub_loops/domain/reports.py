@@ -715,11 +715,11 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
     from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
     from crewhub_loops.domain.releases import all_smoke
 
-    # Match the unique index even for archived and soft-deleted reports. A repeat is a no-op.
+    # A retry needs a live publication. Even an archived or deleted report counts as saved.
     release = tx.query_one(
         "SELECT r.*, p.slug AS project_slug FROM releases r JOIN projects p ON p.id = r.project_id"
-        " WHERE r.id = ? AND NOT EXISTS"
-        " (SELECT 1 FROM reports WHERE source = 'release' AND source_ref = r.id)",
+        " WHERE r.id = ? AND r.state = 'published' AND r.deleted_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM reports WHERE source = 'release' AND source_ref = r.id)",
         (release_id,),
     )
     if release is None or not (
@@ -735,7 +735,7 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
         return
     label = copied(str(release["version"] or release["title"] or f"#{release['number']}"), 80)
     count = len(members)
-    when = str(release["published_at"] or now_iso())[:10]
+    when = str(release["published_at"])[:10]
     tickets = f"{count} ticket{'' if count == 1 else 's'}"
     lines = [f"Release {label} was published on {when} (UTC) with {tickets}."]
     shown = [f"{plain(m['key'], 40)} {copied(m['title'], 120)}" for m in members[:FACTS_SHOWN]]

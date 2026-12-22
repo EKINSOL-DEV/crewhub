@@ -5,7 +5,11 @@ ticket title cannot add markup, a line or a second report. In memory."""
 
 import json
 import secrets
+from contextlib import closing
 
+import pytest
+
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_run, reports
 from crewhub_loops.domain import automations as rules
@@ -65,6 +69,52 @@ def _published_release(db: Database, number: int, version: str, titles: list[str
 def _report_after(db: Database, release_id: str) -> None:
     with write_tx(db) as tx:
         reports.release_report_after_publish(tx, release_id)
+
+
+@pytest.mark.parametrize("state", ["draft", "deleted", "published"])
+def test_retry_reports_only_a_live_publication_and_keeps_its_original_day(
+    state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    published = "2026-03-01T23:59:59.999Z"
+    later = "2026-03-02T00:00:00.001Z"
+    monkeypatch.setattr(reports, "now_iso", lambda: later)
+    bus = Bus()
+    with closing(_world()) as db:
+        release = _published_release(db, 1, "1.2.3", ["First"])
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO project_features (project_id, key, value, revision, updated_at, updated_by)"
+                " SELECT id, ?, 'true', 1, ?, 'lead' FROM projects WHERE slug = 'demo'",
+                (RELEASES, published),
+            )
+            conn.execute(
+                "UPDATE releases SET state = ?, published_at = ?, deleted_at = ? WHERE id = ?",
+                (
+                    "draft" if state == "draft" else "published",
+                    None if state == "draft" else published,
+                    later if state == "deleted" else None,
+                    release,
+                ),
+            )
+        before = db.query_one("SELECT total_changes()")
+        with write_tx(db, bus) as tx:
+            reports.release_report_after_publish(tx, release)
+        saved = db.query("SELECT id, created_at, body_text FROM reports")
+        events = db.query("SELECT seq FROM events WHERE type = 'report.created'")
+        audits = db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+        if state != "published":
+            assert (len(saved), len(events), len(audits)) == (0, 0, 0)
+            assert (bus.version, bus.last_seq) == (0, 0)
+            assert db.query_one("SELECT total_changes()") == before
+            return
+        (row,) = saved
+        assert row["created_at"] == later
+        assert row["body_text"] == (
+            "Release 1.2.3 was published on 2026-03-01 (UTC) with 1 ticket.\nDM-11 First"
+        )
+        (event,) = events
+        assert [audit["target_id"] for audit in audits] == [row["id"]]
+        assert (bus.version, bus.last_seq) == (1, event["seq"])
 
 
 def test_a_new_project_reports_its_releases_and_a_ticket_title_cannot_stop_or_forge_it() -> None:
