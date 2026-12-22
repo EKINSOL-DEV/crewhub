@@ -21,6 +21,7 @@ the API shows (it stamps the attempt's start); its success is the 204 and an unc
 
 import pytest
 
+from crewhub_loops.domain import deliveries
 from door_checks import (
     EXTRA_KEYS,
     PROJECT_LEAD,
@@ -59,10 +60,13 @@ def _claimed(door, owner, o, n):  # type: ignore[no-untyped-def]
     _pending(door, owner, o, n)
     router = door.key("postman", "lead")
     states = []
-    for _ in range(n):
-        got = router.post(f"{D}/claim", headers=o)
-        assert got.status_code == 200, (got.status_code, got.text[:200])
-        states.append({"id": got.json()["delivery"]["id"], "attempt": got.json()["attemptId"]})
+    with pytest.MonkeyPatch.context() as patch:
+        # one recipient has one delivery in hand at a time (CL-925); this is about who may call, for n at once
+        patch.setattr(deliveries, "_IN_HAND_SQL", "('')")
+        for _ in range(n):
+            got = router.post(f"{D}/claim", headers=o)
+            assert got.status_code == 200, (got.status_code, got.text[:200])
+            states.append({"id": got.json()["delivery"]["id"], "attempt": got.json()["attemptId"]})
     return states
 
 
@@ -156,7 +160,8 @@ ROUTES: dict[str, Route] = {
         open_to=(),
         extra_keys=("router key",),
         people_succeed=False,
-        after=lambda owner, s: _delivery(owner, s)["state"] == "unroutable",
+        # CL-925: a missing lane is looked for during ten minutes before the server gives up
+        after=lambda owner, s: _delivery(owner, s)["lastError"] == "agent_missing",
     ),
     "requeue": Route(  # an operator: a human admin, or an agent with the operator flag; on a delivery the router left uncertain
         _uncertain,

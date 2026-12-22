@@ -7,6 +7,7 @@ the lease sweep (`claimed`, started, lease expired -> `uncertain`), so a crashed
 the next request of anyone who asks, without a background task.
 """
 
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -42,9 +43,11 @@ from crewhub_loops.contracts.deliveries import (
     UnroutableRequest,
 )
 from crewhub_loops.domain import deliveries as delivery_service
-from crewhub_loops.domain import lane_health, notification_lines
+from crewhub_loops.domain import delivery_wait, lane_health, notification_lines
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.timeutil import utcnow
+
+logger = logging.getLogger(__name__)
 
 MOUNT_ORDER = 510  # CL-592.1: where create_app mounts this router (today's order)
 BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by reason
@@ -229,17 +232,23 @@ def uncertain(
     notify = delivery_service.uncertain(
         state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
     )
-    return NoticeResponse(notified=notify, notify_gman=notify)
+    return NoticeResponse(state="uncertain", notified=notify, notify_gman=notify)
 
 
 @router.post("/deliveries/{delivery_id}/unroutable")
 def unroutable(
     delivery_id: str, body: UnroutableRequest, principal: RouterDep, state: StateDep
 ) -> NoticeResponse:
-    notify = delivery_service.unroutable(
-        state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
+    new_state, notify = delivery_service.unroutable(
+        state.db,
+        state.bus,
+        delivery_id,
+        body.attempt_id,
+        body.code,
+        principal.id,
+        watchdog_cfg=WatchdogConfig.from_settings(state.settings),
     )
-    return NoticeResponse(notified=notify, notify_gman=notify)
+    return NoticeResponse(state=new_state, notified=notify, notify_gman=notify)  # type: ignore[arg-type]
 
 
 @router.post("/deliveries/{delivery_id}/requeue", status_code=204)
@@ -288,6 +297,14 @@ def _lane_watch_notice(state: AppState) -> None:
         return
 
 
+def _wait_notice(state: AppState) -> None:
+    """CL-925: each drain read looks at the recipients that are in the way. Never fails the read."""
+    try:
+        delivery_wait.check(state.db, utcnow())
+    except Exception:  # noqa: BLE001 - informational
+        logger.warning("the check of held recipients failed", exc_info=True)
+
+
 @router.get("/notifications")
 def list_notifications(
     _: RouterDep,
@@ -298,6 +315,7 @@ def list_notifications(
 ) -> NotificationDetails:
     _sweep(state)
     _lane_watch_notice(state)
+    _wait_notice(state)
     rows = delivery_service.list_notifications(state.db, due=bool(due), limit=limit, kinds=kinds)
     now = utcnow()
     return NotificationDetails(

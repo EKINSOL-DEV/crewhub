@@ -291,6 +291,8 @@ function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock
               ? <Chip.Delivery delivery={{ state: m.deliveryState, ticketId: null }} />
               : <Chip tone="delivery" data-state={m.state === "answered" ? "answered" : m.state === "delivered" ? "forwarded" : "pending"} icon={<Icon name={m.state === "queued" ? "clock" : "check"} size="sm" />}>{deliveryLabels[m.state]}</Chip>)}
             {m.author.kind === "user" && !m.answeredAt && (m.deliveryState === "pending" || m.deliveryState === "claimed") && stuck.map(stuckNote)}
+            {/* CL-925: it waits longer than 10 minutes; the server says why. The note above says more when the agent itself is the one that is blocked. */}
+            {m.author.kind === "user" && !m.answeredAt && m.deliveryWait && !stuck.some((s) => s.id === agent.id) && <BlockedNote text={t(`agents.bubbles.waits.${m.deliveryWait}`, { name: agent.displayName })} />}
             <span className="bubble-read-marker" data-read-message={m.id} aria-hidden="true" />
             {pending.filter((r) => r.messageId === m.id).map((r) => <RequestCard key={r.id} request={r} />)}
           </div>

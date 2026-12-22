@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from crewhub_loops.domain import nudge_text, shadow_tap
+from crewhub_loops.domain import delivery_wait, nudge_text, shadow_tap
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deliveries import one_line
 from crewhub_loops.domain.shadow_tap import ShadowCompose
@@ -479,12 +479,15 @@ def _lane_blocked(reader: Reader, row: Mapping[str, Any], now: datetime) -> str 
 
 
 def claimed_line(reader: Reader, notification_id: str, now: datetime) -> str | None:
-    """The line of a Planned notice (CL-102) as it is true now, for the claim to hand to the drain;
-    `None` for any other notice (the drain keeps the line it listed) and when nothing is left."""
+    """The line of a Planned notice (CL-102) or of a waiting recipient (CL-925) as it is true now,
+    for the claim to hand to the drain; `None` for any other notice (the drain keeps the line it
+    listed) and when nothing is left."""
     found = reader.query_one(
         "SELECT n.*, NULL AS delivery_reason FROM notifications n WHERE n.id = ?",
         (notification_id,),
     )
+    if found is not None and found["code"] == delivery_wait.LATE_CODE:
+        return str(found["subject"])
     if found is None or found["code"] not in ("planned_stale", "planned_stale_late"):
         return None
     return _planned(reader, dict(found), now)
@@ -492,6 +495,8 @@ def claimed_line(reader: Reader, notification_id: str, now: datetime) -> str | N
 
 def line_for(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     """The line of a watchdog notification, `None` for any other code or when it cannot be said."""
+    if row["code"] in (delivery_wait.LATE_CODE, delivery_wait.GIVEN_UP_CODE):
+        return str(row["subject"])  # CL-925: finished when it was made
     if row["code"] == "agent_limit_exceeded":
         return _limit_exceeded(row)
     if row["code"] in ("lane_watch_silent", "lane_watch_back"):

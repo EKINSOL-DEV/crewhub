@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import nudge_policy, nudge_switch
+from crewhub_loops.domain import delivery_wait, nudge_policy, nudge_switch
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
@@ -776,22 +776,26 @@ OPEN_DELIVERY_STATES = ("pending", "claimed", "uncertain")
 
 
 def open_delivery_tickets(reader: Reader, ids: Iterable[str]) -> set[str]:
-    """Tickets with a delivery still in `pending`/`claimed`/`uncertain` (any reason)."""
+    """Tickets with a delivery still in `pending`/`claimed`/`uncertain` (any reason). Not one that
+    waits long for a recipient that is in the way (CL-925): that may last for days."""
+    waits = json.dumps(delivery_wait.outwaited(reader, utcnow()))
     marks = ", ".join("?" for _ in OPEN_DELIVERY_STATES)
     found: set[str] = set()
     for chunk in _chunks(ids):
         for r in reader.query(
             f"SELECT DISTINCT ticket_id FROM deliveries WHERE state IN ({marks})"  # noqa: S608
-            " AND ticket_id IS NOT NULL AND ticket_id IN (SELECT value FROM json_each(?))",
-            (*OPEN_DELIVERY_STATES, chunk),
+            " AND ticket_id IS NOT NULL AND ticket_id IN (SELECT value FROM json_each(?))"
+            " AND id NOT IN (SELECT value FROM json_each(?))",
+            (*OPEN_DELIVERY_STATES, chunk, waits),
         ):
             found.add(str(r["ticket_id"]))
         # a grouped nudge (CL-76) is one delivery on its owner ticket; the other tickets it carries
         # are attached through `ticket_watch.delivery_id`
         for r in reader.query(
             "SELECT w.ticket_id FROM ticket_watch w JOIN deliveries d ON d.id = w.delivery_id"  # noqa: S608
-            f" WHERE d.state IN ({marks}) AND w.ticket_id IN (SELECT value FROM json_each(?))",
-            (*OPEN_DELIVERY_STATES, chunk),
+            f" WHERE d.state IN ({marks}) AND w.ticket_id IN (SELECT value FROM json_each(?))"
+            " AND d.id NOT IN (SELECT value FROM json_each(?))",
+            (*OPEN_DELIVERY_STATES, chunk, waits),
         ):
             found.add(str(r["ticket_id"]))
     return found

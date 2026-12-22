@@ -399,6 +399,7 @@ def test_a_lane_and_a_direct_watcher_never_deliver_one_notice_twice(
 
     interrupt.append(watcher_runs)
     deliver_next()  # the lane, woken by hand
-    assert by_watcher  # it did take part, in the middle of the lane's work
+    # it did take part, in the middle of the lane's work; while the lane has one in hand it gets none (the order stays)
+    assert bool(by_watcher) == (moment in ("claim expired", "typing, claim over"))
     assert len(typed) == len(set(typed)) == 4
     assert not waiting(client)

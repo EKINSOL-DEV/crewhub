@@ -1247,10 +1247,12 @@ export interface UncertainRequest {
 
 export interface UnroutableRequest {
   attemptId: string
-  code: 'agent_missing'
+  code: 'agent_missing' | 'route_refused'
 }
 
 export interface NoticeResponse {
+  /** after this report; CL-925: `unroutable` answers `pending` while it waits for the lane */
+  state: DeliveryState
   /** True when this report wrote a NEW notice (to the coordinator; for a DM, to its author) */
   notified: boolean
   /** @deprecated the old name of `notified`, with the same value; it goes after release 2 (CL-491.2 PR-2a') */
@@ -1425,6 +1427,8 @@ export interface DmMessage {
   deliveryError: string | null
   answeredAt: string | null
   state: 'queued' | 'delivered' | 'answered'
+  /** CL-925: why this message still waits, after 10 minutes (no lane: at once); null: no word */
+  deliveryWait: 'input' | 'question' | 'unreachable' | 'missing' | null
   /** CL-532 G: an agent waits on its terminal */
   kind?: 'terminal_wait' | null
 }
