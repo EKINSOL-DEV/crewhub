@@ -156,7 +156,7 @@ class Verdict:
 
 MENTION_TEXT_MAX = 20_000  # characters of one body that are searched
 MENTION_JSON_MAX = 60_000  # a larger comment document is read by itself, within the next total
-MENTION_LARGE_JSON_TOTAL = 1_200_000  # of all larger documents together, the newest first
+MENTION_LARGE_JSON_TOTAL = 1_200_000  # shared by all larger documents, newest first in each group
 MENTION_COMMENTS_WINDOW = 200  # the newest comments that are searched at all
 MENTION_COMMENTS_MAX = 20  # of those, at most this many matching ones are read
 # worst case per outsider COMMENT write, in CHARACTERS (not bytes: a character is up to 4 bytes):
@@ -175,7 +175,8 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
     `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`. Only a comment's
     document tells a mention from a quote, so a larger one is read too, never its plain text
-    instead, until `MENTION_LARGE_JSON_TOTAL` is used up."""
+    instead, until `MENTION_LARGE_JSON_TOTAL` is used up. Exact names in the search text
+    have first claim on that allowance."""
     from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
 
     needle = "@" + agent_id
@@ -193,7 +194,8 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
     # that hold the handle are kept (at most `MENTION_COMMENTS_MAX`, one more says "more matches").
     kept = 0
-    large_left = MENTION_LARGE_JSON_TOTAL
+    exact: list[sqlite3.Row] = []
+    ambiguous: list[sqlite3.Row] = []
     for row in reader.query(
         "SELECT n, id, length(body_json) AS json_length,"
         " CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
@@ -233,17 +235,24 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             bounded = True
         if row["generated"]:
             continue  # generated comments still count towards both limits
-        raw = row["j"]
-        if raw is None:
-            large_left -= int(row["json_length"])
-            if large_left < 0:
-                bounded = True  # plain text would re-activate quoted or copied handles
-                continue
-            large = reader.query_one("SELECT body_json FROM comments WHERE id = ?", (row["id"],))
-            if large is None:
-                continue
-            raw = large["body_json"]
-        candidates.append((str(row["t"]), raw, True))
+        text = str(row["t"])
+        if row["j"] is not None:
+            candidates.append((text, row["j"], True))
+        elif agent_id in extract_mention_handles(text):
+            exact.append(row)
+        else:
+            # SQL also finds longer names. Inline code beside a real handle
+            # can look identical in plain text, so keep these for any space left.
+            ambiguous.append(row)
+    large_left = MENTION_LARGE_JSON_TOTAL
+    for row in exact + ambiguous:
+        large_left -= int(row["json_length"])
+        if large_left < 0:
+            bounded = True  # plain text would re-activate quoted or copied handles
+            break
+        large = reader.query_one("SELECT body_json FROM comments WHERE id = ?", (row["id"],))
+        if large is not None:
+            candidates.append((str(row["t"]), large["body_json"], True))
     for text, raw, comment in candidates:
         try:
             envelope = json.loads(raw) if isinstance(raw, str) else None
