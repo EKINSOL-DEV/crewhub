@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -766,6 +767,42 @@ else:
         self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
         self.assertEqual(marker.read_text(), "")
 
+    def test_a_plugin_that_cannot_be_copied_or_removed_does_not_spoil_the_installation(self):
+        """CL-915: a read-only folder left the lock behind, and CrewHub never started again."""
+        self.assertEqual(self.run_install().returncode, 0)
+        source = self.install / "source"
+        package = source / "services/api/src/crewhub_loops/plugins"
+        package.mkdir(parents=True)
+        (package / "check.py").write_text("")
+        plugin = source / "plugins/mine"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.py").write_text("")
+        plugin.chmod(0o500)
+        self.addCleanup(plugin.chmod, 0o700)
+        done = self.run_install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (plugin / "plugin.py").chmod(0)
+        done = self.run_install()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("cannot copy the plugins to check them", done.stderr)
+        self.assertFalse((self.install / ".install-lock").exists())
+        self.assertEqual(list(self.install.glob(".downloads.*")), [])
+
+    def test_a_second_interrupt_still_cleans_up_and_the_server_hears_the_next_one(self):
+        """CL-915. The slow `rmdir` stands for the cleanup of a large folder."""
+        script = self.installer.read_text()
+        body = script[script.index("cleanup() {") : script.index("trap cleanup EXIT")]
+        lock = self.root / "i/.install-lock"
+        lock.mkdir(parents=True)
+        probe = (
+            f"set -euo pipefail\ninstall_dir='{lock.parent}'\n{body}\n"
+            'rmdir() { kill -INT $$; kill -HUP $$; kill -TERM $$; command rmdir "$1"; }\n'
+            "cleanup\n[ ! -e \"$install_dir/.install-lock\" ] && echo clean\n"
+            "kill -INT $$\necho deaf\n"
+        )
+        done = subprocess.run(["bash", "-c", probe], capture_output=True, text=True)
+        self.assertEqual((done.stdout, done.returncode), ("clean\n", -signal.SIGINT), done.stderr)
+
     def test_paths_with_spaces_are_supported(self):
         self.install = self.root / "my install"
         result = self.run_install()
@@ -1060,7 +1097,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "19fec4cd72ea925a5e0adb27adb32d48637e55786acf4a9797a2caa5c37c592f",
+            "a350a83b418ece4795cdaaf76a8b8661ddb0c80513735ac9495cddcbd655a09d",
         )
 
 

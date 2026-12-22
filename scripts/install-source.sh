@@ -122,9 +122,11 @@ mkdir -p "$install_dir/tools"
 # mkdir is portable and atomic; never build over a concurrent installation.
 mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is running; if it was interrupted, remove $install_dir/.install-lock and retry"
 cleanup() {
+  trap '' HUP INT TERM # a second Ctrl-C must not leave the lock and the downloads behind
   if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp"; fi
   if [ -n "${downloads:-}" ]; then rm -rf "$downloads"; fi
   rmdir "$install_dir/.install-lock"
+  trap - HUP INT TERM # the server that starts next must hear them
 }
 launcher_tmp=
 downloads=
@@ -390,11 +392,15 @@ export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
 # trusts the plugins it ships only there. (An older checkout has no check.)
 if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ]; then
   printf 'Checking the plugins against this version; nothing is changed yet…\n'
+  [ -e "$install_dir/crewhub" ] || printf 'The first time this downloads Python and the packages: some minutes on a slow line.\n'
   check_dir=$downloads/check
   database=(--no-database)
   [ ! -e "$install_dir/data/state/crewhub.db" ] || database=(--db "$install_dir/data/state/crewhub.db")
   mkdir "$check_dir"
-  if [ -d "$install_dir/source/plugins" ]; then cp -RP "$install_dir/source/plugins" "$check_dir/plugins"; fi
+  if [ -d "$install_dir/source/plugins" ]; then
+    cp -RP "$install_dir/source/plugins" "$check_dir/plugins" || fail 'cannot copy the plugins to check them; see the line above. Nothing was changed'
+    chmod -R u+rwX "$check_dir/plugins" # a read-only folder could not be removed at the end
+  fi
   (
     cd "$install_dir/source/services/api"
     export UV_PROJECT_ENVIRONMENT="$check_dir/.venv"

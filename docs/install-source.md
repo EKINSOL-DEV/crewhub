@@ -172,6 +172,9 @@ again, because the service then starts by itself:
   [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the
   option every time you run the installer, as long as the plugin does not fit.
 
+A pinned installation (`--commit`) must have no changes in `source/`, a plugin of your
+own included. With one, rerun the installer without `--commit` after the checkout.
+
 If you went back on the `develop` branch, run
 `git -C ~/.local/share/crewhub-source/source checkout develop` before the next update.
 
