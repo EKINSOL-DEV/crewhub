@@ -31,7 +31,7 @@ from crewhub_loops.hooks import (
 )
 from crewhub_loops.hooks.dispatch import Outcome, Session
 from crewhub_loops.hooks.errors import HookError, HookRegistrationError
-from crewhub_loops.hooks.registry import Declaration, Route
+from crewhub_loops.hooks.registry import Route
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -225,16 +225,11 @@ def test_a_failed_publish_keeps_the_live_registry_and_the_table_is_read_only() -
     assert [i.feature_id for i in registry.table.impls["guard"]] == ["b"]  # replaced whole
 
 
-def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> None:
+def test_the_rank_comes_from_the_caller_and_routes_are_plain_data() -> None:
     registry = Registry(SPECS)
     for bad in (-1, True, "1"):
         with pytest.raises(HookRegistrationError, match="rank is 0 or more"):
             registry.publish([feature("a", rank=bad)])  # type: ignore[arg-type]
-    for kind in ("web", "route"):  # a route is no declaration kind: it is its own inventory
-        with pytest.raises(HookRegistrationError, match="not declarable"):
-            registry.publish([feature("a", declared=(Declaration(kind, "GET /x"),))])
-    with pytest.raises(HookRegistrationError, match="twice"):
-        registry.publish([feature("a", declared=(Declaration("on_unload", "x"),) * 2)])
     for bad_routes in (("GET /x",), (Route("", "/x"),), (Route("GET", 5),)):  # type: ignore[arg-type]
         with pytest.raises(HookRegistrationError) as refused:
             registry.publish([feature("a", routes=bad_routes)])  # type: ignore[arg-type]
@@ -244,16 +239,13 @@ def test_the_rank_comes_from_the_caller_and_declarations_are_plain_data() -> Non
             feature(
                 "b",
                 rank=2,
-                declared=(Declaration("on_unload", "undo 1"),),
                 # CL-858: a route is an inventory entry, not a declaration kind; one twice is fine
                 routes=(Route("POST", "/x"), Route("GET", "/x"), Route("GET", "/x")),
             )
         ]
     )
     installed = registry.describe_installed()
-    assert installed["declared"] == [
-        {"feature": "b", "kind": "on_unload", "name": "undo 1", "spec": "on_unload"}
-    ]
+    assert installed["declared"] == []
     assert installed["routes"] == [
         {"feature": "b", "method": method, "path": "/x"} for method in ("GET", "GET", "POST")
     ]
@@ -665,7 +657,6 @@ KEY = "HOOKS_SERVICE_KEY"  # the constant of `hook_load`; its value is "hooks"
 SERVER_PLUGINS = "services/api/src/crewhub_loops/plugins"
 LOADER_HELPERS = {
     f"{SERVER_PLUGINS}/hook_load.py",
-    f"{SERVER_PLUGINS}/sdk1_adapter.py",
     f"{SERVER_PLUGINS}/contributions.py",
 }
 # CL-859 W3e-2a (the coordinator's word): the shadow's setup is the ONE file outside the loader that
@@ -820,18 +811,14 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
                 helper_importers.add(name)
             if wants[2] and _keyed(data):
                 keyed.add(name)
-    # S2: three files import the package, and that is the whole list. `hook_load.py` is the plugin
-    # loader's SDK 2 half; `contributions.py` reads what a plugin contributes (both SDKs);
-    # `sdk1_adapter.py` writes down an SDK 1 plugin's undos. No
-    # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
-    # (it cannot re-export a `Dispatcher`).
+    # Only the loader helpers and bundled decisions may use the hook package.
     assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP}
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
     assert keyed <= LOADER_HELPERS | {SHADOW_SETUP}
     # and nothing in the three files opens a session or calls a hook: no request path dispatches
-    for file in ("hook_load.py", "sdk1_adapter.py", "contributions.py", "loader.py"):
+    for file in ("hook_load.py", "contributions.py", "loader.py"):
         assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file
     from crewhub_loops.plugins import loader as loader_module
 

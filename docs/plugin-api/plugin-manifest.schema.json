@@ -119,6 +119,9 @@
       "$ref": "#/$defs/Requires"
     },
     "sdk": {
+      "enum": [
+        2
+      ],
       "title": "Sdk",
       "type": "integer"
     },

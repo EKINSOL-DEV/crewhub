@@ -28,7 +28,7 @@ NEEDS_PLUGINS: frozenset[str] = frozenset(
 )
 # Modules that read like a walk but do not walk an app that loads plugins (why each is exempt):
 WALK_EXEMPT: dict[str, str] = {
-    "test_git_search_flow": "walks the routes of its own `PluginContext` router, not an app's",
+    "test_git_search_flow": "walks the routes of its own `Sdk2Context` router, not an app's",
     "test_hooks_loading": "its one walk is of an app it builds itself with `plugins_dir=` the real plugins (CL-858 S4): this switch's default never touches it",
     "test_watchdog_nudge_package": "its start tests build their own state with `plugins_dir=` the program folder or a missing one, and read the ROUTES of the built-in's own context only (CL-859 W3d): this switch's default never touches it",
     "test_bundled_builtins": "its one walk is of an app it builds itself with `plugins_dir=` a temporary program folder (CL-859 R1a): this switch's default never touches it",

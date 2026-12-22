@@ -1,6 +1,4 @@
-"""CL-852 (S2): SDK 2 manifests, the hook registry the plugin loader builds, and the proof that an
-SDK 1 plugin loads as it did. Five tests; the plugin folders are built here or are the repository's
-own three. Nothing here calls a hook but `on_unload` (at the stop): every other hook is in observe mode."""
+"""SDK 2 discovery, registration, compatibility checks and shutdown behavior."""
 
 import ast
 import json
@@ -30,7 +28,7 @@ from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.registry import Registry
 from crewhub_loops.hooks.specs import DECISION_SPECS, SPECS
 from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
-from crewhub_loops.plugins.context import ContextBase, PluginContext
+from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.loader import (
@@ -60,14 +58,13 @@ def register(ctx):
 
     ctx.hooks.register(changed)
 """
-SDK1_PLUGIN = """
+TIMER_PLUGIN = """
 def register(ctx):
     @ctx.router.get("/projects/{slug}/notes")
     def notes(slug: str):
         return {}
 
     ctx.every(120, lambda: None)
-    ctx.on_unload(lambda: None)
 """
 
 
@@ -175,10 +172,10 @@ def register(ctx):{impls}"""
 DEPENDENT, BASE = "alpha", "zeta"
 
 
-def test_on_unload_is_executed_at_the_stop_after_the_sdk1_undos_and_a_standalone_load_only_observes(
+def test_on_unload_runs_at_stop_and_a_standalone_load_only_observes(
     tmp_path: Path,
 ) -> None:
-    """S8, through the real loader and lifespan: an SDK 1 undo, then every SDK 2 `on_unload`
+    """The real lifespan executes registered unload hooks,
     dependents first. The lifecycle port is what switches it: `setup_plugins` alone leaves every
     hook in observe. (The observe mode of a bare dispatcher is `test_hook_jobs`.)"""
     UNLOAD_SINK.clear()
@@ -186,13 +183,6 @@ def test_on_unload_is_executed_at_the_stop_after_the_sdk1_undos_and_a_standalone
     plugins.mkdir()
     plugin(plugins, BASE, _unloading(BASE))
     plugin(plugins, DEPENDENT, _unloading(DEPENDENT), requires={"features": {BASE: ">=0.1.0"}})
-    plugin(
-        plugins,
-        "old",
-        "def register(ctx):\n    from test_hooks_loading import UNLOAD_SINK\n"
-        '    ctx.on_unload(lambda: UNLOAD_SINK.append("sdk1 undo"))\n',
-        sdk=1,
-    )
     db = Database(":memory:")
     migrated(db)
     standalone = AppState(
@@ -210,7 +200,7 @@ def test_on_unload_is_executed_at_the_stop_after_the_sdk1_undos_and_a_standalone
         dispatcher = app.state.chl.services["hooks"]
         assert dispatcher.mode("on_unload") is Mode.EXECUTE
         assert UNLOAD_SINK == []  # nothing runs until the stop
-    assert UNLOAD_SINK == ["sdk1 undo", DEPENDENT, BASE]  # SDK 1 undos first, then dependents first
+    assert UNLOAD_SINK == [DEPENDENT, BASE]
 
 
 def test_an_on_unload_that_raises_is_counted_and_named_once_per_feature_and_the_next_still_runs(
@@ -255,7 +245,7 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
         ),
         (
             plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3),
-            "this server speaks sdk 1 and 2",
+            "this server requires sdk 2",
             "invalid_manifest",
         ),
         (
@@ -274,17 +264,9 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
         with pytest.raises(PluginError, match=why) as stopped:
             read_manifest(folder)
         assert stopped.value.reason == reason
-    # an SDK 1 plugin keeps its answer: a range of hooks is not one it can meet
-    old = PluginManifest.model_validate(
-        {
-            "id": "old",
-            "version": "1.0.0",
-            "title": "Old",
-            "sdk": 1,
-            "requires": {"hooks": ">=2.0.0"},
-        }
-    )
-    assert not manifest_meta(old, {}).compatibility.compatible
+    incompatible = manifest.model_copy(deep=True)
+    incompatible.requires.hooks = ">=3.0.0"
+    assert not manifest_meta(incompatible, {}).compatibility.compatible
 
 
 def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -> None:
@@ -335,10 +317,7 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     jobs = [(j["feature"], j["id"], j["cadence"]) for j in registry.describe_installed()["jobs"]]
     assert jobs == [("git", "every 60s", 60)]  # the one bundled timer: named in one place
     assert [i for i in installed["impls"] if i["feature"] == "git"] == []  # git adds no hook
-    # CL-858 (S4): SDK 1 plugins mount first, SDK 2 ones after, so the route order CAN differ
-    # from the sorted one (from S5 on it does). That is harmless because every route lives under
-    # its own plugin's prefix: each route ACTUALLY mounted on the app is one the registry says
-    # that plugin owns, and none is mounted twice or left out
+    # Each mounted route belongs to exactly one recorded plugin prefix.
     ids = set(state.services["plugins"].installed)
     mounted = sorted(
         (r.path.split("/")[3], m, r.path)
@@ -379,13 +358,7 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
 
 
 def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
-    """CL-858 (S4): data that can break. It holds the migration step both SDKs share (`_migrate`) to
-    "applies nothing and keeps every row, the version and the checksum" for each real plugin that
-    has moved to SDK 2 (git's is the last). Every own table of the plugin holds a row, the obsolete
-    `p_bitbucket_machine` included (nothing reads or writes it, so it must stay as it is). It cannot
-    tell SDK 1 from SDK 2: the proof of the MOVE itself, the SDK 2 order of register, publish,
-    migrate, open on data that is already there, is the deploy proof's two loads (start as SDK 1,
-    then as SDK 2, on the same data)."""
+    """Reapplying migrations preserves rows left by earlier supported plugin versions."""
     db = _world()
     project_id = str(db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"])  # type: ignore[index]
     host_id, _, _ = HostKeys(db).enroll("mac-a", host_key_digest("chh_" + "A" * 43), local=True)
@@ -441,12 +414,12 @@ def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
     moved = [
         (f, m)
         for f, m in discover_plugins(ROOT / "plugins")
-        if m.sdk == 2 and m.id not in bundled.BUNDLED_BUILT_INS  # a built-in never had SDK 1 rows
+        if m.sdk == 2 and m.id not in bundled.BUNDLED_BUILT_INS
     ]
     assert [f.name for f, _m in moved] == sorted(seeds)  # a plugin that moves is added to `seeds`
     schema_sql = "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?"
     for folder, manifest in moved:
-        applied = migrations.apply(db, manifest.id, folder)  # what its SDK 1 days left behind
+        applied = migrations.apply(db, manifest.id, folder)
         assert applied == {"bitbucket": 1, "git": 2, "hello": 1}[manifest.id]  # pinned, not derived
         rows = []
         for insert, select in seeds[manifest.id]:
@@ -465,8 +438,7 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
     """CL-858 (S2): every database road of a plugin context, `ctx.secret` included, goes through
     `_db` and its `_gate_database`; the loader alone opens it. The source of every `plugins/*.py` is read
     (`async def` too): `_database` is named in `__init__` (the assignment) and in `_db` only. And
-    the gate BITES: a context that starts shut refuses before it reaches the database, an SDK 1
-    context starts open, the registration window closes on failure and cannot be set by a plugin."""
+    Every context starts closed and failed registration prevents opening it."""
     users = {
         (path.name, fn.name)
         for path in sorted((ROOT / "services/api/src/crewhub_loops/plugins").glob("*.py"))
@@ -500,7 +472,7 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
     ):
         assert window_names(mistake), mistake
     manifest = PluginManifest.model_validate(
-        {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 1}
+        {"id": "probe", "version": "1.0.0", "title": "Probe", "sdk": 2}
     )
     database: Any = object()  # never reached while the gate is shut
     shut = ContextBase(manifest, database, None, APIRouter(), lambda name: "secret")  # type: ignore[arg-type]
@@ -521,39 +493,15 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
         shut.read  # noqa: B018  (and shut after it, until the loader opens it)
     control.open()  # (the loader's call)
     assert cast(Any, shut.read)._db is database and shut.secret("x") == "secret"  # noqa: SLF001
-    old = PluginContext(manifest, database, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
-    old_control = control_of(old)
-    assert cast(Any, old.read)._db is database  # noqa: SLF001  (SDK 1: open from the start)
-    with pytest.raises(RuntimeError), old_control.register():
-        assert old.in_register
+    failed = bare(manifest)
+    failed_control = control_of(failed)
+    with pytest.raises(RuntimeError), failed_control.register():
         raise RuntimeError
-    assert not old.in_register  # closed in a finally
+    assert failed_control.state is Window.FAILED
     with pytest.raises(RuntimeError):
-        old_control.open()  # (a registration that failed never opens the database)
-    with pytest.raises(AttributeError):
-        old.in_register = True  # type: ignore[misc]
-
-
-def test_an_sdk1_route_with_a_malformed_method_never_stops_a_start() -> None:
-    """CL-858 (S2): what an SDK 1 plugin contributes is observation; a route the registry would
-    refuse (a method that is an empty string, which loaded fine before) is dropped from the record
-    inside `_declared`'s fallback, and the plugin is registered with nothing. A good one is read."""
-    manifest = PluginManifest.model_validate(
-        {"id": "old", "version": "1.0.0", "title": "Old", "sdk": 1}
-    )
-
-    def contributes(methods: list[str]) -> Any:
-        router = APIRouter(prefix="/api/plugins/old")
-        router.add_api_route("/projects/{slug}/x", lambda slug: {}, methods=methods)
-        return SimpleNamespace(router=router, timers=[], undo=[])
-
-    def recorded(methods: list[str]) -> list[dict[str, str]]:
-        registry = Registry(SPECS)
-        registry.publish([hook_load._declared(manifest, contributes(methods), 0)])  # noqa: SLF001
-        return registry.describe_installed()["routes"]
-
-    assert recorded(["GET", ""]) == []  # the fallback: nothing recorded, and it still publishes
-    assert recorded(["GET"]) == [{"feature": "old", "method": "GET", "path": "/projects/{slug}/x"}]
+        failed_control.open()
+    with pytest.raises(PluginError):
+        failed.read  # noqa: B018
 
 
 def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(
@@ -579,11 +527,11 @@ def test_every_sdk2_plugin_is_imported_and_validated_before_any_sdk2_migration(
     assert ran == []  # the good plugin is before the bad one in order, and still not migrated
 
 
-def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_observing(
+def test_dependent_plugins_register_before_migration_and_the_registry_is_observing(
     tmp_path: Path,
 ) -> None:
     plugins = tmp_path / "plugins"
-    plugin(plugins, "old", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_t (x TEXT);")
+    plugin(plugins, "old", TIMER_PLUGIN, sql="CREATE TABLE p_old_t (x TEXT);")
     plugin(
         plugins,
         "new",
@@ -597,7 +545,7 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
         loaded = services["plugins"]
         assert [(i.manifest.id, i.manifest.sdk, i.version_applied) for i in loaded.list()] == [
             ("new", 2, 1),
-            ("old", 1, 1),
+            ("old", 2, 1),
         ]
         assert loaded.get("old").context is not None and loaded.get("new").context is not None
         dispatcher = services["hooks"]
@@ -605,18 +553,16 @@ def test_an_sdk1_plugin_loads_unchanged_beside_an_sdk2_one_and_the_registry_is_o
             s.name: Mode.EXECUTE if s.name == "on_unload" else Mode.OBSERVE for s in SPECS
         }  # S8: on_unload is the one hook that executes
         data = dispatcher.registry.describe_installed()
-        # it requires `old` (SDK 1): the rank comes from the whole graph, so it is 1
+        # it requires `old`: the rank comes from the whole graph, so it is 1
         assert [(i["feature"], i["spec"], i["rank"]) for i in data["impls"]] == [
             ("automations", "on_event", 0),  # the core's own, in observation (S5)
             ("new", "on_state_changed", 1),
         ]
-        assert [(d["feature"], d["kind"], d["name"]) for d in data["declared"]] == [
-            ("old", "on_unload", "undo 1"),
-        ]
+        assert data["declared"] == []
         assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
             ("old", "GET", "/projects/{slug}/notes"),
         ]
-        assert services["plugins"].timers  # the SDK 1 timer started as always
+        assert services["plugins"].timers
 
 
 def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_sentence(
@@ -642,20 +588,19 @@ def test_a_cycle_a_failing_register_and_a_late_registration_each_stop_with_one_s
     with pytest.raises(PluginError, match="inside register") as late:
         ctx.hooks.register(lambda: None)
     assert (late.value.reason, late.value.plugin) == ("hooks_invalid", "boom")
-    # ranks come from the WHOLE graph: aa needs old (SDK 1), which needs zz (SDK 2)
+    # Ranks include transitive dependencies.
     graph = {"aa": ["old"], "old": ["zz"], "zz": []}
     assert hook_load.dependency_ranks(graph, {"aa", "zz"}) == {"aa": 2, "old": 1, "zz": 0}
-    with pytest.raises(PluginError, match="aa -> old -> aa"):  # a cycle through SDK 1 is refused
+    with pytest.raises(PluginError, match="aa -> old -> aa"):
         hook_load.dependency_ranks({"aa": ["old"], "old": ["aa"]}, {"aa"})
-    # a pure SDK 1 cycle must not hide a mixed one that shares a plugin with it (aa and bb are
-    # SDK 1; cc is SDK 2): aa -> cc -> bb -> aa is refused
+    # A cycle outside the selected set must not hide an overlapping selected cycle.
     hidden = {"aa": ["bb", "cc"], "bb": ["aa"], "cc": ["bb"]}
     with pytest.raises(PluginError, match="cycle") as mixed:
         hook_load.dependency_ranks(hidden, {"cc"})
     assert mixed.value.plugin == "cc"
-    assert set(hook_load.dependency_ranks(hidden, {"zz"})) == {"aa", "bb", "cc"}  # none is SDK 2
+    assert set(hook_load.dependency_ranks(hidden, {"zz"})) == {"aa", "bb", "cc"}
     pure = hook_load.dependency_ranks({"x": ["y"], "y": ["x"]}, {"aa"})
-    assert set(pure) == {"x", "y"}  # a cycle of SDK 1 plugins only is left alone, as ever
+    assert set(pure) == {"x", "y"}
     # register(ctx) must be a plain function: an async def or a generator runs no code
     for name, code in (
         ("asyn", "async def register(ctx):\n    pass\n"),
@@ -777,21 +722,16 @@ TWIN_BODY = """
 
     ctx.every(120, lambda: None)
 """
-TWIN_SDK1 = "def register(ctx):" + TWIN_BODY + "    ctx.on_unload(lambda: ctx.timers.clear())\n"
 TWIN_SDK2 = "def register(ctx):" + TWIN_BODY
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 
 
-def test_an_sdk2_plugin_contributes_routes_and_timers_exactly_as_its_sdk1_twin_does(
+def test_routes_and_timers_are_independent_of_command_permissions(
     tmp_path: Path,
 ) -> None:
-    """CL-858 (S3): the same plugin under both SDKs, loaded through the real start with a signed-in
-    person on an allowed host: its route is mounted under its own prefix, off it is 409
-    `plugin_off`, a real load ends with the database OPEN, the SDK 2 plugin
-    declares what its manifest says, it has no `ctx.on_unload`, and the hook API lists the SDK 2
-    `ctx` names. (The timers and the unload are the next test.)"""
+    """Commands require an explicit declaration. Both plugins have guarded routes."""
     plugins = tmp_path / "plugins"
-    plugin(plugins, "one", TWIN_SDK1, sdk=1, sql="CREATE TABLE p_one_t (x TEXT);")
+    plugin(plugins, "one", TWIN_SDK2, sql="CREATE TABLE p_one_t (x TEXT);")
     plugin(
         plugins, "two", TWIN_SDK2, sql="CREATE TABLE p_two_t (x TEXT);", commands=["comment.create"]
     )
@@ -808,7 +748,7 @@ def test_an_sdk2_plugin_contributes_routes_and_timers_exactly_as_its_sdk1_twin_d
             ("two", "GET", "/projects/{slug}/notes"),
         ]
         assert [(j["feature"], j["cadence"]) for j in data["jobs"]] == [("one", 120), ("two", 120)]
-        assert data["capabilities"] == [  # SDK 1 holds none; SDK 2 what its manifest declares
+        assert data["capabilities"] == [
             {"feature": "two", "commands": ["comment.create"], "host_tasks": []}
         ]
         mounted = {getattr(r, "path", "") for r in app.state.plugin_routes}
@@ -822,14 +762,12 @@ def test_an_sdk2_plugin_contributes_routes_and_timers_exactly_as_its_sdk1_twin_d
         assert dispatcher.describe_api(HOOK_API_VERSION)["ctx"] == sorted(SDK2_CTX_NAMES)
 
 
-def test_the_timers_of_both_sdks_start_and_the_real_unload_runs_sdk1s_undo_only(
+def test_the_loader_starts_all_registered_timers_and_only_calls_registered_hooks(
     tmp_path: Path,
 ) -> None:
-    """CL-858 (S3): the loader starts the timers of an SDK 1 and an SDK 2 plugin alike (the real
-    start list), and the real unload runs SDK 1's undo (here it clears its timers) and skips the SDK 2
-    context, which has no undo list."""
+    """An unload cannot consume timer declarations as callbacks."""
     plugins = tmp_path / "plugins"
-    plugin(plugins, "one", TWIN_SDK1, sdk=1, sql="CREATE TABLE p_one_t (x TEXT);")
+    plugin(plugins, "one", TWIN_SDK2, sql="CREATE TABLE p_one_t (x TEXT);")
     plugin(plugins, "two", TWIN_SDK2, sql="CREATE TABLE p_two_t (x TEXT);")
     app = app_for(tmp_path, plugins)
     with TestClient(app):
@@ -837,7 +775,7 @@ def test_the_timers_of_both_sdks_start_and_the_real_unload_runs_sdk1s_undo_only(
         started = sorted((t.plugin_id, t.seconds) for t in loaded.timers)
         assert started == [("one", 120), ("two", 120)]
         unload_plugins(loaded)
-        assert loaded.installed["one"].context.timers == []
+        assert len(loaded.installed["one"].context.timers) == 1
         assert len(loaded.installed["two"].context.timers) == 1
 
 
@@ -1039,23 +977,31 @@ def _loader_alone(tmp_path: Path, plugins: Path) -> Any:
     return setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
 
 
-def test_every_start_says_once_for_each_sdk1_plugin_and_for_no_sdk2_one(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("unsupported", [1, "2", 2.0, True, None, pytest.param(..., id="missing")])
+def test_unsupported_sdk_stops_discovery_before_any_import_or_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsupported: object
 ) -> None:
     plugins = tmp_path / "plugins"
-    plugin(plugins, "old-a", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_a_t (x TEXT);")
-    plugin(plugins, "old-b", SDK1_PLUGIN, sdk=1, sql="CREATE TABLE p_old_b_t (x TEXT);")
-    plugin(plugins, "new", SDK2_PLUGIN, sql="CREATE TABLE p_new_t (x TEXT);")
-    line = "plugin {}: sdk 1 is deprecated; see docs/plugins.md, section 12"
-    for start in range(2):  # a second start in the same process says it again
-        caplog.clear()
-        with caplog.at_level("WARNING", logger="crewhub_loops.plugins.loader"):
-            registry = _loader_alone(tmp_path / f"start{start}", plugins)
-        assert [r.getMessage() for r in caplog.records] == [
-            line.format("old-a"),
-            line.format("old-b"),
-        ]
-        assert [i.manifest.id for i in registry.list()] == ["new", "old-a", "old-b"]  # all load
+    plugin(plugins, "aaa", SDK2_PLUGIN, sql="CREATE TABLE p_aaa_t (x TEXT);")
+    folder = plugin(plugins, "zzz", TIMER_PLUGIN)
+    path = folder / "plugin.json"
+    manifest = json.loads(path.read_text())
+    if unsupported is ...:
+        del manifest["sdk"]
+    else:
+        manifest["sdk"] = unsupported
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(migrations, "apply", lambda *args: pytest.fail("unexpected migration"))
+    monkeypatch.setattr(
+        "crewhub_loops.plugins.loader._load_module", lambda *args: pytest.fail("unexpected import")
+    )
+    with pytest.raises(PluginError) as caught:
+        _loader_alone(tmp_path, plugins)
+    assert (caught.value.reason, caught.value.plugin) == ("invalid_manifest", "zzz")
+    assert "sdk" in str(caught.value)
+    if type(unsupported) is int:
+        assert "requires sdk 2" in str(caught.value)
+        assert "docs/plugins.md, section 12" in str(caught.value)
 
 
 def test_a_plugin_cannot_register_a_watchdog_decision_hook_however_it_marks_the_function(

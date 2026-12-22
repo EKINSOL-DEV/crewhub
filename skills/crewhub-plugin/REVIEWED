@@ -1,6 +1,6 @@
 # The reviewed skill text (CL-273). scripts/check_skills.py (check.sh) fails while this pin and the served files disagree.
 # Update it only deliberately, in the same PR as the text change, after the text was read again.
-version: 8
-skill_md_sha256: 6a7225ef6147854fee7921abd4d034e5c1ed3fe8eeb6b2d34e4fc6e68004b181
-served_sha256: dae7340e827498c135426f5772aed37f5d9ea019e1e1be01a1a27bbf01284efb
-reviewed_by: the lead, 19/12/2026, the CL-858 S10a text (SDK 1 deprecated as a floor, the two blockers of its removal, the owner's two CL-852 answers, the SDK 1 installationWide exception), read in full; two external reviews (one passed, the other's P1s folded)
+version: 9
+skill_md_sha256: b070140aa1a784e0f7d9f7c637f6e437b98533c06d3c60352a4d0bee1fc0fc7b
+served_sha256: 7caf4ee73770bbad9be889f1f9df3170cd1d7e500387cd08444185eaca0d6a34
+reviewed_by: integration reviewer, 22 December 2026, SDK 2 registration, project routes, machine methods, host tasks, shutdown and migration guidance

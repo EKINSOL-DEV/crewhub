@@ -166,7 +166,6 @@ def test_a_load_installs_the_observer_for_the_core_and_a_later_load_with_none_cl
     services: dict[str, object] = {}
     hook_load.load(
         manifests=[],
-        sdk1_contexts={},
         sdk2=[],
         load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
         services=services,

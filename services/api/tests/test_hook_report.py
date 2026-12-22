@@ -11,7 +11,7 @@ import pytest
 from crewhub_loops.hooks import Dispatcher, Registration, Registry, hookimpl
 from crewhub_loops.hooks.events import EventDecl
 from crewhub_loops.hooks.jobs import Job
-from crewhub_loops.hooks.registry import DECLARATION_SPEC, check_pending
+from crewhub_loops.hooks.registry import check_pending
 from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, loader
@@ -45,7 +45,6 @@ def test_a_hook_with_no_call_site_and_not_declared_only_fails_the_boot_check(
     with pytest.raises(PluginError, match="forgotten: each names exactly one") as stopped:
         hook_load.load(
             manifests=[],
-            sdk1_contexts={},
             sdk2=[],
             load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
             services={},
@@ -111,7 +110,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         "on_unload": "called",
     }
     assert [j["id"] for j in d.describe_installed()["jobs"]] == ["a", "b", "c"]  # rank, feature, id
-    assert {v for v in DECLARATION_SPEC.values() if v} <= {s.name for s in SPECS}  # real spec names
+    assert d.describe_installed()["declared"] == []
     # the report: counts by hook, no names, one line
     unit: Any = type("U", (), {"enabled": lambda self, p: frozenset({"aa"})})()
     for project in ("pr_1", "pr_1", "pr_2"):

@@ -86,7 +86,6 @@ def replay(db: Database, publication: reports.Publication | ReportSample) -> Tar
         try:
             prepared = hook_load.prepare(
                 manifests=[m for _, m in packages],
-                sdk1_contexts={},
                 sdk2=packages,
                 make_context=bare,
                 load_module=loader._load_module,

@@ -17,13 +17,13 @@ from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.jobs import CORE_JOB_MIN_SECONDS, JOB_MAX_SECONDS, Job
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import hook_load, loader
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.contributions import timer_jobs
 
 
 def noop() -> None: ...
 
 
-class Minute(IntEnum):  # SDK 1 accepted an int subclass as a cadence
+class Minute(IntEnum):  # An int subclass as a cadence
     ONE = 60
 
 
@@ -31,47 +31,21 @@ def plugin_ctx(plugin_id: str, *seconds: int) -> Any:
     return SimpleNamespace(
         router=APIRouter(prefix=f"/api/plugins/{plugin_id}"),
         timers=[(s, noop) for s in seconds],
-        undo=[],
     )
 
 
 def _a_failed_observation_never_stops_a_start() -> None:
-    """A SDK 1 plugin whose jobs fail the check, or whose timers cannot even be read (a cancelled
-    task), still loads, with no jobs: the log call raising changes nothing."""
-
-    class Cancelled:
-        router = APIRouter(prefix="/api/plugins/c")
-        undo: list[Any] = []
-
-        @property
-        def timers(self) -> Any:
-            raise asyncio.CancelledError
-
-    contexts = {"bad": plugin_ctx("bad", True), "cc": Cancelled()}  # True: not a cadence
-    original = hook_load.log.warning
-
     def broken_log(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("the log call itself fails")
 
+    original = hook_load.log.warning
     hook_load.log.warning = broken_log  # type: ignore[method-assign]
     hook_load._LOST.clear()
     try:
-        services: dict[str, object] = {}
-        hook_load.load(
-            manifests=[
-                SimpleNamespace(id=i, sdk=1, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
-                for i in contexts
-            ],
-            sdk1_contexts=contexts,
-            sdk2=[],
-            load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-            services=services,
-        )
+        hook_load.observation_lost("the logger itself is unavailable")
     finally:
         hook_load.log.warning = original  # type: ignore[method-assign]
-    dispatcher = services["hooks"]
-    assert isinstance(dispatcher, Dispatcher)
-    assert dispatcher.registry.table.jobs == ()  # both loaded, registered without jobs
+    dispatcher = Dispatcher(Registry(SPECS))
 
     # the dispatcher's own warning is guarded the same way: a log call that raises is not seen
     def cancelling_log(*args: Any, **kwargs: Any) -> None:
@@ -92,19 +66,10 @@ def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() ->
         "hello": plugin_ctx("hello"),
         "bb": plugin_ctx("bb", 120, Minute.ONE),  # an IntEnum cadence still starts, as before
     }
-    services: dict[str, object] = {}
-    hook_load.load(
-        manifests=[
-            SimpleNamespace(id=i, sdk=1, version="0.1.0", requires=SimpleNamespace(features={}))  # type: ignore[misc]
-            for i in contexts
-        ],
-        sdk1_contexts=contexts,
-        sdk2=[],
-        load_module=lambda m, f: None,  # type: ignore[arg-type, return-value]
-        services=services,
-    )
-    dispatcher = services["hooks"]
-    assert isinstance(dispatcher, Dispatcher)
+    table = Registry(SPECS)
+    table.publish([Registration(i, jobs=timer_jobs(ctx)) for i, ctx in contexts.items()])
+    dispatcher = Dispatcher(table)
+    services: dict[str, object] = {"hooks": dispatcher}
     forwarded: list[list[tuple[str, int]]] = []
     observe = hook_load.start_observer(services)
 
@@ -203,28 +168,15 @@ def test_every_undo_of_the_registry_runs_dependents_first_even_after_one_raises_
     with pytest.raises(HookRegistrationError, match="no phase"):
         Registry(SPECS).publish([Registration("aa", (_phased,), core=True)])
 
-    # an SDK 1 undo that raises still raises as ever, and the registry's step still runs
-    steps: list[str] = []
+    # The loader runs registry callbacks even if the registry operation itself fails.
+    calls: list[str] = []
 
-    def bad() -> None:
-        raise RuntimeError("an SDK 1 undo")
+    def fail() -> int:
+        calls.append("registry")
+        raise RuntimeError("failed unload")
 
-    def registry_step() -> int:
-        steps.append("registry")
-        return 0
-
-    context = object.__new__(PluginContext)  # an SDK 1 context, with only the undo list set
-    context.undo = [bad]
-    installed: Any = loader.Installed(
-        SimpleNamespace(id="p"),  # type: ignore[arg-type]
-        Path("."),
-        1,
-        context,
-    )
-    plugins = loader.PluginRegistry(installed={"p": installed}, unload_registered=registry_step)
-    with pytest.raises(RuntimeError, match="an SDK 1 undo"):
-        loader.unload_plugins(plugins)
-    assert steps == ["registry"]
+    loader.unload_plugins(loader.PluginRegistry(unload_registered=fail))
+    assert calls == ["registry"]
 
 
 @hookimpl("on_unload", phase=1)

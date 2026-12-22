@@ -215,7 +215,6 @@ def prepare_report(db: Database) -> hook_load.Prepared:
     manifest = next(m for _, m in found if m.id == FEATURE)
     return hook_load.prepare(
         manifests=[manifest],
-        sdk1_contexts={},
         sdk2=[(PACKAGE, manifest)],
         make_context=bare,
         load_module=lambda *_: package_entry(),

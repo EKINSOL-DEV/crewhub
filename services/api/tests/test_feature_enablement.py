@@ -21,7 +21,7 @@ from crewhub_loops.plugins.loader import _enforced, _switched_on
 
 def manifest(plugin_id: str, **requires: Any) -> PluginManifest:
     return PluginManifest.model_validate(
-        {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1, "requires": requires}
+        {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 2, "requires": requires}
     )
 
 
@@ -57,7 +57,7 @@ def drift(db: Any, project_id: str, plugin_id: str) -> None:
 
 
 def old_enabled_projects(db: Any, plugin_id: str, limit: Any) -> list[tuple[str, str]]:
-    """The query `PluginContext.enabled_projects` ran before the store read it."""
+    """The query `Sdk2Context.enabled_projects` ran before the store read it."""
     rows = db.query(
         "SELECT p.id, pp.updated_by FROM project_plugins pp JOIN projects p ON p.id = pp.project_id"
         " WHERE pp.plugin_id = ? AND pp.enabled = 1 AND p.archived_at IS NULL"

@@ -1,14 +1,7 @@
-"""CL-852 (S2), CL-858 (S3): the SDK 2 half of the plugin loader, in two calls the loader owns the
-sequence of. The loader (`loader.py`) has already loaded every SDK 1 plugin exactly as before.
-`prepare` (1) declares what each SDK 1 plugin contributes, for observation; (2) builds every SDK 2
-context, imports each plugin and runs its `register(ctx)` (database shut, nothing migrated);
-(3) runs every route check; (4) builds and validates the WHOLE registry, once, and publishes
-exactly that table. It writes nothing. The loader then migrates every SDK 2 plugin in dependency
-order, opens and mounts them, and calls `activate`, which puts the dispatcher (every hook in
-`observe` mode; nothing in a request path calls it) in the services. A refusal in `prepare` stops
-the start before any SDK 2 migration, with one sentence naming the plugin."""
+"""Validate and publish the complete SDK 2 registry before any plugin migrates or opens
+its database. After migration, the loader mounts each router and activates the dispatcher.
+"""
 
-import asyncio
 import inspect
 import logging
 import os
@@ -26,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
@@ -41,14 +34,12 @@ from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.events import EventDecl
-from crewhub_loops.hooks.jobs import check_job
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS, owns_decision
 from crewhub_loops.hooks.registry import (
     Registration,
     Registry,
     check_capabilities,
     check_pending,
-    check_routes,
 )
 from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
@@ -57,11 +48,7 @@ from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
-from crewhub_loops.plugins.sdk1_adapter import undo_declarations
 from crewhub_loops.plugins.window import WindowControl
-
-if TYPE_CHECKING:
-    from crewhub_loops.plugins.context import PluginContext
 
 log = logging.getLogger(__name__)
 HOOKS_SERVICE_KEY = "hooks"  # where the loader keeps the dispatcher in `state.services`
@@ -233,25 +220,6 @@ def observation_lost(what: str) -> None:
             pass
 
 
-def _declared(manifest: PluginManifest, ctx: "PluginContext", rank: int) -> Registration:
-    """What an SDK 1 plugin contributes, for observation only: a failure to read it never stops a
-    start that worked before (the plugin is then registered with no declarations). The registry's
-    own checks of its routes and jobs are made HERE, inside this fallback, so a malformed route (a
-    method that is an empty string) can never stop a start that worked; they are strict at
-    publication only for an SDK 2 plugin."""
-    plugin_id = manifest.id
-    try:
-        reg = registration(ctx, manifest, rank, declared=undo_declarations(ctx))
-        check_routes(plugin_id, reg.routes)
-        for job in reg.jobs:
-            check_job(plugin_id, job, core=False)
-        return reg
-    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
-        failure = type(exc).__name__  # the sentence is built outside the handler's text
-        observation_lost(f"plugin {plugin_id}: its contributions were not recorded ({failure})")
-        return Registration(plugin_id, rank=rank)
-
-
 # The OLD path's answer for a feature whose hard-wired code looks at an event: is it ON in the
 # project, by the old table (the raw switch). One query, made only for an event the old path
 # looked at.
@@ -307,7 +275,7 @@ def execute_unloads(services: Mapping[str, object]) -> None:
 
 
 def unloader(services: Mapping[str, object], progress: UnloadProgress) -> Callable[[], int]:
-    """What the loader calls when the server stops, after the SDK 1 undos: every `on_unload` of the
+    """What the loader calls when the server stops, running every `on_unload` of the
     registry, one failing never stopping the others. Returns how many failed."""
     dispatcher = services.get(HOOKS_SERVICE_KEY)
     if isinstance(dispatcher, Dispatcher):
@@ -365,7 +333,6 @@ class Prepared:
 def prepare(
     *,
     manifests: Sequence[PluginManifest],
-    sdk1_contexts: Mapping[str, "PluginContext"],
     sdk2: Sequence[tuple[Path, PluginManifest]],
     load_module: Callable[[PluginManifest, Path], ModuleType],
     make_context: Callable[[PluginManifest], Sdk2Context] = lambda m: _no_sdk2(),
@@ -374,9 +341,8 @@ def prepare(
     absent: Collection[str] = (),
     decisions_open: bool = False,
 ) -> Prepared:
-    """Everything that can refuse, and nothing that writes. `manifests` are ALL plugins (the ranks
-    come from the whole dependency graph, a path through an SDK 1 plugin included);
-    `sdk1_contexts` the contexts of the loaded SDK 1 plugins by ID. In this order, for every SDK 2
+    """Validate all plugins together without writing. Ranks come from the full dependency
+    graph. In this order, for every SDK 2
     plugin together: its context (the loader builds its prefixed, guarded router), its module and
     `register(ctx)` inside the window, then every route check, then ONE strict publication of the
     whole registry. No migration, no open database and no mounted route happen here: the loader
@@ -399,8 +365,7 @@ def prepare(
     sdk2_ids = {m.id for _, m in sdk2}
     graph = _graph(manifests, sdk2_ids, absent)  # the ONE ranking
     ranks = graph.ranks
-    by_id = {m.id: m for m in manifests}
-    regs = [_declared(by_id[pid], ctx, ranks[pid]) for pid, ctx in sorted(sdk1_contexts.items())]
+    regs: list[Registration] = []
     ordered = sorted(sdk2, key=lambda fm: (ranks[fm[1].id], fm[1].id))
     contexts = {m.id: make_context(m) for _, m in ordered}  # every router first
     unavailable: dict[str, str] = {}

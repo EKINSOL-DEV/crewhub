@@ -13,7 +13,7 @@ from crewhub_loops.plugins import hook_load, loader
 from crewhub_loops.shutdown import ShutdownClock
 
 
-def test_deployment_reader_contract_preserves_both_lines_and_the_skip_rule():
+def test_deployment_reader_contract_preserves_both_lines_and_accounting():
     guide = (Path(__file__).resolve().parents[3] / "docs/plugins.md").read_text(encoding="utf-8")
     assert "unload: done N of M; timed_out K; errors E" in guide
     expected = """Line 1 keeps its format. From now on its failures field does NOT count unload failures; those are in line 2 (errors E).
@@ -22,9 +22,7 @@ The deployer's reader judges CLEAN = line 1 clean AND line 2 with timed_out 0 an
 
 A missing line 2 is an ALARM.
 
-N + K not equal to M (without an explicit rule for skipped callbacks) is a FAIL.
-
-N + K = M, except when E > 0: then N + K may be smaller than M, because SDK 1 callbacks after a failure in the same plugin are skipped. N + K > M is always FAIL; N + K < M with E = 0 is FAIL. CLEAN = line 1 clean AND timed_out 0 AND errors 0.
+Require `N + K = M`. A count mismatch fails the check.
 
 A rejected awaitable counts in N and in E (closed if it is a coroutine)."""
     assert expected in guide
@@ -115,24 +113,19 @@ async def test_never_returning_worker_is_left_alone_and_a_late_return_starts_not
     assert world.life.workers_stopped()
 
 
-async def test_daemon_and_both_sdks_share_two_seconds_and_errors_are_in_the_second_line(
-    world, monkeypatch, caplog
-):
+async def test_daemon_has_two_seconds_and_errors_are_in_the_second_line(world, monkeypatch, caplog):
     def thread(*, target, daemon):
         assert daemon
         return SimpleNamespace(start=target)
 
     monkeypatch.setattr(loader, "threading", SimpleNamespace(Thread=thread))
-    legacy = object.__new__(loader.PluginContext)
-    legacy.undo = [lambda: world.seen.append("first"), lambda: world.seen.append("second")]
-    world.registry.installed["legacy"] = SimpleNamespace(context=legacy)
     await world.life.close(deadline=14.0)
     assert world.life.workers_stopped()
-    assert world.seen == [("timers", 12.0), "second", "first", "dependent", "base"]
+    assert world.seen == [("timers", 12.0), "dependent", "base"]
     assert caplog.messages == [
         world.line,
         "hooks: on_unload: dependent raised (ValueError)",
-        "unload: done 4 of 4; timed_out 0; errors 1",
+        "unload: done 2 of 2; timed_out 0; errors 1",
     ]
 
 
@@ -153,91 +146,34 @@ def test_dispatch_checks_the_deadline_again_before_the_next_implementation(world
     assert (progress.done, progress.errors, progress.expired) == (0, 0, True)
 
 
-@pytest.fixture
-def legacy(world, monkeypatch):
-    def thread(*, target, daemon):
-        assert daemon
-        return SimpleNamespace(start=target)
-
-    monkeypatch.setattr(loader, "threading", SimpleNamespace(Thread=thread))
-    world.registry.unload_registered = None
+async def test_empty_registry_does_not_start_a_worker(world, monkeypatch, caplog):
+    monkeypatch.setattr(loader, "_unload_worker", lambda reg: pytest.fail("empty worker"))
     world.registry.progress.total = 0
-    ctx = object.__new__(loader.PluginContext)
-    ctx.undo = []
-    world.registry.installed["legacy"] = SimpleNamespace(context=ctx)
-    return ctx
-
-
-async def test_a_timer_undo_registered_during_drain_is_budgeted(world, legacy, monkeypatch, caplog):
-    def schedule(*, target, daemon):
-        assert daemon
-
-        def start():
-            world.seen.append("worker")
-            target()
-
-        return SimpleNamespace(start=start)
-
-    async def drain(reg, *, deadline):
-        legacy.on_unload(lambda: world.seen.append("drained"))
-        return True
-
-    monkeypatch.setattr(loader, "threading", SimpleNamespace(Thread=schedule))
-    monkeypatch.setattr(loader, "stop_plugin_timers", drain)
-    await world.life.close()
-    assert world.seen == ["worker", "drained"]
-    assert caplog.messages[-1] == "unload: done 1 of 1; timed_out 0; errors 0"
-
-
-async def test_late_registration_cannot_enter_the_empty_inline_batch(
-    world, legacy, monkeypatch, caplog
-):
-    original = loader.unload_plugins
-
-    def late(registry):
-        legacy.on_unload(lambda: pytest.fail("unbudgeted callback"))
-        original(registry)
-
-    monkeypatch.setattr(loader, "unload_plugins", late)
-    await world.life.close()
-    assert caplog.messages == [world.line, "unload: done 0 of 0; timed_out 0; errors 0"]
-
-
-async def test_a_broken_undo_list_does_not_skip_drain_or_reporting(world, legacy, caplog):
-    legacy.undo = legacy.on_unload(lambda: None)
+    world.registry.unload_registered = None
     await world.life.close()
     await world.life.close()
     assert world.seen == [("timers", 12.0)]
-    assert caplog.messages == [
-        world.line,
-        "plugin unload list invalid (TypeError)",
-        "unload: done 0 of 0; timed_out 0; errors 1",
-    ]
+    assert caplog.messages == [world.line, "unload: done 0 of 0; timed_out 0; errors 0"]
 
 
-async def test_an_sdk1_failure_skips_only_that_plugins_remaining_undos(world, legacy, caplog):
-    def bad():
-        raise ValueError("private detail")
-
-    legacy.undo = [lambda: pytest.fail("skipped"), bad]
-    other = object.__new__(loader.PluginContext)
-    other.undo = [lambda: world.seen.append("other")]
-    world.registry.installed["next"] = SimpleNamespace(context=other)
-    with pytest.raises(ValueError):
-        await world.life.close()
-    assert world.seen == [("timers", 12.0), "other"]
-    assert caplog.messages == [world.line, "unload: done 2 of 3; timed_out 0; errors 1"]
-
-
-async def test_an_awaitable_is_closed_and_counted_as_a_failed_return(world, legacy, caplog):
+def test_a_returned_awaitable_is_closed_and_counted_as_a_failed_return():
     async def async_cleanup():
         pytest.fail("never awaited")
 
     result = async_cleanup()
+
+    @hookimpl("on_unload")
+    def cleanup():
+        return result
+
+    table = Registry(SPECS)
+    table.publish([Registration("cleanup", (cleanup,))])
+    services = {"hooks": Dispatcher(table)}
+    hook_load.execute_unloads(services)
+    progress = loader.PluginRegistry().progress
     try:
-        legacy.on_unload(lambda: result)
-        await world.life.close()
+        assert hook_load.unloader(services, progress)() == 1
         assert result.cr_frame is None
-        assert caplog.messages[-1] == "unload: done 1 of 1; timed_out 0; errors 1"
+        assert (progress.total, progress.done, progress.errors) == (1, 1, 1)
     finally:
         result.close()

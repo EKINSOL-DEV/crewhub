@@ -52,7 +52,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
                     "INSERT INTO users (principal_id, role, updated_at) VALUES ('bob', 'member', 't')",
                 ):
                     conn.execute(sql)
-            manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+            manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=2)
             chl.services["plugins"].installed["hello"] = Installed(manifest, Path("."))
             yield c
 

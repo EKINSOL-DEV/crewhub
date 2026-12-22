@@ -2,7 +2,6 @@
   "format": 1,
   "hook_api": "2.5.0",
   "sdks": [
-    1,
     2
   ],
   "status": {

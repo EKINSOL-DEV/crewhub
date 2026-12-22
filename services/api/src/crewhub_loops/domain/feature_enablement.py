@@ -1,5 +1,5 @@
 """CL-852 (S3): which features are EFFECTIVE in a project, and the reader behind
-`PluginContext.enabled_projects` / `enabled_by`. Everything is read through `FeatureStateStore`
+`Sdk2Context.enabled_projects` / `enabled_by`. Everything is read through `FeatureStateStore`
 (the clean flag, the fallback to the old tables and the compare stay the store's); nothing here
 reads `project_plugins` or any of the four old tables.
 
@@ -8,7 +8,7 @@ row follows its default, a plugin with no row is off) AND every feature it requi
 and at a version its range allows. The walk is `feature_graph.dependency_ranks`, the same one the
 plugin loader uses, so the two cannot disagree on the order. This is meant: hooks follow the
 EFFECTIVE state (the switch and what it requires), routes and `enabled_projects` follow the
-switch alone, as they always did (an SDK 1 plugin's `requires` is information there).
+switch alone, as they always did.
 
 `ReaderContext` is the hook dispatcher's `Context` for a unit of work that only reads (a request, a
 job): `enabled` is `effective_ids` on THAT reader, so a call made inside a write transaction (the
@@ -121,7 +121,7 @@ def enabled_in(
     reader: Reader, store: FeatureStateStore, plugin_id: str, limit: int
 ) -> list[EnabledIn]:
     """The live projects a plugin is switched ON for, by project ID, at most `limit`, with who
-    switched it (the answer `PluginContext.enabled_projects` always gave). CL-859 R1a: a bundled
+    switched it (the answer `Sdk2Context.enabled_projects` always gave). CL-859 R1a: a bundled
     built-in is the built-in feature, so its switch is the feature's (`read`), never a
     `project_plugins` row."""
     if plugin_id in BUNDLED_BUILT_INS:
