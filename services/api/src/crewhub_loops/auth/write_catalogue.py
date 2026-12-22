@@ -82,7 +82,7 @@ GOVERNED: dict[str, Governed] = {
 EXEMPT: dict[str, Exempt] = {
     "builtin_shadow_boots": Exempt(
         "CL-859 W3e: a built-in shadow's evidence; only `domain/shadow_evidence.py` writes it",
-        ("boot_id", "started_at", "stopped_at", "accounted_at"),
+        ("boot_id", "started_at", "stopped_at", "accounted_at", "feature_id"),
     ),
     "builtin_shadow": Exempt(
         "CL-859 W3e: counters of the shadow's comparisons; only raised, by trigger",

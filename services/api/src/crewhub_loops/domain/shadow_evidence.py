@@ -1,4 +1,4 @@
-"""CL-859 W3e: the shadow's evidence and its comparison window (`119_builtin_shadow.sql`).
+"""CL-859 W3e: the shadow's evidence and its comparison window (migrations 119 and 121).
 
 A shadow compares a built-in's answer with core's on the same frozen facts and RECORDS what it
 saw; it never acts on it. These
@@ -77,22 +77,38 @@ class Result:
     day: str = ""  # the UTC day of the comparison; empty: the batch's own day
 
 
-def start_boot(db: Database) -> int:
+def start_boot(db: Database, *, owner: str = "watchdog-nudge") -> int:
     """A new boot row (its id is the database's, monotonic). Returns the id."""
     with write_tx(db) as tx:
-        cur = tx.execute("INSERT INTO builtin_shadow_boots (started_at) VALUES (?)", (now_iso(),))
+        cur = tx.execute(
+            "INSERT INTO builtin_shadow_boots (started_at, feature_id) VALUES (?, ?)",
+            (now_iso(), owner),
+        )
         boot = cur.lastrowid
     if boot is None:  # an INSERT always sets it; a refusal raised above
         raise RuntimeError("no boot id")
     return int(boot)
 
 
-def stop_boot(tx: Tx, boot_id: int) -> None:
-    """The clean stop of a boot, once. A boot with no stop is an unclean one."""
-    tx.execute(
-        "UPDATE builtin_shadow_boots SET stopped_at = ? WHERE boot_id = ? AND stopped_at IS NULL",
-        (now_iso(), boot_id),
+def _require_owner(tx: Tx, boot_id: int, owner: str) -> None:
+    """Check the worker independently of any labels carried by its data."""
+    row = tx.query_one(
+        "SELECT 1 FROM builtin_shadow_boots WHERE boot_id = ? AND feature_id = ?",
+        (boot_id, owner),
     )
+    if row is None:
+        raise ValueError("wrong shadow boot owner")
+
+
+def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
+    """The clean stop of a boot, once. A boot with no stop is an unclean one."""
+    changed = tx.execute(
+        "UPDATE builtin_shadow_boots SET stopped_at = ?"
+        " WHERE boot_id = ? AND feature_id = ? AND stopped_at IS NULL",
+        (now_iso(), boot_id, owner),
+    )
+    if not changed.rowcount:  # an earlier stop of the same worker is harmless
+        _require_owner(tx, boot_id, owner)
 
 
 def today() -> str:
@@ -185,6 +201,7 @@ def record_batch(
     taints: Iterable[tuple[str, TaintReason, str]] = (),
     skipped: Iterable[tuple[str, str, str, str, int]] = (),
     *,
+    owner: str = "watchdog-nudge",
     stop: bool | Callable[[], bool] = False,
 ) -> None:
     """ONE ordinary write transaction for a batch: its counters, its cases, its taints
@@ -195,6 +212,7 @@ def record_batch(
     batch's own time is read once."""
     stamp = now_iso()
     with write_tx(db) as tx:
+        _require_owner(tx, boot_id, owner)
         mark = stop() if callable(stop) else stop
         for r in results:
             raise_counter(
@@ -207,7 +225,7 @@ def record_batch(
         for feature_id, reason, day in taints:
             add_taint(tx, boot_id, feature_id, reason, day, stamp)
         if mark:
-            stop_boot(tx, boot_id)
+            stop_boot(tx, boot_id, owner=owner)
 
 
 # ---- the window: when the comparison counts ------------------------------------------------------
@@ -304,7 +322,7 @@ COMPARED = ("equal", "differ")  # the outcomes that are a comparison; the rest i
 
 
 def window(reader: Reader, running: int | None = None) -> Window:
-    """Read the counters (never writes). `running`: the boot id of THIS process's own shadow, the
+    """Read only watchdog runs. `running`: the boot id of THIS process's own shadow, the
     one boot that may be unfinished. A boot is ELIGIBLE when it ended with its clean stop mark,
     holds no taint, and compared (equal or differ) something for EACH of the four hooks in that
     same boot. The window is the run of consecutive eligible boots that ends at the latest boot
@@ -312,13 +330,18 @@ def window(reader: Reader, running: int | None = None) -> Window:
     stop: they look the same) is NOT eligible, ends the run and restarts the window after it. The
     running boot is not judged for coverage, but a taint or a non-equal answer on it blocks the
     window too: what is known is never discarded. Coverage and failures count over the run."""
+    every = tuple((h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds)
     boots = [
         (int(r["boot_id"]), r["stopped_at"] is not None)
         for r in reader.query(
-            "SELECT boot_id, stopped_at FROM builtin_shadow_boots ORDER BY 1 DESC"
+            "SELECT boot_id, stopped_at FROM builtin_shadow_boots"
+            " WHERE feature_id = 'watchdog-nudge' ORDER BY 1 DESC"
         )
-        if running is None or int(r["boot_id"]) != running
     ]
+    if running is not None:
+        if not boots or boots[0] != (running, False):
+            return Window(None, every)
+        boots = boots[1:]
     tainted = {
         int(r["boot_id"])
         for r in reader.query(
@@ -339,7 +362,6 @@ def window(reader: Reader, running: int | None = None) -> Window:
             run.append(boot)
         else:
             break
-    every = tuple((h, k) for h, kinds in REQUIRED_COVERAGE.items() for k in kinds)
     judged = list(run) + ([running] if running is not None else [])
     seen: set[tuple[str, str]] = set()
     failed: list[tuple[str, str, str]] = []
@@ -374,19 +396,21 @@ def window(reader: Reader, running: int | None = None) -> Window:
 
 def _marker(reader: Reader, running: int, written: int) -> tuple[int, int, int, int] | None:
     """One statement covers every input that can change the window. Boots and taints
-    are append-only, a clean stop is set once and counters only increase (migration 119).
+    are append-only, ownership is fixed and counters only increase (migrations 119 and 121).
     Include skips in the total, while counting only the worker's answers against written."""
     latest = reader.query_one(
         "SELECT boot_id, stopped_at,"
-        " (SELECT COUNT(*) FROM builtin_shadow_boots) AS boots,"
-        " (SELECT COUNT(stopped_at) FROM builtin_shadow_boots) AS stops,"
+        " (SELECT COUNT(*) FROM builtin_shadow_boots WHERE feature_id = 'watchdog-nudge') AS boots,"
+        " (SELECT COUNT(stopped_at) FROM builtin_shadow_boots"
+        " WHERE feature_id = 'watchdog-nudge') AS stops,"
         " (SELECT COUNT(*) FROM builtin_shadow_taints"
         " WHERE feature_id = 'watchdog-nudge') AS taints,"
         " (SELECT COALESCE(SUM(count), 0) FROM builtin_shadow"
         " WHERE feature_id = 'watchdog-nudge') AS total,"
         " (SELECT COALESCE(SUM(count), 0) FROM builtin_shadow"
         " WHERE feature_id = 'watchdog-nudge' AND boot_id = ? AND outcome != 'skipped') AS written"
-        " FROM builtin_shadow_boots ORDER BY boot_id DESC LIMIT 1",
+        " FROM builtin_shadow_boots WHERE feature_id = 'watchdog-nudge'"
+        " ORDER BY boot_id DESC LIMIT 1",
         (running,),
     )
     if (
