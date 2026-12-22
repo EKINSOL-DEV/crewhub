@@ -40,7 +40,7 @@ from crewhub_loops.domain.common import (
     strip_control,
 )
 from crewhub_loops.domain.deliveries import RELEASE_WITHDRAWN, settle_obsolete
-from crewhub_loops.domain.features import RELEASES, require_feature
+from crewhub_loops.domain.features import RELEASES, draft_release, require_feature
 from crewhub_loops.domain.projects import get_project, release_target, require_active_project
 from crewhub_loops.domain.routing import SMOKE_LABEL, Route, route_release
 from crewhub_loops.domain.ticket_write import change_ticket
@@ -194,9 +194,7 @@ def create_release(
         require_feature(tx, project_id, RELEASES)
         if is_tutorial_project(project):  # O8a: nothing of the tutorial is released
             raise ApiError("tutorial_locked", "A tutorial project has no releases")
-        draft = tx.query_one(
-            "SELECT id FROM releases WHERE project_id = ? AND state = 'draft'", (project_id,)
-        )
+        draft = draft_release(tx, project_id)
         if draft is not None:
             raise ApiError(
                 "draft_exists",
