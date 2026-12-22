@@ -36,6 +36,10 @@ FEATURE_IDS = {
 AUTOMATIONS_ID = "automations"
 SCHEDULED_TASKS_ID = "scheduled-tasks"
 BRAKE_ID = "scheduled-tasks-brake"
+# CL-915: the name of a plugin of our own that is not shipped yet. Its switch asks for checks only
+# core gives (`domain/plugin_permissions.py`), so a plugin of somebody else with this name could
+# never be switched on. Not in `reserved_ids()`: that says which saved switches are NOT a plugin's.
+OUR_PLUGIN_IDS = frozenset({"intake"})
 
 
 def default_of(entry_id: str) -> bool:
@@ -147,8 +151,8 @@ def reserved_ids() -> set[str]:
 
 
 def refuse_reserved_ids(plugin_ids: list[str]) -> str | None:
-    """The first plugin ID that the catalogue already uses, or None."""
-    reserved = reserved_ids()
+    """The first plugin ID that the catalogue, or a plugin of our own, already uses, or None."""
+    reserved = reserved_ids() | OUR_PLUGIN_IDS
     return next((i for i in plugin_ids if i in reserved), None)
 
 

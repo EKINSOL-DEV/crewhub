@@ -66,12 +66,12 @@ class LeftOut:
 
 def refuse_reserved(ids: Iterable[str]) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
-    plugin's: two entries of one scope would share it."""
+    plugin's: two entries of one scope would share it. Nor is the name of a plugin of our own."""
     taken = refuse_reserved_ids(list(ids))
     if taken is not None:
         raise PluginError(
-            f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
-            f" feature or a setting: {_rename(taken)}, not to a name that begins with"
+            f"plugin {taken}: its id is one crewhub uses itself, for a feature, a setting"
+            f" or a plugin of its own: {_rename(taken)}, not to a name that begins with"
             f" {taken}- when it has tables here{_NEW_NAME}",
             reason="reserved_id",
             plugin=taken,

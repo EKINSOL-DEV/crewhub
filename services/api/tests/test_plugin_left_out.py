@@ -72,6 +72,7 @@ def keep(db: Database, plugin_id: str) -> None:
 
 MISFITS: list[tuple[str, dict[str, Any], str]] = [
     ("deploy", {}, "reserved_id"),
+    ("intake", {}, "reserved_id"),  # a plugin of our own, not shipped yet
     ("notes-v2", {}, "prefix_overlap"),  # `notes` is kept here
     ("future", {"sdk": 2, "requires": {"hooks": ">=99.0.0"}}, "hook_version"),
     # what it asks for besides is for the server it was made for: the range is read first
