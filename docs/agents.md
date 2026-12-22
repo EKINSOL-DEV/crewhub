@@ -535,10 +535,12 @@ your draft; after three tries the coordinator is told. A ghost suggestion or an 
   There is no command that presses Enter in a lane: neither postman nor the CLI sends keys (a safe version needs herdr to send to a pinned
   pane with a content precondition, a later task).
 - **Many notices waiting for one agent** (the postman was down for a day): an operator can end the ordinary comments and mentions among them without delivery.
-  `crewhub deliveries settle --to NAME --before TIME` counts them and says what stays; the same line with `--confirm N` settles exactly those, and refuses when the
-  count is no longer N. They end `obsolete` with `settled_without_delivery`, never as delivered, and this cannot be undone; the comments stay on their tickets. New tickets,
-  assignments, planned and stalled tickets, chat messages, lane wakes and everything of a question card (the answers too) are never settled this way. A question that
-  somebody wrote as an ordinary comment is an ordinary comment: read `crewhub queue` as that agent first.
+  `crewhub deliveries settle --to NAME --before TIME` counts them and says what stays; the same line with the `--confirm N --code CODE` it shows settles exactly those,
+  and refuses when the count or the notices are no longer the same (at most 500 at once). They end `obsolete` with `settled_without_delivery`, never as delivered, and this cannot be undone; the comments stay on their tickets. New tickets,
+  assignments, planned and stalled tickets, chat messages, lane wakes and everything of a question card or made by an automation are never settled this way, nor an answer to what the
+  ticket waited on, also when it was written as an ordinary comment. A QUESTION that somebody wrote as an ordinary comment is an ordinary comment: save
+  `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay; in the ten minutes after its login came back
+  nothing is settled.
 - A box that cannot be read (herdr failed, timed out, blank screen, unusable key) or a parser file that is present but broken counts like a
   typed one: the delivery waits (`input_obstructed`, three attempts, then the coordinator is told). Only a genuinely missing `crewhub_input.py` falls
   back to the old behaviour (no check), and then `lane show-input` exits 3.

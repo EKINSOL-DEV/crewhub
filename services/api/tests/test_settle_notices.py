@@ -94,11 +94,27 @@ def waiting(client: TestClient) -> dict[str, Any]:
     }
 
 
-def settle(client: TestClient, before: str, expect: int | None = None) -> Any:
-    body = {"recipientId": "press-lead", "before": before}
-    return client.post(
-        "/api/deliveries/settle", json=body if expect is None else {**body, "expect": expect}
-    )
+def write(client: TestClient, sql: str, *params: object) -> None:
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        conn.execute(sql, params)
+
+
+def later() -> str:
+    """A moment after everything that was just made (the comparison is strict, in milliseconds)."""
+    now = now_iso()
+    while now_iso() == now:
+        pass
+    return now_iso()
+
+
+def settle(client: TestClient, before: str, seen: Any = None, who: str = "press-lead") -> Any:
+    """Count, or confirm what an earlier answer `seen` said."""
+    assert isinstance(client.app, FastAPI)
+    client.app.dependency_overrides[current_principal] = lambda: OWNER
+    body: dict[str, Any] = {"recipientId": who, "before": before}
+    if seen is not None:
+        body["confirm"] = {"count": seen["count"], "code": seen["code"]}
+    return client.post("/api/deliveries/settle", json=body)
 
 
 def test_only_the_counted_ordinary_comments_are_settled_and_nothing_says_delivered(
@@ -106,32 +122,40 @@ def test_only_the_counted_ordinary_comments_are_settled_and_nothing_says_deliver
 ) -> None:
     key = ticket(client)  # its `new_ticket` notice
     old = {comment(client, key), comment(client, key, "And @press-lead too.")}
-    other = ticket(client, "catalog-lead")
-    comment(client, other)
-    held = comment(client, key)
-    db = client.app.state.chl.db  # type: ignore[attr-defined]
-    with db.write() as conn:  # one comment is in the postman's hands
-        conn.execute("UPDATE deliveries SET state = 'claimed' WHERE comment_id = ?", (held,))
-    before = now_iso()
-    while now_iso() == before:
-        pass
+    comment(client, ticket(client, "catalog-lead"))
+    held = comment(client, key)  # one is in the postman's hands
+    write(client, "UPDATE deliveries SET state = 'claimed' WHERE comment_id = ?", held)
+    asked_to = comment(client, key)  # an automation asks for work with a comment
+    write(
+        client,
+        "UPDATE events SET payload = json_set(payload, '$.automation', json('{\"name\": \"n\"}'))"
+        " WHERE seq = (SELECT event_seq FROM deliveries WHERE comment_id = ?)",
+        asked_to,
+    )
+    write(  # an alert of an earlier try of one of them
+        client,
+        "INSERT INTO notifications (id, delivery_id, recipient_id, code, created_at, dedupe_key)"
+        " SELECT 'nt_old', id, recipient_id, 'uncertain', created_at, 'k' FROM deliveries"
+        " WHERE comment_id = ?",
+        min(old),
+    )
+    before = later()
     newer = comment(client, key)
     start = waiting(client)
 
-    counted = settle(client, before).json()
-    assert (counted["count"], counted["settled"]) == (2, False)
-    assert counted["left"] == {"new_ticket": 1, "newer": 1, "being_delivered": 1}
-    assert waiting(client).keys() == start.keys()
-
-    refused = settle(client, before, 3)
+    seen = settle(client, before).json()
+    assert (seen["count"], seen["settled"]) == (2, False)
+    assert seen["left"] == {"new_ticket": 1, "newer": 1, "being_delivered": 1, "automation": 1}
+    refused = settle(client, before, {**seen, "count": 3})
     assert refused.status_code == 409
     assert refused.json()["error"]["detail"] == {"count": 2}
-    assert waiting(client).keys() == start.keys()
+    assert waiting(client).keys() == start.keys()  # neither the count nor the refusal did anything
 
-    assert settle(client, before, 2).json()["settled"] is True
+    assert settle(client, before, seen).json()["settled"] is True
     gone = start.keys() - waiting(client).keys()
     assert {str(start[i]["comment_id"]) for i in gone} == old
     assert newer in {r["comment_id"] for r in waiting(client).values()}
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
     for i in gone:
         row = db.query_one("SELECT * FROM deliveries WHERE id = ?", (i,))
         assert (row["state"], row["last_error"], row["seen_at"]) == (
@@ -150,20 +174,87 @@ def test_only_the_counted_ordinary_comments_are_settled_and_nothing_says_deliver
         assert not db.query("SELECT 1 FROM notifications WHERE delivery_id = ?", (i,))
 
 
-def test_every_comment_of_a_question_card_stays(client: TestClient) -> None:
+def test_the_same_count_of_other_notices_and_more_than_the_limit_are_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = ticket(client)
+    one, two = comment(client, key), comment(client, key)
+    state = "UPDATE deliveries SET state = ?, next_attempt_at = ? WHERE comment_id = ?"
+    write(client, state, "claimed", None, two)
+    before = later()
+    seen = settle(client, before).json()
+    write(client, state, "claimed", None, one)  # the postman takes the counted one ...
+    write(client, state, "pending", "2099-01-01T00:00:00.000Z", two)  # ... and gives the other back
+    assert settle(client, before).json()["count"] == seen["count"] == 1
+    assert settle(client, before, seen).status_code == 409
+    write(client, state, "pending", None, one)
+    monkeypatch.setattr(deliveries, "SETTLE_LIMIT", 1)
+    many = settle(client, before).json()
+    assert (many["count"], many["limit"]) == (2, 1)
+    assert settle(client, before, many).status_code == 409
+    assert {one, two} <= {r["comment_id"] for r in waiting(client).values()}
+
+
+def test_an_answer_stays_whatever_kind_of_question_it_answers(client: TestClient) -> None:
     key = ticket(client, "catalog-lead")
     call(client, OWNER, "PATCH", f"/tickets/{key}", {"assigneeId": "press-lead", "version": 1})
     for _ in range(2):
         call(client, LEAD, "POST", f"/tickets/{key}/grill", {"questions": ["Which one?"]})
     thread = call(client, OWNER, "GET", f"/tickets/{key}/grill")["grill"]["questions"][0]
-    reply = {"bodyMarkdown": "The first, I think.", "parentId": thread["questionCommentId"]}
-    call(client, OWNER, "POST", f"/tickets/{key}/comments", reply)  # an answer written by hand
+    for text in ("The first, I think.", "Yes, the first."):  # by hand; the first ends the wait
+        reply = {"bodyMarkdown": text, "parentId": thread["questionCommentId"]}
+        call(client, OWNER, "POST", f"/tickets/{key}/comments", reply)
     call(client, OWNER, "POST", f"/tickets/{key}/grill/1/answer", {"text": "The first."})
     call(client, OWNER, "POST", f"/tickets/{key}/grill/rounds/2/withdraw")
+    for status in ("in_progress", "review"):  # answers written beside the card, or without a card
+        asked = ticket(client)
+        call(
+            client,
+            LEAD,
+            "POST",
+            f"/tickets/{asked}/progress",
+            {"text": f"Which {status}?", "kind": "question"},
+        )
+        write(client, "UPDATE tickets SET status = ? WHERE key = ?", status, asked)
+        comment(client, asked, "Do the first.")
     kinds = [r for r in waiting(client).values() if r["reason"] in ("comment", "mention")]
-    assert len(kinds) == 3  # the hand-written answer, the summary and the withdrawal note
-    got = settle(client, now_iso()).json()
-    assert (got["count"], got["left"]["question_card"]) == (0, len(kinds))
+    assert len(kinds) == 6  # two under it, the summary, the withdrawal note, two beside a card
+    for note in ("Round 2 withdrawn: x", "Never mind."):  # the note, and the note after an edit
+        write(
+            client,
+            "UPDATE comments SET body_text = ?, edited_at = created_at"
+            " WHERE body_text LIKE 'Round 2 withdrawn%'",
+            note,
+        )
+        got = settle(client, later()).json()
+        assert (got["count"], got["left"]["question_or_answer"]) == (0, 6)
+
+
+def test_an_old_name_is_refused_and_shown_and_a_login_that_just_came_back_waits(
+    client: TestClient,
+) -> None:
+    comment(client, ticket(client))
+    comment(client, ticket(client, "catalog-lead"))
+    before = later()
+    rename = "UPDATE agents SET disabled = ?, successor_id = ? WHERE principal_id = 'catalog-lead'"
+    write(client, rename, 1, "press-lead")
+    write(
+        client,
+        "INSERT INTO agent_login_state (agent_id, since, cleared_at) VALUES ('press-lead', ?, ?)",
+        before,
+        before,
+    )
+    try:
+        old = settle(client, before, who="catalog-lead")
+        assert (old.status_code, "use press-lead" in old.text) == (409, True)
+        seen = settle(client, before).json()
+        assert (seen["count"], seen["oldNames"]) == (1, {"catalog-lead": 2})
+        start = waiting(client).keys()
+        assert settle(client, before, seen).status_code == 409  # the web still says "delivered"
+        assert waiting(client).keys() == start
+    finally:
+        write(client, "DELETE FROM agent_login_state")
+        write(client, rename, 0, None)
 
 
 # -- a postman lane beside a watcher in direct mode -----------------------------------------------
@@ -179,7 +270,7 @@ def watch() -> Any:
     return module
 
 
-@pytest.mark.parametrize("moment", ["claimed", "claim expired", "typing"])
+@pytest.mark.parametrize("moment", ["claimed", "claim expired", "typing", "typing, claim over"])
 def test_a_lane_and_a_direct_watcher_never_deliver_one_notice_twice(
     client: TestClient,
     watch: Any,
@@ -194,6 +285,7 @@ def test_a_lane_and_a_direct_watcher_never_deliver_one_notice_twice(
         comment(client, key)
     assert len(waiting(client)) == 4
     typed: list[str] = []
+    by_watcher: list[str] = []
     attempts: dict[str, str] = {}
     interrupt: list[Callable[[], None]] = []
 
@@ -207,7 +299,7 @@ def test_a_lane_and_a_direct_watcher_never_deliver_one_notice_twice(
 
     def herdr(argv: list[str], *_a: Any, **_k: Any) -> Any:
         typed.append(argv[-1])
-        cut_in(("typing",))
+        cut_in(("typing", "typing, claim over"))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def request(method: str, path: str, body: Any = None, **_k: Any) -> Any:
@@ -252,13 +344,15 @@ def test_a_lane_and_a_direct_watcher_never_deliver_one_notice_twice(
     monkeypatch.setattr(direct, "_run_delivery", deliver_next)
 
     def watcher_runs() -> None:
-        if moment == "claim expired":
+        if moment in ("claim expired", "typing, claim over"):
             later = utcnow() + timedelta(seconds=deliveries.LEASE_SECONDS + 1)
             monkeypatch.setattr(deliveries, "utcnow", lambda: later)
+        before = len(typed)
         direct.tick(0.0)
+        by_watcher.extend(typed[before:])
 
     interrupt.append(watcher_runs)
     deliver_next()  # the lane, woken by hand
-    assert not interrupt  # the watcher did run in the middle of it
+    assert by_watcher  # it did take part, in the middle of the lane's work
     assert len(typed) == len(set(typed)) == 4
     assert not waiting(client)

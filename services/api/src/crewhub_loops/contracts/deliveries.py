@@ -88,19 +88,29 @@ class RetryLaterResponse(Response):
     notify_gman: bool
 
 
+class SettleConfirm(Request):
+    """What the count said. Another count, or other notices with the same count: 409."""
+
+    count: Annotated[int, Field(ge=1)]
+    code: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]
+
+
 class SettleRequest(Request):
-    """CL-925. Without `expect` the answer only counts. `before` and `expect` go together: exactly
-    this moment and exactly this count, or nothing is settled."""
+    """CL-925. Without `confirm` the answer only counts. `before` and `confirm` go together: exactly
+    this moment, this count and these notices, or nothing is settled."""
 
     recipient_id: PrincipalId
     before: AwareDatetime
-    expect: Annotated[int, Field(ge=1)] | None = None
+    confirm: SettleConfirm | None = None
 
 
 class SettleResponse(Response):
     count: int  # the ordinary comments and mentions of this agent that waited since before `before`
+    code: str  # stands for the agent, the moment and exactly these notices: for `confirm`
+    limit: int  # the most that one confirmation settles
     settled: bool  # False: counted only, nothing changed
-    left: dict[str, int]  # the ticket notices that stay, per kind; they are still delivered
+    left: dict[str, int]  # the other waiting ticket notices, per kind; they are still delivered
+    old_names: dict[str, int]  # ticket notices that wait under an old name of this agent; they stay
 
 
 class UncertainRequest(Request):

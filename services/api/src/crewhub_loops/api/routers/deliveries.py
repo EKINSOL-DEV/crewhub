@@ -250,10 +250,27 @@ def requeue(delivery_id: str, principal: OperatorDep, state: StateDep) -> HttpRe
 
 @router.post("/deliveries/settle")
 def settle(body: SettleRequest, principal: OperatorDep, state: StateDep) -> SettleResponse:
-    count, left = delivery_service.settle_comment_notices(
-        state.db, state.bus, body.recipient_id, body.before, body.expect, principal.id
+    if body.confirm is None:
+        with state.db.reading() as reader:
+            found = delivery_service.find_settlement(reader, body.recipient_id, body.before)
+    else:
+        found = delivery_service.settle_comment_notices(
+            state.db,
+            state.bus,
+            body.recipient_id,
+            body.before,
+            body.confirm.count,
+            body.confirm.code,
+            principal.id,
+        )
+    return SettleResponse(
+        count=len(found.chosen),
+        code=found.code,
+        limit=delivery_service.SETTLE_LIMIT,
+        settled=body.confirm is not None,
+        left=found.left,
+        old_names=found.old_names,
     )
-    return SettleResponse(count=count, settled=body.expect is not None, left=left)
 
 
 @router.post("/deliveries/{delivery_id}/seen", status_code=204)

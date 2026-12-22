@@ -1561,6 +1561,8 @@ export interface DeliveryCreatedPayload {
 export interface DeliveryUpdatedPayload {
   deliveryId: string
   state: DeliveryState
+  /** CL-925: `settled_without_delivery` when an operator ended it unsent */
+  code: string | null
 }
 
 export interface CommentEventPayload {

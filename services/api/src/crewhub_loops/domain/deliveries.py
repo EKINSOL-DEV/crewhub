@@ -13,10 +13,12 @@ unsent `uncertain` notification in the same transaction, so the coordinator is n
 that worked.
 """
 
+import hashlib
 import json
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -25,7 +27,13 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments as comments_service
 from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login, shadow_tap
-from crewhub_loops.domain.common import Reader, clip, get_principal, has_subtasks
+from crewhub_loops.domain.common import (
+    Reader,
+    clip,
+    get_principal,
+    has_subtasks,
+    require_not_renamed,
+)
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.delivery_kind_base import ClaimVerdict
 from crewhub_loops.domain.delivery_text import MAX_DELIVERY_LINE, one_line
@@ -1522,16 +1530,100 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
 SETTLED = "settled_without_delivery"
 SETTLE_LIMIT = 500
 _SETTLE_REASONS = ("comment", "mention")
-_CARD_COMMENT_SQL = (
-    # the whole thread of a question card's comment: the question, its answer, a reply somebody
-    # wrote under it by hand (an answer too), the summary that is sent, and the note of a withdrawn
-    # round (no table lists that one, its first words are fixed in `grill.withdraw_round`)
-    "EXISTS (SELECT 1 FROM comments c JOIN comments t ON t.root_id = c.root_id"
-    " WHERE c.id = d.comment_id AND ("
-    "t.id IN (SELECT question_comment_id FROM ticket_grill WHERE ticket_id = c.ticket_id)"
-    " OR t.id IN (SELECT comment_id FROM grill_summaries WHERE ticket_id = c.ticket_id)"
-    " OR t.body_text LIKE 'Round % withdrawn: %'))"
-)
+
+
+@dataclass(frozen=True)
+class Settlement:
+    """The waiting ordinary comments and mentions of one agent from before one moment."""
+
+    chosen: list[sqlite3.Row]
+    left: dict[str, int]  # the other waiting TICKET notices, per kind (chat and lane wakes: unsaid)
+    old_names: dict[str, int]  # what waits under an old name of this agent; it reaches it too
+    code: str  # stands for the agent, the moment and exactly these notices
+
+
+def _card_thread(reader: Reader, root_id: str, ticket_id: str) -> bool:
+    """Does the thread hold a comment of a question card? The question, its answer, a reply written
+    under it by hand, the summary that is sent, or the note of a withdrawn round. No table lists
+    that note: it is known by its first words, and on a ticket with a withdrawn round ANY edited
+    comment may be one."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM comments WHERE root_id = :root AND ("
+            "id IN (SELECT question_comment_id FROM ticket_grill WHERE ticket_id = :ticket)"
+            " OR id IN (SELECT comment_id FROM grill_summaries WHERE ticket_id = :ticket)"
+            " OR body_text LIKE 'Round % withdrawn: %'"
+            " OR (edited_at IS NOT NULL AND EXISTS (SELECT 1 FROM ticket_grill"
+            " WHERE ticket_id = :ticket AND withdrawn_at IS NOT NULL))) LIMIT 1",
+            {"root": root_id, "ticket": ticket_id},
+        )
+        is not None
+    )
+
+
+def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Settlement:
+    """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
+    chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
+    automation made (it asks for work); a notice the postman has claimed (it may be typed right
+    now); anything made at or after `before`.
+
+    An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
+    question had set it. It says so in the event right after the comment's own, in the same write
+    (`comments._in_progress_reply` and `_review_reply`)."""
+    if before > utcnow():
+        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
+    principal = get_principal(reader, recipient_id)
+    if principal is None or principal["kind"] != "agent":
+        raise ApiError("not_found", "No such agent")
+    require_not_renamed(reader, recipient_id, "recipientId")
+    limit = to_iso(before)
+    chosen: list[sqlite3.Row] = []
+    left: dict[str, int] = {}
+    card_threads: dict[str, bool] = {}  # each thread is looked at once
+    for row in reader.query(
+        "SELECT d.*, c.root_id,"
+        " json_extract(made.payload, '$.automation') IS NOT NULL AS automated,"
+        " coalesce(after.ticket_id = d.ticket_id AND json_extract(after.payload, '$.reason')"
+        " IN ('wait_reply', 'review_reply'), 0) AS answered"
+        " FROM deliveries d LEFT JOIN comments c ON c.id = d.comment_id"
+        " LEFT JOIN events made ON made.seq = d.event_seq"
+        " LEFT JOIN events after ON after.seq = d.event_seq + 1"
+        " WHERE d.recipient_id = ? AND d.ticket_id IS NOT NULL"
+        " AND d.state IN ('pending', 'claimed') ORDER BY d.rowid",
+        (recipient_id,),
+    ):
+        if row["reason"] not in _SETTLE_REASONS or row["root_id"] is None:
+            kept = str(row["reason"])
+        elif row["state"] == "claimed":
+            kept = "being_delivered"
+        elif str(row["created_at"]) >= limit:
+            kept = "newer"
+        elif row["automated"]:
+            kept = "automation"
+        elif row["answered"]:
+            kept = "question_or_answer"
+        else:
+            root = str(row["root_id"])
+            if root not in card_threads:
+                card_threads[root] = _card_thread(reader, root, str(row["ticket_id"]))
+            if not card_threads[root]:
+                chosen.append(row)
+                continue
+            kept = "question_or_answer"
+        left[kept] = left.get(kept, 0) + 1
+    old_names = {
+        str(row["recipient_id"]): int(row["n"])
+        for row in reader.query(
+            "SELECT d.recipient_id, count(*) AS n FROM deliveries d"
+            " JOIN agents a ON a.principal_id = d.recipient_id"
+            " WHERE a.disabled = 1 AND a.successor_id IS NOT NULL AND d.ticket_id IS NOT NULL"
+            " AND d.state IN ('pending', 'claimed') GROUP BY d.recipient_id"
+        )
+        if identity_migration.resolve_alias(reader, str(row["recipient_id"])) == recipient_id
+    }
+    named = "\n".join([recipient_id, limit, *(str(row["id"]) for row in chosen)])
+    code = hashlib.sha256(named.encode()).hexdigest()[:8]
+    return Settlement(chosen, left, old_names, code)
 
 
 def settle_comment_notices(
@@ -1539,61 +1631,44 @@ def settle_comment_notices(
     bus: Bus | None,
     recipient_id: str,
     before: datetime,
-    expect: int | None,
+    count: int,
+    code: str,
     actor_id: str,
-) -> tuple[int, dict[str, int]]:
-    """End the waiting ordinary comments and mentions of one agent made before `before`, unsent:
-    `obsolete` with `last_error = SETTLED` and one event each, no comment, no alert. It cannot be
-    undone. Without `expect` it only counts; with it, a count that is no longer the same is a 409
-    and nothing changes. Returns the count and what stays, per kind (ticket notices only: chat
-    messages and lane wakes are not an operator's to see here).
-
-    Never settled: every other reason, a comment in the thread of a question card, a notice the
-    postman has claimed (it may be typed right now) and anything made at or after `before`."""
-    if before > utcnow():
-        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
+) -> Settlement:
+    """End what `find_settlement` finds, unsent: `obsolete` with `last_error = SETTLED` and one
+    event each, no comment, no alert. It cannot be undone. The set is found again inside the write:
+    another count or another `code` is a 409 and nothing changes."""
     with write_tx(db, bus) as tx:
-        if get_principal(tx, recipient_id) is None:
-            raise ApiError("not_found", "No such agent")
-        rows = tx.query(
-            f"SELECT d.*, {_CARD_COMMENT_SQL} AS card FROM deliveries d"  # noqa: S608 - constants
-            " WHERE d.recipient_id = ? AND d.ticket_id IS NOT NULL"
-            " AND d.state IN ('pending', 'claimed') ORDER BY d.rowid",
-            (recipient_id,),
-        )
-        limit = to_iso(before)
-        chosen: list[sqlite3.Row] = []
-        left: dict[str, int] = {}
-        for row in rows:
-            if row["reason"] not in _SETTLE_REASONS or row["comment_id"] is None:
-                kept = str(row["reason"])
-            elif row["card"]:
-                kept = "question_card"
-            elif row["state"] == "claimed":
-                kept = "being_delivered"
-            elif str(row["created_at"]) >= limit:
-                kept = "newer"
-            else:
-                chosen.append(row)
-                continue
-            left[kept] = left.get(kept, 0) + 1
-        if expect is None:
-            return len(chosen), left
-        if expect != len(chosen):
+        found = find_settlement(tx, recipient_id, before)
+        n = len(found.chosen)
+        if (count, code) != (n, found.code):
             raise ApiError(
                 "conflict",
-                f"The count is {len(chosen)} now, not {expect}: nothing was settled",
-                {"count": len(chosen)},
+                f"The count is {n} now, not {count}: nothing was settled"
+                if count != n
+                else f"The count is still {n}, but these are not the notices that were counted:"
+                " nothing was settled",
+                {"count": n},
             )
-        if len(chosen) > SETTLE_LIMIT:
+        if n > SETTLE_LIMIT:
+            raise ApiError(
+                "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier `before`"
+            )
+        if needs_login.came_back(tx, recipient_id):
+            # the web says "N held messages were delivered" for these minutes, with N fixed at login
             raise ApiError(
                 "conflict",
-                f"More than {SETTLE_LIMIT} at once: choose an earlier `before`",
-                {"count": len(chosen)},
+                "The login of this agent came back less than"
+                f" {needs_login.BACK_WINDOW_S // 60} minutes ago: settle after that",
             )
-        for row in chosen:
+        for row in found.chosen:
             _settle_withdrawn(tx, row, actor_id, SETTLED)
-        return len(chosen), left
+            tx.execute(  # an alert of an earlier try: there is nothing left to look at
+                "DELETE FROM notifications WHERE delivery_id = ?"
+                " AND sent_at IS NULL AND claimed_at IS NULL",
+                (row["id"],),
+            )
+        return found
 
 
 def notify(

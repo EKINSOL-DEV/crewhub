@@ -47,7 +47,7 @@ Copy this file to another folder only together with them.
     crewhub watch --label NAME [--for me] [--types a,b] [--project SLUG]
     crewhub deliver next [--limit N] [--reason R]  (postman: forward due deliveries through herdr)
     crewhub deliveries list [--state S] [--due] | requeue DL --confirm-no-sender
-    crewhub deliveries settle --to AGENT --before TIME [--confirm N]   (operators: end waiting comments and mentions without delivery; without --confirm it only counts)
+    crewhub deliveries settle --to AGENT --before TIME [--confirm N --code CODE]   (operators: end waiting comments and mentions without delivery; without --confirm it only counts)
     crewhub lane show-input NAME [--session S]   (read-only: state, length, hash; the text only on a TTY)
     crewhub lane event N   (read-only: the alert behind a wake line [lv N], with its evidence, never screen text)
     crewhub worker close NAME [--session S] [--yes] [--force]   (a lead: /exit its finished worker, close the pane)
@@ -4433,23 +4433,46 @@ def cmd_deliveries_list(api: Api, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+SETTLE_LEFT = {  # what stays, in words
+    "question_or_answer": "of a question card or an answer",
+    "being_delivered": "being delivered now",
+    "newer": "newer than that time",
+    "automation": "made by an automation",
+}
+
+
 def cmd_deliveries_settle(api: Api, args: argparse.Namespace) -> int:
-    """CL-925: count, or with `--confirm N` settle, the waiting comments and mentions of one agent."""
+    """CL-925: count, or with `--confirm N --code CODE` settle, the waiting comments and mentions of one agent."""
+    try:
+        zone = datetime.fromisoformat(args.before.replace("Z", "+00:00")).tzinfo
+    except ValueError:
+        zone = None
+    if zone is None:
+        raise CliError("--before needs a date and time with a zone, such as 2026-12-22T21:00:00Z (UTC) or 2026-12-22T22:00:00+01:00")
+    if (args.confirm is None) != (args.code is None) or (args.confirm is not None and args.confirm < 1):
+        raise CliError("--confirm and --code go together: run the same line without them first, it shows both")
+    line = f"crewhub deliveries settle --to {args.to} --before {args.before}"
     body = {"recipientId": args.to, "before": args.before}
     if args.confirm is not None:
-        body["expect"] = args.confirm
-    got = api.request("POST", "/api/deliveries/settle", body)
-    kept = ", ".join(f"{n} {kind}" for kind, n in sorted(got["left"].items())) or "none"
+        body["confirm"] = {"count": args.confirm, "code": args.code}
+    try:
+        got = api.request("POST", "/api/deliveries/settle", body)
+    except CliError as exc:
+        if exc.status == 409 and isinstance(exc.detail, dict) and "count" in exc.detail:
+            raise CliError(f"{exc}\nTo see what waits now, run it without --confirm and --code:\n    {line}", exc.code, exc.detail, exc.status) from None
+        raise
     if got["settled"]:
-        said = f"{got['count']} notices to {args.to} settled without delivery"
+        said = [f"{got['count']} notices to {args.to} settled without delivery"]
     else:
-        said = f"{got['count']} notices to {args.to} from before {args.before} can be settled without delivery; nothing changed"
-        if got["count"]:
-            said += (
-                "\nThis cannot be undone. To settle exactly these:\n"
-                f"    crewhub deliveries settle --to {args.to} --before {args.before} --confirm {got['count']}"
-            )
-    emit(args, got, f"{said}\nstill to be delivered: {kept}")
+        said = [f"{got['count']} notices to {args.to} from before {args.before} can be settled without delivery; nothing changed"]
+        if got["count"] > got["limit"]:
+            said.append(f"At most {got['limit']} can be settled at once: choose an earlier --before.")
+        elif got["count"]:
+            said.append(f"This cannot be undone. To settle them:\n    {line} --confirm {got['count']} --code {got['code']}")
+    kept = ", ".join(f"{n} {SETTLE_LEFT.get(kind, kind)}" for kind, n in sorted(got["left"].items())) or "none"
+    said.append(f"ticket notices still to be delivered: {kept} (chat messages and lane wakes are not counted)")
+    said += [f"{n} more under the old name {name}: they reach {args.to} too, and were not touched" for name, n in sorted(got["oldNames"].items())]
+    emit(args, got, "\n".join(said))
     return EXIT_OK
 
 
@@ -15261,6 +15284,7 @@ def build_parser() -> argparse.ArgumentParser:
     dst.add_argument("--to", required=True, metavar="AGENT")
     dst.add_argument("--before", required=True, metavar="TIME", help="only notices from before this moment (ISO time with a zone, such as 2026-12-22T21:00:00Z)")
     dst.add_argument("--confirm", type=int, metavar="N", help="settle them: N is the count that the same command without --confirm showed")
+    dst.add_argument("--code", metavar="CODE", help="with --confirm: the code beside that count; it stands for exactly those notices")
     dst.set_defaults(run=cmd_deliveries_settle)
 
     agents = sub.add_parser("agents", help="the agents inventory as files (export, boot check)").add_subparsers(
