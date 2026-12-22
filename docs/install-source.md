@@ -217,17 +217,47 @@ If that prints nothing, `crewhub` itself is the broken part. This does the same 
 The start can still fail, because the program itself may be incomplete. If it starts, the
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
-database, not the uploaded files. Every try makes one more copy; the oldest is from
-before the update. A copy that was cut off stays as `data/.copy-in-progress.tmp`; the next
-try removes it, and you may remove it when no copy is being made. To go back to a copy:
+database, not the uploaded files. Every try makes one more copy, and nothing
+removes them. Put back the oldest copy that was made after you last used CrewHub. A copy
+that was cut off stays as `data/.copy-in-progress.tmp`; the next try removes it, and you may
+remove it when no copy is being made.
 
-1. Stop CrewHub. Then copy the folder `data/uploads/` to a safe place: the older version
-   removes attachments that the older database does not know.
-2. Check out the earlier commit in `source/` and run the installer of that version.
-3. Remove `crewhub.db-wal` and `crewhub.db-shm` from `data/state/` if they are there,
-   and put the copy in the place of `data/state/crewhub.db`.
+**To go back to a copy.** What you did after the copy was made is then gone. Nothing may run
+until the last step, so do them in this order:
 
-What you did after the copy was made is then gone.
+1. Stop CrewHub: Ctrl+C in its terminal, or on a Mac with the service
+   `~/.local/share/crewhub-source/crewhub service stop`.
+2. Copy the uploaded files to a safe place. The older version removes attachments that the
+   older database does not know.
+
+   ```sh
+   cp -Rp ~/.local/share/crewhub-source/data/uploads ~/crewhub-uploads
+   ```
+
+3. Find the version you had. This lists the commits; check it out with `git checkout` in
+   the folder `source`.
+
+   ```sh
+   git -C ~/.local/share/crewhub-source/source reflog
+   ```
+
+4. Run the installer of that version. `--no-start` is important: without it CrewHub starts
+   on the database that you are about to replace.
+
+   ```sh
+   bash ~/.local/share/crewhub-source/source/scripts/install-source.sh --no-start
+   ```
+
+5. Put the copy in its place, with its name in the last line:
+
+   ```sh
+   cd ~/.local/share/crewhub-source/data
+   rm -f state/crewhub.db-wal state/crewhub.db-shm
+   cp crewhub-before-20261222-231500.db state/crewhub.db
+   ```
+
+6. Start CrewHub: `~/.local/share/crewhub-source/crewhub start`, or with the service
+   `~/.local/share/crewhub-source/crewhub service start`.
 
 ## Data, backup and removal
 

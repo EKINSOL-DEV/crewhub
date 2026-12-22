@@ -16,7 +16,7 @@ class Refused(Exception):
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
-LAUNCHER_END = 'source_runtime.py" --root "$root" "$@"\n'  # its last line, of every installer so far
+LAUNCHER_END = 'source_runtime.py" --root "$root" "$@"'  # its last line, of every installer so far
 
 
 def source_commit(root: Path) -> str | None:
@@ -50,7 +50,7 @@ def half_updated(root: Path) -> bool:
     """
     try:
         launcher = (root / "crewhub").read_text(encoding="utf-8")
-        if LAUNCHER_END not in launcher + "\n":  # (somebody may have added a line)
+        if LAUNCHER_END not in launcher:  # (somebody may have added a line)
             return True
         found = re.search(r"^# installed: (.*)$", launcher, re.MULTILINE)
         if found and COMMIT.fullmatch(found[1]):

@@ -215,7 +215,7 @@ class RuntimeTests(unittest.TestCase):
         (git / "HEAD").write_text(head + "\n")
         (git / "refs/heads/develop").write_text(branch + "\n")
         launcher = self.root / "crewhub"
-        launcher.write_text(f"#!/usr/bin/env bash\n{line}\nexec python {LAUNCHER_END}")
+        launcher.write_text(f"#!/usr/bin/env bash\n{line}\nexec python {LAUNCHER_END}\n")
         return launcher
 
     def outcome(self, *args, git=""):
@@ -260,6 +260,7 @@ class RuntimeTests(unittest.TestCase):
         plist = home / "Library/LaunchAgents" / service_plist(self.root).name
         plist.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
+        self.enterContext(patch.object(sys, "platform", "linux"))  # also when a Mac runs this
         for name, state in states.items():
             state()
             for command in commands:
@@ -289,7 +290,8 @@ class RuntimeTests(unittest.TestCase):
         exists = self.enterContext(patch.object(Path, "exists", return_value=True))
         runner = [python, f"{root}/source/clients/source_runtime.py", "--root", str(root)]
         installer = ["bash", f"{root}/source/scripts/install-source.sh", "--dir", str(root)]
-        again, after_backup = source_errors.way_out(root, service=True)
+        with patch.object(sys, "platform", "linux"):
+            again, after_backup = source_errors.way_out(root, service=True)
         self.assertEqual(shlex.split(again), installer)
         self.assertEqual(shlex.split(after_backup), [*runner, "start", "--after-backup"])
         with patch.object(sys, "platform", "darwin"):
@@ -313,7 +315,7 @@ class RuntimeTests(unittest.TestCase):
             launcher = self.half_updated(*state)
             self.assertEqual(self.outcome("start"), "ran", state)
             whole = launcher.read_text()
-            for changed in (whole[:-1], whole + "\n", whole + "# mine\n"):
+            for changed in (whole[:-1], whole[:-1] + " # mine", whole + "\n", whole + "mine\n"):
                 launcher.write_text(changed)
                 self.assertEqual(self.outcome("start"), "ran", changed)
         self.half_updated(f"# installed: {old}", "ref: refs/heads/unknown")
@@ -960,9 +962,6 @@ else:
             self.assertEqual(commands(said)[0], ["git", "-C", str(source), "reflog"])
             self.assertEqual(commands(said)[1], again)
             self.assertIn("instead of the two commands", said)
-        (self.install / ".service-orphan.plist").touch()  # a Mac with the service
-        self.assertEqual(commands(refused())[1], [*again, "--service"])
-        (self.install / ".service-orphan.plist").unlink()
         self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
         self.assertEqual(self.installed(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
@@ -1373,7 +1372,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "286d36ece3784da07494f86acae9bd472029b43ebafcbcead6dbdae8a686674a",
+            "f627a8c4b6944f212b6fbd2af8361e73dcdc9de9b41adf9dd249c69fc607a58d",
         )
 
 

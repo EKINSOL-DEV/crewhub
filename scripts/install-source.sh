@@ -479,8 +479,9 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
           offline='Do this instead of the two commands above.'
         fi
         option=
-        if [ "$service" = yes ] || [ -e "$install_dir/.service-orphan.plist" ] || { [ "$os" = darwin ] &&
-          grep -qsF "<string>$install_dir</string>" "$HOME"/Library/LaunchAgents/dev.crewhub.source.*.plist; }; then
+        if [ "$os" = darwin ] && { [ "$service" = yes ] || [ -e "$install_dir/.service-orphan.plist" ] ||
+          PYTHONPATH=$install_dir/source/clients "$check_dir/.venv/bin/python" -B -c 'import pathlib, sys, source_errors
+sys.exit(not source_errors.service_plist(pathlib.Path(sys.argv[1])).exists())' "$install_dir"; }; then
           option=' --service'
         fi
         printf '  Then the installer of that version:\n'
