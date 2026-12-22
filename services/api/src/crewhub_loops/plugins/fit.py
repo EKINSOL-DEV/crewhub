@@ -86,10 +86,11 @@ def refuse_recorded_overlap(
     (`demo` and a kept `p_demo_other_notes`): refused before anything is migrated, naming both. A
     plugin re-added under its own id keeps its tables.
 
-    `without_migrations`: the genuine bundled built-ins whose package brings none. One is spared
-    only when it has no row of its own either (a row means it has tables)."""
+    `without_migrations`: the genuine bundled built-ins whose package brings none. One is spared,
+    also when a removed plugin left a row under its own name: it opens no write and runs no
+    migration, so it touches no kept table."""
     for a in ids:
-        if a in without_migrations and a not in recorded:
+        if a in without_migrations:
             continue
         for r in recorded:
             if migrations.prefixes_overlap(a, r):

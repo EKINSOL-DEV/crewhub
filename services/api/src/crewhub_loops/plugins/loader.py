@@ -693,7 +693,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
-            _migrate_sdk2(state, registry, manifest, folder)
+            if manifest.id in found.without_migrations:
+                _keep_tables(registry, manifest, folder)
+            else:
+                _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through
             _mount_sdk2(app, registry, manifest, prepared.contexts[manifest.id])
         hook_load.activate(
@@ -769,6 +772,16 @@ def _migrate_sdk2(
         manifest.version,
         installed.version_applied,
         installed.version_applied - before,
+    )
+
+
+def _keep_tables(registry: PluginRegistry, manifest: PluginManifest, folder: Path) -> None:
+    """CL-915: a genuine built-in without migrations has no schema. A `plugin_schema` row with its
+    name is what a removed plugin of somebody else left: that row and its tables stay as they are,
+    and say nothing about this package."""
+    registry.installed[manifest.id] = Installed(manifest, folder)
+    log.info(
+        "plugin %s: loaded (sdk 2), version %s, no tables of its own", manifest.id, manifest.version
     )
 
 

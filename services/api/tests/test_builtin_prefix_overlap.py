@@ -207,22 +207,25 @@ def test_a_spared_built_in_uses_nothing_of_its_context_but_the_hooks(built_in: s
     assert uses and set(uses) == {"hooks"}
 
 
-@pytest.mark.parametrize("left", ["present", "removed, row kept"])
-@pytest.mark.parametrize(
-    ("plugin_id", "built_in"), [("release", "release-report"), ("automations-extra", "automations")]
-)
-def test_a_built_in_with_a_row_of_its_own_is_not_spared(
-    tmp_path: Path, program: Path, db: Database, left: str, plugin_id: str, built_in: str
+@pytest.mark.parametrize("neighbour", ["none", "present", "removed, row kept"])
+@pytest.mark.parametrize(("plugin_id", "built_in"), [NEIGHBOURS[0], NEIGHBOURS[-1]])
+def test_a_built_in_starts_beside_what_a_removed_plugin_of_its_own_name_left(
+    tmp_path: Path, program: Path, db: Database, plugin_id: str, built_in: str, neighbour: str
 ) -> None:
     keep(db, built_in)
-    if (
-        left == "present"
-    ):  # the plugin is left out (CL-915), and the built-in stops the start itself:
-        add(program, plugin_id, tables=True)  # its package lacks the migration its row speaks of
-        assert refused(tmp_path, program, db) == "migration_refused"
-    else:
+    with db.write() as w:
+        w.execute(f"INSERT INTO {table_of(built_in)} VALUES ('theirs')")
+    if neighbour == "present":
+        add(program, plugin_id, tables=True)
+    elif neighbour == "removed, row kept":
         keep(db, plugin_id)
-        assert refused(tmp_path, program, db) == "prefix_overlap"
+    rows = [tuple(r) for r in db.query("SELECT * FROM plugin_schema ORDER BY plugin_id")]
+    registry = load(tmp_path, program, db)
+    assert set(registry.installed) == set(BUILT_INS)
+    # a plugin of somebody else that overlaps the kept tables is still left out
+    assert [p.id for p in registry.left_out] == ([plugin_id] if neighbour == "present" else [])
+    assert [r[0] for r in db.query(f"SELECT id FROM {table_of(built_in)}")] == ["theirs"]
+    assert [tuple(r) for r in db.query("SELECT * FROM plugin_schema ORDER BY plugin_id")] == rows
 
 
 @pytest.mark.parametrize("fault", ["a copied id", "a hash that does not match"])
