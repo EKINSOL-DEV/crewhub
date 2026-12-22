@@ -21,7 +21,6 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,6 +60,7 @@ from crewhub_loops.timeutil import now_iso
 
 CAP = 100
 WITHDRAWN_CODE = "milestone_handoff_withdrawn"
+_HANDOFF_ACTIONS = ("milestone.handoff",)
 
 _TICKETS_SQL = (
     "SELECT t.*, EXISTS (SELECT 1 FROM releases r WHERE r.ticket_id = t.id) AS is_carrier"
@@ -232,21 +232,27 @@ def _tell_subtask_leads(tx: Tx, parent_id: str, seq: int, recipient_id: str) -> 
         create_deliveries(tx, seq, str(child["id"]), [Route(lead, "assigned")])
 
 
-def _handoff_scope(
+def _handoff_effects(
     tx: Tx, ticket_id: str, *, changes_assignee: bool, held: bool, restoring: bool
-) -> AbstractContextManager[None]:
+) -> tuple[Entry, ...]:
     """Only Backlog tickets qualify. The board owns the move to Planned and its version bump.
     Withdrawal restores the saved Backlog position and bumps the version itself."""
-    actions = ("milestone.handoff",)
+    if not tx.write_journal_on:
+        return ()
     groups = {"move", "position", "bookkeeping"} if restoring else set()
     if changes_assignee:
         groups.add("assign")
     if held:
         groups.add("structure")  # held_at
     entry = Entry(
-        "tickets", "update", ticket_id, columns=frozenset(groups), value="backlog", actions=actions
+        "tickets",
+        "update",
+        ticket_id,
+        columns=frozenset(groups),
+        value="backlog",
+        actions=_HANDOFF_ACTIONS,
     )
-    return authorize(tx, actions, (entry,))
+    return (entry,)
 
 
 def _hand_off_ticket(
@@ -262,20 +268,21 @@ def _hand_off_ticket(
     """One ticket: the recipient's, no longer held, into Planned below `after_id`, one `planned`
     delivery, and the row an undo restores from. One version bump (the move's)."""
     ticket_id = str(ticket["id"])
-    with _handoff_scope(
-        tx,
-        ticket_id,
-        changes_assignee=ticket["assignee_id"] is None,
-        held=ticket["held_at"] is not None,
-        restoring=False,
-    ):
+    # The snapshot admitted only unassigned tickets and the recipient's own.
+    # An existing assignment has no new claim, even when the ticket was held.
+    assigning = ticket["assignee_id"] is None
+    held = ticket["held_at"] is not None
+    effects = _handoff_effects(
+        tx, ticket_id, changes_assignee=assigning, held=held, restoring=False
+    )
+    with authorize(tx, _HANDOFF_ACTIONS, effects):
         tx.execute(
             "UPDATE tickets SET assignee_id = ?, held_at = NULL WHERE id = ?",
             (recipient_id, ticket_id),
         )
-    if ticket["assignee_id"] is None:
+    if assigning:
         tx.add_history(ticket_id, actor_id, "assignee", None, recipient_id)
-    if ticket["held_at"] is not None:
+    if held:
         tx.add_history(ticket_id, actor_id, "held", True, False)
     moved, seq = move_ticket_in_tx(
         tx,
@@ -518,13 +525,12 @@ def _restore_ticket(
     version (never a rewind), with the history and the events of the change."""
     ticket_id = str(entry["ticket_id"])
     now = now_iso()
-    with _handoff_scope(
-        tx,
-        ticket_id,
-        changes_assignee=entry["assignee_before"] != recipient_id,
-        held=entry["held_before"] is not None,
-        restoring=True,
-    ):
+    changes_assignee = entry["assignee_before"] != recipient_id
+    held = entry["held_before"] is not None
+    effects = _handoff_effects(
+        tx, ticket_id, changes_assignee=changes_assignee, held=held, restoring=True
+    )
+    with authorize(tx, _HANDOFF_ACTIONS, effects):
         change_ticket(
             tx,
             ticket_id,
@@ -539,10 +545,10 @@ def _restore_ticket(
         )
     tx.add_history(ticket_id, actor_id, "status", "planned", entry["status_before"])
     changed: list[str] = []
-    if entry["assignee_before"] != recipient_id:
+    if changes_assignee:
         tx.add_history(ticket_id, actor_id, "assignee", recipient_id, entry["assignee_before"])
         changed.append("assignee")
-    if entry["held_before"] is not None:
+    if held:
         tx.add_history(ticket_id, actor_id, "held", False, True)
         changed.append("held")
     tx.emit(

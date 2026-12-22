@@ -141,6 +141,36 @@ def test_ready_has_its_own_action_and_a_system_seed_cannot_borrow_one(
     }
 
 
+def test_initial_wait_and_ready_need_distinct_actions_on_the_same_ticket(
+    db: Database, creations: list[wj.Scope]
+) -> None:
+    ticket = create_ticket(
+        db,
+        None,
+        project="demo",
+        actor_id="lead",
+        title="Check deployment",
+        status="in_progress",
+        waiting_on_id="nick",
+        label_ids=["lb_smoke", "lb_awaiting_deploy"],
+    )
+    assert ticket["waiting_on_id"] == "nick" and ticket["waiting_asker_id"] is None
+    (scope,) = creations
+    insert, ready, smoke = scope.footprint
+    assert all(entry.object_id == ticket["id"] for entry in scope.footprint)
+    assert insert.required_actions == ("ticket.create", "ticket.move_work", "ticket.set_wait")
+    assert scope.actions == (*insert.required_actions, "ticket.mark_ready")
+    _assert_insert_needs_every_action(scope)
+    without_ready = wj.Scope(insert.required_actions, scope.footprint)
+    assert insert.permits(without_ready)
+    assert ready.key == "lb_awaiting_deploy" and not ready.permits(without_ready)
+    assert smoke.key == "lb_smoke" and smoke.permits(without_ready)
+    assert wj.counts() == {
+        ("tickets", "insert", "covered"): 1,
+        ("ticket_labels", "insert", "covered"): 2,
+    }
+
+
 def test_seeded_ready_needs_both_import_actions(
     db: Database, creations: list[wj.Scope], monkeypatch: pytest.MonkeyPatch
 ) -> None:
