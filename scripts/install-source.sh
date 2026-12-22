@@ -417,7 +417,8 @@ export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
 new=$(git -C "$install_dir/source" rev-parse HEAD)
 installed=
 if [ -e "$install_dir/crewhub" ]; then
-  installed=$(sed -n 's/^# installed: //p' "$install_dir/crewhub")
+  # One that cannot be read gets replaced, as one without the line.
+  installed=$(sed -n 's/^# installed: //p' "$install_dir/crewhub" 2>/dev/null) || installed=
   [ -n "$installed" ] || write_launcher unfinished
   [ "$installed" = "$new" ] || unfinished=yes
 fi

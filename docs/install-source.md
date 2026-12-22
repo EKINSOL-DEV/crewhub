@@ -198,6 +198,10 @@ what is there:
 ~/.local/share/crewhub-source/crewhub start --after-backup
 ```
 
+If that prints nothing, `crewhub` itself is the broken part: use the longer line that the
+message shows. A copy that was cut off stays as `data/.copy-in-progress.tmp`; the next try
+removes it, and you may remove it when no copy is being made.
+
 It can still fail, because the program itself may be incomplete. If it starts, the
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the

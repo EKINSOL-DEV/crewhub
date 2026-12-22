@@ -33,7 +33,7 @@ SPEC = importlib.util.spec_from_file_location(
 runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
 
-from source_errors import LAUNCHER_END, half_updated, refuse_half_update  # noqa: E402 - beside the runtime
+from source_errors import LAUNCHER_END, half_updated, refuse_half_update, service_plist  # noqa: E402 - beside the runtime
 
 
 class ReplacedProcess(Exception):
@@ -241,7 +241,14 @@ class RuntimeTests(unittest.TestCase):
             "after git gc": lambda: self.half_updated(f"# installed: {old}", "ref: refs/heads/gone"),
             "empty launcher": lambda: self.half_updated("").write_text(""),
             "half a launcher": lambda: self.half_updated("").write_text("#!/usr/bin/env bash\nexec"),
+            "cut off after the line": lambda: self.half_updated("", new).write_text(
+                f"#!/usr/bin/env bash\n# installed: {new}\nexec"
+            ),
         }
+        home = self.root / "home"
+        plist = home / "Library/LaunchAgents" / service_plist(self.root).name
+        plist.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
         for name, state in states.items():
             state()
             (self.root / "source/.git/packed-refs").write_text(f"# x\n{new} refs/heads/gone\n")
@@ -251,8 +258,12 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn(f'install-source.sh" --dir "{self.root}"', said)
                 self.assertEqual('service stop && bash "' in said, command == ["serve"])
                 self.assertEqual("--service" in said, command == ["serve"])
+                self.assertNotIn("/crewhub\" start", said)  # that can be the broken part
             with self.assertRaisesRegex(runtime.Refused, "service stop && bash"):
                 refuse_half_update(self.root, service=True)
+        plist.touch()  # a Mac with the service: also when somebody types the command
+        for command in commands:
+            self.assertIn('service stop && bash "', self.outcome(*command))
 
     def test_a_whole_installation_is_never_blocked(self):
         self.built_web()
@@ -899,6 +910,9 @@ else:
         shutil.copytree(self.install, self.root / "copy", copy_function=shutil.copyfile)
         self.assertTrue(half_updated(self.root / "copy"))  # a copy without the times of the files
         self.assertEqual(run(new, older), (0, False))
+        (self.install / "crewhub").chmod(0)  # not readable: replaced
+        self.assertEqual(run(new), (0, False))
+        self.assertEqual(self.installed(), new)
 
     def test_a_plugin_that_cannot_be_copied_or_removed_does_not_spoil_the_installation(self):
         """CL-915: a read-only folder left the lock behind, and CrewHub never started again."""
@@ -1231,7 +1245,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "308c63a4b879bdf31ab195008c9313c4cd3aca5bf9351cee636ee721e78affcc",
+            "26aa611c3b00fad609e6543297cc64490a09d63592e94a6478eaee6ab39b5a83",
         )
 
 
