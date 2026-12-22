@@ -1,6 +1,7 @@
 """CL-846: each value of the read-only feature catalogue equals what its source reader says, for a project with every switch set
 through its own writer and for one with none, and with the scheduled-tasks brake active. The two routes refuse every key. In memory."""
 
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automations, feature_inventory, features, scheduled_tasks
 from crewhub_loops.domain import feature_catalogue as catalogue
 from crewhub_loops.domain import plugins as plugin_service
-from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import Installed, PluginRegistry, discover_plugins
+from crewhub_loops.plugins.loader import Installed, PluginRegistry, discover_plugins, leave_out
 from crewhub_loops.settings import Settings
 from plugin_switch_world import switch_app
 
@@ -267,7 +267,7 @@ def test_dependencies_meet_the_real_versions(project_db: Database) -> None:
     assert legacy.version == "01.2.3"  # the plugin list keeps the string as written
 
 
-def test_a_taken_id_stops_the_start(tmp_path: Path) -> None:
+def test_a_taken_id_is_left_out(tmp_path: Path) -> None:
     for plugin_id in ("releases", "agent-limit", "scheduled-tasks-brake"):
         folder = tmp_path / plugin_id
         folder.mkdir()
@@ -275,13 +275,10 @@ def test_a_taken_id_stops_the_start(tmp_path: Path) -> None:
             f'{{"id": "{plugin_id}", "version": "0.1.0", "title": "X", "sdk": 1}}'
         )
         (folder / "plugin.py").write_text("")
-        with pytest.raises(PluginError) as caught:
-            discover_plugins(tmp_path)
-        assert caught.value.reason == "reserved_id"
-        assert plugin_id in str(caught.value)
-        (folder / "plugin.json").unlink()
-        (folder / "plugin.py").unlink()
-        folder.rmdir()
+        found = discover_plugins(tmp_path)
+        assert [(p.id, p.reason) for p in leave_out(found, ())] == [(plugin_id, "reserved_id")]
+        assert found == []
+        shutil.rmtree(folder)
     # a feature without an inventory row, and a row without a feature, are refused too
     rows = dict(feature_inventory.BUILT_IN)
     del rows["deploy"]

@@ -101,5 +101,8 @@ const notifications: Record<string, string> = {
   "notify.short.access_restriction": "Access changed",
   "notify.access_restriction.set": "Marked restricted by an admin",
   "notify.access_restriction.cleared": "Converted back to an ordinary person by an admin",
+  "notify.type.plugin_left_out": "A plugin was left out",
+  "notify.type.plugin_left_out.hint": "The server started without an installed plugin, because the plugin does not fit this version of crewhub. You hear it once for each version of the plugin.",
+  "notify.short.plugin_left_out": "Not running: it does not fit this version of crewhub",
 };
 export default notifications;

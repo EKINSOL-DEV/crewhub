@@ -31,7 +31,7 @@ from crewhub_loops.hooks.dispatch import Targeted
 from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import bundled, hook_load, loader
+from crewhub_loops.plugins import bundled, fit, hook_load, loader
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookCollector
 from crewhub_loops.plugins.source_scan import internal_references
@@ -175,9 +175,9 @@ def test_report_table_prefix_conflicts_stop_before_loading(kept: str):
         loader._refuse_overlap([FEATURE, kept])
     assert present.value.reason == "prefix_overlap"
     with pytest.raises(PluginError) as recorded:
-        loader.refuse_recorded_overlap([FEATURE], [kept])
+        fit.refuse_recorded_overlap([FEATURE], [kept])
     assert (recorded.value.reason, recorded.value.plugin) == ("prefix_overlap", FEATURE)
-    loader.refuse_recorded_overlap([FEATURE], ["release-reports"])
+    fit.refuse_recorded_overlap([FEATURE], ["release-reports"])
 
 
 def test_the_report_package_applies_no_migration_and_writes_no_schema_row(db: Database):
@@ -192,13 +192,13 @@ def test_the_report_package_applies_no_migration_and_writes_no_schema_row(db: Da
 def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    read = loader.read_manifest
+    read = loader._read_checked
 
     def guarded(folder: Path):
         assert folder != PACKAGE
         return read(folder)
 
-    monkeypatch.setattr(loader, "read_manifest", guarded)
+    monkeypatch.setattr(loader, "_read_checked", guarded)
     found = loader.discover_plugins(PACKAGE.parent, {FEATURE})
     assert found.genuine == {"automations", "watchdog-nudge"}
     assert FEATURE not in {m.id for _, m in found}

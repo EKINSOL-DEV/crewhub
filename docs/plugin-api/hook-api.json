@@ -516,6 +516,12 @@
       "in_feed": false,
       "payload": "RestrictionUpdatedPayload",
       "type": "restriction.updated"
+    },
+    {
+      "in_admin_list": true,
+      "in_feed": false,
+      "payload": "PluginLeftOutPayload",
+      "type": "plugin.left_out"
     }
   ],
   "job_limits": {

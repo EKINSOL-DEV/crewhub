@@ -16,6 +16,7 @@ NotifyType = Literal[
     "agent_action_ambiguous",
     "agent_action_expired",
     "access_restriction",
+    "plugin_left_out",
 ]
 
 # Order = precedence when one event matches several types (the first enabled one is reported).
@@ -31,6 +32,7 @@ NOTIFY_TYPES: tuple[str, ...] = (
     "agent_action_ambiguous",
     "agent_action_expired",
     "access_restriction",
+    "plugin_left_out",
 )
 NOTIFY_DEFAULTS: dict[str, bool] = {
     "new_ticket": True,
@@ -46,6 +48,8 @@ NOTIFY_DEFAULTS: dict[str, bool] = {
     "agent_action_expired": True,
     # CL-853 S3: the owner only, when an admin marked a person restricted or converted them back
     "access_restriction": True,
+    # CL-915: human admins only, when the server started without an installed plugin
+    "plugin_left_out": True,
 }
 
 

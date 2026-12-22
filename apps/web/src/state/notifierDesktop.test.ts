@@ -69,3 +69,26 @@ it("the choice is made per call: the browser until the app announces itself, the
   env.show({ title: "t", body: "b", tag: "CL-1", onClick: () => undefined });
   expect(calls).toEqual(["browser.enabled", "browser.show", "app.enabled", "app.show"]);
 });
+
+it("an admin's notice that a plugin was left out names the plugin and opens the plugins screen (CL-915)", () => {
+  const shown: { title: string; body: string }[] = [];
+  let opened = 0;
+  const notifier = createNotifier({
+    enabled: () => true,
+    background: () => true,
+    shouldShow: () => true,
+    show: ({ title, body, onClick }) => {
+      shown.push({ title, body });
+      onClick();
+    },
+    setUnread: () => undefined,
+    label: () => "Not running",
+    open: () => undefined,
+    openPlugins: () => void (opened += 1),
+  });
+  const leftOut = { type: "plugin.left_out", notify: "plugin_left_out", ticket: null, payload: { pluginId: "deploy", version: "1.0.0", reason: "reserved_id" } } as Partial<Envelope>;
+  notifier.handle(event(leftOut));
+  notifier.handle(event(leftOut)); // the same event again (a reconnect) says nothing
+  expect(shown).toEqual([{ title: "deploy", body: "Not running" }]);
+  expect(opened).toBe(1);
+});

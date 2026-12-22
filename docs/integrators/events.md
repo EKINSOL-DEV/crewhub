@@ -244,6 +244,7 @@ in the log. They concern administration (people and agents with rights), not the
 | `project-access.lead_triage` | yes | not yet | Lead triage was granted to or ended for a project's designated lead agent. Registered ahead of the writer. | system (in the fact change's transaction) | `{projectId, agentId, change: "granted" \| "ended", trigger}` | Admins only. |
 | `project-access.definition_saved` | yes | not yet | A role's contents or a status rule of a project were saved. Registered ahead of the writer. | user (admin) | `{projectId, revision}` | Admins only. |
 | `restriction.updated` | yes | yes | A person was marked restricted (`set`) or converted back (`cleared`); an account created restricted writes `set` in its own transaction. The owner gets it as the `access_restriction` notification. | user (admin) | `{principalId, event: "set" \| "cleared", seq}` | Admins only. |
+| `plugin.left_out` | yes | yes | The server started without an installed plugin that no longer fits this version. Once per plugin and version. The admins get it as the `plugin_left_out` notification. | system | `{pluginId, version, reason}` (`reserved_id`, `prefix_overlap`, `hook_version`, `sdk_version` or `requires_left_out`) | Admins only. |
 
 ## Changes that emit no event
 

@@ -183,4 +183,9 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
     builtins = getattr(state.services.get("plugins"), "builtins", None)
     if principal is not None and builtins:
         body["builtins"] = [b.as_body() for b in builtins]
+    # CL-915: the installed plugins this server started without. The same rule: a signed-in caller,
+    # and no key when there is none. A release check reads it (or counts the log lines).
+    left_out = getattr(state.services.get("plugins"), "left_out", None)
+    if principal is not None and left_out:
+        body["leftOut"] = [{"id": p.id, "reason": p.reason} for p in left_out]
     return body

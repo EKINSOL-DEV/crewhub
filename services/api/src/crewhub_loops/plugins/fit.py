@@ -1,0 +1,158 @@
+"""CL-915: which installed plugin no longer FITS this version of the server, and is left out.
+
+An update must not stop a server over a plugin of somebody else that was fine before. Such a plugin
+is left out, and the server starts, for four reasons only: its id is one the server now
+uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server, or
+its SDK is not one this server speaks. A plugin that needs a left-out plugin is left out with it,
+with the chain in the reason. Everything else stops the start as before: a plugin this program ships
+(`SHIPPED_PLUGINS`) that does not fit, a changed built-in, an invalid `plugin.json`, two installed
+plugins that overlap, a failing import, `register` or migration.
+
+Decided before any plugin migrates or is imported: a left-out plugin runs no code and no migration,
+and has no route, timer or hook. Its tables, secrets and project switches stay as they are. Pure:
+nothing here reads a file or the database."""
+
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+
+from crewhub_loops.contracts.plugins import LeftOutReason, PluginManifest
+from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
+from crewhub_loops.plugins import migrations
+from crewhub_loops.plugins.errors import PluginError
+
+# The plugins this program ships (the folders of `plugins/`; a test holds the two equal). One of
+# these that does not fit is our own mistake, so it stops the start. Decided by the id alone: a
+# folder with one of these names counts as ours, whoever wrote it, which only makes it stop.
+SHIPPED_PLUGINS = frozenset(
+    {"automations", "bitbucket", "git", "hello", "release-report", "watchdog-nudge"}
+)
+
+_NEW_NAME = (
+    " (a new name starts with empty tables and is off in every project;"
+    " what it kept stays under the old name)"
+)
+
+
+@dataclass(frozen=True)
+class Misfit:
+    """Why one plugin does not fit: the reason word, and the refusal that is raised instead when
+    the plugin is one of ours."""
+
+    reason: LeftOutReason
+    error: PluginError
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """One plugin that is installed and not running. `chain`: the left-out plugins it needs, nearest
+    first (only for `requires_left_out`); `message`: one plain sentence for the admin."""
+
+    id: str
+    title: str
+    version: str
+    reason: LeftOutReason
+    message: str
+    chain: tuple[str, ...] = ()
+
+
+def refuse_reserved(ids: Iterable[str]) -> None:
+    """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
+    plugin's: two entries of one scope would share it."""
+    taken = refuse_reserved_ids(list(ids))
+    if taken is not None:
+        raise PluginError(
+            f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
+            f" feature or a setting: rename the plugin, not to a name that begins with"
+            f" {taken}- when it has tables here{_NEW_NAME}",
+            reason="reserved_id",
+            plugin=taken,
+        )
+
+
+def refuse_recorded_overlap(
+    ids: Iterable[str], recorded: Collection[str], without_migrations: Collection[str] = ()
+) -> None:
+    """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A plugin whose table
+    prefix overlaps the prefix of a RECORDED id other than its own would own those kept tables
+    (`demo` and a kept `p_demo_other_notes`): refused before anything is migrated, naming both. A
+    plugin re-added under its own id keeps its tables.
+
+    `without_migrations`: the genuine bundled built-ins whose package brings none. One is spared
+    only when it has no row of its own either (a row means it has tables)."""
+    for a in ids:
+        if a in without_migrations and a not in recorded:
+            continue
+        for r in recorded:
+            if migrations.prefixes_overlap(a, r):
+                pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
+                raise PluginError(
+                    f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
+                    f" a plugin that was installed here before and keeps its tables:"
+                    f" rename {a}{_NEW_NAME}",
+                    reason="prefix_overlap",
+                    plugin=a,
+                )
+
+
+def left_out(
+    manifests: Collection[PluginManifest],
+    misfits: Mapping[str, Misfit],
+    *,
+    genuine: Collection[str] = (),
+    recorded: Collection[str] = (),
+    without_migrations: Collection[str] = (),
+) -> tuple[LeftOut, ...]:
+    """The plugins to leave out, in ID order; a `PluginError` when one of OURS does not fit.
+    `misfits`: what reading the manifests found (the hook API and SDK versions); `genuine`: the
+    bundled built-ins the start approved (their id is the feature's); `recorded`: the ids with a
+    `plugin_schema` row."""
+    names: dict[str, Misfit] = {}
+    for m in manifests:
+        try:
+            if m.id not in genuine:
+                refuse_reserved([m.id])
+            refuse_recorded_overlap([m.id], recorded, without_migrations)
+        except PluginError as exc:
+            reserved = exc.reason == "reserved_id"
+            names[m.id] = Misfit("reserved_id" if reserved else "prefix_overlap", exc)
+    found = {**misfits, **names}  # a name to change is said first: no newer version solves that
+    for plugin_id in sorted(found):
+        if plugin_id in SHIPPED_PLUGINS:
+            raise found[plugin_id].error
+    out = {
+        m.id: LeftOut(m.id, m.title, m.version, found[m.id].reason, str(found[m.id].error))
+        for m in manifests
+        if m.id in found
+    }
+    _add_dependants(out, manifests)
+    return tuple(out[i] for i in sorted(out))
+
+
+def _add_dependants(out: dict[str, LeftOut], manifests: Collection[PluginManifest]) -> None:
+    """Add every plugin of somebody else that needs one of `out`, nearest first, until no more is
+    found. Only a LEFT-OUT requirement counts: one that is not installed is reported as ever. One of
+    ours keeps running, without the plugin it asked for."""
+    waiting = {m.id: m for m in manifests if m.id not in out and m.id not in SHIPPED_PLUGINS}
+    while True:
+        level: dict[str, LeftOut] = {}
+        for plugin_id, m in sorted(waiting.items()):
+            needed = next((r for r in sorted(m.requires.features) if r in out), None)
+            if needed is None:
+                continue
+            cause = out[needed]
+            chain = (needed, *cause.chain)
+            root = out[chain[-1]]
+            level[plugin_id] = LeftOut(
+                plugin_id,
+                m.title,
+                m.version,
+                "requires_left_out",
+                f"plugin {plugin_id}: it needs {', which needs '.join(chain)},"
+                f" and that is left out. {root.message}",
+                chain,
+            )
+        if not level:
+            return
+        out.update(level)
+        for plugin_id in level:
+            del waiting[plugin_id]

@@ -3,11 +3,14 @@ import { useEffect, useState } from "react";
 import type { NotificationPrefs, NotifyType } from "../../api/types";
 import { formatFuture } from "../../lib/time";
 
-export const NOTIFY_TYPES: readonly NotifyType[] = ["new_ticket", "waiting_on_me", "comment_on_mine", "mention", "status_mine", "agent_done_question", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction"];
+export const NOTIFY_TYPES: readonly NotifyType[] = ["new_ticket", "waiting_on_me", "comment_on_mine", "mention", "status_mine", "agent_done_question", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction", "plugin_left_out"];
 /** CL-772: types only the owner can get (the server sends them to nobody else), so nobody else sees their switch. */
 export const OWNER_ONLY_TYPES: readonly NotifyType[] = ["coordinator_blocked", "access_restriction"];
-/** The switches a person sees: every type, minus the owner-only ones for anyone but the owner. */
-export const notifyTypesFor = (isOwner: boolean): readonly NotifyType[] => (isOwner ? NOTIFY_TYPES : NOTIFY_TYPES.filter((type) => !OWNER_ONLY_TYPES.includes(type)));
+/** CL-915: types only an admin can get. */
+export const ADMIN_ONLY_TYPES: readonly NotifyType[] = ["plugin_left_out"];
+/** The switches a person sees: every type, minus the owner-only ones for anyone but the owner and the admin-only ones for anyone but an admin. */
+export const notifyTypesFor = (isOwner: boolean, isAdmin: boolean): readonly NotifyType[] =>
+  NOTIFY_TYPES.filter((type) => (isOwner || !OWNER_ONLY_TYPES.includes(type)) && (isAdmin || !ADMIN_ONLY_TYPES.includes(type)));
 
 /** The end of do-not-disturb while it is running; it turns null by itself when the time passes. */
 export function useDndUntil(prefs: NotificationPrefs | undefined): Date | null {

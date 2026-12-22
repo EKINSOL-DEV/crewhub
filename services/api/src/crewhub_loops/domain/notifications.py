@@ -15,7 +15,7 @@ from typing import Any
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.notifications import NOTIFY_DEFAULTS, NOTIFY_TYPES, NotificationPrefs
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain.agent_access import is_owner
+from crewhub_loops.domain.agent_access import is_human_admin, is_owner
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.lanes import is_coordinators_lane
@@ -321,3 +321,17 @@ def owner_access_notices(
     if dnd is not None or not types.get(ACCESS_RESTRICTION):
         return set()
     return found
+
+
+PLUGIN_LEFT_OUT = "plugin_left_out"
+
+
+def admin_plugin_notices(db: Database, viewer: str, events: Sequence[sqlite3.Row]) -> set[int]:
+    """CL-915: the `seq`s of the `plugin.left_out` events, a ticketless notice for every human
+    admin with the type on and do-not-disturb off. Nothing is read unless the batch holds one."""
+    found = {int(e["seq"]) for e in events if e["type"] == "plugin.left_out"}
+    if not found or not is_human_admin(db, viewer):
+        return set()
+    with db.reading() as reader:  # the stream page holds the lock already (reentrant)
+        types, dnd = prefs_of(reader, viewer)
+    return found if dnd is None and types.get(PLUGIN_LEFT_OUT) else set()

@@ -1,6 +1,6 @@
 """A plugin whose name was free may not stop the server because a later version ships a built-in with an overlapping
 name (`release` and the built-in `release-report`). A genuine built-in WITHOUT tables is spared; every other overlap is
-refused as before. In memory: the real built-in packages, copied next to a plugin made here."""
+refused, or leaves out a plugin of somebody else that overlaps kept tables. In memory: the real built-in packages, copied next to a plugin made here."""
 
 import ast
 import json
@@ -215,11 +215,14 @@ def test_a_built_in_with_a_row_of_its_own_is_not_spared(
     tmp_path: Path, program: Path, db: Database, left: str, plugin_id: str, built_in: str
 ) -> None:
     keep(db, built_in)
-    if left == "present":
-        add(program, plugin_id, tables=True)
+    if (
+        left == "present"
+    ):  # the plugin is left out (CL-915), and the built-in stops the start itself:
+        add(program, plugin_id, tables=True)  # its package lacks the migration its row speaks of
+        assert refused(tmp_path, program, db) == "migration_refused"
     else:
         keep(db, plugin_id)
-    assert refused(tmp_path, program, db) == "prefix_overlap"
+        assert refused(tmp_path, program, db) == "prefix_overlap"
 
 
 @pytest.mark.parametrize("fault", ["a copied id", "a hash that does not match"])
@@ -261,7 +264,12 @@ def test_every_other_overlap_is_refused_as_before(
         keep(db, second)
     else:
         add(program, second, tables=state == "present with tables")
-    assert refused(tmp_path, program, db) == "prefix_overlap"
+    if state == "removed, row kept" and first in ("demo", "release"):  # not ours: left out (CL-915)
+        registry = load(tmp_path, program, db)
+        assert [(p.id, p.reason) for p in registry.left_out] == [(first, "prefix_overlap")]
+        assert first not in registry.installed
+    else:
+        assert refused(tmp_path, program, db) == "prefix_overlap"
 
 
 def test_migrations_that_cannot_be_read_count_as_migrations(
