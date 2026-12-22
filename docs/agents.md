@@ -538,7 +538,8 @@ your draft; after three tries the coordinator is told. A ghost suggestion or an 
   `crewhub deliveries settle --to NAME --before TIME` counts them and says what stays; the same line with the `--confirm N --code CODE` it shows settles exactly those,
   and refuses when the count or the notices are no longer the same (at most 500 at once). They end `obsolete` with `settled_without_delivery`, never as delivered, and this cannot be undone; the comments stay on their tickets. New tickets,
   assignments, planned and stalled tickets, chat messages, lane wakes and everything of a question card or made by an automation are never settled this way, nor an answer to what the
-  ticket waited on, also when it was written as an ordinary comment. A QUESTION that somebody wrote as an ordinary comment is an ordinary comment: save
+  ticket waited on, also when it was written as an ordinary comment, nor what a person wrote on a ticket after this agent asked a question there,
+  nor anything on a ticket that now waits on this agent. A QUESTION that somebody wrote as an ordinary comment is an ordinary comment: save
   `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay; in the ten minutes after its login came back
   nothing is settled.
 - A box that cannot be read (herdr failed, timed out, blank screen, unusable key) or a parser file that is present but broken counts like a

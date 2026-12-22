@@ -89,10 +89,10 @@ class RetryLaterResponse(Response):
 
 
 class SettleConfirm(Request):
-    """What the count said. Another count, or other notices with the same count: 409."""
+    """What the count said. Another count, other notices or a changed one: 409."""
 
     count: Annotated[int, Field(ge=1)]
-    code: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]
+    code: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
 
 
 class SettleRequest(Request):
@@ -109,7 +109,7 @@ class SettleResponse(Response):
     code: str  # stands for the agent, the moment and exactly these notices: for `confirm`
     limit: int  # the most that one confirmation settles
     settled: bool  # False: counted only, nothing changed
-    left: dict[str, int]  # the other waiting ticket notices, per kind; they are still delivered
+    left: dict[str, int]  # ticket notices that stay in the queue, per kind
     old_names: dict[str, int]  # ticket notices that wait under an old name of this agent; they stay
 
 

@@ -4438,6 +4438,8 @@ SETTLE_LEFT = {  # what stays, in words
     "being_delivered": "being delivered now",
     "newer": "newer than that time",
     "automation": "made by an automation",
+    "waits_on_agent": "on a ticket that waits on this agent",
+    "after_question": "written after a question of this agent",
 }
 
 
@@ -4470,7 +4472,7 @@ def cmd_deliveries_settle(api: Api, args: argparse.Namespace) -> int:
         elif got["count"]:
             said.append(f"This cannot be undone. To settle them:\n    {line} --confirm {got['count']} --code {got['code']}")
     kept = ", ".join(f"{n} {SETTLE_LEFT.get(kind, kind)}" for kind, n in sorted(got["left"].items())) or "none"
-    said.append(f"ticket notices still to be delivered: {kept} (chat messages and lane wakes are not counted)")
+    said.append(f"ticket notices that stay in the queue: {kept} (chat messages and lane wakes are not counted)")
     said += [f"{n} more under the old name {name}: they reach {args.to} too, and were not touched" for name, n in sorted(got["oldNames"].items())]
     emit(args, got, "\n".join(said))
     return EXIT_OK

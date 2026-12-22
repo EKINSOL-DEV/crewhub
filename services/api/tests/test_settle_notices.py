@@ -139,13 +139,22 @@ def test_only_the_counted_ordinary_comments_are_settled_and_nothing_says_deliver
         " WHERE comment_id = ?",
         min(old),
     )
+    on_you = ticket(client)
+    comment(client, on_you, "Your turn.")
+    write(client, "UPDATE tickets SET waiting_on_id = 'press-lead' WHERE key = ?", on_you)
     before = later()
     newer = comment(client, key)
     start = waiting(client)
 
     seen = settle(client, before).json()
     assert (seen["count"], seen["settled"]) == (2, False)
-    assert seen["left"] == {"new_ticket": 1, "newer": 1, "being_delivered": 1, "automation": 1}
+    assert seen["left"] == {
+        "new_ticket": 2,
+        "newer": 1,
+        "being_delivered": 1,
+        "automation": 1,
+        "waits_on_agent": 1,
+    }
     refused = settle(client, before, {**seen, "count": 3})
     assert refused.status_code == 409
     assert refused.json()["error"]["detail"] == {"count": 2}
@@ -193,6 +202,43 @@ def test_the_same_count_of_other_notices_and_more_than_the_limit_are_refused(
     assert (many["count"], many["limit"]) == (2, 1)
     assert settle(client, before, many).status_code == 409
     assert {one, two} <= {r["comment_id"] for r in waiting(client).values()}
+
+
+def test_a_comment_edited_after_the_count_or_a_notice_that_came_back_is_not_what_was_counted(
+    client: TestClient,
+) -> None:
+    key = ticket(client)
+    note = comment(client, key)
+    before = later()
+    seen = settle(client, before).json()
+    changed = {"bodyMarkdown": "Please stop the release."}
+    call(client, OWNER, "PATCH", f"/comments/{note}", changed)
+    assert settle(client, before, seen).status_code == 409
+    seen = settle(client, before).json()
+    write(client, "UPDATE deliveries SET attempts = 1 WHERE comment_id = ?", note)
+    assert settle(client, before, seen).status_code == 409
+    assert note in {r["comment_id"] for r in waiting(client).values()}
+    assert settle(client, "0999-01-01T00:00:00Z").status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("road", "question"),
+    [("progress", {"text": "Which?", "kind": "question"}), ("grill", {"questions": ["Which?"]})],
+)
+def test_what_a_person_writes_after_a_question_of_this_agent_stays_without_a_wait(
+    client: TestClient, road: str, question: dict[str, Any]
+) -> None:
+    key = ticket(client)
+    earlier = comment(client, key)
+    later()
+    call(client, LEAD, "POST", f"/tickets/{key}/{road}", question)
+    write(client, "UPDATE tickets SET waiting_on_id = NULL WHERE key = ?", key)
+    comment(client, key, "Blue.")
+    before = later()
+    seen = settle(client, before).json()
+    assert (seen["count"], seen["left"]) == (1, {"new_ticket": 1, "after_question": 1})
+    assert settle(client, before, seen).status_code == 200
+    assert earlier not in {r["comment_id"] for r in waiting(client).values()}
 
 
 def test_an_answer_stays_whatever_kind_of_question_it_answers(client: TestClient) -> None:

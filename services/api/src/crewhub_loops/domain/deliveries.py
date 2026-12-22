@@ -1539,7 +1539,7 @@ class Settlement:
     chosen: list[sqlite3.Row]
     left: dict[str, int]  # the other waiting TICKET notices, per kind (chat and lane wakes: unsaid)
     old_names: dict[str, int]  # what waits under an old name of this agent; it reaches it too
-    code: str  # stands for the agent, the moment and exactly these notices
+    code: str  # stands for the agent, the moment and exactly these notices, as they are now
 
 
 def _card_thread(reader: Reader, root_id: str, ticket_id: str) -> bool:
@@ -1564,14 +1564,18 @@ def _card_thread(reader: Reader, root_id: str, ticket_id: str) -> bool:
 def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Settlement:
     """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
     chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
-    automation made (it asks for work); a notice the postman has claimed (it may be typed right
-    now); anything made at or after `before`.
+    automation made (it asks for work); anything on a ticket that now waits on this agent; a notice
+    the postman has claimed (it may be typed right now); anything made at or after `before`.
 
     An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
     question had set it. It says so in the event right after the comment's own, in the same write
-    (`comments._in_progress_reply` and `_review_reply`)."""
+    (`comments._in_progress_reply` and `_review_reply`). A question can also set no wait (the ticket
+    waited on somebody else), and an answer can have a second part: so whatever a person writes on a
+    ticket after this agent asked a question there stays too."""
     if before > utcnow():
         raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
+    if before.year < 2020:  # a typing mistake; and a year below 1000 would compare wrongly as text
+        raise ApiError("validation_error", "`before` is before 2020", {"field": "before"})
     principal = get_principal(reader, recipient_id)
     if principal is None or principal["kind"] != "agent":
         raise ApiError("not_found", "No such agent")
@@ -1581,11 +1585,20 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
     left: dict[str, int] = {}
     card_threads: dict[str, bool] = {}  # each thread is looked at once
     for row in reader.query(
-        "SELECT d.*, c.root_id,"
+        "SELECT d.*, c.root_id, c.edited_at AS comment_edited_at,"
+        " t.waiting_on_id = d.recipient_id AS waited_on,"
+        " (writer.kind = 'user' AND (EXISTS (SELECT 1 FROM ticket_progress q"
+        " WHERE q.ticket_id = d.ticket_id AND q.agent_id = d.recipient_id"
+        " AND q.kind = 'question' AND q.created_at <= c.created_at)"
+        " OR EXISTS (SELECT 1 FROM ticket_grill g JOIN comments gq ON gq.id = g.question_comment_id"
+        " WHERE g.ticket_id = d.ticket_id AND g.asker_id = d.recipient_id"
+        " AND gq.created_at <= c.created_at))) AS after_question,"
         " json_extract(made.payload, '$.automation') IS NOT NULL AS automated,"
         " coalesce(after.ticket_id = d.ticket_id AND json_extract(after.payload, '$.reason')"
         " IN ('wait_reply', 'review_reply'), 0) AS answered"
         " FROM deliveries d LEFT JOIN comments c ON c.id = d.comment_id"
+        " LEFT JOIN tickets t ON t.id = d.ticket_id"
+        " LEFT JOIN principals writer ON writer.id = c.author_id"
         " LEFT JOIN events made ON made.seq = d.event_seq"
         " LEFT JOIN events after ON after.seq = d.event_seq + 1"
         " WHERE d.recipient_id = ? AND d.ticket_id IS NOT NULL"
@@ -1606,10 +1619,15 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
             root = str(row["root_id"])
             if root not in card_threads:
                 card_threads[root] = _card_thread(reader, root, str(row["ticket_id"]))
-            if not card_threads[root]:
+            if card_threads[root]:
+                kept = "question_or_answer"
+            elif row["waited_on"]:
+                kept = "waits_on_agent"
+            elif row["after_question"]:
+                kept = "after_question"
+            else:
                 chosen.append(row)
                 continue
-            kept = "question_or_answer"
         left[kept] = left.get(kept, 0) + 1
     old_names = {
         str(row["recipient_id"]): int(row["n"])
@@ -1621,8 +1639,11 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
         )
         if identity_migration.resolve_alias(reader, str(row["recipient_id"])) == recipient_id
     }
-    named = "\n".join([recipient_id, limit, *(str(row["id"]) for row in chosen)])
-    code = hashlib.sha256(named.encode()).hexdigest()[:8]
+    # with the state of each: a comment that was edited since, or a notice that was claimed and came
+    # back, is no longer what was counted
+    parts = ("id", "updated_at", "attempts", "comment_edited_at")
+    named = json.dumps([recipient_id, limit, [[row[part] for part in parts] for row in chosen]])
+    code = hashlib.sha256(named.encode()).hexdigest()[:16]
     return Settlement(chosen, left, old_names, code)
 
 
@@ -1646,8 +1667,8 @@ def settle_comment_notices(
                 "conflict",
                 f"The count is {n} now, not {count}: nothing was settled"
                 if count != n
-                else f"The count is still {n}, but these are not the notices that were counted:"
-                " nothing was settled",
+                else f"The count is still {n}, but the notices are not the same, or changed"
+                " since: nothing was settled",
                 {"count": n},
             )
         if n > SETTLE_LIMIT:
