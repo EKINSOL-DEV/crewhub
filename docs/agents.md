@@ -742,6 +742,8 @@ extra folder: /home/user/work/acme-assets  [missing]
   `--body-file -` with a heredoc for anything longer than a line; do not paste secrets, tokens or key paths.
   Put a `>` before every line of a quote. A reply without `>` is your own text, so it can notify people and set a wait.
   A reply indented by four or more spaces immediately after a quote keeps its list, heading or fence marker as text.
+  A name on that line can now send a notice even if the indentation used to make it code or part of the quote.
+  An indented `- @name Q:` there can notify the person but does not set a wait.
   Leave a blank line before an indented code block. A name in a comment posted by an automation sends no mention notification.
 - **Say who must act.** When a human has to decide or do something, the ticket's `waitingOn` names them, and it
   shows in their "waiting on me" list. Set it with `crewhub ticket wait REF --on owner` (or
