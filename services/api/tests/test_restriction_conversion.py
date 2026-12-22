@@ -18,18 +18,28 @@ REVISION = (
 
 
 @pytest.fixture
-def requester(project_db: Database) -> Database:
+def member(project_db: Database) -> Database:
     with project_db.write() as conn:
         conn.execute(
             "INSERT INTO principals (id,kind,display_name,created_at) VALUES ('pat','user','Pat','t')"
         )
         conn.execute("INSERT INTO users (principal_id,role,updated_at) VALUES ('pat','member','t')")
-        conn.execute("INSERT INTO restriction_events VALUES (1,'pat','set','mark','ada','t')")
         conn.execute(
             "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
             " VALUES ('pr_2','beta','BE','Beta','leader','t','t')"
         )
     return project_db
+
+
+def _restrict(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO restriction_events VALUES (1,'pat','set','mark','ada','t')")
+
+
+@pytest.fixture
+def requester(member: Database) -> Database:
+    _restrict(member)
+    return member
 
 
 def _seed(db: Database, second: str | None = "new_project") -> None:
@@ -135,3 +145,83 @@ def test_unseeded_conversion_still_clears_only_the_restriction(requester: Databa
     assert not result["revisions"] and not access.is_restricted(requester, "pat")
     assert not requester.query("SELECT 1 FROM project_access_revisions")
     assert not requester.query("SELECT 1 FROM project_roles")
+
+
+def _mark(db: Database, confirmation: str) -> dict[str, Any]:
+    return restriction.mark(
+        db, None, "pat", actor_id="ada", owner_user_id="ada", expected_hash=confirmation
+    )
+
+
+@pytest.mark.parametrize("change", ["disabled", "new_project", "revision"])
+def test_marking_rechecks_member_and_projects_even_without_live_roles(
+    member: Database, change: str
+) -> None:
+    if change == "revision":
+        with member.write() as conn:
+            conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+            for project in ("pr_1", "pr_2"):
+                conn.execute(REVISION, (project, 1, "seed1", "seed"))
+    before = restriction.preview_marking(member, "pat", "ada", "ada")
+    assert not before["projects"]
+    with member.write() as conn:
+        if change == "disabled":
+            conn.execute("UPDATE users SET disabled = 1 WHERE principal_id = 'pat'")
+        elif change == "new_project":
+            conn.execute(
+                "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
+                " VALUES ('pr_3','gamma','GA','Gamma','leader','t','t')"
+            )
+        else:
+            conn.execute(REVISION, ("pr_2", 2, "edit", "save"))
+    with pytest.raises(ApiError) as error:
+        _mark(member, before["hash"])
+    assert (error.value.status, error.value.code) == (409, "stale")
+    assert not access.is_restricted(member, "pat")
+    assert not member.query("SELECT 1 FROM restriction_events")
+    assert not member.query("SELECT 1 FROM events")
+    assert not member.query("SELECT 1 FROM audit_entries")
+    after = restriction.preview_marking(member, "pat", "ada", "ada")
+    assert not after["projects"] and _mark(member, after["hash"])["seq"] == 1
+
+
+def test_disabling_the_requester_invalidates_conversion(requester: Database) -> None:
+    _seed(requester)
+    before = _preview(requester, CHOSEN)
+    with requester.write() as conn:
+        conn.execute("UPDATE users SET disabled = 1 WHERE principal_id = 'pat'")
+    with pytest.raises(ApiError) as error:
+        _convert(requester, CHOSEN, before["hash"])
+    assert (error.value.status, error.value.code) == (409, "stale")
+    _unchanged(requester)
+    assert _convert(requester, CHOSEN, _preview(requester, CHOSEN)["hash"])["seq"] == 2
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_conversion_never_restores_a_surviving_ordinary_grant(
+    member: Database, ended: bool
+) -> None:
+    with member.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+        for project in ("pr_1", "pr_2"):
+            conn.execute(REVISION, (project, 1, "seed1", "seed"))
+        conn.execute("INSERT INTO project_roles VALUES ('pr_1','pat','viewer','admin',1,NULL)")
+        if ended:
+            conn.execute(REVISION, ("pr_1", 2, "mark", "marking"))
+            conn.execute("UPDATE project_roles SET to_rev = 2 WHERE principal_id = 'pat'")
+    _restrict(member)
+    if ended:
+        assert _convert(member, (), _preview(member, ())["hash"])["seq"] == 2
+        assert not access.live_roles(member, "pr_1")
+        return
+    with pytest.raises(ApiError) as preview:
+        _preview(member, ())
+    assert (preview.value.status, preview.value.code) == (409, "conflict")
+    with pytest.raises(ApiError) as confirmation:
+        _convert(member, (), "obsolete")
+    assert (confirmation.value.status, confirmation.value.code) == (409, "conflict")
+    assert access.is_restricted(member, "pat") and access.restriction_seq(member, "pat") == 1
+    assert access.live_roles(member, "pr_1") == [access.RoleRow("pat", "viewer", "admin", 1)]
+    assert not member.query("SELECT 1 FROM project_access_revisions WHERE revision > 1")
+    assert not member.query("SELECT 1 FROM events")
+    assert not member.query("SELECT 1 FROM audit_entries")

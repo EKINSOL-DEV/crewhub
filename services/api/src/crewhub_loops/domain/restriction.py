@@ -92,7 +92,7 @@ def _target(reader: Reader, principal_id: str, actor_id: str, owner_user_id: str
     disabled after the request was authenticated is refused there (as `user_access` does)."""
     require_human_admin(reader, actor_id)
     row = reader.query_one(
-        "SELECT p.id, p.display_name, u.role FROM users u JOIN principals p"
+        "SELECT p.id, p.display_name, u.role, u.disabled FROM users u JOIN principals p"
         " ON p.id = u.principal_id WHERE p.id = ?",
         (principal_id,),
     )
@@ -149,11 +149,18 @@ def _outstanding(reader: Reader, principal_id: str) -> dict[str, Any]:
     return {"assigned": listed("assignee_id"), "waitingOn": listed("waiting_on_id")}
 
 
-def _hash(reader: Reader, body: dict[str, Any]) -> str:
-    """The preview's hash: its body plus the person's newest restriction-event seq, so a preview
-    taken before a whole restrict/convert cycle never confirms after it (the body alone can be the
-    same again)."""
-    hashed = {**body, "restrictionSeq": project_access.restriction_seq(reader, body["principalId"])}
+def _hash(reader: Reader, body: dict[str, Any], disabled: bool, projects: list[Any]) -> str:
+    """Bind the account state and all project revisions, including projects omitted from the
+    marking summary. The newest restriction event distinguishes a completed restrict/convert
+    cycle even when the visible summary is the same again."""
+    hashed = {
+        **body,
+        "disabled": disabled,
+        "restrictionSeq": project_access.restriction_seq(reader, body["principalId"]),
+    }
+    # Conversion already lists every project and revision. Marking shows only affected rows.
+    if body["kind"] == "marking":
+        hashed["revisions"] = [(p["id"], p["revision"]) for p in projects]
     return hashlib.sha256(
         json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -170,6 +177,7 @@ def preview_marking(
         raise ApiError("conflict", "This person is restricted already", status=409)
     state = project_access.access_state(reader)
     live = _live_rows(reader, principal_id)
+    all_projects = _projects(reader)
     projects = [
         {
             "projectId": p["id"],
@@ -178,7 +186,7 @@ def preview_marking(
             "revision": int(p["revision"]),
             "ending": [{"role": role, "source": source} for role, source in live[p["id"]]],
         }
-        for p in _projects(reader)
+        for p in all_projects
         if p["id"] in live
     ]
     body: dict[str, Any] = {
@@ -189,7 +197,7 @@ def preview_marking(
         "projects": projects,
         "outstanding": _outstanding(reader, principal_id),
     }
-    return {**body, "hash": _hash(reader, body)}
+    return {**body, "hash": _hash(reader, body, bool(person["disabled"]), all_projects)}
 
 
 def preview_conversion(
@@ -233,6 +241,10 @@ def preview_conversion(
             {"state": state},
         )
     live = _live_rows(reader, principal_id)
+    # A restriction blocks new ordinary roles. A surviving older grant must never silently
+    # become effective when the restriction ends, even on a conversion with no chosen roles.
+    if any(role != INTAKE_ROLE for rows in live.values() for role, _ in rows):
+        raise ApiError("conflict", "A restricted person still has an ordinary role", status=409)
     body: dict[str, Any] = {
         "kind": "conversion",
         "principalId": principal_id,
@@ -245,9 +257,7 @@ def preview_conversion(
                 "name": p["name"],
                 "revision": int(p["revision"]),
                 "ending": [
-                    {"role": role, "source": source}
-                    for role, source in live.get(p["id"], [])
-                    if role == INTAKE_ROLE
+                    {"role": role, "source": source} for role, source in live.get(p["id"], [])
                 ],
                 "granting": sorted(chosen.get(p["id"], ())),
                 "visible": True,
@@ -255,7 +265,7 @@ def preview_conversion(
             for p in projects
         ],
     }
-    return {**body, "hash": _hash(reader, body)}
+    return {**body, "hash": _hash(reader, body, bool(person["disabled"]), projects)}
 
 
 def _revise(

@@ -126,6 +126,7 @@ def _projects(
     projects = reader.query(
         "SELECT p.id, p.slug, p.lead_id, p.archived_at IS NOT NULL AS archived,"
         " EXISTS (SELECT 1 FROM principals WHERE id = p.lead_id AND kind = 'agent') AS agent,"
+        " max(CASE WHEN r.revision = 1 THEN r.plan_kind END) AS initial_kind,"
         " max(r.revision) AS latest, count(r.revision) AS revisions"
         " FROM projects p LEFT JOIN project_access_revisions r ON r.project_id = p.id"
         " GROUP BY p.id ORDER BY p.id"
@@ -163,7 +164,12 @@ def _projects(
     for project in projects:
         pid = str(project["id"])
         revision = project["latest"]
-        if (revision is None) != (state == "unseeded") or (revision or 0) != project["revisions"]:
+        # As in a conversion preview, only the seed or project creation can initialize access.
+        if (
+            (revision is None) != (state == "unseeded")
+            or (revision or 0) != project["revisions"]
+            or (revision is not None and project["initial_kind"] not in ("seed", "new_project"))
+        ):
             raise ValueError("Missing or inconsistent project access revisions")
         if not project["agent"]:
             raise ValueError("Missing or inconsistent project lead")
