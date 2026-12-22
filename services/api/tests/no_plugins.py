@@ -14,6 +14,7 @@ from pathlib import Path
 # checks less. So each such module keeps the real plugins. `test_no_plugins.py` fails when a module that reads like a walk (`WALK`) is on neither list.
 NEEDS_PLUGINS: frozenset[str] = frozenset(
     {
+        "test_release_report_candidate",  # check the SDK package and the router left after registration is refused
         "test_every_get_route",  # every GET route of the app
         "test_permission_parity",  # CL-850: the statuses are proved against every route of the built app, a plugin's too
         "test_remotes_removed",  # CL-737: every mounted route of the app, a plugin's too: none is a remote one
