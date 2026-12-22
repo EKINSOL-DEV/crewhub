@@ -1,8 +1,10 @@
 """CL-926: a checked copy of the database before a migration changes it.
 
-Something will migrate (the program, or a plugin that already has tables here), so copy. The copy
-is made inside the write lock of the migration (`db/migrate.py`, `before`), so nobody writes between
-the two. The signed service, the desktop app and a deploy that makes its own backup do without it.
+Something will migrate (the program, or a plugin that already has tables here), so copy. For the
+program that happens inside the write lock of the migration (`db/migrate.py`, `before`): nobody
+writes between the two. A plugin migrates later, in the loader: until then only the owner lock and
+"nothing listens yet" keep others out. The signed service, the desktop app and a deploy that makes
+its own backup do without it.
 
 The copies of an update that has not ended, `before-<n>-<step>-<UTC>.db`, are one set. It is closed
 when the server has really started, plugins included; the last two sets stay. The program never says
@@ -63,7 +65,8 @@ def wanted(settings: Settings) -> bool:
 
 def plugins_wait(conn: sqlite3.Connection, directory: Path) -> bool:
     """Whether a plugin with tables here brings more migrations than were applied. The loader runs
-    them, after its checks, as ever. A folder that it refuses is the loader's to name."""
+    them, after its checks, as ever. A folder that it refuses is the loader's to name. A migration
+    file with a wrong name counts as waiting: another plugin can migrate before the loader does."""
     from crewhub_loops.plugins import loader  # noqa: PLC0415 - only when there is a database
     from crewhub_loops.plugins.check import read_kept  # noqa: PLC0415
 
@@ -77,8 +80,10 @@ def plugins_wait(conn: sqlite3.Connection, directory: Path) -> bool:
             len(discover(folder / "migrations")) > applied.get(m.id, sys.maxsize)
             for folder, m in found
         )
-    except (PluginError, ValueError):
+    except PluginError:
         return False
+    except ValueError:
+        return True
 
 
 def is_pending(conn: sqlite3.Connection, plugins: Path) -> bool:
@@ -136,7 +141,9 @@ State = tuple[int, list[tuple[str, int]], list[tuple[str, int]]]
 def _state(copy: Path) -> State | None:
     """The program's version, each plugin's, and the counters. None: it cannot be read."""
     try:
-        with closing(sqlite3.connect(f"{copy.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+        with closing(
+            sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        ) as conn:
             return _state_of(conn)
     except sqlite3.Error:
         return None
@@ -217,8 +224,9 @@ def say_copies(settings: Settings) -> None:
 def is_due(settings: Settings) -> bool:
     """Whether something of an existing database waits for this step. Read-only. When only a plugin
     waits, a copy in the open set is enough if nobody has worked since: the plugins and the counters
-    are as they are now (most work moves a counter; work in a plugin alone may not). The step before
-    this start made it, or a start that failed. launchd gives a start 60 seconds: not made again."""
+    are as they are now. (An event moves a counter; a change without one, as in a plugin's own
+    tables, does not.) The step before this start made it, or a start that failed. launchd gives a
+    start 60 seconds: it is not made again."""
     from crewhub_loops.plugins import loader  # noqa: PLC0415
 
     if not settings.db_path.is_file():

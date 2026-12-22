@@ -245,6 +245,25 @@ def test_a_plugin_alone_gets_one_copy_and_a_new_one_when_somebody_worked_since(
     assert not migration_copy.is_due(current)
 
 
+def test_a_plugin_that_cannot_be_judged_does_not_cost_another_its_copy(current: Settings) -> None:
+    (current.plugins_dir / "notes/migrations/oops.sql").write_text("a name that is no number")
+    step(current)
+    assert len(copies(current)) == 1
+
+
+def test_a_relative_state_folder_updates_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings, steps = Settings(state_dir=Path("state")), tmp_path / "steps"
+    settings.state_dir.mkdir(mode=0o700)
+    steps.mkdir()
+    for number in (1, 2):
+        (steps / f"00{number}_a.sql").write_text(f"CREATE TABLE a{number} (x);")
+        assert upgrade(settings, steps) == number
+    assert len(copies(settings)) == 1
+
+
 STARTS = 3  # at the third one the copy from before the update was gone
 
 
