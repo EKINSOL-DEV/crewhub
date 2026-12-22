@@ -584,7 +584,7 @@ def publish_release(
 
         written = release_report_after_publish(tx, release_id)
         if pending is not None:
-            pending.written = written
+            pending.capture(written)
         return get_release(tx, release_id)
 
 

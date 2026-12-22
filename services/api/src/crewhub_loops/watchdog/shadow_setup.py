@@ -152,6 +152,8 @@ class _ReportComparison:
         self._source = source
         self._lock = threading.Lock()
         self._tainted = False
+        self._recorded = 0  # acknowledged outcomes and taints on this boot
+        self._writing = False  # an interruption during reconciliation forbids any replay
         self._timely: bool | None = None  # set once the stop transaction commits
         self._results: list[ev.Result] = []
         self._skips: Counter[tuple[str, str]] = Counter()
@@ -204,6 +206,8 @@ class _ReportComparison:
             self._lock.release()
 
     def _drain(self) -> int | None:
+        if self._writing:
+            return None
         if not (self._results or self._skips):
             self._compare_batch()
         total = len(self._results) + self._skips.total()
@@ -233,14 +237,28 @@ class _ReportComparison:
             self._in_time()
             if self._drain() is None or self._tainted:
                 return False
+            expected = self._source.expected
+            if expected != self._recorded:
+                # A callback or a dequeued batch disappeared before it could be counted.
+                self._blocked("worker_failed")
+                self._flush()
+                return False
             self._in_time()
             if not self._flush(stopping=True):
                 return False
-            # A committed stop proves the drain. If COMMIT itself overran the
-            # deadline, disqualify that boot without replaying any comparisons.
+            # The stop itself may have committed too late. Leave it unconfirmed until
+            # a separate write attests to that stop after checking the original deadline.
             self._timely = False
-            self._timely = self._in_time()
-            return self._timely
+            self._in_time()
+            if not self._db.lock.acquire(blocking=False):
+                self._blocked("write_busy")
+                return False
+            try:
+                ev.confirm_report_drain(self._db, self._boot, expected, self._in_time)
+            finally:
+                self._db.lock.release()
+            self._timely = True
+            return True
         except Exception:  # noqa: BLE001 - a failed clock or missed deadline ends the attempt
             self._blocked("stopped_early")
             if self._timely is False:
@@ -260,12 +278,25 @@ class _ReportComparison:
             raise TimeoutError
         return True
 
+    def _unchanged(self) -> bool:
+        """Only retry an unacknowledged write if the prior durable totals still match."""
+        try:
+            progress = ev.report_progress(self._db, self._boot)
+        except Exception:  # noqa: BLE001 - an uncertain outcome cannot be replayed
+            return False
+        return progress.outcomes + progress.taints == self._recorded and progress.stopped == (
+            self._timely is not None
+        )
+
     def _flush(self, *, stopping: bool = False) -> bool:
+        if self._writing:
+            return False
         receipt = ev.BatchReceipt()
         if not self._db.lock.acquire(blocking=False):
             self._blocked("write_busy")
             return False
         try:
+            self._writing = True
             ev.record_batch(
                 self._db,
                 self._boot,
@@ -278,23 +309,29 @@ class _ReportComparison:
                 receipt=receipt,
             )
         except BaseException as exc:
-            if receipt.committed:
-                # The commit completed before control returned. Never replay it.
+            if receipt.committed or not self._unchanged():
+                # COMMIT may have preceded an interrupted receipt. Abandon this
+                # batch even if its durable state cannot be read.
                 self._acknowledge()
+                self._tainted = True
                 if stopping:
                     self._timely = False
                 self._blocked("worker_failed")
             else:
                 self._blocked("write_failed")
+            self._writing = False
             if not isinstance(exc, Exception):
                 raise
             return False
+        else:
+            self._acknowledge()
+            self._writing = False
+            return True
         finally:
             self._db.lock.release()
-        self._acknowledge()
-        return True
 
     def _acknowledge(self) -> None:
+        self._recorded += len(self._results) + self._skips.total() + len(self._taints)
         self._tainted |= bool(self._taints)
         self._results.clear()
         self._skips.clear()

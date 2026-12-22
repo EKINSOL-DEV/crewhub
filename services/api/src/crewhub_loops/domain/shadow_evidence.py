@@ -141,6 +141,74 @@ def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
         raise RuntimeError("Incomplete shadow evidence")
 
 
+@dataclass(frozen=True)
+class ReportProgress:
+    """One report boot. Its counters and taints only grow and its stop is set once."""
+
+    stopped: bool
+    confirmed: int | None
+    outcomes: int
+    compared: int
+    taints: int
+
+    def matches(self, expected: int) -> bool:
+        return self.stopped and not self.taints and self.outcomes == self.compared == expected
+
+
+def report_progress(reader: Reader, boot_id: int) -> ReportProgress:
+    """One snapshot, including every outcome even if its label is unknown."""
+    row = reader.query_one(
+        "SELECT b.stopped_at, b.report_confirmed_count,"
+        " COALESCE(SUM(s.count), 0) AS outcomes,"
+        " COALESCE(SUM(CASE WHEN s.feature_id = b.feature_id"
+        " AND s.hook = 'compose_release_report' AND s.kind IN ('full', 'keys_only')"
+        " AND s.outcome IN ('equal', 'differ') THEN s.count ELSE 0 END), 0) AS compared,"
+        " (SELECT COUNT(*) FROM builtin_shadow_taints WHERE boot_id = b.boot_id) AS taints"
+        " FROM builtin_shadow_boots b LEFT JOIN builtin_shadow s ON s.boot_id = b.boot_id"
+        " WHERE b.boot_id = ? AND b.feature_id = 'release-report' GROUP BY b.boot_id",
+        (boot_id,),
+    )
+    if row is None:
+        raise ValueError("No report boot")
+    return ReportProgress(
+        row["stopped_at"] is not None,
+        row["report_confirmed_count"],
+        row["outcomes"],
+        row["compared"],
+        row["taints"],
+    )
+
+
+def confirm_report_drain(
+    db: Database, boot_id: int, expected: int, in_time: Callable[[], bool]
+) -> None:
+    """Attest to a completed stop after checking its deadline and admitted count."""
+    committed = _Commit()
+    with write_tx(db, after_commit=committed) as tx:
+        progress = report_progress(tx, boot_id)
+        if not progress.matches(expected) or not in_time():
+            raise RuntimeError("Unconfirmed report drain")
+        changed = tx.execute(
+            "UPDATE builtin_shadow_boots SET report_confirmed_count = ?"
+            " WHERE boot_id = ? AND feature_id = 'release-report'"
+            " AND stopped_at IS NOT NULL AND report_confirmed_count IS NULL",
+            (expected, boot_id),
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("Report confirmation refused")
+    if not committed.done:
+        raise RuntimeError("Report confirmation did not commit")
+
+
+def report_drain_confirmed(reader: Reader, boot_id: int) -> bool:
+    """Proof of a timely drain only. No claim about agreement, coverage or switching."""
+    try:
+        progress = report_progress(reader, boot_id)
+        return progress.confirmed is not None and progress.matches(progress.confirmed)
+    except Exception:  # noqa: BLE001 - a missing boot or unreadable evidence proves nothing
+        return False
+
+
 def today() -> str:
     """The UTC day now (what a caller captures at the moment of an event)."""
     return now_iso()[:10]

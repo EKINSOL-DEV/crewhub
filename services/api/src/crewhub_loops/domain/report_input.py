@@ -53,6 +53,7 @@ class ReportInput:
         self._claimed = False
         self._sampled = False
         self._active = 0
+        self._expected = 0
         self._cutoff: float | None = None
 
     def seal(self, deadline: float) -> bool:
@@ -68,6 +69,12 @@ class ReportInput:
     def deadline(self) -> float:
         with self._lock:
             return float("inf") if self._cutoff is None else self._cutoff
+
+    @property
+    def expected(self) -> int:
+        """Stable after sealing, including samples lost before the consumer could see them."""
+        with self._lock:
+            return self._expected
 
     def close(self) -> None:
         """Stop accepting offers, leaving committed samples available to drain."""
@@ -143,6 +150,17 @@ class Pending:
         self._db = db
         self._target = target
         self.written: WrittenReport | None = None
+
+    def capture(self, written: WrittenReport | None) -> None:
+        """Register a saved variant inside the transaction, before the callback can be lost.
+
+        A rollback and a missing callback can look alike to the observer. An unmatched
+        reservation disqualifies the run, without ever offering uncommitted data.
+        """
+        if written is not None:
+            with self._target._lock:
+                self._target._expected += 1
+            self.written = written
 
     def __call__(self) -> None:
         written, self.written = self.written, None

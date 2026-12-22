@@ -850,7 +850,7 @@ def retry_due_release_report(
         else:
             written = _write_publication(tx, facts)
             if pending is not None:
-                pending.written = written
+                pending.capture(written)
         return True
 
 
