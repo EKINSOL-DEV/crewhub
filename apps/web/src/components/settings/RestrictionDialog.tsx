@@ -23,8 +23,10 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   const convert = useConvert();
   const preview = kind === "marking" ? markPreview : convertPreview;
   const confirm = kind === "marking" ? restrict : convert;
-  const [plan, setPlan] = useState<RestrictionPreviewResponse | null>(null);
+  const [response, setResponse] = useState<RestrictionPreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only describe or submit a preview for this person, operation and known account state.
+  const matchingPreview = () => response && response.principalId === user.id && response.kind === kind && typeof response.disabled === "boolean" ? response : null;
   /* The server's code as one of the app's sentences (`error.<code>`), never its English message. */
   const sentence = (e: unknown) => {
     const key = e instanceof ApiError && e.code !== "network" ? `error.${e.code}` : "";
@@ -33,10 +35,10 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   };
   const [checking, setChecking] = useState(true);
   const load = () => {
-    setPlan(null);
+    setResponse(null);
     setChecking(true);
     preview.mutate(user.id, {
-      onSuccess: setPlan,
+      onSuccess: setResponse,
       onError: (e) => setError(sentence(e)),
       onSettled: () => setChecking(false),
     });
@@ -44,13 +46,14 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   // eslint-disable-next-line react-hooks/exhaustive-deps -- one preview when the dialog opens
   useEffect(load, []);
   const go = () => {
-    if (!plan) return;
+    const current = matchingPreview();
+    if (!current || confirm.isPending) return;
     setError(null);
     confirm.mutate(
-      { id: user.id, hash: plan.hash },
+      { id: current.principalId, hash: current.hash },
       {
         onSuccess: () => {
-          toast(t(kind === "marking" ? "restriction.done.marking" : "restriction.done.conversion", { name: user.displayName }));
+          toast(t(kind === "marking" ? "restriction.done.marking" : "restriction.done.conversion", { name: current.displayName }));
           onClose();
         },
         onError: (e) => {
@@ -62,19 +65,25 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
       },
     );
   };
+  const plan = matchingPreview();
+  const message = response && !plan ? t("restriction.err.other") : error;
+  const action = t(kind === "marking" ? "restriction.go.marking" : "restriction.go.conversion");
+  const title = plan ? t(kind === "marking" ? "restriction.title.marking" : "restriction.title.conversion", { name: plan.displayName }) : action;
   const ending = (plan?.projects ?? []).filter((p) => p.ending.length > 0);
   const out = plan?.outstanding;
   return (
     <dialog {...dialog} className="card-dialog" aria-labelledby={titleId} data-testid="restriction-dialog">
       <Card>
-        <Card.Header title={t(kind === "marking" ? "restriction.title.marking" : "restriction.title.conversion", { name: user.displayName })} titleId={titleId} />
+        <Card.Header title={title} titleId={titleId} />
         <Card.Body>
           <div className="stack">
-            <p className="muted">{t(kind === "marking" ? "restriction.what.marking" : "restriction.what.conversion")}</p>
             {plan === null ? (
               checking ? <p className="muted">{t("restriction.checking")}</p> : null
             ) : (
               <div className="stack" data-testid="restriction-plan">
+                <p className="muted">{plan.disabled
+                  ? t(kind === "marking" ? "restriction.disabled.marking" : "restriction.disabled.conversion")
+                  : t(kind === "marking" ? "restriction.what.marking" : "restriction.what.conversion")}</p>
                 {plan.state === "unseeded" ? <p>{t(kind === "marking" ? "restriction.unseeded.marking" : "restriction.unseeded.conversion")}</p> : null}
                 {ending.length > 0 ? (
                   <section>
@@ -82,7 +91,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
                     <ul>{ending.map((p) => <li key={p.projectId}>{p.name}: {p.ending.map((e) => t(`accessRole.${e.role}`)).join(", ")}</li>)}</ul>
                   </section>
                 ) : null}
-                {kind === "conversion" ? <p>{t("restriction.visible", { count: plan.projects.length })}</p> : null}
+                {kind === "conversion" ? <p>{t(plan.disabled ? "restriction.visible.disabled" : "restriction.visible", { count: plan.projects.length })}</p> : null}
                 {out && out.assigned.count + out.waitingOn.count > 0 ? (
                   <section data-testid="restriction-outstanding">
                     <h3 className="help-group-title">{t("restriction.outstanding")}</h3>
@@ -92,13 +101,13 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
                 ) : null}
               </div>
             )}
-            {error ? <p role="alert" data-testid="restriction-error">{error}</p> : null}
+            {message ? <p role="alert" data-testid="restriction-error">{message}</p> : null}
           </div>
         </Card.Body>
         <Card.Footer>
           <div className="cluster">
             <Button variant={kind === "marking" ? "danger" : "primary"} disabled={plan === null || confirm.isPending} onClick={go} data-testid="restriction-go">
-              {t(kind === "marking" ? "restriction.go.marking" : "restriction.go.conversion")}
+              {action}
             </Button>
             <Button onClick={onClose}>{t("common.cancel")}</Button>
           </div>

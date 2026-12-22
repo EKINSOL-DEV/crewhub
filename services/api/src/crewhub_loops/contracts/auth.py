@@ -162,6 +162,7 @@ class RestrictionPreviewResponse(Response):
     kind: Literal["marking", "conversion"]
     principal_id: str
     display_name: str
+    disabled: bool
     state: Literal["unseeded", "seeded", "active"]
     projects: list[RestrictionPreviewProject]
     outstanding: Outstanding | None = None  # a marking only

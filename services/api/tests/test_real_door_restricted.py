@@ -232,3 +232,32 @@ def test_a_queued_notification_to_a_person_marked_since_is_dropped(real_door: An
         claim_notification(real_door.db, "nt-1")
     assert "restricted" in refused.value.message
     assert real_door.db.query_one("SELECT 1 FROM notifications WHERE id = 'nt-1'") is None
+
+
+def test_restriction_previews_show_the_current_name_and_disabled_state(real_door: Any) -> None:
+    origin = {"origin": real_door.origin}
+    admin = real_door.session(OWNER_ID)
+    real_door.session("rosa", role="member")
+    path = "/api/users/rosa"
+    first = admin.post(f"{path}/restriction/preview", headers=origin).json()
+    assert first["disabled"] is False
+    changed = admin.patch(path, json={"displayName": "Rosa P.", "disabled": True}, headers=origin)
+    assert changed.status_code == 200
+    stale = admin.post(f"{path}/restriction", json={"hash": first["hash"]}, headers=origin)
+    assert (stale.status_code, stale.json()["error"]["code"]) == (409, "stale")
+    fresh = admin.post(f"{path}/restriction/preview", headers=origin).json()
+    assert (fresh["displayName"], fresh["disabled"]) == ("Rosa P.", True)
+    assert (
+        admin.post(f"{path}/restriction", json={"hash": fresh["hash"]}, headers=origin).status_code
+        == 200
+    )
+    back = admin.post(f"{path}/conversion/preview", json={"roles": []}, headers=origin).json()
+    assert (back["displayName"], back["disabled"]) == ("Rosa P.", True)
+    assert (
+        admin.post(
+            f"{path}/conversion", json={"roles": [], "hash": back["hash"]}, headers=origin
+        ).status_code
+        == 200
+    )
+    again = admin.post(f"{path}/restriction/preview", headers=origin).json()
+    assert again["disabled"] is True
