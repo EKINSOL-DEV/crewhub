@@ -2,9 +2,10 @@
 
 Something will migrate (the program, or a plugin that already has tables here), so copy. For the
 program that happens inside the write lock of the migration (`db/migrate.py`, `before`): nobody
-writes between the two. A plugin migrates later, in the loader: until then only the owner lock and
-"nothing listens yet" keep others out. The signed service, the desktop app and a deploy that makes
-its own backup do without it.
+writes between the two. A plugin migrates later, in the loader: until then the owner lock keeps
+another server out, and nothing listens yet. `crewhub users` and `crewhub setup-code` take no lock:
+the guide says to stop them. The signed service, the desktop app and a deploy that makes its own
+backup do without it.
 
 The copies of an update that has not ended, `before-<n>-<step>-<UTC>.db`, are one set. It is closed
 when the server has really started, plugins included; the last two sets stay. The program never says
