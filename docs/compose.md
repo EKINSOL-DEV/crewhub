@@ -125,7 +125,8 @@ database first and checks the copy. Nothing changes before the copy is good.
 - **Time:** for 1 GB about ten seconds, for 5 GB more than a minute, on a fast disk. The container
   may use 1 GB of memory, so a larger database takes longer: 3 GB took one to two minutes.
 
-**A large database:** the API answers only when the copy and the migration are done. `up` waits for
+**A large database:** the API answers only when the copy and the migration are done. Its log says how
+large the database is when the copy begins, and how many seconds it took. `up` waits for
 it, up to 15 minutes, and then starts the web app. Takes it longer, then `up` ends with an error, but
 the API goes on: when it is healthy, give the command of step 4 again. You can also migrate first,
 with crewhub stopped, and then start it:

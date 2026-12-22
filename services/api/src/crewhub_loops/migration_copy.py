@@ -9,6 +9,7 @@ import logging
 import shutil
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,7 +80,8 @@ def is_pending(conn: sqlite3.Connection, plugins: Path) -> bool:
     return 0 < have and (have < len(discover()) or bool(plugins_to_migrate(conn, plugins)))
 
 
-def refuse_without_room(database: Path, folder: Path, *, extra: int = 0) -> None:
+def refuse_without_room(database: Path, folder: Path, *, extra: int = 0) -> int:
+    """The size of the database in bytes, or a refusal."""
     wal = database.with_name(database.name + "-wal")
     data = database.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
     need, free = 2 * data + MARGIN + extra, shutil.disk_usage(folder).free
@@ -89,14 +91,17 @@ def refuse_without_room(database: Path, folder: Path, *, extra: int = 0) -> None
             f" needed, {free >> 20} MB free in {folder}. Nothing was changed. Make room and start"
             f" again. {WAY_BACK}"
         )
+    return data
 
 
 def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> Path:
     """The checked copy `before-<what>-<UTC>.db`. The caller holds the write lock of `database`."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     (folder / checked_copy.TMP).unlink(missing_ok=True)  # half a copy would take the room it needs
-    refuse_without_room(database, folder)
-    log.info("migrations: copying the database first; a large one can take minutes")
+    size = refuse_without_room(database, folder)
+    shown = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.1f} MB"
+    log.info("migrations: copying the database first, %s; this can take minutes", shown)
+    began = time.monotonic()
     name = f"before-{what}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.db"
     try:
         final = checked_copy.copy(
@@ -111,7 +116,8 @@ def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> P
         ) from None
     if final.name != name:
         log.warning("migrations: the database was damaged already. The risk: %s", RISK)
-    log.info("migrations: the database is copied to %s", final)
+    seconds = time.monotonic() - began
+    log.info("migrations: the database is copied and checked in %.0f s: %s", seconds, final)
     # only good copies count, and the new one is among them
     good = sorted(folder.glob("before-*.db"), key=lambda p: p.name.rsplit("-", 1)[1])
     for old in good[:-KEEP]:

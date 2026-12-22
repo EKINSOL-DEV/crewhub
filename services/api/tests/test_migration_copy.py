@@ -63,8 +63,9 @@ def damage(database: Path) -> None:
 
 
 def test_the_copy_is_whole_and_nobody_writes_between_it_and_the_migration(
-    old: tuple[Settings, Path], monkeypatch: pytest.MonkeyPatch
+    old: tuple[Settings, Path], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO)  # with Docker somebody sees only "starting" for minutes
     settings, steps = old
     make = migration_copy.make
 
@@ -80,6 +81,8 @@ def test_the_copy_is_whole_and_nobody_writes_between_it_and_the_migration(
     assert upgrade(settings, steps) == 2
     (name,) = copies(settings)
     assert name.startswith("before-migration-1-to-2-")
+    assert "copying the database first, 0.0 MB; this can take minutes" in caplog.text
+    assert "the database is copied and checked in 0 s: " in caplog.text
     copy = settings.state_dir / "backup" / name
     assert copy.stat().st_mode & 0o777 == 0o600
     conn = sqlite3.connect(copy)
