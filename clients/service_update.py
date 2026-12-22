@@ -666,12 +666,11 @@ UNTOUCHED = "The old release and its data were not touched."  # not "still runs"
 
 def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
     """CL-915: ask the NEW release, with its own python, which plugin it would not run, while the old one still serves. It reads the live database read-only and runs no plugin. Anything
-    but a clean answer refuses the update: after the migration there is no way back but a restore. No database yet: nothing is kept, so there is nothing to clash with.
+    but a clean answer refuses the update: after the migration there is no way back but a restore. No database yet: nothing is kept, and the plugins themselves are still judged.
     `-I -B`: the caller's environment does not count, and nothing is written into the release (its tree was hashed)."""
     dbfile = lay.xs / "state" / "crewhub.db"
-    if not deps.fs.exists(dbfile):
-        return
-    argv = [str(release / ".venv" / "bin" / "python"), "-I", "-B", "-m", "crewhub_loops.plugins.check", "--no-offer", "--plugins", str(release / "plugins"), "--db", str(dbfile)]
+    database = ["--db", str(dbfile)] if deps.fs.exists(dbfile) else ["--no-database"]
+    argv = [str(release / ".venv" / "bin" / "python"), "-I", "-B", "-m", "crewhub_loops.plugins.check", "--no-offer", "--plugins", str(release / "plugins"), *database]
     env = {"HOME": str(lay.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     try:
         done = deps.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=PLUGIN_CHECK_S, check=False)

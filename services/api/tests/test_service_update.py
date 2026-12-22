@@ -1273,6 +1273,11 @@ def test_a_plugin_the_new_release_would_not_run_stops_the_update_before_anything
         assert not world.fs.exists(XD / "releases/v2") and world.database()["rows"] == ["old"]
     world.run.when_has(check, out="crewhub-plugin-check: 5 fit\n")
     assert world.update_new() == 0 and world.pointer() == "v2"
+    # no database yet: the plugins themselves are still judged
+    world = World()
+    world.fs.unlink(XS / "state/crewhub.db")
+    world.run.when_has(check, "--no-database", code=5, out="crewhub-plugin-check: the why\n")
+    assert world.update_new() != 0 and world.active and world.pointer() == "v1"
 
 
 def test_a_release_whose_support_files_cannot_be_installed_is_refused_before_anything_stops() -> (

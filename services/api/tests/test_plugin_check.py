@@ -91,3 +91,11 @@ def test_not_being_able_to_look_is_never_a_yes(
 ) -> None:
     assert check.main(["--plugins", str(tmp_path), "--db", str(tmp_path / "gone.db")]) == 2
     assert "cannot check" in capsys.readouterr().err
+
+
+def test_without_a_database_the_plugins_themselves_are_still_judged(tmp_path: Path) -> None:
+    asked = ["--plugins", str(tmp_path), "--no-database"]
+    add(tmp_path, "mine")
+    assert check.main(asked) == 0
+    add(tmp_path, "-notes", requires={"hooks": ">=9.0.0"}, sdk=2)
+    assert check.main(asked) == 5

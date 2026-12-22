@@ -92,7 +92,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         " Reads only; changes nothing.",
     )
     parser.add_argument("--plugins", type=Path, help="the plugins folder (default: the server's)")
-    parser.add_argument("--db", type=Path, help="the database file (default: the server's)")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--db", type=Path, help="the database file (default: the server's)")
+    which.add_argument(
+        "--no-database",
+        action="store_true",
+        help="there is none yet: judge the plugins themselves",
+    )
     parser.add_argument(
         "--leave-out",
         action="append",
@@ -108,17 +114,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     directory, database = args.plugins, args.db
     try:
-        if directory is None or database is None:
+        if directory is None or (database is None and not args.no_database):
             from crewhub_loops.settings import Settings
 
             settings = Settings()
             directory = directory or loader.plugins_dir(settings)
             database = database or settings.db_path
-        if args.db is not None and not database.is_file():
+        if args.db is not None and not args.db.is_file():
             raise FileNotFoundError("there is no database")
         removed: set[str] = set()
         kept: list[str] = []
-        if database.exists():  # none: a first start, which keeps nothing yet
+        # none: a first start, which keeps nothing yet
+        if not args.no_database and database is not None and database.exists():
             conn = _open(database)
             try:
                 check_opened(conn)
