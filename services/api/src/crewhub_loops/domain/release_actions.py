@@ -13,7 +13,7 @@ only go into events; notes never do.
 
 import sqlite3
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -61,6 +61,8 @@ from crewhub_loops.richtext.sanitize import Sanitized
 from crewhub_loops.timeutil import now_iso
 
 _MAX_URL = 2048
+_EDIT_ACTIONS = ("release.edit",)
+_PUBLISH_ACTIONS = ("release.publish",)
 
 
 def _live(tx: Tx, release_id: str) -> sqlite3.Row:
@@ -190,10 +192,13 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
         )
 
 
+def _edit_effects(ticket_id: str, *groups: str) -> tuple[Entry, ...]:
+    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=_EDIT_ACTIONS)
+    return (entry,)
+
+
 def _edit_scope(tx: Tx, ticket_id: str, *groups: str) -> AbstractContextManager[None]:
-    actions = ("release.edit",)
-    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
-    return authorize(tx, actions, (entry,))
+    return authorize(tx, _EDIT_ACTIONS, _edit_effects(ticket_id, *groups))
 
 
 def _sync_carrier(
@@ -210,17 +215,20 @@ def _sync_carrier(
     carrier = get_ticket(tx, str(release["ticket_id"]))
     new_title = _carrier_title(int(release["number"]), version, title)
     now = now_iso()
+    # Keep the two text changes and the single version bump in distinct scopes.
+    ticket_id = str(carrier["id"])
+    text_effects = _edit_effects(ticket_id, "text")
     if new_title != carrier["title"]:
-        with _edit_scope(tx, str(carrier["id"]), "text"):
+        with authorize(tx, _EDIT_ACTIONS, text_effects):
             tx.execute("UPDATE tickets SET title = ? WHERE id = ?", (new_title, carrier["id"]))
         tx.add_history(str(carrier["id"]), actor_id, "title", carrier["title"], new_title)
     if members_changed:
         members = release_members(tx, str(release["id"]))
         url = f"{public_url.rstrip('/')}/p/{_slug(tx, release)}/releases/{release['id']}"
         body, text = _carrier_body(url, members, _carrier_label(int(release["number"]), version))
-        with _edit_scope(tx, str(carrier["id"]), "text"):
+        with authorize(tx, _EDIT_ACTIONS, text_effects):
             body_revisions.replace_body(tx, carrier, actor_id, body, text)
-    with _edit_scope(tx, str(carrier["id"]), "bookkeeping"):
+    with _edit_scope(tx, ticket_id, "bookkeeping"):
         change_ticket(tx, str(carrier["id"]), now=now)
 
 
@@ -423,18 +431,26 @@ def withdraw_publish_request_tx(tx: Tx, release: sqlite3.Row, actor_id: str) -> 
 # -- publish --------------------------------------------------------------------------------------
 
 
-def _review_scope(tx: Tx, carrier: sqlite3.Row) -> AbstractContextManager[None]:
+def _review_effects(tx: Tx, carrier: sqlite3.Row, new_wait: str | None) -> tuple[Entry, ...]:
     if not tx.write_journal_on:
-        return nullcontext()
-    actions = ("release.publish",)
+        return ()
     tid = str(carrier["id"])
-    groups = {"move", "wait", "position", "bookkeeping"}
+    # Publication always stamps status_changed_at. Migration 046 clears the asker
+    # only if the wait actually changes. A preserved question keeps both parties.
+    groups = {"move", "position", "bookkeeping"}
+    if carrier["waiting_on_id"] != new_wait:
+        groups.add("wait")
     if carrier["status"] != "review" and carrier["parked_until"] is not None:
         groups.add("park")
     entry = Entry(
-        "tickets", "update", tid, columns=frozenset(groups), value="review", actions=actions
+        "tickets",
+        "update",
+        tid,
+        columns=frozenset(groups),
+        value="review",
+        actions=_PUBLISH_ACTIONS,
     )
-    return authorize(tx, actions, (entry,))
+    return (entry,)
 
 
 def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -> None:
@@ -452,7 +468,7 @@ def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -
         new_wait = requester_id if enabled_person(tx, requester_id) else None
     now = now_iso()
     position = top_position(tx, str(carrier["project_id"]), "review")
-    with _review_scope(tx, carrier):
+    with authorize(tx, _PUBLISH_ACTIONS, _review_effects(tx, carrier, new_wait)):
         tx.execute(
             "UPDATE tickets SET status = 'review', position = ?, waiting_on_id = ?,"
             " closed_at = NULL, resolution = NULL, resolution_reason = NULL,"
@@ -462,9 +478,10 @@ def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -
     # leaving In progress ends "awaiting deploy" here too (a publish is a way out of In progress)
     cleared = False
     if carrier["status"] == "in_progress":
-        actions = ("release.publish",)
-        label = Entry("ticket_labels", "delete", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions)
-        with authorize(tx, actions, (label,)):
+        label = Entry(
+            "ticket_labels", "delete", ticket_id, key=AWAITING_DEPLOY_ID, actions=_PUBLISH_ACTIONS
+        )
+        with authorize(tx, _PUBLISH_ACTIONS, (label,)):
             cleared = clear_awaiting_deploy(tx, ticket_id, actor_id)
     if carrier["status"] != "review":
         tx.add_history(ticket_id, actor_id, "status", carrier["status"], "review")
