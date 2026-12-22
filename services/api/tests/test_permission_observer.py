@@ -48,6 +48,7 @@ def test_only_the_catalogued_hello_write_resolves_the_plugin_ticket_project() ->
             """
             CREATE TABLE projects (id, slug, lead_id);
             CREATE TABLE tickets (key, project_id);
+            CREATE TABLE agents (principal_id, is_crewhub_lead);
             CREATE TABLE agent_projects (agent_id, project_id);
             CREATE TABLE agent_rights (agent_id, right, revoked_at, project_id);
             INSERT INTO projects VALUES (1, 'sample', NULL);
@@ -176,3 +177,45 @@ def test_a_full_queue_drops_and_a_failing_observer_never_touches_the_request() -
     assert collision(mine, Path("/s/permission-observer.db-shm"), None)
     assert collision(mine, None, Path("/s/permission-observer.db"))
     assert not collision(mine, Path("/s/crewhub.db"), Path("/s/write-boundary.db"))
+
+
+@pytest.mark.parametrize("project", [1, None])
+def test_installation_lead_needs_delegation_even_with_a_saved_admin_right(
+    project: int | None,
+) -> None:
+    observer = Observer(path=Path(":memory:"))
+    reader = sqlite3.connect(":memory:")
+    observer._reader = reader
+    try:
+        reader.executescript(
+            """
+            CREATE TABLE projects (id, slug, lead_id);
+            CREATE TABLE agents (principal_id, is_crewhub_lead);
+            CREATE TABLE agent_projects (agent_id, project_id);
+            CREATE TABLE agent_rights (agent_id, right, revoked_at, project_id);
+            INSERT INTO projects VALUES (1, 'sample', NULL);
+            INSERT INTO agents VALUES ('ag_1', 1);
+            INSERT INTO agent_projects VALUES ('ag_1', 1);
+            """
+        )
+        reader.execute(
+            "INSERT INTO agent_rights VALUES ('ag_1', 'project_admin', NULL, ?)", (project,)
+        )
+        request = replace(event("POST", "/api/projects/{slug}/labels", 403), slug="sample")
+
+        def proposed() -> str:
+            result = judge(request, observer._standing(request))
+            assert result is not None and result.action == "project.labels"
+            return result.proposed
+
+        assert proposed() == "deny"
+        reader.execute("UPDATE agents SET is_crewhub_lead = 0")
+        assert proposed() == "conditional"
+        reader.execute("UPDATE agent_rights SET project_id = 2")
+        assert proposed() == "deny"
+        reader.execute("UPDATE agent_rights SET project_id = 1, revoked_at = 'earlier'")
+        assert proposed() == "deny"
+        reader.close()
+        assert proposed() == "unknown"
+    finally:
+        reader.close()

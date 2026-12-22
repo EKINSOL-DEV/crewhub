@@ -120,9 +120,11 @@ def _live_rows(reader: Reader, principal_id: str) -> dict[str, list[tuple[str, s
 def _projects(reader: Reader) -> list[Any]:
     return list(
         reader.query(
-            "SELECT p.id, p.slug, p.name, (SELECT coalesce(max(revision), 0)"
-            " FROM project_access_revisions WHERE project_id = p.id) AS revision"
-            " FROM projects p ORDER BY p.slug"
+            "SELECT p.id, p.slug, p.name, base.plan_kind AS initial_kind,"
+            " (SELECT coalesce(max(revision), 0) FROM project_access_revisions"
+            " WHERE project_id = p.id) AS revision"
+            " FROM projects p LEFT JOIN project_access_revisions base"
+            " ON base.project_id = p.id AND base.revision = 1 ORDER BY p.slug"
         )
     )
 
@@ -206,6 +208,12 @@ def preview_conversion(
         raise ApiError("conflict", "This person is not restricted", status=409)
     state = project_access.access_state(reader)
     projects = _projects(reader)
+    # A conversion makes every project visible, even those without a grant. Only the seed
+    # or the project's creation can supply its first revision (migration 115).
+    if state != "unseeded" and any(
+        p["initial_kind"] not in ("seed", "new_project") for p in projects
+    ):
+        raise ApiError("conflict", "A project lacks an initial access revision", {"state": state})
     by_slug = {str(p["slug"]): p for p in projects}
     chosen: dict[str, set[str]] = {}
     for grant in grants:
@@ -265,11 +273,12 @@ def _revise(
     the second lock (the database refuses a revision before the seed too)."""
     project_access.require_seeded(tx)
     row = tx.query_one(
-        "SELECT coalesce(max(revision), 0) + 1 AS n FROM project_access_revisions"
-        " WHERE project_id = ?",
+        "SELECT max(revision) AS latest FROM project_access_revisions WHERE project_id = ?",
         (project_id,),
     )
-    revision = int(row["n"]) if row is not None else 1
+    if row is None or row["latest"] is None:
+        raise ApiError("conflict", "A project lacks an initial access revision")
+    revision = int(row["latest"]) + 1
     tx.execute(
         "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
         " saved_by, saved_at) VALUES (?, ?, ?, ?, ?, ?)",

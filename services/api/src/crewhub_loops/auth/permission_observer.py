@@ -647,7 +647,9 @@ class Observer:
                 "SELECT p.slug, p.lead_id,"  # noqa: S608 - `source` and `where` are constants above
                 " EXISTS(SELECT 1 FROM agent_projects m"
                 " WHERE m.agent_id = ? AND m.project_id = p.id),"
-                " EXISTS(SELECT 1 FROM agent_rights r WHERE r.agent_id = ?"
+                # An installation lead needs a delegation even when a right remains on file.
+                " EXISTS(SELECT 1 FROM agent_rights r JOIN agents a ON a.principal_id = r.agent_id"
+                " WHERE r.agent_id = ? AND a.is_crewhub_lead = 0"
                 " AND r.\"right\" = 'project_admin' AND r.revoked_at IS NULL"
                 " AND (r.project_id IS NULL OR r.project_id = p.id))"
                 f" FROM {source} WHERE {where}",
