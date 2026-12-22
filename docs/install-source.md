@@ -218,15 +218,22 @@ The start can still fail, because the program itself may be incomplete. If it st
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
 database, not the uploaded files. Every try makes one more copy, and nothing
-removes them. Put back the oldest copy that was made after you last used CrewHub. A copy
-that was cut off stays as `data/.copy-in-progress.tmp`; the next try removes it, and you may
-remove it when no copy is being made.
+removes them. Put back the oldest copy that was made after you last used the version you go
+back to. A copy that was cut off stays as `data/.copy-in-progress.tmp`; the next try removes
+it, and you may remove it when no copy is being made.
 
 **To go back to a copy.** What you did after the copy was made is then gone. Nothing may run
-until the last step, so do them in this order:
+until the last step, `crewhub users` and `crewhub setup-code` neither. In these commands,
+replace `COMMIT` and `COPY.db` by your own. Do the steps in this order:
 
-1. Stop CrewHub: Ctrl+C in its terminal, or on a Mac with the service
-   `~/.local/share/crewhub-source/crewhub service stop`.
+1. Stop CrewHub: Ctrl+C in its terminal. On a Mac with the service, use this, which also
+   works when the file `crewhub` is broken, and do not log out before the last step:
+
+   ```sh
+   /usr/bin/python3 -E -s -B ~/.local/share/crewhub-source/source/clients/source_runtime.py \
+     --root ~/.local/share/crewhub-source service stop
+   ```
+
 2. Copy the uploaded files to a safe place. The older version removes attachments that the
    older database does not know.
 
@@ -234,30 +241,37 @@ until the last step, so do them in this order:
    cp -Rp ~/.local/share/crewhub-source/data/uploads ~/crewhub-uploads
    ```
 
-3. Find the version you had. This lists the commits; check it out with `git checkout` in
-   the folder `source`.
+3. Find the version you had. It is usually the line below the newest `pull`. Then check it
+   out:
 
    ```sh
    git -C ~/.local/share/crewhub-source/source reflog
+   git -C ~/.local/share/crewhub-source/source checkout COMMIT
    ```
 
 4. Run the installer of that version. `--no-start` is important: without it CrewHub starts
    on the database that you are about to replace.
 
    ```sh
-   bash ~/.local/share/crewhub-source/source/scripts/install-source.sh --no-start
+   bash ~/.local/share/crewhub-source/source/scripts/install-source.sh \
+     --dir ~/.local/share/crewhub-source --no-start
    ```
 
-5. Put the copy in its place, with its name in the last line:
+   **Go on only when it says `Installed.`** If it stops, solve what it says and run it
+   again. Do not start CrewHub: the older version does not refuse a half installation.
+5. List the copies, then put yours in place. The database is replaced only when the whole
+   copy is there:
 
    ```sh
-   cd ~/.local/share/crewhub-source/data
-   rm -f state/crewhub.db-wal state/crewhub.db-shm
-   cp crewhub-before-20261222-231500.db state/crewhub.db
+   cd ~/.local/share/crewhub-source/data && ls crewhub-before-*.db
+   cp COPY.db state/crewhub.db.new && rm -f state/crewhub.db-wal state/crewhub.db-shm && mv state/crewhub.db.new state/crewhub.db
    ```
 
-6. Start CrewHub: `~/.local/share/crewhub-source/crewhub start`, or with the service
-   `~/.local/share/crewhub-source/crewhub service start`.
+6. Start CrewHub: `~/.local/share/crewhub-source/crewhub start`, in a terminal that stays
+   open, or with the service `~/.local/share/crewhub-source/crewhub service start`.
+
+To update again later, first run `git checkout develop` in `source/`: a checked-out commit is
+on no branch, and `git pull` then refuses.
 
 ## Data, backup and removal
 
