@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,41 @@ NOON = int(datetime(2026, 12, 18, 12, tzinfo=UTC).timestamp() * 1e9)
 
 def event(method: str, template: str, status: int, who: Who = AGENT) -> Event:
     return Event(NOON, method, template, status, who, None, None)
+
+
+def test_only_the_catalogued_hello_write_resolves_the_plugin_ticket_project() -> None:
+    observer = Observer(path=Path(":memory:"))  # no worker or file
+    reader = sqlite3.connect(":memory:")
+    observer._reader = reader
+    try:
+        reader.executescript(
+            """
+            CREATE TABLE projects (id, slug, lead_id);
+            CREATE TABLE tickets (key, project_id);
+            CREATE TABLE agent_projects (agent_id, project_id);
+            CREATE TABLE agent_rights (agent_id, right, revoked_at, project_id);
+            INSERT INTO projects VALUES (1, 'sample', NULL);
+            INSERT INTO tickets VALUES ('APP-17', 1);
+            INSERT INTO agent_projects VALUES ('ag_1', 1);
+            """
+        )
+        template = "/api/plugins/hello/tickets/{ref}/say-hello"
+        request = replace(event("POST", template, 403), ref="app-17")
+        standing = observer._standing(request)
+        assert standing == Standing("sample", True, False, False)
+        result = judge(request, standing)
+        assert result is not None and result.action == "plugin.hello.say_hello"
+        assert result.project == "sample" and result.catalogue == result.proposed == "deny"
+        assert result.delta == "none" and result.finding == ""
+        for other in (
+            replace(request, method="PATCH"),
+            replace(request, template=template.replace("/hello/", "/other/")),
+        ):
+            assert observer._standing(other) == UNKNOWN
+            assert judge(other, UNKNOWN) is None
+        assert observer._standing(replace(request, ref="invalid")) == UNKNOWN
+    finally:
+        reader.close()
 
 
 def test_one_request_is_one_judgement_and_the_counts_say_what_the_judgement_said(

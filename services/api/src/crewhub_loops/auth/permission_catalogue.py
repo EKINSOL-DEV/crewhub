@@ -296,6 +296,13 @@ ACTIONS: tuple[Action, ...] = (
     ),
     # -- comments and cards -----------------------------------------------------------------------
     _a("comment.create", "comment", "Comment or reply", "YYYYY----"),
+    _a(
+        "plugin.hello.say_hello",
+        "comment",
+        "Post a comment through Hello",
+        "YY-------",
+        note="people only when Hello is enabled in the project and declares comment.create",
+    ),
     _a("comment.edit_own", "comment", "Edit a live normal comment", "OOOOO----", note="the author"),
     _a(
         "comment.delete",
@@ -844,6 +851,9 @@ _CREATE = (
     "ticket.subtask",
 )
 
+# The shipped Hello entry point has a stricter caller check than its core command.
+HELLO_COMMENT_ROAD = ("POST", "/api/plugins/hello/tickets/{ref}/say-hello")
+
 ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # tickets
     ("POST", "/api/tickets"): _CREATE,
@@ -866,6 +876,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", "/api/attachments/{attachment_id}"): ("attachment.delete",),
     # comments and cards
     ("POST", f"{_T}/comments"): ("comment.create",),
+    HELLO_COMMENT_ROAD: ("plugin.hello.say_hello",),
     ("PATCH", "/api/comments/{comment_id}"): ("comment.edit_own",),
     ("DELETE", "/api/comments/{comment_id}"): ("comment.delete",),
     ("POST", f"{_T}/grill"): ("card.ask",),

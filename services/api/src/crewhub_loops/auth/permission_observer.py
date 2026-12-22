@@ -74,7 +74,7 @@ FLUSH_SECONDS = 60  # the worker logs its drops at most this often
 READ_TIMEOUT_MS = 50  # the worker's read of the main database
 POLL_SECONDS = 0.1  # the worker's wait when the queue is empty
 MAX_SEGMENT = 64  # a path segment longer than this is not looked up
-TICKET_ROAD = "/api/tickets/{ref}"  # the only family whose `{ref}` is a ticket reference
+TICKET_ROAD = "/api/tickets/{ref}"  # the core family whose `{ref}` is a ticket reference
 
 VERIFIED = False  # a literal: changed by hand with NOTE when the owner accepts the roles
 NOTE = (
@@ -630,7 +630,11 @@ class Observer:
             elif (
                 event.ref is not None
                 and len(event.ref) <= MAX_SEGMENT
-                and (event.template == TICKET_ROAD or event.template.startswith(TICKET_ROAD + "/"))
+                and (
+                    event.template == TICKET_ROAD
+                    or event.template.startswith(TICKET_ROAD + "/")
+                    or (event.method, event.template) == catalogue.HELLO_COMMENT_ROAD
+                )
             ):
                 parsed = parse_ticket_ref(event.ref)
                 if parsed is None:
