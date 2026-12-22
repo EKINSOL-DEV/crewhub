@@ -201,6 +201,8 @@ def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db:
     )
     advice = load(tmp_path, db).left_out[0].message
     assert "its folder, its id, and every p_deploy_ name in its migrations and code" in advice
+    # no name of our own making: a plugin that is gone may have left its switches or secrets there
+    assert "take a name that no plugin had here before" in advice and "my-" not in advice
 
     def replace(path: Path, was: str, now: str) -> None:
         path.write_text(path.read_text().replace(was, now))

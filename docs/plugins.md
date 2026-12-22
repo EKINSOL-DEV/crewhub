@@ -89,7 +89,8 @@ An update of crewhub does not stop the server over a plugin of your own that was
 4. the same names in `plugin.py` and the rest of its code.
 
 - The new name has 2 to 24 characters. When the plugin has tables, it does not begin with the old name: `deploy-x` would overlap the old tables of `deploy`.
-- A renamed plugin is a new one: it starts with empty tables, is off in every project, and its secrets are entered again. What it kept stays under the old name.
+- **Take a name that no plugin had here before.** A plugin that was removed leaves its project switches, secrets and tables under its name, and a plugin that gets that name takes them over: it would be on at once in the projects where the old one was.
+- Under such a name the plugin is a new one: it starts with empty tables, is off in every project, and its secrets are entered again. What it kept stays under the old name.
 - A plugin that names the old id in `requires.features` needs the new id there too. For `reserved_id` it would otherwise start again, tied to crewhub's own feature of that name.
 
 **A plugin made by somebody else can refuse nothing in crewhub, so do not build a protection on it.** It can say no on its own routes, and that is all: no hook open to it can stop a change.

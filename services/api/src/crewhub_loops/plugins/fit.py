@@ -27,9 +27,11 @@ SHIPPED_PLUGINS = frozenset(
     {"automations", "bitbucket", "git", "hello", "release-report", "watchdog-nudge"}
 )
 
+# No name is suggested: a plugin that was here before may have left switches, secrets or tables
+# under it, and the renamed plugin would take them over.
 _NEW_NAME = (
-    " (a new name starts with empty tables and is off in every project;"
-    " what it kept stays under the old name)"
+    " (take a name that no plugin had here before: it starts with empty tables and is off in every"
+    " project; what this plugin kept stays under the old name)"
 )
 
 
