@@ -1560,7 +1560,7 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 # records overflow without counting an excluded ticket towards either limit.
 MAX_EARLY = 200
 _EARLY_RANGE = """t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
-    AND t.assignee_id IS NOT NULL AND t.status_changed_at > :cut
+    AND t.assignee_id IS NOT NULL AND {BOUND}
     AND t.project_id IN (SELECT value FROM json_each(:nudging))"""
 _EARLY_ELIGIBLE = """p.archived_at IS NULL
     AND EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
@@ -1578,34 +1578,41 @@ _EARLY_COORD = _EARLY_ELIGIBLE.replace(
         AND n.level = 'coordinator' AND n.recipient_id = :lead)""",
 )
 
-# Take a bounded prefix from the project/time index before running the expensive
-# per-ticket exclusions. Keep ineligible rows visible so we know when to retry.
-_EARLY_PREFIX = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
+# Order narrow rows before the expensive exclusions. Each level keeps its own
+# cursor, including the ID to break ties across projects and page boundaries.
+_EARLY_PAGE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
         ({ELIGIBLE}) AS eligible
     FROM (
         SELECT t.id, t.status_changed_at FROM tickets t WHERE {RANGE}
-        ORDER BY t.status_changed_at, t.id LIMIT :most
+        ORDER BY t.status_changed_at, t.id LIMIT :page_size
     ) AS ordered CROSS JOIN tickets t ON t.id = ordered.id
     JOIN projects p ON p.id = t.project_id
     ORDER BY ordered.status_changed_at, ordered.id""".replace("{RANGE}", _EARLY_RANGE)
-_EARLY_FULL = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since
-    FROM tickets t JOIN projects p ON p.id = t.project_id
-    WHERE {RANGE} AND {ELIGIBLE}
-    ORDER BY t.status_changed_at, t.id LIMIT :most""".replace("{RANGE}", _EARLY_RANGE)
-_PREFIX_AGENT = _EARLY_PREFIX.replace("{ELIGIBLE}", _EARLY_AGENT)
-_PREFIX_COORD = _EARLY_PREFIX.replace("{ELIGIBLE}", _EARLY_COORD)
-_PLANNED_EARLY_AGENT = _EARLY_FULL.replace("{ELIGIBLE}", _EARLY_AGENT)
-_PLANNED_EARLY_COORD = _EARLY_FULL.replace("{ELIGIBLE}", _EARLY_COORD)
+_EARLY_FIRST = _EARLY_PAGE.replace("{BOUND}", "t.status_changed_at > :cut")
+_EARLY_NEXT = _EARLY_PAGE.replace("{BOUND}", "(t.status_changed_at, t.id) > (:since, :after_id)")
 
 
 def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
-    """A full prefix with holes can hide later eligible tickets. In that case
-    repeat with eligibility before the limit, in the same write transaction."""
-    rows = tx.query(_PREFIX_COORD if coordinator else _PREFIX_AGENT, params)
-    eligible = [row for row in rows if row["eligible"]]
-    if len(rows) == MAX_EARLY + 1 and len(eligible) < len(rows):
-        return tx.query(_PLANNED_EARLY_COORD if coordinator else _PLANNED_EARLY_AGENT, params)
-    return eligible
+    """Collect the first eligible tickets and one overflow row, even across empty pages."""
+    predicate = _EARLY_COORD if coordinator else _EARLY_AGENT
+    most = MAX_EARLY + 1
+    # Leave room for a few exclusions without requiring another ordered scan.
+    page_size = most + most // 4
+    query = _EARLY_FIRST.replace("{ELIGIBLE}", predicate)
+    bindings = {**params, "page_size": page_size}
+    eligible: list[sqlite3.Row] = []
+    while True:
+        rows = tx.query(query, bindings)
+        for row in rows:
+            if row["eligible"]:
+                eligible.append(row)
+                if len(eligible) == most:
+                    return eligible
+        if len(rows) < page_size or (coordinator and not params["lead"]):
+            return eligible
+        # The last raw row advances the cursor even if every row was excluded.
+        bindings.update(since=rows[-1]["since"], after_id=rows[-1]["id"])
+        query = _EARLY_NEXT.replace("{ELIGIBLE}", predicate)
 
 
 def planned_pass(
@@ -1782,7 +1789,7 @@ def _shadow_planned(
             for r in items
         )
         coordinator = who_is(lead) if lead else ""
-        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now), "most": MAX_EARLY + 1}
+        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now)}
         young_agent = _early_rows(
             tx,
             {**shared, "cut": to_iso(now - timedelta(minutes=cfg.planned_agent_min))},

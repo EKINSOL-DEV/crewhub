@@ -2254,6 +2254,39 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
         db.close()
 
 
+@pytest.mark.parametrize("extra", [False, True])
+def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
+    monkeypatch: pytest.MonkeyPatch, extra: bool
+) -> None:
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 2)
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        since = to_iso(NOW - timedelta(minutes=10))
+        planned_world(db, *((f"CL-{i}", since) for i in range(1, 10 if extra else 9)))
+        sink: list[Any] = []
+        with write_tx(db) as tx:
+            # At equal times, each level has different holes, including a full
+            # page with nothing left to send. Neither level may skip a later ID.
+            for level, recipient, keep in (("agent", "lead", 2), ("coordinator", "coord", 6)):
+                for i in range(1, 8):
+                    if i != keep:
+                        tx.execute(
+                            "INSERT INTO planned_notice (ticket_id, since, level, recipient_id,"
+                            " notification_id, created_at) VALUES (?, ?, ?, ?, 'n', ?)",
+                            (f"t_CL-{i}", since, level, recipient, since),
+                        )
+            assert watchdog.planned_pass(
+                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+            ) == (0, 0)
+        assert [r[0] for r in sink[0].early_agent] == ["CL-2", "CL-8"]
+        assert [r[0] for r in sink[0].early_coordinator] == ["CL-6", "CL-8"]
+        lost = watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")
+        assert (lost in sink) is extra
+    finally:
+        db.close()
+
+
 def test_a_band_of_told_tickets_cannot_starve_the_young_ones_and_an_overflow_is_a_loss(
     pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
