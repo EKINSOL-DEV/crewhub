@@ -7,7 +7,7 @@ the two. The signed service, the desktop app and a deploy that makes its own bac
 The copies of an update that has not ended, `before-<n>-<step>-<UTC>.db`, are one set. It is closed
 when the server has really started, plugins included; the last two sets stay. The program never says
 which copy is the one from before the update: versions without this work can have run in between. It
-names them all, and the person knows when they last used CrewHub. Numbers: a clock can go back.
+names them all, and the person knows when they last used the older one. Numbers: clocks go back.
 """
 
 import logging
@@ -200,13 +200,15 @@ def say_copies(settings: Settings) -> None:
         lines.append(f"\n  {copy.name}: {when}, {version}")
     if not lines:
         return
-    how = f"`rm -f {old}-wal {old}-shm && cp {shlex.quote(str(folder))}/<the copy> {old}`"
+    # `cp` first: when it fails, the database that is there still has its -wal
+    how = f"`cp {shlex.quote(str(folder))}/<the copy> {old}.new"
+    how += f" && rm -f {old}-wal {old}-shm && mv {old}.new {old}`"
     if settings.state_dir == Path("/state"):  # a path inside the container says nothing to a person
         how = "docs/compose.md has the steps"
     log.error(
         "If the version you had refuses the database, stop crewhub and put a copy back: %s. Put"
-        " back the OLDEST copy that was made AFTER you last used CrewHub. What you did after that"
-        " time is then gone. The copies:%s",
+        " back the OLDEST copy that was made AFTER you last used the version you go back to. What"
+        " you did after that time is then gone. The copies:%s",
         how,
         "".join(lines),
     )

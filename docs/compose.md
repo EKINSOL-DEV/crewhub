@@ -177,8 +177,8 @@ API then makes no copy, and its log says so at every start.
 
 3. **Only when the version you had refuses the database** ("made by a newer version"), or when the new
    version has already run: put a copy back. The log lists them with their times; after a good start
-   they are called `kept-...`. Take the **oldest copy that was made after you last used CrewHub**,
-   before this update. Is there none of this update, then it changed nothing and there is nothing to
+   they are called `kept-...`. Take the **oldest copy that was made after you last used the
+   version you go back to**. Is there none, then the update changed nothing and there is nothing to
    put back. What you did after the time of the copy is then gone.
 
    First copy the folder `uploads` in your `CHL_STATE_HOME` to a safe place: with the older database
@@ -186,11 +186,10 @@ API then makes no copy, and its log says so at every start.
 
    ```sh
    cd <your CHL_STATE_HOME>/state
-   rm -f crewhub.db-wal crewhub.db-shm
-   cp backup/<the copy> crewhub.db
+   cp backup/<the copy> crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db
    ```
 
-   Is your user id (`id -u`) not 1000, then use `sudo` for both, and after it
+   Is your user id (`id -u`) not 1000, then use `sudo` for each of the three, and after it
    `sudo chown 1000:1000 crewhub.db`.
 
 4. In the folder of the source again, build that version and start it:

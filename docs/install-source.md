@@ -219,7 +219,10 @@ CrewHub is stopped and before you run the installer of the older version:
 1. Copy the folder `data/uploads/` to a safe place: with the older database the older version removes
    the uploaded files that this database does not know.
 2. The message lists the copies with their times and gives the command. Take the **oldest copy that
-   was made after you last used CrewHub**. What you did after that time is then gone.
+   was made after you last used the version you go back to**. What you did after that time is then
+   gone. After a good start the copies are called `kept-...` and there is no message; the command is
+   then, in `data/state/`:
+   `cp backup/<the copy> crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db`.
 
 ## When an update stops halfway
 

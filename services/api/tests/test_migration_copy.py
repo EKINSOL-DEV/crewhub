@@ -278,8 +278,12 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     assert len(copies(current)) == 1  # it is enough for the plugin too
     migration_copy.say_copies(current)
     assert f"{before.name}: 2026-01-01 00:00 UTC, database version {known}\n" in caplog.text
-    assert f"&& cp {before.parent}/<the copy> {current.db_path}`" in caplog.text
-    assert "the OLDEST copy that was made AFTER you last used CrewHub" in caplog.text
+    assert f"`cp {before.parent}/<the copy> {current.db_path}.new && rm" in caplog.text
+    assert f"&& mv {current.db_path}.new {current.db_path}`" in caplog.text
+    assert (
+        "the OLDEST copy that was made AFTER you last used the version you go back to"
+        in caplog.text
+    )
 
 
 @pytest.mark.parametrize(
