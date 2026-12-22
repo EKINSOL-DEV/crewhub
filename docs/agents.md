@@ -548,7 +548,8 @@ your draft; after three tries the coordinator is told. A ghost suggestion or an 
 - The two files `crewhub.py` and `crewhub_input.py` are installed together (`~/.local/bin/crewhub` and next to it).
 - postman-watch prompts postman once per set of due deliveries and never a second time for the same set, also not after a restart of the
   watcher (the attempted set is written to `watch-state.json` next to the receipts before the prompt is typed): an uncertain wake-up is
-  not retried automatically. It waits until the deliveries are consumed or something new is due; delete the file to force a new one.
+  not retried automatically. When postman is idle and such a delivery is still due 2 minutes later, the watcher delivers what is due itself
+  (the same `crewhub deliver next`; the server's claim keeps the two apart), so a lane that ignores its wake-ups holds nothing up.
 
 ## Releases (leads)
 
