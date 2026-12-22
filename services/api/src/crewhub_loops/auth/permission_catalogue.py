@@ -140,7 +140,13 @@ def _a(
 #          member admin agent designated_lead operator builder reader admin_key service
 ACTIONS: tuple[Action, ...] = (
     # -- tickets (analysis §1.3) ------------------------------------------------------------------
-    _a("ticket.create", "ticket", "Create a ticket (any status but Done)", "YYYYY----"),
+    _a(
+        "ticket.create",
+        "ticket",
+        "Create a ticket (any status but Done)",
+        "YYYYY----",
+        note="the new ticket may already wait on a person or carry the Ready label",
+    ),
     _a(
         "ticket.create_done",
         "ticket",
@@ -194,8 +200,8 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Mark Ready for Deploy",
         "YY-Y-----",
-        note="the designated lead; the operator flag alone is not enough. Generic PATCH can "
-        "also set the Ready label",
+        note="the designated lead; the operator flag alone is not enough. The label field at "
+        "creation and in a generic PATCH follows ticket.create and ticket.set_fields instead",
     ),
     _a(
         "ticket.edit_text",

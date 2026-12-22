@@ -71,16 +71,12 @@ def may_ask(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
     with no `agent_projects` row: CL-150), the project's lead (`projects.lead_id`) or an operator.
     Anyone else, a project member included, is refused. A stale assignment of an agent removed from
     the project does not arise: removing a member hands its open tickets to the lead (CL-152)."""
-    return _may_ask(reader, actor_id, ticket["project_id"], ticket["assignee_id"])
-
-
-def _may_ask(reader: Reader, actor_id: str, project_id: str, assignee_id: str | None) -> bool:
     party = load_party(reader, actor_id)
     if party is None or party.kind != "agent" or party.disabled:
         return False
     return (
-        actor_id == assignee_id
-        or _is_lead(reader, actor_id, project_id)
+        actor_id == ticket["assignee_id"]
+        or _is_lead(reader, actor_id, ticket["project_id"])
         or _is_operator(reader, actor_id)
     )
 
@@ -342,34 +338,8 @@ def check_agent_wait_change(
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may change a person's wait",
         )
-    return _check_agent_target(
-        reader, actor_id, ticket["project_id"], ticket["assignee_id"], new_id
-    )
-
-
-def check_initial_wait(
-    reader: Reader,
-    actor_id: str,
-    project_id: str,
-    assignee_id: str | None,
-    waiting_on_id: str,
-) -> None:
-    """Check the proposed assignment before insert. An initial wait has no prior
-    asker to replace and confers no withdrawal claim (migration 046)."""
-    actor = load_party(reader, actor_id)
-    if actor is not None and actor.kind == "agent":
-        _check_agent_target(reader, actor_id, project_id, assignee_id, waiting_on_id)
-
-
-def _check_agent_target(
-    reader: Reader,
-    actor_id: str,
-    project_id: str,
-    assignee_id: str | None,
-    new_id: str | None,
-) -> bool:
     if is_person(reader, new_id):
-        if not _may_ask(reader, actor_id, project_id, assignee_id):
+        if not may_ask(reader, actor_id, ticket):
             raise ApiError(
                 "forbidden",
                 "Only the ticket's assignee, the project lead or an operator may wait on a person",

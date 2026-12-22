@@ -98,7 +98,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 
 | Action | member | admin | agent | router | designated lead | operator | builder | reader | admin_key | service | intake_person | Scope | Status | What |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Create a ticket (any status but Done) |
+| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Create a ticket (any status but Done) (the new ticket may already wait on a person or carry the Ready label) |
 | `ticket.create_done` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Create a ticket already in Done (people only) |
 | `ticket.create_override_rules` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Override the project rules while creating a ticket (any person at creation; rides POST /api/tickets) |
 | `ticket.quick_ask` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Quick Ask: a Backlog question for the project lead (human-only route) |
@@ -109,7 +109,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `ticket.close` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Move to Done (people only) |
 | `ticket.reject` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Reject (Done, resolution rejected, with a reason) |
 | `ticket.reopen` | Y | Y | C | C | C | C | - | - | - | - | - | project | existing | Reopen Done work (an agent reopens ordinary Done, never a rejection) |
-| `ticket.mark_ready` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. Generic PATCH can also set the Ready label) |
+| `ticket.mark_ready` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. The label field at creation and in a generic PATCH follows ticket.create and ticket.set_fields instead) |
 | `ticket.edit_text` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Edit title and description (an agent: creator, assignee, designated lead or operator) |
 | `ticket.set_fields` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Change kind, priority and labels |
 | `ticket.assign` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Assign, reassign or clear the assignee |
@@ -256,8 +256,9 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   The lead's admin key also needs a confirmed delegation when naming the lead during project creation. A later change of just
   the lead has its own check. For transfers, the tests remove authority over the source and the destination separately, then
   read the ticket back. They also check a prior asker's rights after reassignment and whether a refused wait cancels a move.
-  Ready checks cover the label at creation and both adding and removing it on the edit form. Each change uses the Ready ceiling.
-  A refusal must leave the ticket and its version unchanged, or leave no ticket after a refused creation.
+  Ready checks cover the label at creation and both adding and removing it on the edit form. The label follows the ceiling of
+  the form: any agent that may create or edit the ticket may set it there. Only the explicit Ready action needs a person or the
+  designated lead. A refusal must leave the ticket and its version unchanged, or leave no ticket after a refused creation.
   Deployment checks use a synthetic operator and advance the clock only after proving the live lease still blocks release.
   Release tests distinguish draft removal from a published release's tombstone and check that its tickets stay archived.
   Image tests upload a real multipart file and verify replacement and removal with an in-memory store and a fake decoder.
@@ -270,9 +271,9 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   the dedicated form and leave the account and credential version unchanged. The service requests a digest before the
   transaction checks this rule. The test substitutes an inert value at that point and never hashes the example form input.
   The validation message is checked separately from permission refusals.
-  At creation, the wait checks use the proposed assignee. Only that agent, the designated lead or an operator may
-  ask an enabled person. Initial waits preserve the empty asker field. The tests compare the creation and wait rules
-  separately and check the saved ticket. An open variant still blocks enforcement.
+  A wait at creation follows the create ceiling: any agent that may create the ticket may let it wait on a person, whoever
+  the assignee is. The assignee, lead or operator rule applies to a wait on an existing ticket. Initial waits preserve the
+  empty asker field. The tests send creation as each caller and check the saved ticket. An open variant still blocks enforcement.
 - **Refusal sweeps.** For actions in `SWEPT_BY`, the test derives the other roads from `ROADS`. It includes every road of it that is neither sent nor named, so a new
   road of a swept action is swept and checked at once. A swept road is sent by every
   refused caller kind of the action, with dummy path values and an empty body, and must give the guard's real pinned refusal there (a

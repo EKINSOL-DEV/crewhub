@@ -537,37 +537,34 @@ def test_initial_wait_needs_creation_move_and_wait_but_gives_no_withdrawal_claim
     assert wj.counts() == {("tickets", "insert", "covered"): 1}
 
 
-def test_initial_person_wait_rejects_another_assignee_before_spending_a_number(
-    db: Database, creations: list[wj.Scope]
+@pytest.mark.parametrize("role", ["assignee", "operator", "ordinary"])
+def test_any_agent_creates_a_ticket_that_waits_on_a_person(
+    db: Database, creations: list[wj.Scope], role: str
 ) -> None:
-    with pytest.raises(ApiError) as denied:
-        create_ticket(
+    with db.write() as conn:
+        if role == "operator":
+            conn.execute("UPDATE agents SET is_operator = 1 WHERE principal_id = 'a1'")
+    assignee = "a1" if role == "assignee" else "a2"
+
+    def ask(waiting_on: str) -> sqlite3.Row:
+        return create_ticket(
             db,
             None,
             actor_id="a1",
             project="demo",
             title="Ask",
-            assignee_id="a2",
-            waiting_on_id="nick",
+            assignee_id=assignee,
+            waiting_on_id=waiting_on,
         )
-    assert denied.value.code == "forbidden"
+
+    made = [ask("nick"), ask("a2")]
     with db.write() as conn:
         conn.execute("UPDATE users SET disabled = 1 WHERE principal_id = 'nick'")
-    with pytest.raises(ApiError) as disabled:
-        create_ticket(db, None, actor_id="lead", project="demo", title="Ask", waiting_on_id="nick")
-    assert disabled.value.code == "validation_error"
-    assert not creations and not db.query("SELECT id FROM tickets")
-    other = create_ticket(
-        db,
-        None,
-        actor_id="a1",
-        project="demo",
-        title="Agent",
-        waiting_on_id="a2",
-    )
-    assert other["key"] == "DM-1" and other["waiting_on_id"] == "a2"
-    assert other["waiting_asker_id"] is None
-    assert creations[0].actions == ("ticket.create", "ticket.set_wait")
+    made.append(ask("nick"))  # a disabled person is accepted at creation too
+    assert [t["waiting_on_id"] for t in made] == ["nick", "a2", "nick"]
+    assert all(t["waiting_asker_id"] is None for t in made)
+    assert [scope.actions for scope in creations] == [("ticket.create", "ticket.set_wait")] * 3
+    assert wj.counts() == {("tickets", "insert", "covered"): 3}
 
 
 def test_done_creation_ignores_initial_wait(db: Database, creations: list[wj.Scope]) -> None:
