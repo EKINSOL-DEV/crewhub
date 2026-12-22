@@ -187,21 +187,23 @@ database first and checks the copy. That happens at the first start, before the 
 1 GB it takes about ten seconds, for 5 GB more than a minute, on a fast disk.
 
 - **Where:** `data/state/backup/before-migration-<from>-to-<to>-<time>.db`, or
-  `before-plugins-at-<version>-<time>.db`. The newest two stay. It holds the database, not the
-  uploaded files.
+  `before-plugins-at-<version>-<plugin>-<time>.db`. It holds the database, not the uploaded files.
+  When the new version has started, it gets the name `kept-before-...`; those of the last two
+  updates stay. Until then it never goes, however often a start fails.
 - **The installer asks before it changes anything** whether there is room (twice the database, plus
   700 MB for itself and the migration) and whether the database is whole. If not, it stops. The
   installed program and your data are as they were; go back or go on as described above.
 
 **If the database was damaged already,** going back is the safe way. To go on all the same, rerun the
-installer with `--migrate-damaged`, or give that word to `crewhub start` or `crewhub service start`.
+installer with `--migrate-damaged`, or give that word to `crewhub start` or `crewhub service restart`.
 The risk: what is damaged can get lost for good, or the migration can fail. It counts for that one
 time. The copy is then called `damaged-before-...`. CrewHub never removes such a copy: remove it
 yourself when you no longer need it.
 
-**If the first start still refuses,** because the disk filled up after the check or because the
-migration failed, the new program is already installed and the database is as it was; only a plugin
-that migrated before the failure keeps its new tables. Make room and start again, or go back:
+**If the first start still refuses,** because the disk filled up after the check or because a
+migration failed, the new program is already installed. With the macOS service, first run
+`crewhub service stop`: otherwise it tries again and again, with a copy each time. Then make room and
+start again, or go back:
 
 ```sh
 git -C ~/.local/share/crewhub-source/source checkout <the commit you had>
@@ -210,9 +212,10 @@ bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
 
 `git -C ~/.local/share/crewhub-source/source reflog` lists the commits you had.
 
-**To put a copy back,** follow the three steps under
-[When an update stops halfway](#when-an-update-stops-halfway). What you did after the copy is then
-gone.
+**When the message says that a part of the update is in your database already,** the older version
+refuses that database. That happens when a plugin fails after the program itself has migrated. Then
+also put the copy from before the update back, between these two commands. The message names the copy
+and gives the command. What you did after the copy is then gone.
 
 ## When an update stops halfway
 

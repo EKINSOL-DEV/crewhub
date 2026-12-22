@@ -264,6 +264,13 @@ class Server(uvicorn.Server):
             config.app.shutdown if isinstance(config.app, AppFactory) else ShutdownClock()
         )
 
+    copies: Path | None = None  # CL-926: where the copies of an update are
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        if self.started and self.copies:
+            migration_copy.settle(self.copies)
+
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         # CL-321: the engine stops signing the moment it is told to stop
         # (a signal handler: synchronous, before anything else)
@@ -436,7 +443,13 @@ def main() -> None:
             zone,
             source,
         )
-        serve(Server(make_config(settings)), unix, tcp_sock)
+        server = Server(make_config(settings))
+        server.copies = settings.state_dir / "backup" if copies else None
+        try:
+            serve(server, unix, tcp_sock)
+        finally:
+            if copies and not server.started:
+                migration_copy.say_way_back(settings)
     finally:
         if lock is not None:
             lock.release()

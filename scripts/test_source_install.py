@@ -996,7 +996,8 @@ else:
         self.assertIn("Go on: solve what is said above", refused())
         damaged = self.run_install("--migrate-damaged")
         self.assertEqual(damaged.returncode, 0, damaged.stderr)
-        self.assertIn("start --migrate-damaged", damaged.stdout)
+        self.assertIn("Only the first time, for the damaged database", damaged.stdout)
+        self.assertNotIn("start --migrate-damaged", damaged.stdout)  # nobody saves that line
         (package / "check.py").write_text(plugins_only)
         self.assertEqual(self.installed(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one

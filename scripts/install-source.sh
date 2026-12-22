@@ -564,7 +564,8 @@ to_disk # all of the new version, before the launcher says so
 write_launcher "$new"
 unfinished=
 if [ "$service" = no ]; then
-printf '\nInstalled. Start/restart: %q start%s\n' "$install_dir/crewhub" "${damaged[*]+ --migrate-damaged}"
+printf '\nInstalled. Start/restart: %q start\n' "$install_dir/crewhub"
+if [ "$start" = no ] && [ -n "${damaged[*]+x}" ]; then printf 'Only the first time, for the damaged database: add --migrate-damaged\n'; fi
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'
 fi
 cleanup

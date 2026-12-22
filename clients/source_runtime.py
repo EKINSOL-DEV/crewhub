@@ -87,7 +87,7 @@ def read_config(path: Path) -> tuple[str, int]:
     return owner, port
 
 
-def copy_database(root: Path) -> None:
+def copy_database(root: Path, *, damaged: bool = False) -> None:
     """A checked copy of the database beside `data/state`, before a half update may change it.
     The function comes from `source/`: the installed program can be incomplete now."""
     database, folder = root / "data/state/crewhub.db", root / "data"
@@ -103,10 +103,12 @@ def copy_database(root: Path) -> None:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one copy at a time
         if copy.exists():
             raise FileExistsError(errno.EEXIST, "it exists already; try again")
-        checked_copy.copy(database, copy)
+        bad = folder / f"damaged-{copy.name}" if damaged else None
+        copy = checked_copy.copy(database, copy, if_damaged=bad)
     except checked_copy.Damaged:
         raise Refused(
-            "the database is damaged, so it was not copied. Nothing was started"
+            "the database is damaged, so it was not copied. Nothing was started. To go on all the"
+            " same, once, add --migrate-damaged: what is damaged can get lost for good"
         ) from None
     except (checked_copy.CopyFailed, OSError, sqlite3.Error) as exc:
         why = str(exc) or "the copy is not good, the database itself is"
@@ -224,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
         if after_backup:
-            copy_database(root)
+            copy_database(root, damaged=args.migrate_damaged)
         elif args.command == "start":
             migrate_first(env, damaged=args.migrate_damaged)
     if args.command == "serve":

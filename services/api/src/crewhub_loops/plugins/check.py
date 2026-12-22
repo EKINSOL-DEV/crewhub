@@ -97,8 +97,10 @@ def look_before_build(
     """Refuse now, while the installed program still works, what the first start would refuse."""
     if migration_copy.is_pending(conn, plugins):
         migration_copy.refuse_without_room(database, database.parent, extra=migration_copy.BUILD)
+        if damaged_ok:
+            return
         print("Looking whether the database is whole; a large one can take minutes…", flush=True)
-        if not damaged_ok and not checked_copy.is_whole(conn):
+        if not checked_copy.is_whole(conn):
             raise migration_copy.BackupGateRefused(migration_copy.DAMAGED)
 
 
