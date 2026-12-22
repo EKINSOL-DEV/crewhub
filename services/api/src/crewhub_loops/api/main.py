@@ -256,7 +256,7 @@ def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
         # Two decisions: a job that can still run keeps the database open, but the free lock is
         # enough to write the log now. That job finds the connection's busy wait as it was.
         idle = bool(db.workers.seal_if_idle())
-        # A prune and a flush can each retry twice at 100 ms. Leave room for both and
+        # The flush can retry twice at 100 ms. Leave room for that and for the write, and
         # disable SQLite's own busy wait meanwhile.
         if clock.remaining() > 0.45:
             busy_timeout = None if idle else db.pragma("busy_timeout")

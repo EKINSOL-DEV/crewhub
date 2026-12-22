@@ -508,6 +508,17 @@ def test_stop_writes_the_viewer_hits_while_a_job_keeps_the_database(db, batch, r
     assert reads() == [3, 1]
 
 
+def test_stop_writes_the_hits_and_leaves_the_due_retention_to_the_next_start(
+    db, batch, reads, monkeypatch
+):
+    monkeypatch.setattr(reader_log, "_pruned_at", -reader_log.PRUNE_EVERY_S)
+    with db.write() as conn:
+        conn.execute("INSERT INTO reader_reads (ts, hits) VALUES ('2000', 9)")
+    db.workers.reserve()
+    stop_in_time(db)
+    assert reads() == [9, 3]
+
+
 @pytest.mark.parametrize("holder", ["log lock", "timer"])
 def test_stop_leaves_a_batch_it_cannot_take_and_says_so(
     db, batch, reads, monkeypatch, caplog, holder

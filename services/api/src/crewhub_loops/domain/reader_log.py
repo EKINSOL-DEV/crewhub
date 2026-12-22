@@ -134,8 +134,9 @@ def _warn_pending(hits: int) -> None:
 def flush(db: Database, *, force: bool = False) -> None:
     """Write the counted viewer rows in one transaction, at most once a minute (`force`: the
     API's stop). Also the hourly pruning: it runs here whatever the minute guard says, so the
-    retention holds with the watchdog off and only viewer traffic. Never raises; what could not
-    be written is dropped (a lost minute), never kept to grow."""
+    retention holds with the watchdog off and only viewer traffic. Not with `force`: many expired
+    rows would take the stop past its deadline, and the next start prunes anyway. Never raises;
+    what could not be written is dropped (a lost minute), never kept to grow."""
     if force:
         # The coordinator owns the database lock. Other workers may still be alive.
         _flush(db, force=True)
@@ -152,10 +153,11 @@ def flush(db: Database, *, force: bool = False) -> None:
 
 def _flush(db: Database, *, force: bool) -> None:
     global _flushed_at, _timer  # noqa: PLW0603
-    try:
-        _maybe_prune(db)
-    except Exception:  # noqa: BLE001
-        log.exception("reader read log: the retention failed")
+    if not force:  # no retention at the stop: its time has no bound, and the next start prunes
+        try:
+            _maybe_prune(db)
+        except Exception:  # noqa: BLE001
+            log.exception("reader read log: the retention failed")
     if not _lock.acquire(blocking=not force):  # the stop never waits: the batch stays, with a line
         warn_unflushed()
         return
@@ -173,7 +175,8 @@ def _flush(db: Database, *, force: bool) -> None:
             _writing[id(taken)] = sum(entry[0] for entry in taken.values())
         _counts.clear()
         if _timer is not None:
-            _timer.cancel()
+            if not force:  # cancel takes the timer's own lock; a late timer finds nothing to write
+                _timer.cancel()
             _timer = None
     finally:
         _lock.release()
