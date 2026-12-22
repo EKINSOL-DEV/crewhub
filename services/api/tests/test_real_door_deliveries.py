@@ -1,4 +1,4 @@
-"""CL-610.9 (deliveries): the 8 delivery WRITE routes that no test sent through the real door, with `real_door` (nothing overridden) and `door_checks`. One table
+"""CL-610.9 (deliveries): the 9 delivery WRITE routes that no test sent through the real door, with `real_door` (nothing overridden) and `door_checks`. One table
 (`ROUTES`) says, per route, how its state is made by the PRODUCT's own routes (no SQL row), how it is called, who it is open to, the real code of each class it
 refuses and what a success is; `door_checks.check_route` reads it in the halves `keys`, `refused`, `owner`, `member` and `another admin`: no credential is 401;
 every class the route is not open to is 403 with its real code; every class it IS open to gets the route's own success, each on a state of its own.
@@ -8,6 +8,7 @@ Who each is open to (docs/route-access.txt: the guard lines and the write bounda
   agent (a lead, an operator, the crewhub lead's key, a project-admin agent), a person (the owner too) and the key classes of the tables are `forbidden`.
 - requeue: an OPERATOR, `require_operator`: a human admin (the owner, another admin) or an agent with the operator flag (`oper` made by the product, and
   the seeded lead `loop-lead`, which the tests' seed-world/agents.yaml flags `operator: true`). A member, the router and every other agent are `forbidden`.
+- settle (CL-925): the same OPERATOR as requeue; here it only counts (what it settles is in test_settle_notices.py).
 - seen: any AGENT (`require_agent`), and the domain makes it the recipient's own delivery: another agent is `forbidden` ("Not your delivery"); a person is
   `forbidden`.
 
@@ -33,6 +34,7 @@ from door_checks import (
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 D = "/api/deliveries"
+OPERATOR_ROUTES = ("requeue", "settle")
 MEMBER_LEAD = "plead"  # the member lead agent that `project member lead key` makes
 
 
@@ -167,6 +169,17 @@ ROUTES: dict[str, Route] = {
         ),  # `loop-lead` is seeded with the operator flag (tests/fixtures/seed-world/agents.yaml)
         after=lambda owner, s: _delivery(owner, s)["state"] == "pending",
     ),
+    "settle": Route(  # an operator, as `requeue`; without `expect` it counts and changes nothing
+        _pending,
+        lambda c, o, s: c.post(
+            f"{D}/settle",
+            json={"recipientId": PROJECT_LEAD, "before": "2026-01-01T00:00:00Z"},
+            headers=o,
+        ),
+        open_to=HUMAN_ADMINS,
+        extra_keys=("operator key", "project lead key"),
+        after=lambda owner, s: _delivery(owner, s)["state"] == "pending",
+    ),
     "seen": Route(  # the recipient's own delivery: the lead `loop-lead`, or the member lead `plead` on its own
         _seen_states,
         lambda c, o, s: c.post(f"{D}/{s['id']}/seen", headers=o),
@@ -201,7 +214,7 @@ def test_agents_the_route_does_not_admit_are_refused(real_door, name) -> None:  
         "crewhub lead key": EXTRA_KEYS["crewhub lead key"](real_door, owner, origin),
         "project admin key": EXTRA_KEYS["project admin key"](real_door, owner, origin),
     }
-    if name != "requeue":
+    if name not in OPERATOR_ROUTES:
         identities["operator key"] = EXTRA_KEYS["operator key"](real_door, owner, origin)
     if name not in ROUTER_ROUTES:
         identities["router key"] = EXTRA_KEYS["router key"](real_door, owner, origin)
@@ -214,7 +227,7 @@ def test_agents_the_route_does_not_admit_are_refused(real_door, name) -> None:  
     else:
         states = route.make(real_door, owner, origin, 1)
         if (
-            name != "requeue"
+            name not in OPERATOR_ROUTES
         ):  # `loop-lead` carries the operator flag in the seed: it is an operator, and requeues
             identities["project lead"] = real_door.key(PROJECT_LEAD, "lead")
         identities["member lead"] = EXTRA_KEYS["project member lead key"](real_door, owner, origin)

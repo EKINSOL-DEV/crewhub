@@ -47,6 +47,7 @@ Copy this file to another folder only together with them.
     crewhub watch --label NAME [--for me] [--types a,b] [--project SLUG]
     crewhub deliver next [--limit N] [--reason R]  (postman: forward due deliveries through herdr)
     crewhub deliveries list [--state S] [--due] | requeue DL --confirm-no-sender
+    crewhub deliveries settle --to AGENT --before TIME [--confirm N]   (operators: end waiting comments and mentions without delivery; without --confirm it only counts)
     crewhub lane show-input NAME [--session S]   (read-only: state, length, hash; the text only on a TTY)
     crewhub lane event N   (read-only: the alert behind a wake line [lv N], with its evidence, never screen text)
     crewhub worker close NAME [--session S] [--yes] [--force]   (a lead: /exit its finished worker, close the pane)
@@ -4425,10 +4426,30 @@ def cmd_deliveries_list(api: Api, args: argparse.Namespace) -> int:
     data = api.request("GET", "/api/deliveries?" + "&".join(query))
     lines = [
         f"{d['id']} {d['state']} {d['reason']} to {d['recipientId']} attempts={d['attempts']}"
-        + (f" ({d['lastError']})" if d.get("lastError") else "")
+        + (f" ({d['lastError'].replace('settled_without_delivery', 'settled without delivery')})" if d.get("lastError") else "")
         for d in data["deliveries"]
     ]
     emit(args, data, "\n".join(lines) if lines else "no deliveries")
+    return EXIT_OK
+
+
+def cmd_deliveries_settle(api: Api, args: argparse.Namespace) -> int:
+    """CL-925: count, or with `--confirm N` settle, the waiting comments and mentions of one agent."""
+    body = {"recipientId": args.to, "before": args.before}
+    if args.confirm is not None:
+        body["expect"] = args.confirm
+    got = api.request("POST", "/api/deliveries/settle", body)
+    kept = ", ".join(f"{n} {kind}" for kind, n in sorted(got["left"].items())) or "none"
+    if got["settled"]:
+        said = f"{got['count']} notices to {args.to} settled without delivery"
+    else:
+        said = f"{got['count']} notices to {args.to} from before {args.before} can be settled without delivery; nothing changed"
+        if got["count"]:
+            said += (
+                "\nThis cannot be undone. To settle exactly these:\n"
+                f"    crewhub deliveries settle --to {args.to} --before {args.before} --confirm {got['count']}"
+            )
+    emit(args, got, f"{said}\nstill to be delivered: {kept}")
     return EXIT_OK
 
 
@@ -15234,6 +15255,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="I checked that no sender is still running for this delivery",
     )
     drq.set_defaults(run=cmd_deliveries_requeue)
+    dst = deliveries.add_parser(
+        "settle", parents=[common], help="end the waiting comments and mentions of one agent without delivery; counts first"
+    )
+    dst.add_argument("--to", required=True, metavar="AGENT")
+    dst.add_argument("--before", required=True, metavar="TIME", help="only notices from before this moment (ISO time with a zone, such as 2026-12-22T21:00:00Z)")
+    dst.add_argument("--confirm", type=int, metavar="N", help="settle them: N is the count that the same command without --confirm showed")
+    dst.set_defaults(run=cmd_deliveries_settle)
 
     agents = sub.add_parser("agents", help="the agents inventory as files (export, boot check)").add_subparsers(
         dest="sub", required=True

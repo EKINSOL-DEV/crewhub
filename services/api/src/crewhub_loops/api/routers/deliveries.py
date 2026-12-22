@@ -36,6 +36,8 @@ from crewhub_loops.contracts.deliveries import (
     NotificationSentRequest,
     RetryLaterRequest,
     RetryLaterResponse,
+    SettleRequest,
+    SettleResponse,
     UncertainRequest,
     UnroutableRequest,
 )
@@ -48,6 +50,7 @@ MOUNT_ORDER = 510  # CL-592.1: where create_app mounts this router (today's orde
 BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by reason
     "system_role": [
         ("POST", "/api/deliveries/claim"),
+        ("POST", "/api/deliveries/settle"),
         ("POST", "/api/deliveries/{delivery_id}/forwarded"),
         ("POST", "/api/deliveries/{delivery_id}/requeue"),
         ("POST", "/api/deliveries/{delivery_id}/retry-later"),
@@ -243,6 +246,14 @@ def unroutable(
 def requeue(delivery_id: str, principal: OperatorDep, state: StateDep) -> HttpResponse:
     delivery_service.requeue(state.db, state.bus, delivery_id, principal.id)
     return NO_CONTENT
+
+
+@router.post("/deliveries/settle")
+def settle(body: SettleRequest, principal: OperatorDep, state: StateDep) -> SettleResponse:
+    count, left = delivery_service.settle_comment_notices(
+        state.db, state.bus, body.recipient_id, body.before, body.expect, principal.id
+    )
+    return SettleResponse(count=count, settled=body.expect is not None, left=left)
 
 
 @router.post("/deliveries/{delivery_id}/seen", status_code=204)

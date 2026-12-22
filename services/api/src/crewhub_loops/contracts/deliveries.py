@@ -1,8 +1,16 @@
 """Deliveries, the agent queue and coordinator notifications (PLAN §2, §5)."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from crewhub_loops.contracts.common import DeliveryReason, DeliveryState, Request, Response
+from pydantic import AwareDatetime, Field
+
+from crewhub_loops.contracts.common import (
+    DeliveryReason,
+    DeliveryState,
+    PrincipalId,
+    Request,
+    Response,
+)
 from crewhub_loops.contracts.tickets import TicketSummary
 
 
@@ -78,6 +86,21 @@ class RetryLaterResponse(Response):
     # @deprecated the old name of `notified`, with the same value; it goes after release 2
     # (CL-491.2 PR-2a')
     notify_gman: bool
+
+
+class SettleRequest(Request):
+    """CL-925. Without `expect` the answer only counts. `before` and `expect` go together: exactly
+    this moment and exactly this count, or nothing is settled."""
+
+    recipient_id: PrincipalId
+    before: AwareDatetime
+    expect: Annotated[int, Field(ge=1)] | None = None
+
+
+class SettleResponse(Response):
+    count: int  # the ordinary comments and mentions of this agent that waited since before `before`
+    settled: bool  # False: counted only, nothing changed
+    left: dict[str, int]  # the ticket notices that stay, per kind; they are still delivered
 
 
 class UncertainRequest(Request):
