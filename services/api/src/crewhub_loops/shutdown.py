@@ -24,6 +24,9 @@ class ShutdownClock:
     now: Callable[[], float] = time.monotonic
     deadline: float | None = None
     sharing_timed_out: bool = False
+    # Set when the stop has written the read log and said what becomes of the database: from then
+    # on the process may end itself, with the database held (`serve.end_itself`).
+    hold_database: Callable[[float], bool] | None = None
 
     def begin(self) -> float:
         if self.deadline is None:

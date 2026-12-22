@@ -501,6 +501,16 @@ def test_a_stored_batch_is_never_reported_once_the_database_is_free(db, batch, r
     assert reads() == [3]
 
 
+def test_reads_kept_out_by_a_late_write_are_stored_before_the_process_ends(db, batch, reads):
+    clock = ShutdownClock(now=lambda: 0, deadline=2)
+    with db.write():  # still open when the stop wants to write
+        main._finish_database(db, clock, safe=True)
+        assert not clock.hold_database(0)
+    assert reads() == []
+    assert clock.hold_database(0)
+    assert reads() == [3]
+
+
 def test_late_timer_leaves_the_batch_to_the_shutdown_coordinator(db, batch, reads):
     assert db.workers.seal_if_idle()
     reader_log.flush(db)

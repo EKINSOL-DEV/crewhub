@@ -247,6 +247,22 @@ class _RequestWorkers:
 
 
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
+    _last_write(db, clock, safe=safe)
+    clock.hold_database = partial(_hold_for_exit, db)  # last: its lines are out
+
+
+def _hold_for_exit(db: Database, timeout: float) -> bool:
+    """`Database.hold_for_exit`. A write that ended just too late for the stop's last write kept the
+    read log out: with the database in hand it is written now, without SQLite's own wait."""
+    if not db.hold_for_exit(timeout):
+        return False
+    if reader_log.waiting():
+        db.pragma("busy_timeout = 0")
+        reader_log.flush(db, force=True)
+    return True
+
+
+def _last_write(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
     # A cancelled request can still own the lock, even on this thread (the lock reenters).
     # Another thread's short read is waited for, but only with the time the write can miss.
     if db.lock_held() or not db.lock.acquire(timeout=max(0.0, clock.remaining() - LAST_WRITE_S)):
@@ -385,34 +401,37 @@ def create_app(
             yield
         finally:
             deadline = clock.workers_deadline()  # begins the stop when no signal did
-            sweeper.cancel()
-            # Cancelling the coroutine does not join a running provisioning tick.
-            provision_work.stop()
-            if provisioner is not None:
-                provisioner.cancel()
-            if sharing is not None:
-                await close_sharing(clock, sharing.shutdown)
-            recorder.stop(timeout=min(2.0, clock.for_workers()))
-            observer.stop(timeout=min(2.0, clock.for_workers()))
-            if shadow is not None:
-                # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
-                # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
-                # `lifecycle.close` prints carries its end state.
-                end_shadow(shadow, state, watchdog.close, cutoff=deadline)
+            safe = False
             try:
-                await lifecycle.close(deadline=deadline)
-            finally:
-                watchdog_stopped = watchdog.close(deadline)
-                uploads_stopped = uploads.close(deadline)
-                safe = (
-                    watchdog_stopped
-                    and (shadow is None or not shadow.worker_alive())
-                    and provision_work.idle()
-                    and uploads_stopped
-                    and lifecycle.workers_stopped()
-                    and not clock.sharing_timed_out
-                    and all(t.done() for t in state.services.get("sharing_changes", ()))
-                )
+                sweeper.cancel()
+                # Cancelling the coroutine does not join a running provisioning tick.
+                provision_work.stop()
+                if provisioner is not None:
+                    provisioner.cancel()
+                if sharing is not None:
+                    await close_sharing(clock, sharing.shutdown)
+                recorder.stop(timeout=min(2.0, clock.for_workers()))
+                observer.stop(timeout=min(2.0, clock.for_workers()))
+                if shadow is not None:
+                    # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
+                    # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
+                    # `lifecycle.close` prints carries its end state.
+                    end_shadow(shadow, state, watchdog.close, cutoff=deadline)
+                try:
+                    await lifecycle.close(deadline=deadline)
+                finally:
+                    watchdog_stopped = watchdog.close(deadline)
+                    uploads_stopped = uploads.close(deadline)
+                    safe = (
+                        watchdog_stopped
+                        and (shadow is None or not shadow.worker_alive())
+                        and provision_work.idle()
+                        and uploads_stopped
+                        and lifecycle.workers_stopped()
+                        and not clock.sharing_timed_out
+                        and all(t.done() for t in state.services.get("sharing_changes", ()))
+                    )
+            finally:  # also when a step above fails: its error then ends the server with code 1
                 _finish_database(state.db, clock, safe=safe)
 
     # No docs or schema routes: they sit outside `/api` guards' reach and list every route.

@@ -238,6 +238,19 @@ class Database:
         self.close()
         return True
 
+    def hold_for_exit(self, timeout: float) -> bool:
+        """For a process about to end itself: True when no write transaction is open. The lock is
+        then KEPT, so none can begin either. False: somebody still has the database."""
+        if not self.lock.acquire(timeout=max(0.0, timeout)):
+            return False
+        try:
+            writing = self._shared_conn.in_transaction
+        except sqlite3.ProgrammingError:  # closed: nothing can be open
+            writing = False
+        if writing:  # a cancelled request of this same thread (the lock reenters)
+            self.lock.release()
+        return not writing
+
     def checkpoint_on_start(self) -> bool:
         """After schema checks and before workers start, reclaim any WAL left by an earlier exit."""
         if self.path == ":memory:":

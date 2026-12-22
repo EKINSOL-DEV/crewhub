@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from unittest.mock import patch
 
@@ -69,3 +70,22 @@ def test_startup_only_reports_a_completed_wal_truncation_as_success(
         query.assert_called_once_with("PRAGMA wal_checkpoint(TRUNCATE)")
     expected = (Database.__module__, logging.WARNING, "Startup WAL checkpoint did not complete")
     assert caplog.record_tuples == ([] if complete else [expected])
+
+
+@pytest.mark.parametrize("state", ["quiet", "writing", "in another thread", "closed"])
+def test_exit_holds_the_database_only_without_an_open_write(state):
+    db = Database(":memory:")
+    if state == "closed":
+        db.close()
+    if state == "writing":  # a cancelled request of the same thread
+        with db.write():
+            assert not db.hold_for_exit(0)
+        return
+    with ThreadPoolExecutor(1) as other:
+        if state == "in another thread":
+            other.submit(db.lock.acquire).result()
+        assert db.hold_for_exit(0) == (state != "in another thread")
+        # Kept: nobody can begin a write between this answer and the exit.
+        assert other.submit(db.lock.acquire, blocking=False).result() == (
+            state == "in another thread"
+        )

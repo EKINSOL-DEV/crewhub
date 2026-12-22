@@ -116,6 +116,11 @@ def warn_unflushed() -> None:
         )
 
 
+def waiting() -> bool:
+    with _lock:
+        return bool(_rows or _counts)
+
+
 def _waiting() -> int:
     return len(_rows) + sum(int(entry[0]) for entry in _counts.values())
 

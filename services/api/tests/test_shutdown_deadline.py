@@ -129,3 +129,62 @@ async def test_timed_out_sharing_marks_the_database_busy_without_another_wait(
     cleanup.cancel.assert_called_once_with()
     await serve.close_sharing(clock, close)  # lifespan must not re-enter the same blocked lock
     close.assert_called_once_with()
+
+
+@pytest.fixture
+def ending(monkeypatch):
+    """A finished stop with a job that did not listen. Records what happens, in order."""
+    happened: list[object] = []
+    job = SimpleNamespace(daemon=False)
+    monkeypatch.setattr(serve.threading, "enumerate", lambda: [job])
+    monkeypatch.setattr(serve.logging, "shutdown", lambda: happened.append("log out"))
+    clock = ShutdownClock(now=lambda: 0, deadline=0)
+
+    def end(*, failed: bool = False, free: bool = True) -> list[object]:
+        def hold(wait: float) -> bool:
+            assert wait == serve.OPEN_WRITE_S  # four seconds are gone, Docker gives five
+            happened.append("database held" if free else "write open")
+            return free
+
+        clock.hold_database = hold
+        serve.end_itself(clock, failed=failed, leave=happened.append)
+        return happened
+
+    return SimpleNamespace(end=end, clock=clock, job=job, happened=happened)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_process_ends_itself_with_the_database_held_and_the_log_out(ending, failed):
+    assert ending.end(failed=failed) == ["database held", "log out", int(failed)]
+
+
+def test_process_never_ends_itself_during_a_write(ending):
+    assert ending.end(free=False) == ["write open"]
+
+
+def test_process_never_ends_itself_before_the_stop_said_its_lines(ending):
+    serve.end_itself(ending.clock, failed=False, leave=ending.happened.append)
+    assert ending.happened == []
+
+
+def test_nothing_changes_when_no_thread_is_left(ending):
+    ending.job.daemon = True
+    assert ending.end() == []
+
+
+def test_error_that_ends_the_server_is_logged_and_in_the_exit_code(ending, caplog):
+    try:
+        raise OSError("the reason")
+    except OSError:
+        assert ending.end()[-1] == 1
+    assert "the reason" in caplog.text
+
+
+def test_the_stop_allows_the_exit_only_after_its_own_line(monkeypatch):
+    db, clock = Mock(), ShutdownClock(now=lambda: 0, deadline=2)
+    monkeypatch.setattr(main, "reader_log", Mock())
+    db.lock_held.return_value = False
+    db.close_if_idle.side_effect = lambda **_: clock.hold_database is None or pytest.fail("early")
+    main._finish_database(db, clock, safe=False)
+    db.close_if_idle.assert_called_once()
+    assert clock.hold_database is not None

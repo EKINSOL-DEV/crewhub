@@ -1705,8 +1705,7 @@ BOUNDED_SHUTDOWN = [
     "    safe = watchdog_stopped and (shadow is None or not shadow.worker_alive())"
     " and provision_work.idle() and uploads_stopped"
     " and lifecycle.workers_stopped() and (not clock.sharing_timed_out)"
-    " and all((t.done() for t in state.services.get('sharing_changes', ())))\n"
-    "    _finish_database(state.db, clock, safe=safe)",
+    " and all((t.done() for t in state.services.get('sharing_changes', ())))",
 ]
 
 
@@ -1726,7 +1725,13 @@ def lifespan_finally() -> list[Any]:
 def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_statement():
     import ast
 
-    final = lifespan_finally()
+    begin, unsafe, guarded = lifespan_finally()
+    assert [ast.unparse(begin), ast.unparse(unsafe)] == [BOUNDED_SHUTDOWN[0], "safe = False"]
+    assert isinstance(guarded, ast.Try)  # whatever fails in there, the last write still runs
+    assert [ast.unparse(n) for n in guarded.finalbody] == [
+        "_finish_database(state.db, clock, safe=safe)"
+    ]
+    final = [begin, *guarded.body]
     (switched,) = [
         n for n in final if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
     ]

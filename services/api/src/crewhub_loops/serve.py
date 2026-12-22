@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import stat
 import sys
+import threading
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import FrameType
@@ -309,11 +310,49 @@ def make_config(settings: Settings) -> uvicorn.Config:
 
 def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -> None:
     """Run `server` on the two listeners; on the way out remove the socket file if it is ours."""
+    failed = True
     try:
         server.run(sockets=[unix.sock, tcp_sock])
+        lifespan = getattr(server, "lifespan", None)
+        failed = lifespan is None or lifespan.error_occurred or lifespan.should_exit
     finally:
         tcp_sock.close()
         unix.close()
+        if isinstance(server, Server):
+            end_itself(server.shutdown_clock, failed=failed)
+
+
+# How long after the stop's own 4 s an open write may still finish before the process gives up
+# ending itself. Compose ends it after 5 s.
+OPEN_WRITE_S = 0.5
+
+
+def end_itself(
+    clock: ShutdownClock, *, failed: bool, leave: Callable[[int], Any] = os._exit
+) -> None:
+    """End the process when a job that did not listen to the stop would keep it alive.
+
+    Python waits at its exit for every thread that is not a daemon. Outside a container that never
+    shows: uvicorn sends itself the stop signal again. Process 1 ignores that signal, so it stayed
+    until Docker killed it (exit 137).
+
+    Only after the stop's last lines, and only while holding the database: a write that is open is
+    never cut off here, and what was committed is already in the file. The owner lock is not
+    released: it goes with the process, so no other server starts beside the job. An error stays
+    visible: its text is logged and the exit code is 1."""
+    hold = clock.hold_database
+    alive = [t for t in threading.enumerate() if not t.daemon and t is not threading.main_thread()]
+    if hold is None or not alive:
+        return  # the stop did not finish, or nothing keeps the process: Python's own exit
+    error = sys.exc_info()
+    if error[0] is not None:
+        log.error("The server ended with an error", exc_info=error)
+    if not hold(clock.begin() + OPEN_WRITE_S - clock.now()):
+        log.warning("A write is still open after the stop: the process waits for its job")
+        return
+    log.info("The process ends itself: %d thread(s) did not stop", len(alive))
+    logging.shutdown()  # every line above is out before the process is gone
+    leave(1 if failed or error[0] is not None else 0)
 
 
 def refuse_newer_database(settings: Settings) -> int | None:
