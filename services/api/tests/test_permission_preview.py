@@ -3,6 +3,7 @@
 from dataclasses import replace
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -201,6 +202,44 @@ def test_incomplete_or_unsupported_policy_returns_a_generic_conflict(project_db:
     )
     unsupported = own.post(URL, headers=ORIGIN, json={"retainAgentWork": True})
     assert unsupported.status_code == 409 and unsupported.json() == incomplete.json()
+
+
+@pytest.mark.parametrize("state", ["seeded", "active"])
+@pytest.mark.parametrize("initial", ["conversion", "new_project"])
+def test_owner_preview_checks_the_first_revision_even_for_projects_on_later_pages(
+    project_db: Database, state: str, initial: str
+) -> None:
+    with project_db.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+        conn.execute(
+            "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
+            " VALUES ('pr_2','beta','BE','Beta','leader','t','t')"
+        )
+        conn.executemany(
+            "INSERT INTO project_access_revisions"
+            " (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES (?,?,?,?,'ada','t')",
+            [
+                ("pr_1", 1, "seed1", "seed"),
+                ("pr_2", 1, "create", initial),
+                ("pr_2", 2, "edit", "save"),
+            ],
+        )
+        if state == "active":
+            conn.execute(
+                "INSERT INTO global_features(key,value,updated_at,updated_by)"
+                " VALUES ('roles_enforced','true','t','ada')"
+            )
+    before = project_db.query_one("SELECT total_changes()")
+    first = client(project_db).post(URL, headers=ORIGIN, json={"limit": 2})
+    assert project_db.query_one("SELECT total_changes()") == before
+    if initial == "conversion":
+        assert first.status_code == 409 and first.json()["error"]["code"] == "conflict"
+        assert "items" not in first.json() and "beta" not in first.text
+    else:
+        assert first.status_code == 200 and first.json()["state"] == state
+        assert first.json()["total"] == 4 and first.json()["nextOffset"] == 2
+        assert {item["project"] for item in first.json()["items"]} == {"alpha"}
 
 
 def test_page_boundary_preserves_archived_projects_and_empty_results(project_db: Database) -> None:
