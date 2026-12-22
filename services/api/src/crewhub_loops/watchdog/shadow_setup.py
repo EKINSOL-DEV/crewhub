@@ -152,7 +152,9 @@ class _ReportComparison:
         self._source = source
         self._lock = threading.Lock()
         self._tainted = False
-        self._recorded = 0  # acknowledged outcomes and taints on this boot
+        # Only known commits advance the baseline. Once lost, no batch on this boot
+        # can be retried or confirmed, even if a later read succeeds.
+        self._recorded: int | None = 0
         self._writing = False  # an interruption during reconciliation forbids any replay
         self._timely: bool | None = None  # set once the stop transaction commits
         self._results: list[ev.Result] = []
@@ -280,6 +282,8 @@ class _ReportComparison:
 
     def _unchanged(self) -> bool:
         """Only retry an unacknowledged write if the prior durable totals still match."""
+        if self._recorded is None:
+            return False
         try:
             progress = ev.report_progress(self._db, self._boot)
         except Exception:  # noqa: BLE001 - an uncertain outcome cannot be replayed
@@ -310,9 +314,9 @@ class _ReportComparison:
             )
         except BaseException as exc:
             if receipt.committed or not self._unchanged():
-                # COMMIT may have preceded an interrupted receipt. Abandon this
-                # batch even if its durable state cannot be read.
-                self._acknowledge()
+                # COMMIT may have preceded an interrupted receipt. Discard the
+                # batch without guessing how much of it reached the database.
+                self._retire_batch(committed=receipt.committed)
                 self._tainted = True
                 if stopping:
                     self._timely = False
@@ -324,14 +328,17 @@ class _ReportComparison:
                 raise
             return False
         else:
-            self._acknowledge()
+            self._retire_batch(committed=True)
             self._writing = False
             return True
         finally:
             self._db.lock.release()
 
-    def _acknowledge(self) -> None:
-        self._recorded += len(self._results) + self._skips.total() + len(self._taints)
+    def _retire_batch(self, *, committed: bool) -> None:
+        if not committed:
+            self._recorded = None
+        elif self._recorded is not None:
+            self._recorded += len(self._results) + self._skips.total() + len(self._taints)
         self._tainted |= bool(self._taints)
         self._results.clear()
         self._skips.clear()

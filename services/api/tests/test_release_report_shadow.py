@@ -842,3 +842,58 @@ def test_unsupported_outcomes_cannot_be_confirmed_even_when_counts_match(state, 
     with pytest.raises(RuntimeError, match="Unconfirmed"):
         ev.confirm_report_drain(db, boot, 1, lambda: True)
     assert not ev.report_drain_confirmed(db, boot)
+
+
+def test_unreadable_rollback_cannot_make_a_later_commit_look_unchanged(state, monkeypatch):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    _failed(db, monkeypatch, number=2)
+    _failed(db, monkeypatch, number=3)
+    _at(monkeypatch, 4 * 86400)
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 3)
+    assert reports.retry_due_release_report(db, None, target=source)
+    assert source.expected == 2
+
+    def drop_two(conn):
+        assert conn.execute("SELECT SUM(count) FROM builtin_shadow").fetchone()[0] == 2
+        raise WriteDropped
+
+    def unreadable(*args):
+        raise RuntimeError
+
+    marker = commit_guard.set(drop_two)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(ev, "report_progress", unreadable)
+            assert observer.drain() is None
+    finally:
+        commit_guard.reset(marker)
+    assert not counters(db)
+    assert reports.retry_due_release_report(db, None, target=source)
+    assert source.expected == 3
+
+    # One new comparison and the pending loss sum to two, the size of the
+    # rolled-back batch. That earlier batch was never acknowledged.
+    def interrupt_receipt(receipt):
+        assert counters(db) == {("full", "equal"): 1}
+        assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == [
+            "worker_failed"
+        ]
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault, pytest.raises(KeyboardInterrupt):
+        fault.setattr(ev._Commit, "__call__", interrupt_receipt)
+        observer.drain()
+    observer.drain()
+    assert not observer.finish(deadline=float("inf"))
+    with closing(Database(":memory:")) as fresh:
+        fresh_copy(db, fresh)
+        (boot,) = fresh.query("SELECT boot_id FROM builtin_shadow_boots")
+        assert counters(fresh) == {("full", "equal"): 1}
+        assert not ev.report_drain_confirmed(fresh, boot[0])
+        assert not stopped(fresh)
+        assert not reports.retry_due_release_report(fresh, None)
+        assert len(fresh.query("SELECT id FROM reports")) == 3
+        assert len(fresh.query("SELECT seq FROM events WHERE type='report.created'")) == 3
