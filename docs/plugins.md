@@ -186,25 +186,37 @@ cd services/api
 uv run --offline --no-sync python ../../scripts/offline_evidence.py --example
 ```
 
-The example compares synthetic answers in memory without loading any plugin. One sample per
-watchdog hook covers 4 of 26 required categories, so the historical window remains incomplete.
+The example demonstrates the host comparator using invented answers in memory. A planned ticket
+reaches its reminder threshold and observe mode refuses a delivery. One sample per watchdog hook
+covers 4 of 26 required categories, so the historical window remains incomplete. Neither mode
+loads a plugin. To evaluate an actual package, exercise its callbacks separately on synthetic
+inputs and compare the results against core on the same inputs.
 The report example reverses the order of two keys. Only the keys-only rendering changes.
 Look for one match under `release_report.by_variant.full` and one match and one difference under
 `keys_only`. The fixture marks all three samples as processed, including the differing answer.
 A confirmed drain alone says nothing about agreement.
 
 The watchdog window ends at the latest watchdog run. Only consecutive, cleanly stopped runs that
-compared all four hooks count. An open, tainted or incomplete run breaks the window. Check
-`missing_coverage`, `non_equal` and `limit` before interpreting the result. The latest report run
-is counted independently. With no watchdog run, `watchdog.has_run` is false. With no report
-run, `release_report` is null.
+compared all four hooks count. An open, tainted or incomplete run breaks the window.
+`non_equal` lists outcomes other than `equal` only within that window. If the latest watchdog
+run is excluded, `has_window` is false and `non_equal` is empty even if that run contained
+different answers. Check `missing_coverage` and `limit` before interpreting the result.
+The latest report run is counted independently. With no watchdog run, `watchdog.has_run` is
+false. With no report run, `release_report` is null.
 
 For a trusted synthetic fixture, replace `--example` with a filename such as `sample.synthetic.sqlite`
 in the current directory. Use the three aggregate tables, format marker and version from
 `example()` in the script. The file must have no write bits, links or journal sidecars and use
 rollback format. Limits are 2 MiB and 512 runs. Never supply an application database or backup.
-Exit 0 means the tool produced a summary. Unsupported input returns 2. This command never starts
-a worker, measures a live installation or authorizes a switch.
+File input requires a platform with `O_NOFOLLOW` support. Keep the fixture in a trusted directory.
+The format checks cannot establish the origin of a file. With file input, the script evaluates
+`historical_window_passes` from the supplied outcome counts and run markers. It does not repeat
+the comparisons. A passing window therefore depends on how those counts were measured.
+
+A summary or `--help` goes to standard output with exit code 0. Bad arguments and invalid or
+unreadable fixtures return 2. Unsupported file handling and internal or JSON errors return 1.
+Diagnostics go to standard error without file names or contents. This command never starts a
+worker, measures a live installation or authorizes a switch.
 
 ## 9. What review checks
 

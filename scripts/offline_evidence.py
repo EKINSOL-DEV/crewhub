@@ -13,56 +13,83 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from crewhub_loops.db.reading import ReadTx
-from crewhub_loops.domain import nudge_policy, nudge_text, reports
+from crewhub_loops.domain import deliveries, nudge_policy, nudge_text, reports
 from crewhub_loops.domain import shadow_evidence as evidence
+from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.domain.watchdog_shadow import compare
 from crewhub_loops.hooks import nudge_views as views
 from crewhub_loops.hooks.dispatch import Targeted
 
 _MAX_BYTES = 2 * 1024 * 1024
+_MAX_RUNS = 512
 _WATCH = "watchdog-nudge"
 _REPORT = "release-report"
 _VARIANTS = ("full", "keys_only")
 
 # A fixture carries aggregate counts only. There are no cases, digests or application records.
 _TABLES = (
-    "CREATE TABLE builtin_shadow_boots (boot_id INTEGER PRIMARY KEY, feature_id TEXT NOT NULL,"
-    " stopped_at INTEGER, report_confirmed_count INTEGER) STRICT",
-    "CREATE TABLE builtin_shadow (boot_id INTEGER NOT NULL, feature_id TEXT NOT NULL,"
-    " hook TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL,"
-    " count INTEGER NOT NULL) STRICT",
-    "CREATE TABLE builtin_shadow_taints (boot_id INTEGER NOT NULL,"
-    " feature_id TEXT NOT NULL) STRICT",
+    (
+        "CREATE TABLE builtin_shadow_boots (boot_id INTEGER PRIMARY KEY, feature_id TEXT NOT NULL,"
+        " stopped_at INTEGER, report_confirmed_count INTEGER) STRICT"
+    ),
+    (
+        "CREATE TABLE builtin_shadow (boot_id INTEGER NOT NULL, feature_id TEXT NOT NULL,"
+        " hook TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL,"
+        " count INTEGER NOT NULL) STRICT"
+    ),
+    (
+        "CREATE TABLE builtin_shadow_taints (boot_id INTEGER NOT NULL,"
+        " feature_id TEXT NOT NULL) STRICT"
+    ),
 )
 
 
-def _watchdog_samples() -> Iterator[tuple[str, str, evidence.Outcome]]:
+class _FixtureError(ValueError):
+    """The selected file cannot supply a valid synthetic snapshot."""
+
+
+def _watchdog_samples(reader: ReadTx) -> Iterator[tuple[str, str, evidence.Outcome]]:
     """Compare four synthetic decisions. No hook or running worker is involved."""
     now = datetime(2026, 1, 1, tzinfo=UTC)
+    cfg = WatchdogConfig(mode="nudge")
     step = nudge_policy.stalled_step(
         unattended=True,
         may=lambda: True,
         nudges=0,
-        max_nudges=2,
+        max_nudges=cfg.max_nudges,
         now=now,
         delivery_state=None,
         delivery_updated_at=None,
-        escalate_after_min=15,
+        escalate_after_min=cfg.escalate_after_nudge_min,
         escalated=False,
     )
     line = nudge_text.attention_line(tickets="DEMO-1", who="lane", minutes=30)
+    # A single candidate with no previous notice. Only its age matters in this example.
+    candidate = views.PlannedCandidate(
+        "DEMO-1", "agent", "lane", 30, cfg.planned_agent_min, cfg.planned_window_min
+    )
+    due = candidate.waiting_min >= candidate.threshold_min
     choice = views.Eligibility(items=(views.EligibleItem(ticket_key="DEMO-1", level="agent"),))
-    delivery = views.DeliveryFacts("attention", "DEMO-1", now.isoformat(), "observe", None)
+    # Observe mode refuses delivery before any ticket lookup.
+    allowed = deliveries.nudging_allowed(
+        reader, "DEMO-1", replace(cfg, mode="observe"), "attention"
+    )
+    decision = views.Deny(reason="observe")
     answers = (
         ("on_observation", "nudge", step, views.Intervene(kind="nudge").kind),
         (
             "on_planned_scan",
             "planned",
-            (("DEMO-1", "agent"),),
+            ((candidate.ticket_key, candidate.level),) if due else (),
             tuple((item.ticket_key, item.level) for item in choice.items),
         ),
-        ("delivery_check", "attention", delivery.mode == "nudge", False),
-        ("compose_nudge", "attention", line, "postman: attention DEMO-1: lane blocked 30 min"),
+        ("delivery_check", "attention", allowed, isinstance(decision, views.Allow)),
+        (
+            "compose_nudge",
+            "attention",
+            line,
+            "postman: attention DEMO-1: lane blocked 30 min",
+        ),
     )
     for hook, kind, expected, answer in answers:
         outcome, _ = compare(expected, Targeted("ok", answer))
@@ -80,11 +107,23 @@ def _report_samples() -> Iterator[tuple[str, evidence.Outcome]]:
         keys_only=keys,
     )
     reordered = replace(preview, keys_only=keys[::-1])
-    for kind, answer in (("full", reordered), ("keys_only", preview), ("keys_only", reordered)):
+    for kind, answer in (
+        ("full", reordered),
+        ("keys_only", preview),
+        ("keys_only", reordered),
+    ):
         saved = preview.bullets if kind == "full" else keys
         shown = answer.bullets if kind == "full" else answer.keys_only
-        expected = preview.title, preview.summary, *reports.rendered_facts(preview.lines, saved)
-        actual = answer.title, answer.summary, *reports.rendered_facts(answer.lines, shown)
+        expected = (
+            preview.title,
+            preview.summary,
+            *reports.rendered_facts(preview.lines, saved),
+        )
+        actual = (
+            answer.title,
+            answer.summary,
+            *reports.rendered_facts(answer.lines, shown),
+        )
         outcome, _ = compare(expected, Targeted("ok", actual))
         yield kind, outcome
 
@@ -103,7 +142,7 @@ def example() -> bytes:
         )
         db.executemany(
             "INSERT INTO builtin_shadow VALUES (1,?,?,?,?,1)",
-            [(_WATCH, *row) for row in _watchdog_samples()],
+            [(_WATCH, *row) for row in _watchdog_samples(ReadTx(db))],
         )
         db.executemany(
             "INSERT INTO builtin_shadow VALUES (2,?,'compose_release_report',?,?,1)",
@@ -121,7 +160,7 @@ def _seal(file: Path, info: os.stat_result) -> tuple[int, ...]:
         or not 100 <= info.st_size <= _MAX_BYTES
         or any(os.path.lexists(str(file) + suffix) for suffix in ("-wal", "-shm", "-journal"))
     ):
-        raise ValueError
+        raise _FixtureError
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -134,62 +173,68 @@ def _check_header(data: bytes, length: int) -> None:
         or data[68:72] != b"CHSE"
         or int.from_bytes(data[60:64]) != 1
     ):
-        raise ValueError
+        raise _FixtureError
     page_size = int.from_bytes(data[16:18])
     if (65536 if page_size == 1 else page_size) * int.from_bytes(data[28:32]) != length:
-        raise ValueError
+        raise _FixtureError
 
 
 def _snapshot(name: str) -> bytes:
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.synthetic\.sqlite", name):
-        raise ValueError
+        raise _FixtureError
     file = Path(name)
     seal = _seal(file, file.lstat())
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(file, flags), "rb") as source:
         if _seal(file, os.fstat(source.fileno())) != seal:
-            raise ValueError
+            raise _FixtureError
         header = source.read(100)
         _check_header(header, seal[2])
         data = header + source.read(seal[2] - 100)
     if _seal(file, file.lstat()) != seal or len(data) != seal[2]:
-        raise ValueError
+        raise _FixtureError
     return data
 
 
 def _validate(reader: ReadTx) -> None:
-    schema = reader.query("SELECT sql FROM sqlite_schema")
+    schema = reader.query("SELECT sql FROM sqlite_schema LIMIT ?", (len(_TABLES) + 1,))
     if len(schema) != len(_TABLES) or {r[0] for r in schema} != set(_TABLES):
-        raise ValueError
+        raise _FixtureError
     if reader.query_tuples("PRAGMA quick_check(1)") != [("ok",)]:
-        raise ValueError
+        raise _FixtureError
     owners = {}
-    for boot, owner, stopped, confirmed in reader.query("SELECT * FROM builtin_shadow_boots"):
+    boots = reader.query("SELECT * FROM builtin_shadow_boots LIMIT ?", (_MAX_RUNS + 1,))
+    if len(boots) > _MAX_RUNS:
+        raise _FixtureError
+    for boot, owner, stopped, confirmed in boots:
         if (
             boot < 1
             or owner not in evidence.FEATURES
             or stopped not in (1, None)
             or (confirmed is not None and (owner != _REPORT or confirmed < 0 or not stopped))
         ):
-            raise ValueError
+            raise _FixtureError
         owners[boot] = owner
-    if len(owners) > 512:
-        raise ValueError
     for boot, owner in reader.query("SELECT * FROM builtin_shadow_taints"):
         if owners.get(boot) != owner:
-            raise ValueError
+            raise _FixtureError
     allowed = {(hook, kind) for hook, kinds in evidence.REQUIRED_COVERAGE.items() for kind in kinds}
     allowed.update(
         ("on_planned_scan", k) for k in ("planned_held", *evidence.PLANNED_KINDS.values())
     )
+    report_counts: dict[int, int] = {}
     for boot, owner, hook, kind, outcome, count in reader.query("SELECT * FROM builtin_shadow"):
         if owners.get(boot) != owner or outcome not in evidence.OUTCOMES or count < 1:
-            raise ValueError
+            raise _FixtureError
         if owner == _REPORT:
             if hook != "compose_release_report" or kind not in _VARIANTS:
-                raise ValueError
+                raise _FixtureError
+            # report_progress uses SQLite's signed 64-bit SUM per report run.
+            report_counts[boot] = report_counts.get(boot, 0) + count
+            if report_counts[boot] >= 1 << 63:
+                raise _FixtureError
         elif (hook, kind) not in allowed:
-            raise ValueError
+            raise _FixtureError
 
 
 def _latest(reader: ReadTx, owner: str) -> sqlite3.Row | None:
@@ -227,21 +272,30 @@ def _reports(reader: ReadTx) -> dict[str, object] | None:
 def summarize(data: bytes) -> dict[str, object]:
     """Accept an immutable snapshot, never a path, connection or running worker ID."""
     if type(data) is not bytes:
-        raise ValueError
+        raise _FixtureError
     _check_header(data[:100], len(data))
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("PRAGMA trusted_schema = OFF")
         db.execute("PRAGMA temp_store = MEMORY")
-        db.deserialize(data)
-        db.execute("PRAGMA query_only = ON")
         db.row_factory = sqlite3.Row
         reader = ReadTx(db)
-        _validate(reader)
+        try:
+            db.deserialize(data)
+            db.execute("PRAGMA query_only = ON")
+            _validate(reader)
+        except sqlite3.DatabaseError as exc:
+            raise _FixtureError from exc
         last = _latest(reader, _WATCH)
         window = evidence.window(reader)
         required = sum(map(len, evidence.REQUIRED_COVERAGE.values()))
         return {
-            "scope": "Synthetic history only. No live readiness or authority to switch.",
+            "scope": (
+                "Synthetic history only. No plugin executed. "
+                "With file input, historical_window_passes uses the counts in the file "
+                "without repeating the comparisons. "
+                "non_equal omits differences from excluded runs and is empty if the latest "
+                "watchdog run is excluded. No live readiness or authority to switch."
+            ),
             "watchdog": {
                 "has_run": last is not None,
                 "stopped": last["stopped_at"] == 1 if last else None,
@@ -258,16 +312,38 @@ def summarize(data: bytes) -> dict[str, object]:
         }
 
 
-def main(args: list[str]) -> int:
-    if len(args) != 1 or args == ["--help"]:
-        print("Usage: offline_evidence.py --example | NAME.synthetic.sqlite")
-        return 0 if args == ["--help"] else 2
+def _file_report(name: str) -> dict[str, object]:
     try:
-        report = summarize(example() if args == ["--example"] else _snapshot(args[0]))
-    except (AttributeError, OSError, ValueError, sqlite3.Error):
-        print("Expected a sealed, standalone synthetic evidence fixture.", file=sys.stderr)
+        data = _snapshot(name)
+    except OSError as exc:
+        raise _FixtureError from exc
+    return summarize(data)
+
+
+def main(args: list[str]) -> int:
+    usage = "Usage: offline_evidence.py --example | NAME.synthetic.sqlite"
+    if args == ["--help"]:
+        print(usage)
+        return 0
+    if len(args) != 1:
+        print(usage, file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2))
+    try:
+        if args == ["--example"]:
+            report = summarize(example())
+        else:
+            if not hasattr(os, "O_NOFOLLOW"):
+                print("Sealed file input requires O_NOFOLLOW.", file=sys.stderr)
+                return 1
+            try:
+                report = _file_report(args[0])
+            except _FixtureError:
+                print("Expected a sealed, standalone synthetic evidence fixture.", file=sys.stderr)
+                return 2
+        print(json.dumps(report, indent=2, allow_nan=False))
+    except Exception:  # noqa: BLE001 - never disclose paths, data or internal exception text
+        print("Could not produce the offline report.", file=sys.stderr)
+        return 1
     return 0
 
 
