@@ -1,4 +1,4 @@
-"""Only the four watchdog decisions have an owner. Report composition is reserved and unowned.
+"""Four watchdog decisions and one report decision, each with a single owner.
 Only a genuine bundled built-in can register an owned decision and only `Session.run_targeted` runs it.
 
 The threat model: honest mistakes (a copy, a half-changed package, a second id added by hand, a
@@ -40,6 +40,7 @@ from crewhub_loops.hooks.nudge_views import (
     DeliveryAnswer,
     Eligibility,
     ObservationAnswer,
+    ReleaseReportComposition,
 )
 from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
@@ -49,21 +50,31 @@ from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for, bare
 
 OWNER = "watchdog-nudge"
+REPORT = "release-report"
 REPORT_HOOK = "compose_release_report"
+OWNERS = {
+    "on_observation": OWNER,
+    "on_planned_scan": OWNER,
+    "delivery_check": OWNER,
+    "compose_nudge": OWNER,
+    REPORT_HOOK: REPORT,
+}
 ANSWERS: dict[str, Callable[[], object]] = {
     "on_observation": lambda: Decline(reason="x"),
     "on_planned_scan": lambda: Eligibility(items=()),
     "delivery_check": lambda: Allow(),
     "compose_nudge": lambda: Composition(groups=()),
+    REPORT_HOOK: lambda: ReleaseReportComposition(
+        title="Release", summary="Published", lines=("No tickets",), bullets=(), keys_only=()
+    ),
 }
 SCOPE_ARGS = {s.name: s.args for s in SPECS}
 
 
-def test_the_owners_of_the_decision_hooks_are_exactly_one_and_a_bundled_built_in():
-    assert DECISION_OWNERS == frozenset({"watchdog-nudge"})  # a second id is the coordinator's word
-    assert DECISION_OWNERS <= bundled.BUNDLED_BUILT_INS
-    assert DECISION_HOOKS == frozenset(ANSWERS) | {REPORT_HOOK}
-    assert nudge_views.DECISION_OWNER_BY_HOOK == dict.fromkeys(ANSWERS, OWNER)
+def test_each_decision_has_exactly_one_bundled_owner():
+    assert DECISION_OWNERS == {"watchdog-nudge", "release-report"} == bundled.BUNDLED_BUILT_INS
+    assert DECISION_HOOKS == frozenset(ANSWERS) == frozenset(OWNERS)
+    assert nudge_views.DECISION_OWNER_BY_HOOK == OWNERS
 
 
 def manifest_of(plugin_id: str) -> PluginManifest:
@@ -100,7 +111,7 @@ def module_marking(spec: str) -> ModuleType:
 
 @pytest.mark.parametrize("hook", sorted(ANSWERS))
 def test_collect_takes_a_decision_hook_only_for_the_owner_and_refuses_it_otherwise(hook: str):
-    manifest = manifest_of(OWNER)
+    manifest = manifest_of(OWNERS[hook])
     taken = hook_load.collect(
         manifest, module_marking(hook), bare(manifest), 0, decision_owner=True
     )
@@ -113,7 +124,7 @@ def test_collect_takes_a_decision_hook_only_for_the_owner_and_refuses_it_otherwi
 
 @pytest.mark.parametrize("hook", sorted(DECISION_HOOKS))
 def test_a_loader_exemption_alone_never_grants_a_hook_to_a_different_builtin(hook: str):
-    manifest = manifest_of("release-report")
+    manifest = manifest_of(REPORT if OWNERS[hook] == OWNER else OWNER)
     with pytest.raises(PluginError, match="not open to plugins yet") as refused:
         hook_load.collect(manifest, module_marking(hook), bare(manifest), 0, decision_owner=True)
     assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", manifest.id)
@@ -171,7 +182,7 @@ def test_the_loader_passes_the_exemption_only_to_the_owner_that_is_genuine():
     # the removals could not be read: no built-in gets the decision hooks (fail closed, this exemption only)
     with pytest.raises(PluginError, match="not open to plugins yet"):
         prepare_with(OWNER, {OWNER}, removals_read=False)
-    # a genuine built-in that is NOT an owner (release-report), and any other id: refused
+    # A genuine built-in which owns a different decision, and any other id.
     for plugin_id in ("release-report", "someone-else"):
         with pytest.raises(PluginError, match="not open to plugins yet"):
             prepare_with(plugin_id, {plugin_id})
@@ -218,15 +229,18 @@ def kwargs_of(hook: str) -> dict[str, Any]:
 
 
 def run(session: Any, hook: str, feature: str = OWNER, **more: Any) -> Targeted:
-    project = {"project_id": "p1"} if hook in ("on_observation", "delivery_check") else {}
+    project = (
+        {"project_id": "p1"} if hook in ("on_observation", "delivery_check", REPORT_HOOK) else {}
+    )
     return session.run_targeted(hook, feature, **{**project, **more, **kwargs_of(hook)})
 
 
 @pytest.mark.parametrize("hook", sorted(ANSWERS))
 def test_run_targeted_runs_the_one_named_implementation_and_gives_its_answer(hook: str):
     answer = ANSWERS[hook]()
-    _, session = world({OWNER: {hook: decision_impl(hook, lambda: answer)}})
-    got = run(session, hook)
+    owner = OWNERS[hook]
+    _, session = world({owner: {hook: decision_impl(hook, lambda: answer)}}, on={"p1": {owner}})
+    got = run(session, hook, owner)
     assert got == Targeted("ok", answer)
 
 
@@ -239,15 +253,16 @@ def test_session_call_never_runs_a_decision_hook_in_any_mode(hook: str, mode: Mo
         ran.append(hook)
         pytest.fail("A decision hook ran through generic dispatch")
 
-    d, session = world({OWNER: {hook: decision_impl(hook, answer)}})
+    owner = OWNERS[hook]
+    d, session = world({owner: {hook: decision_impl(hook, answer)}}, on={"p1": {owner}})
     d.set_mode(hook, mode)
     with pytest.raises(HookError, match="only through run_targeted"):
         session.call(hook, project_id="p1", **kwargs_of(hook))
     assert ran == []
 
 
-@pytest.mark.parametrize("feature", [OWNER, "release-report", "another"])
-def test_report_composition_is_reserved_even_for_an_enabled_builtin(feature: str):
+@pytest.mark.parametrize("feature", [OWNER, "another"])
+def test_report_composition_is_closed_to_every_other_feature(feature: str):
     def register_then_fail(ctx: Any) -> None:
         ctx.hooks.register(marked(REPORT_HOOK))
         raise ValueError("unavailable")
@@ -265,6 +280,55 @@ def test_report_composition_is_reserved_even_for_an_enabled_builtin(feature: str
     )
     got = session.run_targeted(REPORT_HOOK, feature, project_id="p1", facts=object())
     assert got == Targeted("missing", reason="not_open")
+
+
+@pytest.mark.parametrize("hook", sorted(OWNERS))
+def test_both_owners_refuse_cross_registration_and_cross_dispatch(hook: str):
+    owner = OWNERS[hook]
+    other = OWNER if owner == REPORT else REPORT
+    other_hook = "compose_nudge" if other == OWNER else REPORT_HOOK
+
+    def mixed(ctx: Any) -> None:
+        ctx.hooks.register(marked(other_hook), marked(hook))
+
+    def mixed_then_failed(ctx: Any) -> None:
+        mixed(ctx)
+        raise ValueError("unavailable")
+
+    for register in (mixed, mixed_then_failed):
+        with pytest.raises(PluginError, match=f"{hook} is not open") as refused:
+            prepare_with(other, {other}, module=module_calling(register))
+        assert (refused.value.reason, refused.value.plugin) == ("hooks_invalid", other)
+
+    _, session = world({other: {hook: decision_impl(hook)}}, on={"p1": {owner, other}})
+    assert run(session, hook, other) == Targeted("missing", reason="not_open")
+
+
+def test_report_registration_requires_genuine_package_and_readable_removals():
+    module = module_marking(REPORT_HOOK)
+    for isolated, read in ((set(), True), ({REPORT}, False)):
+        with pytest.raises(PluginError, match="compose_release_report is not open"):
+            prepare_with(REPORT, isolated, removals_read=read, module=module)
+
+    def duplicate(ctx: Any) -> None:
+        ctx.hooks.register(marked(REPORT_HOOK, "first"), marked(REPORT_HOOK, "second"))
+
+    with pytest.raises(PluginError, match="one implementation of each decision hook"):
+        prepare_with(REPORT, {REPORT}, module=module_calling(duplicate))
+
+    def own_failure(ctx: Any) -> None:
+        ctx.hooks.register(marked(REPORT_HOOK))
+        raise ValueError("unavailable")
+
+    prepared = prepare_with(REPORT, {REPORT}, module=module_calling(own_failure))
+    assert prepared.unavailable == {REPORT: "register_failed"}
+    assert REPORT_HOOK not in prepared.registry.table.impls
+
+
+@pytest.mark.parametrize("hook", ["on_event", "after_event", "on_state_changed"])
+def test_ordinary_sdk_registrations_still_need_no_decision_exemption(hook: str):
+    prepared = prepare_with("ordinary", set(), removals_read=False, module=module_marking(hook))
+    assert "ordinary" in {i.feature_id for i in prepared.registry.table.impls[hook]}
 
 
 def test_a_mixed_registration_needs_every_pair_even_when_the_builtin_is_discarded(
@@ -445,8 +509,9 @@ def test_only_the_exact_answer_classes_are_ok(
     sub = answer_subclass("Sub", type(ANSWERS[hook]()))  # a subclass of a real answer class
     foreign.append(lambda: sub.__new__(sub))
     for build in foreign:
-        _, session = world({OWNER: {hook: decision_impl(hook, build)}})
-        got = run(session, hook)
+        owner = OWNERS[hook]
+        _, session = world({owner: {hook: decision_impl(hook, build)}}, on={"p1": {owner}})
+        got = run(session, hook, owner)
         assert (got.status, got.reason) == ("malformed", "malformed"), hook
 
 
@@ -546,9 +611,12 @@ def test_feature_id_and_spec_name_are_positional_only():
 
 
 @pytest.mark.parametrize("owner", [True, False])
+@pytest.mark.parametrize("feature", [OWNER, REPORT])
 @pytest.mark.parametrize("hook", ["compose_nudge", REPORT_HOOK])
-def test_a_decision_function_is_never_a_timer_or_a_route_handler(owner: bool, hook: str):
-    manifest = manifest_of(OWNER)
+def test_a_decision_function_is_never_a_timer_or_a_route_handler(
+    owner: bool, feature: str, hook: str
+):
+    manifest = manifest_of(feature)
 
     def as_timer(ctx: Any) -> None:
         fn = marked(hook)

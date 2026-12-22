@@ -45,6 +45,8 @@ from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "plugins" / "watchdog-nudge"
+REPORT_PACKAGE = ROOT / "plugins" / "release-report"
+SHIPPED = ("release-report", "watchdog-nudge")
 WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
@@ -106,19 +108,27 @@ def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_remo
     assert (PACKAGE / "text.py").read_bytes() == (domain / "nudge_text.py").read_bytes()
 
 
-def test_the_inventory_entry_is_the_hash_of_exactly_the_five_committed_files():
-    """No folder is copied or filtered: the folder AS IT IS must hold exactly the five files (a
+def test_the_inventory_entries_are_the_hashes_of_the_two_complete_packages():
+    """No folder is copied or filtered: each folder must hold exactly its committed files (a
     cache, a `.DS_Store` or an editor file fails here, as it would fail the loader) and hash to
     the entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
     assert {p.name for p in PACKAGE.iterdir()} == FILES
     manifest = json.loads((PACKAGE / "plugin.json").read_text())
+    assert {p.name for p in REPORT_PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    assert bundled.SHIPPED_BUNDLED == frozenset(SHIPPED)
     assert bundled.inventory(ROOT / "plugins") == {
+        "release-report": {
+            "id": "release-report",
+            "version": "0.1.0",
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(REPORT_PACKAGE),
+        },
         "watchdog-nudge": {
             "id": "watchdog-nudge",
             "version": manifest["version"],
             "sdk": 2,
             "package_sha256": bundled.package_sha256(PACKAGE),
-        }
+        },
     }, "the package changed: commit it, then run scripts/bundled_inventory.py --write"
 
 
@@ -300,11 +310,35 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
     with caplog.at_level(logging.INFO, logger=LOGGER):
         state = started(bundled.program_plugins_dir(), tmp_path)
     lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.name == LOGGER]
-    assert lines == [(LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)")]
+    assert lines == [
+        (LOGGER, "INFO", "built-in plugin release-report: ok (genuine)"),
+        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+    ]
     registry = state.services["plugins"]
-    assert [(b.id, b.state) for b in registry.builtins] == [("watchdog-nudge", "ok")]
+    assert [(b.id, b.state) for b in registry.builtins] == [(name, "ok") for name in SHIPPED]
     table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
-    assert "compose_release_report" not in table.impls
+    (report,) = table.impls["compose_release_report"]
+    assert report.feature_id == "release-report" and report.params == {"facts"}
+    assert not (report.core or report.wrapper)
+    assert [
+        hook
+        for hook, impls in table.impls.items()
+        for i in impls
+        if i.feature_id == "release-report"
+    ] == ["compose_release_report"]
+    assert "release-report" not in table.capabilities
+    assert all(item.feature_id != "release-report" for item in table.jobs)
+    assert not [r for feature, r in table.routes if feature == "release-report"]
+    installed = registry.installed["release-report"]
+    assert installed.version_applied == 0
+    assert (
+        state.db.query_one("SELECT 1 FROM plugin_schema WHERE plugin_id = 'release-report'") is None
+    )
+    ctx = installed.context
+    assert ctx.timers == [] and list(ctx.router.routes) == []
+    assert ctx.router.on_startup == [] and ctx.router.on_shutdown == []
+    assert type(ctx.router.lifespan_context).__name__ == "_DefaultLifespan"
+    assert not list(REPORT_PACKAGE.rglob("*.pyc"))
     for hook in WATCHDOG_HOOKS:
         assert [i.feature_id for i in table.impls[hook]] == ["watchdog-nudge"], hook
     # the REAL collected owner: no timer, no route, nothing it keeps for later
@@ -336,22 +370,10 @@ def test_an_override_folder_says_nothing_about_the_shipped_built_ins(
 @pytest.mark.parametrize(
     ("genuine", "removed", "unavailable", "level", "message"),
     [
-        (("watchdog-nudge",), (), (), "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
-        ((), (), (), "ERROR", "built-in plugin watchdog-nudge: missing (kind=bundled_missing)"),
-        (
-            (),
-            (),
-            ("watchdog-nudge",),
-            "ERROR",
-            "built-in plugin watchdog-nudge: unavailable (kind=discarded)",
-        ),
-        (
-            (),
-            ("watchdog-nudge",),
-            (),
-            "INFO",
-            "built-in plugin watchdog-nudge: removed (kind=removed)",
-        ),
+        (SHIPPED, (), (), "INFO", "ok (genuine)"),
+        ((), (), (), "ERROR", "missing (kind=bundled_missing)"),
+        ((), (), SHIPPED, "ERROR", "unavailable (kind=discarded)"),
+        ((), SHIPPED, (), "INFO", "removed (kind=removed)"),
     ],
 )
 def test_the_start_lines_the_smoke_reads_are_pinned(
@@ -365,7 +387,25 @@ def test_the_start_lines_the_smoke_reads_are_pinned(
     with caplog.at_level(logging.INFO, logger=LOGGER):
         bundled.report_shipped(bundled.program_plugins_dir(), genuine, removed, unavailable)
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
-        (LOGGER, level, message)
+        (LOGGER, level, f"built-in plugin {feature}: {message}") for feature in SHIPPED
+    ]
+
+
+@pytest.mark.parametrize(
+    ("removed", "level", "message"),
+    [
+        ((), "ERROR", "missing (kind=bundled_missing)"),
+        (("release-report",), "INFO", "removed (kind=removed)"),
+    ],
+)
+def test_absent_report_does_not_change_the_watchdog_start_line(
+    removed: tuple[str, ...], level: str, message: str, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        bundled.report_shipped(bundled.program_plugins_dir(), {"watchdog-nudge"}, removed, ())
+    assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
+        (LOGGER, level, f"built-in plugin release-report: {message}"),
+        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
     ]
 
 
@@ -404,6 +444,7 @@ def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
         site = base / "services" / "api" / ".venv" / "lib" / "python3.13" / "site-packages"
     plugins = base / "plugins"
     shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
+    shutil.copytree(REPORT_PACKAGE, plugins / "release-report")
     shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
     return plugins, site / MODULE
 
@@ -415,7 +456,7 @@ def test_an_installed_layout_finds_the_package_genuine_and_an_override_stays_unt
     plugins, fake_file = _program(tmp_path, layout)
     monkeypatch.setattr(bundled, "__file__", str(fake_file))
     assert bundled.program_plugins_dir() == plugins.resolve()
-    assert discover_plugins(plugins).genuine == {"watchdog-nudge"}
+    assert discover_plugins(plugins).genuine == frozenset(SHIPPED)
     other = tmp_path / "other" / "plugins"  # an operator's folder holding the same package
     shutil.copytree(plugins, other)
     with pytest.raises(PluginError) as refused:
@@ -433,9 +474,10 @@ def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
     for spelled in (link / "release" / "plugins", plugins / ".." / "plugins", plugins):
         caplog.clear()
         with caplog.at_level(logging.INFO, logger=LOGGER):
-            bundled.report_shipped(spelled, {"watchdog-nudge"}, {}, {})
+            bundled.report_shipped(spelled, SHIPPED, {}, {})
         assert [r.getMessage() for r in caplog.records] == [
-            "built-in plugin watchdog-nudge: ok (genuine)"
+            "built-in plugin release-report: ok (genuine)",
+            "built-in plugin watchdog-nudge: ok (genuine)",
         ], spelled
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=LOGGER):
@@ -1224,8 +1266,9 @@ def test_the_inventory_hashes_the_committed_blobs_and_refuses_what_differs_from_
 def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob():
     """Independent of the script: the committed bytes of the package carry no CR, so the checkout
     on any platform (autocrlf or not) hashes as the inventory says."""
-    for path in PACKAGE.iterdir():
-        assert b"\r" not in path.read_bytes(), path.name
+    for package in (PACKAGE, REPORT_PACKAGE):
+        for path in package.iterdir():
+            assert b"\r" not in path.read_bytes(), path.name
 
 
 def test_each_lead_of_an_attention_notice_names_its_own_lanes_as_core_does(

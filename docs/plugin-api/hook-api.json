@@ -561,7 +561,7 @@
       "args": [
         "facts"
       ],
-      "doc": "Compose plain text from ReleaseReportFacts for one project. Core supplies a redacted label (up to 80 characters), a UTC day (YYYY-MM-DD), the total ticket count and the first 50 tickets in release order. Each pair holds a key (up to 40 characters) and a redacted title (up to 120). Return a title (up to 120), a summary (up to 500), one or two lines (up to 500 each) and a bullet (up to 161) and fallback key (up to 40) per listed ticket. Core validates and saves the report. No plugin can register this hook yet.",
+      "doc": "Compose plain text from ReleaseReportFacts for one project. Core supplies a redacted label (up to 80 characters), a UTC day (YYYY-MM-DD), the total ticket count and the first 50 tickets in release order. Each pair holds a key (up to 40 characters) and a redacted title (up to 120). Return a title (up to 120), a summary (up to 500), one or two lines (up to 500 each) and a bullet (up to 161) and fallback key (up to 40) per listed ticket. Core validates and saves the report. Only the bundled release-report implementation may register this hook.",
       "firstresult": false,
       "kind": "collect",
       "name": "compose_release_report",
@@ -649,7 +649,7 @@
       "status": "called"
     }
   ],
-  "version": "2.4.0",
+  "version": "2.5.0",
   "views": {
     "Allow": {
       "base": "DeliveryAnswer",

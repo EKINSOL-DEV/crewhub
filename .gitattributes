@@ -1,3 +1,1 @@
 plugins/** text eol=lf
-services/api/tests/fixtures/bundled/release-report/** text eol=lf
-services/api/src/release_report_candidate/compose.py text eol=lf

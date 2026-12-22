@@ -420,8 +420,8 @@ def prepare(
                     module,
                     contexts[manifest.id],
                     ranks[manifest.id],
-                    # CL-859 W3b: the decision hooks are open to ONE feature, and only while it
-                    # is a genuine bundled built-in (the loader's one verdict, R1a), never by id
+                    # The loader verifies provenance and readable removals. Each decision also
+                    # needs the explicit hook and feature pair in refuse_decision_hooks.
                     decision_owner=decision_owner(manifest.id),
                 )
             regs.append(registered)  # only after the `sys.path` check: a discard never publishes

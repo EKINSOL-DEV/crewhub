@@ -192,7 +192,7 @@ Whoever reviews a plugin reads it like a pull request and checks that:
 
 The smallest plugin: a greeting per project, shown as a tab and as a ticket card, with a button that adds a comment. No secret, no outside host. Read the files in this order.
 
-1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts`. All three bundled plugins (hello, bitbucket and git) are on SDK 2.
+1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts`. Hello, Bitbucket and Git all use SDK 2. The two built-in decision plugins also use SDK 2.
 2. `migrations/001_greetings.sql`: one table, `p_hello_greetings(project_id PRIMARY KEY REFERENCES projects(id), text 1..200 characters, updated_at, updated_by REFERENCES principals(id))`.
 3. `plugin.py`: `register(ctx)` defines three routes: `GET /projects/{slug}/greeting` (reads the row with `ctx.read.query_one`, or the default "Hello, world"); `PUT /projects/{slug}/greeting` (calls `ctx.active_project`, then one upsert inside `with ctx.write() as tx:`, `updated_by` from `ctx.person`); `POST /tickets/{ref}/say-hello` (finds the ticket's project with `ctx.ticket(ref)`, then `ctx.comment(ref, actor_id=principal.id, text="Hello from the hello plugin: <greeting>")`). Both `{slug}` and `{ref}` routes get the 409 switch for free.
 4. `i18n/en.json`: the words, with keys such as `tab`, `title`, `greeting.label`, `ticket.say`.
@@ -238,9 +238,13 @@ A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
-**An SDK 2 plugin** says `"sdk": 2` and `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json` (2.1.0 is the first API with the SDK 2 `ctx`; 2.0.0 had only `ctx.hooks`). The server's hook API is `2.1.0` (2.1: the SDK 2 `ctx` with a router, timers and the database roads; additive): an SDK 2 manifest with no range stops the start with `hooks_invalid`, and one whose range does not hold with `invalid_manifest`. Its `register(ctx)` is a plain synchronous function that returns nothing: inside it a plugin would hand each function marked with `@hookimpl("<hook name>")` to `ctx.hooks.register(fn)`, but no plugin file can import the marker yet (below); a returned value, an `async def` or a generator stops the start with `hooks_invalid`. Registration is checked as a whole before the start goes on: an unknown hook, an argument the hook does not pass, a coroutine, a duplicate, a phase or a wrapper (core only) stops the start with one sentence naming the feature.
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.5.0`.
 
-**No plugin file can register a hook yet.** A hook implementation is marked with `hookimpl`, which lives in the server's `crewhub_loops.hooks` package, and the repository's own guard (`services/api/tests/test_hooks_dispatcher.py`) refuses an import of that package from any file in `plugins/`: only three loader helpers may. The way to hand a plugin the marker is a later step, built by the loader and not by the plugin. Until then hello, bitbucket and git register no hook, and a new plugin should not either: write routes, timers and migrations, as hello does, and a typed `register`:
+Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version gives `invalid_manifest`. An ID such as `release` or `release-report-extra` overlaps the built-in `release-report` prefix and stops startup with `prefix_overlap`. Resolve collisions before upgrading. Keep existing plugin data intact.
+
+The loader calls a synchronous `register(ctx)` once per plugin. It must return `None`. An async function, generator or return value fails registration. During registration, `ctx.hooks.register(fn)` collects marked functions for validation. The loader rejects unknown hooks, invalid arguments, duplicate implementations, coroutines and core-only phases or wrappers. Registration closes as soon as the function returns.
+
+The repository limits imports of the server's hook marker to the reviewed built-in entry points. Each reserved decision also requires the matching package in the bundled inventory. An ordinary plugin can register routes and timers without importing the marker.
 
 ```python
 from typing import Any
@@ -252,10 +256,9 @@ def register(ctx: Any) -> None:  # strict mypy runs on every plugin.py (scripts/
         return {"text": "Hello"}
 ```
 
-What a hook receives, for when it exists: named arguments only, the ones its hook passes (`on_event` and `after_event`: `event_type`, `ticket_id`; `on_state_changed`: `feature_id`, `enabled`; `on_unload`: none); a hook that executes returns nothing (a value returned by `on_unload` is counted as a failure when it runs). Where `register` returns something, or is `async`, the start stops with `hooks_invalid`.
+Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The five reserved decisions take one typed input and return an answer for core to validate. See the [hook contracts](plugin-api/hook-api.json) for the exact types.
 
-
-**The hooks that exist:**
+**Hook availability**
 
 | Hook | Kind | When | Called by the server today |
 | --- | --- | --- | --- |
@@ -263,6 +266,13 @@ What a hook receives, for when it exists: named arguments only, the ones its hoo
 | `on_unload` | collect | the server is stopping | executed at shutdown, after the SDK 1 undos (dependents before what they need; one that raises is counted and logged once by its feature, and the next still runs), within the shared shutdown budget above |
 | `on_event` | isolate | an event was emitted, in its transaction, before the commit | observed on every event of a project |
 | `after_event` | deferred | the same event, after the commit | observed; the durable worker comes in a later step |
+| `on_observation` | collect | evaluate a ticket stall | reserved for `watchdog-nudge` comparison |
+| `on_planned_scan` | collect | choose eligible Planned notices | reserved for `watchdog-nudge` comparison |
+| `delivery_check` | collect | check a queued notification | reserved for `watchdog-nudge` comparison |
+| `compose_nudge` | collect | choose recipients and wording | reserved for `watchdog-nudge` comparison |
+| `compose_release_report` | collect | format a release summary | reserved for `release-report`, registered only |
+
+Registration does not switch either feature over. Core still sends notifications and creates release reports. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 
