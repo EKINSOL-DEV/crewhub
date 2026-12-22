@@ -2,7 +2,6 @@
 
 import signal
 import socket
-import threading
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
@@ -140,19 +139,22 @@ def ending(monkeypatch):
     job = SimpleNamespace(daemon=False, join=lambda wait: happened.append(f"job had {wait}"))
     monkeypatch.setattr(serve.threading, "enumerate", lambda: [job])
     monkeypatch.setattr(serve.logging, "shutdown", lambda: happened.append("log out"))
-    clock = ShutdownClock(now=lambda: 0, deadline=0)
+    seconds = [0.0]
+    clock = ShutdownClock(now=lambda: seconds[0], deadline=0)
 
-    def end(*, failed: bool = False, free: bool = True) -> list[object]:
+    def end(*, failed: bool = False, free: bool = True, **how: bool) -> list[object]:
         def hold(wait: float) -> bool:
-            if not free and wait != threading.TIMEOUT_MAX:
-                assert wait == serve.OPEN_WRITE_S < 1  # after the four seconds of the stop
+            if not free and seconds[0] < 5:  # the write ends 5 s after the four of the stop
+                limit = serve.STILL_WAITING_S if seconds[0] else serve.OPEN_WRITE_S
+                assert wait == pytest.approx(limit)
+                seconds[0] += wait - 0.001  # a wait may end a little early
                 happened.append("write open")
                 return False
             happened.append("database held")
             return True
 
         clock.hold_database = hold
-        serve.end_itself(clock, failed=failed, leave=happened.append)
+        serve.end_itself(clock, failed=failed, leave=happened.append, **how)
         return happened
 
     return SimpleNamespace(end=end, clock=clock, job=job, happened=happened)
@@ -170,7 +172,65 @@ def test_process_never_ends_during_a_write_of_any_thread(ending, daemon, caplog)
     happened = ending.end(free=False)
     assert happened[-1] == ("database held" if daemon else 0)
     assert happened.index("write open") < happened.index("database held")
-    assert "A write is still open" in caplog.text
+    waited = [r.args for r in caplog.records if "database is still in use" in r.message]
+    assert waited == [
+        (pytest.approx(4.8, abs=0.01),),
+        (pytest.approx(9.8, abs=0.01),),
+    ]  # it says for how long already, again and again
+
+
+def test_a_write_that_nobody_can_finish_is_not_waited_for(ending, caplog):
+    ending.clock.hold_database = lambda _: False  # at once: it is this thread's own
+    serve.end_itself(ending.clock, failed=False, leave=pytest.fail)
+    assert not caplog.records
+
+
+@pytest.fixture
+def signals(monkeypatch):
+    """The signals the server gives itself. The real ones would end the test run."""
+    sent: list[int] = []
+    fake = SimpleNamespace(
+        SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, SIG_DFL=signal.SIG_DFL,
+        signal=Mock(), raise_signal=sent.append,
+    )  # fmt: skip
+    monkeypatch.setattr(serve, "signal", fake)
+    return sent
+
+
+@pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(("later", "ends"), [(0.0, False), (0.99, False), (1.01, True)])
+def test_a_second_signal_is_the_same_stop_or_a_person(monkeypatch, signals, sign, later, ends):
+    server = _server(monkeypatch)
+    now = [50.0]
+    server.shutdown_clock.now = lambda: now[0]
+    monkeypatch.setattr(serve.desktop_proof, "clear_material", lambda: None)
+    server.handle_exit(sign, None)
+    assert server.should_exit and signals == []
+    now[0] += later
+    server.handle_exit(sign, None)
+    assert signals == ([sign] if ends else [])
+    # uvicorn sends itself again what it caught, before the database is held: never SIGTERM
+    assert signal.SIGTERM not in server._captured_signals
+
+
+def test_the_stop_signal_ends_the_process_after_the_database_is_held(monkeypatch, signals):
+    server, order = _server(monkeypatch), signals
+    monkeypatch.setattr(uvicorn.Server, "run", lambda *_, **__: None)
+    server.lifespan = SimpleNamespace(error_occurred=False, should_exit=False)
+    server.terminated = True
+
+    def end(clock, *, failed, terminated):
+        assert terminated and not failed
+        order.append("held")
+
+    monkeypatch.setattr(serve, "end_itself", end)
+    serve.serve(server, Mock(), Mock())
+    assert order == ["held", signal.SIGTERM]
+
+
+def test_a_job_does_not_change_how_the_process_ended(ending, signals):
+    ending.end(terminated=True)
+    assert signals == [signal.SIGTERM] and ending.happened[-2:] == ["log out", 0]
 
 
 def test_process_never_ends_itself_before_the_stop_said_its_lines(ending):

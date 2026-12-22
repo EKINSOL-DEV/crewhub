@@ -17,6 +17,8 @@ import anyio
 LAST_WRITE_S = 0.45
 # The workers stop a little earlier, so that the database lock can be waited for as well.
 WORKERS_MARGIN_S = 0.5
+# From the first stop signal through lifespan.
+STOP_S = 4.0
 
 
 @dataclass
@@ -30,7 +32,7 @@ class ShutdownClock:
 
     def begin(self) -> float:
         if self.deadline is None:
-            self.deadline = self.now() + 4.0
+            self.deadline = self.now() + STOP_S
         return self.deadline
 
     def remaining(self) -> float:

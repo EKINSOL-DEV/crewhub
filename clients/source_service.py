@@ -24,6 +24,8 @@ from pathlib import Path
 from source_errors import Refused
 from source_runtime import read_config
 
+# launchd kills the server after ExitTimeOut (30 s): longer than that.
+STOP_WAIT_S = 45
 # A smoke check's random token, passed to every service command it runs.
 # Smoke checks and ordinary commands share one ownership record. This guards
 # against honest races between commands, not against hostile code.
@@ -200,7 +202,7 @@ class Service:
             ["/bin/launchctl", *args],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=STOP_WAIT_S if args[0] == "bootout" else 30,
             check=False,
         )
 
@@ -618,11 +620,9 @@ class Service:
         match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", shown, re.MULTILINE)
         pid = int(match[1]) if match else None
         self.require_success("bootout", self.target)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + STOP_WAIT_S
         # bootout can remove the job before the server finishes graceful shutdown.
         # Do not let a restart/rebuild race its database/socket cleanup.
-        # Uvicorn re-raises SIGTERM after shutdown; unlike Ctrl+C this can leave
-        # an unbound socket file. The API safely validates/clears it next start.
         # Wait for the process, never unlink a socket to manufacture a stopped state.
         while self.loaded() is not None or process_running(pid):
             if time.monotonic() >= deadline:

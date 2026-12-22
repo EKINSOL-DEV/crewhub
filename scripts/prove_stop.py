@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""How the real server stops, as process 1 like in a container (CL-917). Linux only, about 30 s.
+"""How the real server stops (CL-917): as process 1 like in a container, and as an ordinary process
+like under systemd, launchd or the desktop app. Linux only, about a minute.
 
     services/api/.venv/bin/python -B scripts/prove_stop.py [folder for its temporary data]
 
 Not in the test set: it starts real servers. Run it before a merge that touches the stop. Each case
-is `serve.main` with one job put in; it gets SIGTERM and, after 15 s, SIGKILL, as Docker does. The
+is `serve.main` with one job put in; it gets SIGTERM and, after 15 s, SIGKILL, as Docker does. An
+ordinary process ends by the signal itself (code -15), so systemd and launchd see what happened. The
 last line is OK or FAILED, and the exit code says the same.
 """
 
@@ -26,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 GRACE_S = 15  # `stop_grace_period` of the api in compose.yaml
 ITSELF = "The process ends itself"
-OPEN = "A write is still open after the stop"
+OPEN = "The database is still in use"
 UNSURE = "could not confirm the final read log write"
 ERROR = "The server ended with an error"
 
@@ -42,6 +44,9 @@ class Case:
     kept: int = 0  # writes that must be in the database, at least
     sign: int = signal.SIGTERM
     before: float = 5  # it ends within this
+    alone: bool = False  # an ordinary process, not process 1
+    again: float = 0  # a second signal, this long after the first
+    job: str = ""  # the job of another case
 
 
 CASES = [
@@ -57,7 +62,22 @@ CASES = [
     Case("error", "a step of the stop fails", 1, 4.3, (ITSELF, "the reason"), (OPEN,)),
     Case("log", "the last read log write fails", 0, 0, (UNSURE,), (ITSELF, OPEN, ERROR, "closed")),
     Case("ctrl-c", "Ctrl-C with a job", 0, 4.3, (ITSELF,), (OPEN, ERROR), 0, signal.SIGINT),
-]
+    Case("a-plain", "alone: nothing runs", -15, before=1.5, alone=True, job="plain"),
+    Case("a-sleep", "alone: a job without a write", -15, 4.3, (ITSELF,), (OPEN, ERROR), alone=True,
+         job="sleep"),
+    Case("a-long", "alone: a write that needs 8 s", -15, 7.5, (OPEN,), (ERROR,), 1,
+         before=9, alone=True, job="long"),
+    Case("a-pair", "alone: the same, the signal twice at once", -15, 7.5, (OPEN,), (ERROR,),
+         1, before=9, alone=True, again=0.3, job="long"),
+    Case("a-open", "alone: a write that stays open", None, 0, (OPEN,), (ITSELF,), before=20,
+         alone=True, job="timer-open"),
+    Case("a-again", "alone: asked again after 1.5 s", -15, 1.4, (), (OPEN,), before=2.5, alone=True,
+         again=1.5, job="timer-open"),
+    Case("a-later", "alone: asked again while it waits", -15, 5.9, (OPEN,), (), before=7,
+         alone=True, again=6, job="timer-open"),
+    Case("a-ctrl-c", "alone: Ctrl-C twice", -2, 5.9, (OPEN,), (), 0, signal.SIGINT, 7, alone=True,
+         again=6, job="timer-open"),
+]  # fmt: skip
 
 
 def serve_with_a_job(case: str) -> None:
@@ -83,6 +103,9 @@ def serve_with_a_job(case: str) -> None:
     def work(db):
         if case in ("open", "timer-open"):
             write(db, 1, 60)
+        elif case == "long":
+            write(db, 1, 8)
+            return
         elif case == "late":
             write(db, 1, 4.4)
         elif case == "timer":
@@ -150,9 +173,10 @@ def run(case: Case, root: Path) -> list[str]:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     log = root / "log"
     with log.open("wb") as out:
-        child = subprocess.Popen(  # process 1 of its own process space, gone when this one is
-            ["unshare", "-rpf", "--mount-proc", "--kill-child",
-             sys.executable, "-B", __file__, "--serve", case.name],
+        # process 1 of its own process space, gone when this one is
+        space = [] if case.alone else ["unshare", "-rpf", "--mount-proc", "--kill-child"]
+        child = subprocess.Popen(
+            [*space, sys.executable, "-B", __file__, "--serve", case.job or case.name],
             env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
         )  # fmt: skip
 
@@ -169,16 +193,20 @@ def run(case: Case, root: Path) -> list[str]:
     try:
         if not until("Application startup complete", 40):
             return ["it did not start: " + text()[-600:]]
-        if case.name != "plain":
+        if "plain" not in case.name:
             asker.submit(ask, f"http://127.0.0.1:{port}/api/setup/status")
             if not until("job runs", 10):
                 return ["the job did not run: " + text()[-600:]]
             time.sleep(0.2)
-        first = int(Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()[0])
+        inside = Path(f"/proc/{child.pid}/task/{child.pid}/children")
+        first = child.pid if case.alone else int(inside.read_text().split()[0])
         began = time.monotonic()
         os.kill(first, case.sign)
+        if case.again:
+            time.sleep(case.again)
+            os.kill(first, case.sign)  # not waited for yet, so the number is still its own
         try:
-            code: int | None = child.wait(GRACE_S)
+            code: int | None = child.wait(began + GRACE_S - time.monotonic())
         except subprocess.TimeoutExpired:
             code = None
         took = time.monotonic() - began
@@ -193,7 +221,8 @@ def run(case: Case, root: Path) -> list[str]:
         wrong.append(f"expected code {case.code} after {case.after} to {case.before} s")
     wrong += [f"the log misses: {line}" for line in case.lines if line not in text()]
     wrong += [f"the log says: {line}" for line in case.not_lines if line in text()]
-    if case.sign == signal.SIGTERM and "Finished server process" not in text():
+    finished = "Finished server process" in text() or case.name == "a-again"
+    if case.sign == signal.SIGTERM and not finished:
         wrong.append("the stop's own last line is missing")
     with sqlite3.connect(root / "data/state/crewhub.db") as conn:
         if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -218,7 +247,7 @@ def main() -> int:
     parent = sys.argv[1] if len(sys.argv) > 1 else None
     work = Path(tempfile.mkdtemp(prefix="crewhub-stop.", dir=parent))
     try:
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(5) as pool:
             results = list(pool.map(lambda c: run(c, work / c.name), CASES))
     finally:
         shutil.rmtree(work)  # made by this run, above

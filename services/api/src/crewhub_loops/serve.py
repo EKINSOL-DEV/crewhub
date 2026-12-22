@@ -9,6 +9,7 @@ host and port; uvicorn's own `--uds` path also creates the socket 0666.)
 import asyncio
 import logging
 import os
+import signal
 import socket
 import sqlite3
 import stat
@@ -36,7 +37,7 @@ from crewhub_loops.db.migrate import (
 )
 from crewhub_loops.domain import schedule
 from crewhub_loops.settings import Settings
-from crewhub_loops.shutdown import ShutdownClock, close_process_pools
+from crewhub_loops.shutdown import STOP_S, ShutdownClock, close_process_pools
 
 # Windows only (CL-457): Windows has no fcntl (no flock). Only the Unix socket's lock
 # (`_take_lock`) uses it, and the sidecar binds no Unix socket on Windows (it serves TCP only).
@@ -202,6 +203,10 @@ GRACEFUL_SHUTDOWN_S = 3
 # Uvicorn pauses for 0.1 s before its timed drain. Leave room for that pause
 # and for lifespan cleanup inside the shared deadline (Compose allows 15 s).
 HANDOFF_S = 0.5
+# systemd and the launcher both pass on the same stop, at almost the same moment. A signal that
+# comes later than this is a person who asks again. (When the launcher is later than that, on a
+# very busy computer, an open write is cut off: as it always was before CL-917.)
+SAME_STOP_S = 1.0
 
 
 class AbortingHttpProtocol(HttpToolsProtocol):
@@ -263,13 +268,25 @@ class Server(uvicorn.Server):
         self.shutdown_clock = (
             config.app.shutdown if isinstance(config.app, AppFactory) else ShutdownClock()
         )
+        self.asked_at: float | None = None
+        self.terminated = False
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         # CL-321: the engine stops signing the moment it is told to stop
         # (a signal handler: synchronous, before anything else)
         desktop_proof.clear_material()
         self.shutdown_clock.begin()
-        super().handle_exit(sig, frame)
+        now = self.shutdown_clock.now()
+        if self.asked_at is None:
+            self.asked_at = now
+        elif now - self.asked_at > SAME_STOP_S:  # asked again: at once, whatever is open
+            signal.signal(sig, signal.SIG_DFL)
+            signal.raise_signal(sig)
+        if sig == signal.SIGTERM:
+            # Not to uvicorn: it would send it to itself while a write is open. `serve` does it.
+            self.should_exit = self.terminated = True
+        else:
+            super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         # CL-321: FIRST, synchronously, before the listeners are released: a request
@@ -318,7 +335,10 @@ def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -
         if isinstance(server, Server):
             lifespan = getattr(server, "lifespan", None)
             failed = lifespan is None or lifespan.error_occurred or lifespan.should_exit
-            end_itself(server.shutdown_clock, failed=failed)
+            signal.signal(signal.SIGINT, signal.SIG_DFL)  # one more Ctrl-C ends any wait below
+            end_itself(server.shutdown_clock, failed=failed, terminated=server.terminated)
+    if isinstance(server, Server) and server.terminated:
+        signal.raise_signal(signal.SIGTERM)  # so whoever started us sees how it ended
 
 
 # Counted from the end of the stop's own 4 s. A job that does not listen keeps the time it always
@@ -326,6 +346,7 @@ def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -
 # after that the process waits for it. Compose ends the process after 15 s.
 JOBS_S = 0.5
 OPEN_WRITE_S = 0.8
+STILL_WAITING_S = 5.0
 
 
 def _jobs() -> list[threading.Thread]:
@@ -335,13 +356,17 @@ def _jobs() -> list[threading.Thread]:
 
 
 def end_itself(
-    clock: ShutdownClock, *, failed: bool, leave: Callable[[int], Any] = os._exit
+    clock: ShutdownClock,
+    *,
+    failed: bool,
+    terminated: bool = False,
+    leave: Callable[[int], Any] = os._exit,
 ) -> None:
     """End the process when a job that did not listen to the stop would keep it alive.
 
-    Python waits at its exit for every thread that is not a daemon. Outside a container that never
-    shows: uvicorn sends itself the stop signal again. Process 1 ignores that signal, so it stayed
-    until Docker killed it (exit 137).
+    Python waits at its exit for every thread that is not a daemon, so it stayed until Docker
+    killed it (exit 137). Outside a container the stop signal ends the process (`terminated`), as
+    uvicorn does it, but only here: with the database held. Process 1 ignores that signal.
 
     Only after the stop's last lines, and whichever way the process ends, only while holding the
     database: a write of ANY thread that is open is never cut off here (Python does not wait for
@@ -355,10 +380,15 @@ def end_itself(
     close_process_pools()
     for job in _jobs():
         job.join(max(0.0, clock.begin() + JOBS_S - clock.now()))
-    if not hold(clock.begin() + OPEN_WRITE_S - clock.now()):
-        log.warning("A write is still open after the stop: the process waits for it")
-        if not hold(threading.TIMEOUT_MAX):
+    until = clock.begin() + OPEN_WRITE_S
+    while not hold(until - clock.now()):
+        if clock.now() < until - 0.1:  # it did not wait
             return  # this thread's own, of a cancelled request: nobody can finish it any more
+        log.warning(
+            "The database is still in use %.0f s after the stop signal: the process waits for it",
+            clock.now() - clock.begin() + STOP_S,
+        )
+        until = clock.now() + STILL_WAITING_S
     jobs = _jobs()
     if not jobs:
         return  # Python's own exit; the database stays held
@@ -366,6 +396,8 @@ def end_itself(
         log.error("The server ended with an error", exc_info=error)
     log.warning("The process ends itself: %d job(s) did not stop", len(jobs))
     logging.shutdown()  # every line above is out before the process is gone
+    if terminated and error is None:
+        signal.raise_signal(signal.SIGTERM)
     leave(_exit_code(error, failed=failed))
 
 

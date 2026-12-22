@@ -343,10 +343,15 @@ empty database. `crewhub service uninstall --purge-data` removes the install as 
 
 ## How the server ends
 
-After a stop signal the server has four seconds. A job that does not listen gets half a second more; then the server ends itself, with the database in hand.
+After a stop signal the server has four seconds. A job that does not listen gets half a second more; then the server ends itself, with the database in hand. A write that is still open is waited for, everywhere: up to fifteen seconds in Docker and in the desktop app, twenty as a
+service, thirty in an installation from source on a Mac. Every five seconds the log says how long already (`The database is still in use`). Asking once more, with Ctrl-C or `kill`,
+ends the server at once; SQLite then undoes the write that was open, and the database stays whole. In Docker only `docker kill` does that.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | The stop was asked for. With `The process ends itself` in the log, a job was cut off, but no open write |
 | 1 or 3 | The start or the stop failed. The log says why |
-| 137 | Docker ended it after fifteen seconds. With `A write is still open after the stop` in the log, that write was undone. Without that line something is wrong |
+| 137 | Docker ended it after fifteen seconds. With `The database is still in use` in the log, a write that was open was undone. Without that line something is wrong |
+
+This table is for Docker. As a service, in the desktop app or in a terminal the stop signal itself ends the server, after the same steps: systemd and launchd call that a clean stop when they
+asked for it, and start the server again when they did not.
