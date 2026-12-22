@@ -11,6 +11,7 @@ import "../styles/tokens.css";
 import "../styles/kit.css";
 import "../styles/shell.css";
 import { EventsProvider } from "./events";
+import { refreshOnFocus } from "./queryFocus";
 import { SessionProvider } from "./session";
 import { ThemeProvider } from "./theme";
 
@@ -25,7 +26,7 @@ function dropSession(client: QueryClient) {
 
 function makeClient() {
   const client: QueryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: 5_000, retry: shouldRetry, retryDelay } },
+    defaultOptions: { queries: { staleTime: 5_000, retry: shouldRetry, retryDelay, refetchOnWindowFocus: refreshOnFocus } },
     /* /me's own 401 is the normal signed-out answer; the session hook handles it. */
     queryCache: new QueryCache({ onError: (e, q) => q.queryKey[0] !== keys.me[0] && isSessionLost(e) && sessionLost() }),
     mutationCache: new MutationCache({ onError: (e) => isSessionLost(e) && sessionLost() }),
