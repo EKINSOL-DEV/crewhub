@@ -97,7 +97,7 @@ def choose_lead(
                 seed.insert_agent(tx.conn, agent, now)
         for project in chosen.projects:
             if project.lead == name:
-                seed.insert_project(tx.conn, project, now)
+                seed.insert_project(tx, project, now, actor_id=actor_id)
         # the other seeded agents sat in the placeholder session: they follow the lead
         others = [a.name for a in config.agents if not a.crewhub_lead]
         moved = 0

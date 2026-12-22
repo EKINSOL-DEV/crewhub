@@ -3,6 +3,8 @@
 import json
 import sqlite3
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -13,8 +15,10 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
 from crewhub_loops.domain import project_access as access
+from crewhub_loops.domain import projects, restriction, setup_lead
 from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.project_access_seed import seed
+from crewhub_loops.seed import config_loader, importer
 from crewhub_loops.settings import Settings
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
@@ -43,16 +47,31 @@ def _two_projects(db: Database) -> None:
         conn.execute(
             "INSERT INTO agent_rights VALUES ('p','leader','pr_2','project_admin','ada','t',NULL,NULL)"
         )
-        for person in ("pat", "requester"):
-            conn.execute(
-                "INSERT INTO principals (id,kind,display_name,created_at) VALUES (?,'user',?,'t')",
-                (person, person),
-            )
-            conn.execute(
-                "INSERT INTO users (principal_id,role,updated_at) VALUES (?,'member','t')",
-                (person,),
-            )
-        conn.execute("INSERT INTO restriction_events VALUES (1,'requester','set','mark','ada','t')")
+        _members(conn)
+
+
+def _members(conn: sqlite3.Connection) -> None:
+    for person in ("pat", "requester"):
+        conn.execute(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES (?,'user',?,'t')",
+            (person, person),
+        )
+        conn.execute(
+            "INSERT INTO users (principal_id,role,updated_at) VALUES (?,'member','t')",
+            (person,),
+        )
+    conn.execute("INSERT INTO restriction_events VALUES (1,'requester','set','mark','ada','t')")
+
+
+def _initial_roles(lead: str) -> set[access.RoleRow]:
+    return {
+        access.RoleRow(holder, role, source, 1)
+        for holder, source, roles in (
+            ("pat", "standard", ("contributor", "planner", "reviewer")),
+            (lead, "legacy", ("contributor", "planner", "lead_agent")),
+        )
+        for role in roles
+    }
 
 
 def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: AppState) -> None:
@@ -62,17 +81,11 @@ def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: Ap
     operation = seed(app, OWNER, expected_version=page.version)
     assert access.access_state(db) == "seeded"
     assert access.restricted_ids(db) == ["requester"]
-    assert db.query_one("SELECT disabled FROM agents WHERE principal_id='leader'")[0] == 1
+    (agent,) = db.query("SELECT disabled FROM agents WHERE principal_id='leader'")
+    assert agent["disabled"] == 1
     (marker,) = db.query("SELECT * FROM project_access_seed")
     assert (marker["operation_id"], marker["seeded_by"]) == (operation, OWNER.id)
-    expected = {
-        access.RoleRow(holder, role, source, 1)
-        for holder, source, roles in (
-            ("pat", "standard", ("contributor", "planner", "reviewer")),
-            ("leader", "legacy", ("contributor", "planner", "lead_agent")),
-        )
-        for role in roles
-    }
+    expected = _initial_roles("leader")
     for pid in ("pr_1", "pr_2"):
         assert access.revisions(db, pid) == [
             access.Revision(1, operation, "seed", OWNER.id, marker["seeded_at"], "")
@@ -252,3 +265,191 @@ def test_a_silent_commit_guard_rollback_must_not_return_an_operation_id(app: App
         commit_guard.reset(guard)
     assert refused.value.status == 409 and app.bus.version == 0
     _unchanged(app.db)
+
+
+def _seed_empty(app: AppState) -> str:
+    with app.db.write() as conn:
+        conn.execute("DELETE FROM projects")
+        _members(conn)
+    version = preview_page(app, OWNER, PermissionPreviewRequest()).version
+    return seed(app, OWNER, expected_version=version)
+
+
+def _create(app: AppState) -> str:
+    project = projects.create_project(
+        app.db,
+        bus=app.bus,
+        slug="beta",
+        key="BE",
+        name="Beta",
+        lead_id="leader",
+        actor_id=OWNER.id,
+        strict_lead=True,
+    )
+    return str(project["id"])
+
+
+def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppState) -> None:
+    operation = _seed_empty(app)
+    db = app.db
+    pid = _create(app)
+    page = preview_page(app, OWNER, PermissionPreviewRequest())
+    assert (page.state, page.basis, page.verified) == ("seeded", "stored", False)
+    lead = next(i for i in page.items if i.principal_id == "leader")
+    assert lead.project == "beta"
+    assert any(r.id == "ticket.reopen" and r.delta == "loss" for r in lead.changes)
+    (first,) = access.revisions(db, pid)
+    assert (first.revision, first.plan_kind, first.saved_by) == (1, "new_project", OWNER.id)
+    assert first.operation_id != operation
+    (event,) = db.query("SELECT * FROM events WHERE type='project-access.revised'")
+    assert (event["project_id"], event["actor_id"]) == (pid, OWNER.id)
+    assert json.loads(event["payload"]) == {
+        "projectId": pid,
+        "operationId": first.operation_id,
+        "planKind": "new_project",
+        "revision": 1,
+    }
+    expected = _initial_roles("leader")
+    assert set(access.live_roles(db, pid)) == expected
+    chosen = (restriction.Grant("beta", "viewer"),)
+    plan = restriction.preview_conversion(db, "requester", OWNER.id, OWNER.id, chosen)
+    result = restriction.convert(
+        db,
+        app.bus,
+        "requester",
+        actor_id=OWNER.id,
+        owner_user_id=OWNER.id,
+        grants=chosen,
+        expected_hash=plan["hash"],
+    )
+    assert result["revisions"] == {"beta": 2}
+    assert not access.is_restricted(db, "requester")
+    assert set(access.live_roles(db, pid)) == expected | {
+        access.RoleRow("requester", "viewer", "conversion", 2)
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "condition"),
+    [
+        ("project_access_revisions", "NEW.plan_kind='new_project'"),
+        ("project_roles", "NEW.role='reviewer'"),
+        ("events", "NEW.type='project-access.revised'"),
+    ],
+)
+def test_incomplete_access_rolls_back_project_creation(
+    app: AppState, table: str, condition: str
+) -> None:
+    _seed_empty(app)
+    db = app.db
+    before = app.bus.version
+    with db.write() as conn:
+        conn.execute(
+            f"CREATE TRIGGER skip_row BEFORE INSERT ON {table} WHEN {condition}"
+            " BEGIN SELECT RAISE(IGNORE); END"
+        )
+    with pytest.raises(ApiError, match="Incomplete"):
+        _create(app)
+    assert app.bus.version == before and access.access_state(db) == "seeded"
+    assert not db.query("SELECT 1 FROM projects")
+    assert not db.query("SELECT 1 FROM project_features")
+    assert not db.query("SELECT 1 FROM project_access_revisions")
+    assert not db.query("SELECT 1 FROM project_roles")
+    assert not db.query("SELECT 1 FROM events")
+
+
+def test_unseeded_creation_writes_only_the_normal_project_event(app: AppState) -> None:
+    pid = _create(app)
+    assert not access.revisions(app.db, pid) and not access.live_roles(app.db, pid)
+    (event,) = app.db.query("SELECT type FROM events")
+    assert event["type"] == "project.created"
+
+
+def _config() -> config_loader.SeedConfig:
+    return config_loader.SeedConfig(
+        users=[],
+        agents=[config_loader.AgentSeed(name="third", role="lead", session="s")],
+        projects=[config_loader.ProjectSeed(slug="gamma", key="GA", name="Gamma", lead="third")],
+    )
+
+
+def test_import_before_seed_writes_no_access_history(app: AppState) -> None:
+    with patch.object(importer, "load_config", return_value=_config()):
+        importer.import_missing(app.db, Path("fixture"))
+    assert projects.get_project(app.db, "gamma")["lead_id"] == "third"
+    _unchanged(app.db)
+
+
+def test_import_maps_only_current_project_facts_and_keeps_old_history(app: AppState) -> None:
+    db = app.db
+    _two_projects(db)
+    with db.write() as conn:
+        conn.execute("INSERT INTO agent_projects VALUES ('leader','pr_1','ada','t')")
+        conn.execute(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES ('global','agent','Global','t')"
+        )
+        conn.execute(
+            "INSERT INTO agents (principal_id,herdr_session,role,disabled) VALUES ('global','s','lead',1)"
+        )
+        conn.execute(
+            "INSERT INTO agent_rights VALUES ('g','global',NULL,'project_admin','ada','t',NULL,NULL)"
+        )
+    version = preview_page(app, OWNER, PermissionPreviewRequest()).version
+    seed(app, OWNER, expected_version=version)
+    old = {p: access.live_roles(db, p) for p in ("pr_1", "pr_2")}
+    with patch.object(importer, "load_config", return_value=_config()):
+        changes = db.query_one("SELECT total_changes()")
+        planned = importer.import_missing(db, Path("fixture"), dry_run=True)
+        assert len(planned.projects) == 1
+        assert db.query_one("SELECT total_changes()") == changes
+        importer.import_missing(db, Path("fixture"))
+    pid = projects.get_project(db, "gamma")["id"]
+    (first,) = access.revisions(db, pid)
+    assert (first.plan_kind, first.saved_by) == ("new_project", "system")
+    assert set(access.live_roles(db, pid)) == _initial_roles("third") | {
+        access.RoleRow("leader", "viewer", "legacy", 1),
+        access.RoleRow("global", "viewer", "legacy", 1),
+        access.RoleRow("global", "project_admin", "legacy", 1),
+    }
+    for existing, rows in old.items():
+        assert access.live_roles(db, existing) == rows and len(access.revisions(db, existing)) == 1
+
+
+def test_missing_role_rolls_back_import_including_its_new_lead(app: AppState) -> None:
+    _seed_empty(app)
+    with app.db.write() as conn:
+        conn.execute(
+            "CREATE TRIGGER skip_role BEFORE INSERT ON project_roles WHEN NEW.role='reviewer'"
+            " BEGIN SELECT RAISE(IGNORE); END"
+        )
+    with (
+        patch.object(importer, "load_config", return_value=_config()),
+        pytest.raises(ApiError, match="Incomplete"),
+    ):
+        importer.import_missing(app.db, Path("fixture"))
+    assert not app.db.query("SELECT 1 FROM principals WHERE id='third'")
+    assert not app.db.query("SELECT 1 FROM projects")
+    assert not app.db.query("SELECT 1 FROM project_access_revisions")
+    assert not app.db.query("SELECT 1 FROM project_roles")
+
+
+def test_deferred_project_records_the_owner_and_final_lead(app: AppState) -> None:
+    _seed_empty(app)
+    with app.db.write() as conn:
+        conn.execute("INSERT INTO meta VALUES ('lead_pending','1','t')")
+    config = _config()
+    config.agents[0].crewhub_lead = True
+    with patch.object(config_loader, "load_config", return_value=config):
+        setup_lead.choose_lead(
+            app.db,
+            app.bus,
+            actor_id=OWNER.id,
+            owner_user_id=OWNER.id,
+            name="chosen",
+            session="main",
+            config_dir=Path("fixture"),
+        )
+    pid = projects.get_project(app.db, "gamma")["id"]
+    (first,) = access.revisions(app.db, pid)
+    assert (first.plan_kind, first.saved_by) == ("new_project", OWNER.id)
+    assert access.RoleRow("chosen", "lead_agent", "legacy", 1) in access.live_roles(app.db, pid)

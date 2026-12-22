@@ -1,4 +1,4 @@
-"""Owner-only preview of stored user and agent standings in one read window.
+"""Read user and agent standings for the owner preview and a project's first mapping.
 
 The caller comes from session authentication. Each subject in the report is inert input to
 the role comparison. No credential lookup, authorization attempt or impersonation is needed.
@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast, get_args
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.permission_check import caller_kinds
 from crewhub_loops.contracts.permission_preview import BoundaryMode
 from crewhub_loops.domain import agent_access, features
 from crewhub_loops.domain import project_access as access
@@ -19,6 +20,8 @@ from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from crewhub_loops.api.state import AppState
 
 
@@ -120,17 +123,26 @@ def _subjects(reader: Reader, historical: set[str]) -> tuple[model.Standing, ...
     return tuple(result)
 
 
-def _projects(
-    reader: Reader, state: access.State
-) -> tuple[tuple[model.Project, ...], dict[str, tuple[str, int | None, str | None]]]:
-    projects = reader.query(
-        "SELECT p.id, p.slug, p.lead_id, p.archived_at IS NOT NULL AS archived,"
-        " EXISTS (SELECT 1 FROM principals WHERE id = p.lead_id AND kind = 'agent') AS agent,"
-        " max(CASE WHEN r.revision = 1 THEN r.plan_kind END) AS initial_kind,"
-        " max(r.revision) AS latest, count(r.revision) AS revisions"
-        " FROM projects p LEFT JOIN project_access_revisions r ON r.project_id = p.id"
-        " GROUP BY p.id ORDER BY p.id"
-    )
+@dataclass(frozen=True)
+class _Roster:
+    subjects: tuple[model.Standing, ...]
+    retired: set[str]
+    members: set[tuple[str, str]]
+    rights: set[tuple[str | None, str]]
+
+    def standings(self, pid: str) -> tuple[model.Standing, ...]:
+        return tuple(
+            replace(
+                actor,
+                member=(pid, actor.principal.id) in self.members,
+                admin_right=(pid, actor.principal.id) in self.rights
+                or (None, actor.principal.id) in self.rights,
+            )
+            for actor in self.subjects
+        )
+
+
+def _roster(reader: Reader, projects: list[sqlite3.Row]) -> _Roster:
     historical = {p["lead_id"] for p in projects if p["archived"]} - {
         p["lead_id"] for p in projects if not p["archived"]
     }
@@ -147,6 +159,39 @@ def _projects(
             " AND revoked_at IS NULL"
         )
     }
+    return _Roster(subjects, historical - present, members, rights)
+
+
+def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ...]:
+    """Map only the new project, using the same current facts as the full preview."""
+    projects = reader.query("SELECT id, lead_id, archived_at IS NOT NULL AS archived FROM projects")
+    lead = next(
+        (p["lead_id"] for p in projects if p["id"] == project_id and not p["archived"]), None
+    )
+    people = _roster(reader, projects).standings(project_id)
+    if not any(a.principal.id == lead and a.principal.kind == "agent" for a in people):
+        raise ValueError("Missing or inconsistent new project lead")
+    return tuple(
+        grant
+        for actor in people
+        for grant in model.mapped_grants(
+            actor, caller_kinds(actor.principal, designated_lead=actor.principal.id == lead)
+        )
+    )
+
+
+def _projects(
+    reader: Reader, state: access.State
+) -> tuple[tuple[model.Project, ...], dict[str, tuple[str, int | None, str | None]]]:
+    projects = reader.query(
+        "SELECT p.id, p.slug, p.lead_id, p.archived_at IS NOT NULL AS archived,"
+        " EXISTS (SELECT 1 FROM principals WHERE id = p.lead_id AND kind = 'agent') AS agent,"
+        " max(CASE WHEN r.revision = 1 THEN r.plan_kind END) AS initial_kind,"
+        " max(r.revision) AS latest, count(r.revision) AS revisions"
+        " FROM projects p LEFT JOIN project_access_revisions r ON r.project_id = p.id"
+        " GROUP BY p.id ORDER BY p.id"
+    )
+    roster = _roster(reader, projects)
     # Same visibility and per-project order as project_access.live_roles, in one read.
     live: dict[str, list[access.RoleRow]] = {}
     for row in reader.query(
@@ -174,23 +219,14 @@ def _projects(
         if not project["agent"]:
             raise ValueError("Missing or inconsistent project lead")
         lead = project["lead_id"]
-        retired = lead if lead in historical and lead not in present else None
+        retired = lead if lead in roster.retired else None
         details[pid] = (str(project["slug"]), revision, retired)
-        standings = tuple(
-            replace(
-                actor,
-                member=(pid, actor.principal.id) in members,
-                admin_right=(pid, actor.principal.id) in rights
-                or (None, actor.principal.id) in rights,
-            )
-            for actor in subjects
-        )
         inputs.append(
             model.Project(
                 pid,
                 bool(project["archived"]),
                 None if retired else lead,
-                standings,
+                roster.standings(pid),
                 tuple(live.pop(pid, [])),
             )
         )

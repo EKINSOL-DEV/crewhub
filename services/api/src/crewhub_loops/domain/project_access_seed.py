@@ -1,13 +1,14 @@
-"""Initialize dormant project access history in one owner transaction.
+"""Initialize dormant project access history atomically.
 
-No route or startup hook calls this writer. An unchanged catalogue comparison is a
-necessary precondition only. It cannot certify individual tickets or authorize a switch.
+No route or startup hook calls seed. After a seed, each project creation records its own
+initial mapping. Neither operation certifies individual tickets or authorizes a switch.
 """
 
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
@@ -20,6 +21,7 @@ from crewhub_loops.timeutil import now_iso
 if TYPE_CHECKING:
     from crewhub_loops.api.state import AppState
     from crewhub_loops.auth.deps import Principal
+    from crewhub_loops.domain.project_access_preview import Grant
 
 SEED_AUDIT = "project-access.seed"
 _ORDINARY = frozenset(r.id for r in ORDINARY_ROLES)
@@ -70,6 +72,73 @@ def _require_insert(complete: bool) -> None:
         raise ApiError("conflict", "Incomplete project access initialization")
 
 
+def _first_revision(
+    tx: Tx,
+    project_id: str,
+    *,
+    operation: str,
+    kind: Literal["seed", "new_project"],
+    actor_id: str,
+    saved: str,
+    grants: Iterable[Grant],
+) -> int:
+    revision = tx.execute(
+        "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
+        " plan_kind, saved_by, saved_at) VALUES (?, 1, ?, ?, ?, ?)",
+        (project_id, operation, kind, actor_id, saved),
+    )
+    _require_insert(revision.rowcount == 1)
+    rows = [(project_id, g.principal_id, g.role, g.source) for g in grants]
+    inserted = tx.executemany(
+        "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+        " VALUES (?, ?, ?, ?, 1)",
+        rows,
+    )
+    _require_insert(inserted.rowcount == len(rows))
+    seq = tx.emit(
+        "project-access.revised",
+        actor_id=actor_id,
+        project_id=project_id,
+        payload={
+            "projectId": project_id,
+            "revision": 1,
+            "planKind": kind,
+            "operationId": operation,
+        },
+    )
+    # A silently ignored insert can leave SQLite's last row id unchanged.
+    _require_insert(
+        tx.query_one(
+            "SELECT 1 FROM events WHERE seq = ? AND type = 'project-access.revised'"
+            " AND project_id = ? AND json_extract(payload, '$.operationId') = ?",
+            (seq, project_id, operation),
+        )
+        is not None
+    )
+    return len(rows)
+
+
+def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
+    """Record the ordinary mapping in the creating transaction only while dormant."""
+    if project_access.access_state(tx) != "seeded":
+        return
+    try:
+        grants = project_access_standing.new_project_grants(tx, project_id)
+    except ValueError:
+        raise ApiError("conflict", "This project access mapping is unavailable") from None
+    if any(g.role not in _ORDINARY or g.source not in ("standard", "legacy") for g in grants):
+        raise ApiError("conflict", "Unexpected role in the standard mapping")
+    _first_revision(
+        tx,
+        project_id,
+        operation=new_id("op_"),
+        kind="new_project",
+        actor_id=actor_id,
+        saved=saved,
+        grants=grants,
+    )
+
+
 def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
     """Write the marker even for an empty installation. Return the shared operation id."""
     committed = False
@@ -93,43 +162,14 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
         granted = 0
         for project in report.projects:
             view = project.comparison
-            revision = tx.execute(
-                "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
-                " plan_kind, saved_by, saved_at) VALUES (?, 1, ?, 'seed', ?, ?)",
-                (view.project_id, operation, caller.id, saved),
-            )
-            _require_insert(revision.rowcount == 1)
-            rows = [
-                (view.project_id, grant.principal_id, grant.role, grant.source)
-                for person in view.principals
-                for grant in person.proposed
-            ]
-            inserted = tx.executemany(
-                "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-                " VALUES (?, ?, ?, ?, 1)",
-                rows,
-            )
-            _require_insert(inserted.rowcount == len(rows))
-            granted += len(rows)
-            seq = tx.emit(
-                "project-access.revised",
+            granted += _first_revision(
+                tx,
+                view.project_id,
+                operation=operation,
+                kind="seed",
                 actor_id=caller.id,
-                project_id=view.project_id,
-                payload={
-                    "projectId": view.project_id,
-                    "revision": 1,
-                    "planKind": "seed",
-                    "operationId": operation,
-                },
-            )
-            # A silently ignored insert can leave SQLite's last row id unchanged.
-            _require_insert(
-                tx.query_one(
-                    "SELECT 1 FROM events WHERE seq = ? AND type = 'project-access.revised'"
-                    " AND project_id = ? AND json_extract(payload, '$.operationId') = ?",
-                    (seq, view.project_id, operation),
-                )
-                is not None
+                saved=saved,
+                grants=(grant for person in view.principals for grant in person.proposed),
             )
         entry = audit.record(
             tx,
