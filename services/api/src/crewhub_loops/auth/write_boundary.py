@@ -155,13 +155,14 @@ class Verdict:
 
 
 MENTION_TEXT_MAX = 20_000  # characters of one body that are searched
-MENTION_JSON_MAX = 60_000  # larger comment documents cannot establish which words were copied
+MENTION_JSON_MAX = 60_000  # a larger comment document is read by itself, within the next total
+MENTION_LARGE_JSON_TOTAL = 1_200_000  # of all larger documents together, the newest first
 MENTION_COMMENTS_WINDOW = 200  # the newest comments that are searched at all
 MENTION_COMMENTS_MAX = 20  # of those, at most this many matching ones are read
 # worst case per outsider COMMENT write, in CHARACTERS (not bytes: a character is up to 4 bytes):
-# the ticket body (<= 20k text + 60k json, already in the row) + 20 x (20k text + 60k json) =
-# about 1.6 million characters read into Python (up to about 6.5 MB), and at most 200 x 20k =
-# 4 million characters scanned INSIDE SQLite by `substr`/`instr`; one query, no count
+# the ticket body (<= 20k text + 60k json, already in the row) + 20 x (20k text + 60k json) + the
+# larger documents (1.2 million) = about 2.8 million characters read into Python, and at most
+# 200 x 20k = 4 million characters scanned INSIDE SQLite by `substr`/`instr`; no count
 
 
 def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bool]:
@@ -172,7 +173,9 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     comment id and ticket) is never evidence, even after an edit. These comments still count
     in the window and cap. A copied label or quote cannot grant standing either. Bounded: the
     ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
-    `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`."""
+    `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`. Only a comment's
+    document tells a mention from a quote, so a larger one is read too, never its plain text
+    instead, until `MENTION_LARGE_JSON_TOTAL` is used up."""
     from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
 
     needle = "@" + agent_id
@@ -190,8 +193,10 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
     # that hold the handle are kept (at most `MENTION_COMMENTS_MAX`, one more says "more matches").
     kept = 0
+    large_left = MENTION_LARGE_JSON_TOTAL
     for row in reader.query(
-        "SELECT n, CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
+        "SELECT n, id, length(body_json) AS json_length,"
+        " CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
         " CASE WHEN n > ? THEN NULL ELSE length(body_text) END AS full_length,"
         " CASE WHEN n <= ? AND length(body_json) <= ? THEN body_json END AS j,"
         " author_id = 'system' OR EXISTS (SELECT 1 FROM grill_summaries g WHERE g.comment_id = o.id"
@@ -228,10 +233,17 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             bounded = True
         if row["generated"]:
             continue  # generated comments still count towards both limits
-        if row["j"] is None:
-            bounded = True  # plain text would re-activate quoted or copied handles
-            continue
-        candidates.append((str(row["t"]), row["j"], True))
+        raw = row["j"]
+        if raw is None:
+            large_left -= int(row["json_length"])
+            if large_left < 0:
+                bounded = True  # plain text would re-activate quoted or copied handles
+                continue
+            large = reader.query_one("SELECT body_json FROM comments WHERE id = ?", (row["id"],))
+            if large is None:
+                continue
+            raw = large["body_json"]
+        candidates.append((str(row["t"]), raw, True))
     for text, raw, comment in candidates:
         try:
             envelope = json.loads(raw) if isinstance(raw, str) else None

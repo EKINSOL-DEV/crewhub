@@ -10,8 +10,12 @@ from typing import Any
 
 Node = dict[str, Any]
 
+_NEWLINE = re.compile(r"\r\n?|\n")  # every line end of Markdown
 _ESCAPE = re.compile(r"[\\`*_\[\]<>~|]|&(?=#?\w+;)")
-_LINE_START = re.compile(r"^(?:(#{1,6})(?=\s|$)|([-+])(?=\s|$)|(\d+)([.)])(?=\s|$)|(-{3,}|={3,})$)")
+_LINE_START = re.compile(
+    r"^(?:(#{1,6})(?=\s|$)|([-+])(?=\s|$)|(\d+)([.)])(?=\s|$)"
+    r"|(--[-\s]*|=+\s*)$)"  # a line of only dashes is a rule, or an underline like `=`
+)
 _MARK_ORDER = ("link", "bold", "italic", "strike")
 _LIST_FAMILY = {"bulletList": "dash", "taskList": "dash", "orderedList": "number"}
 _DELIMITER = {"bold": "**", "italic": "*", "strike": "~~"}
@@ -60,7 +64,7 @@ def _render_block(block: Node, *, alt: bool = False) -> list[str]:
         text = "".join(c["text"] for c in content)
         fence = "`" * max(3, _longest_run(text, "`") + 1)
         return (
-            [fence + attrs.get("language", ""), *text.split("\n"), fence]
+            [fence + attrs.get("language", ""), *_NEWLINE.split(text), fence]
             if text
             else [
                 fence + attrs.get("language", ""),
@@ -142,7 +146,7 @@ def _list(items: list[Node], marker: Any, *, task: bool = False) -> list[str]:
 
 
 def _escape(text: str) -> str:
-    return _ESCAPE.sub(lambda m: "\\" + m.group(0), text.replace("\r\n", " ").replace("\n", " "))
+    return _ESCAPE.sub(lambda m: "\\" + m.group(0), _NEWLINE.sub(" ", text))
 
 
 def _dest(url: str) -> str:
@@ -198,12 +202,13 @@ def _inline(nodes: list[Node]) -> list[str]:
             lines.append("".join(buf) + "\\")
             buf.clear()
             continue
-        text = node["text"]
+        # a line end inside a text is a space: printed, it would leave the quote or list it is in
+        text = _NEWLINE.sub(" ", node["text"])
         marks = {m["type"]: m for m in node.get("marks") or []}
         want = [m for m in _MARK_ORDER if m in marks]
         stripped = text.strip(" \t")
         if not stripped:
-            pending_ws += text.replace("\n", " ")
+            pending_ws += text
             continue
         lead = text[: len(text) - len(text.lstrip(" \t"))]
         trail = text[len(text.rstrip(" \t")) :]

@@ -12,13 +12,14 @@ Images are dropped, with one exception so that a PATCH with
 paragraph it stands in), and both go through the attachment hook like any other node. `# ` and
 `## ` become level-2 headings, deeper levels level 3. `- [ ] ` / `- [x] ` lists (marker read from
 the raw source) become task lists when every item has the marker. The result still goes through
-`sanitize_doc` for the caps and the allowlist.
+`sanitize_doc` for the caps and the allowlist. A quote holds only the lines with their own `>`.
 """
 
 import re
 from typing import Any
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
 from markdown_it.token import Token
 
 from crewhub_loops.richtext import profiles
@@ -34,6 +35,23 @@ _TRAILING = ".,;:!?"
 Node = dict[str, Any]
 
 _md = MarkdownIt("commonmark", {"html": False}).enable("strikethrough").enable("table")
+
+
+def _ends_quote(state: StateBlock, line: int, _end: int, silent: bool) -> bool:
+    """A line without its own `>` ends the quote, as if a blank line stood before it.
+
+    CommonMark would continue the quoted paragraph (a lazy continuation), and the stored document
+    could not tell the author's words from the quoted ones. The parser asks this rule (`silent`)
+    about exactly such a line; a table asks the same rules about its rows and is left alone. A deep
+    indent stays text and does not become a code block."""
+    if not silent or state.parentType != "blockquote":
+        return False
+    if state.sCount[line] - state.blkIndent > 3:
+        state.sCount[line] = state.blkIndent + 3
+    return True
+
+
+_md.block.ruler.push("quote_marker", _ends_quote, {"alt": ["blockquote"]})
 
 
 def _trim_url(url: str) -> str:
