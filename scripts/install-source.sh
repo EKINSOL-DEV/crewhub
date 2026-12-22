@@ -126,10 +126,14 @@ cleanup() {
   if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp"; fi
   if [ -n "${downloads:-}" ]; then rm -rf "$downloads"; fi
   rmdir "$install_dir/.install-lock"
+  if [ -n "$unfinished" ] && [ -e "$install_dir/crewhub" ]; then
+    printf 'crewhub: the update is not finished. CrewHub refuses to start until this installer has run to its end.\n' >&2 || :
+  fi
   trap - HUP INT TERM # the server that starts next must hear them
 }
 launcher_tmp=
 downloads=
+unfinished=
 trap cleanup EXIT
 downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX")
 fetch() {
@@ -387,7 +391,14 @@ else
 fi
 export UV_CACHE_DIR="$install_dir/tools/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
-# CL-915: before anything changes, ask the new version which plugin it would not run. It answers
+# CL-915: source/ can already be the new version. From here on every start refuses, until the last
+# step records the commit (source_errors.refuse_half_update).
+installed=$(cat "$install_dir/.crewhub-source-install") # a commit; empty after an older installer
+if [ "$installed" != "$(git -C "$install_dir/source" rev-parse HEAD)" ]; then
+  printf 'unfinished\n' > "$install_dir/.crewhub-source-install"
+  unfinished=yes
+fi
+# Before anything changes, ask the new version which plugin it would not run. It answers
 # from an environment of its own in the download folder, beside a copy of the plugins: a program
 # trusts the plugins it ships only there. (An older checkout has no check.)
 if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ]; then
@@ -413,17 +424,21 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
   "$check_dir/.venv/bin/python" -I -B -m crewhub_loops.plugins.check --plugins "$check_dir/plugins" \
     "${database[@]}" ${leave_out[@]+"${leave_out[@]}"} || checked=$?
   if [ "$checked" != 0 ]; then
-    installed=$(cat "$install_dir/.crewhub-source-install") # the commit; empty after an older installer
+    unfinished= # the message below says what to do
+    # The installed program is whole. (Without a recorded commit every start keeps refusing.)
+    if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$installed" > "$install_dir/.crewhub-source-install"; fi
     {
       printf 'crewhub: stopped before the installation. Nothing was changed: not the installed program, not your data.\n'
       if [ -e "$install_dir/crewhub" ] && [ "$installed" != "$(git -C "$install_dir/source" rev-parse HEAD)" ]; then
-        printf 'Do not start CrewHub yet. source/ is already the new version: the installed one may refuse to start\n'
-        printf 'with it, or change your data so that you cannot go back. First do one of these:\n'
+        printf 'CrewHub does not start now: source/ is already the new version, and with it the installed one could\n'
+        printf 'change your data so that you cannot go back. First do one of these:\n'
         if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then
           printf -- '- Go back to the installed version, then start it as usual:\n'
           printf '    git -C "%s/source" checkout %s\n' "$install_dir" "$installed"
         else
-          printf -- '- Go back: check out the commit you had before the update, then start as usual. This lists them:\n'
+          again='start as usual'
+          [ -z "$installed" ] || again='rerun the installer' # an earlier update stopped halfway
+          printf -- '- Go back: check out the commit you had before the update, then %s. This lists them:\n' "$again"
           printf '    git -C "%s/source" reflog\n' "$install_dir"
         fi
       fi
@@ -474,7 +489,8 @@ export npm_config_audit=false
 export npm_config_update_notifier=false
 export npm_config_fund=false
 printf 'Installing locked dependencies and building the web app…\n'
-: > "$install_dir/.crewhub-source-install"  # from here until the end, no commit is installed
+printf 'unfinished\n' > "$install_dir/.crewhub-source-install"  # also for a rerun of the same commit
+unfinished=yes
 (
   cd "$install_dir/source/services/api"
   # Install wheels first, including the build backend from uv.lock.
@@ -499,6 +515,7 @@ check_launcher
 mv -f "$launcher_tmp" "$install_dir/crewhub"
 launcher_tmp=
 git -C "$install_dir/source" rev-parse HEAD > "$install_dir/.crewhub-source-install"
+unfinished=
 if [ "$service" = no ]; then
 printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'

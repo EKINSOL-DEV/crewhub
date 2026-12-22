@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -31,6 +32,8 @@ SPEC = importlib.util.spec_from_file_location(
 )
 runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
+
+from source_errors import refuse_half_update  # noqa: E402 - beside the runtime
 
 
 class ReplacedProcess(Exception):
@@ -201,6 +204,80 @@ class RuntimeTests(unittest.TestCase):
             self.assertRaises(ReplacedProcess),
         ):
             self.call("start")
+
+    def half_updated(self, mark, head="ref: refs/heads/develop", branch=""):
+        """The installation with this mark, and a launcher older than the mark."""
+        git = self.root / "source/.git"
+        (git / "refs/heads").mkdir(parents=True, exist_ok=True)
+        (git / "HEAD").write_text(head + "\n")
+        (git / "refs/heads/develop").write_text(branch + "\n")
+        path, launcher = self.root / ".crewhub-source-install", self.root / "crewhub"
+        path.write_text(mark)
+        launcher.touch()
+        os.utime(launcher, ns=(1, path.stat().st_mtime_ns - 1))
+        return path, launcher
+
+    def outcome(self, *args):
+        """How a command ends: refused, or it got as far as running something."""
+        with (
+            patch.object(runtime.socket, "socket"),
+            patch.object(runtime.subprocess, "run", side_effect=ReplacedProcess),
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess),
+        ):
+            try:
+                self.call(*args)
+            except ReplacedProcess:
+                return "ran"
+            except runtime.Refused as exc:
+                return str(exc)
+
+    def test_a_half_update_never_starts_and_says_the_one_command_that_solves_it(self):
+        """CL-915: it brought the database to the new version, with no copy and no way back."""
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        commands = (["start"], ["serve"], ["setup-code"], ["users", "list"])
+        for state in (["unfinished\n"], [old, new], [old, "ref: refs/heads/develop", new]):
+            self.half_updated(*state)
+            for command in commands:
+                said = self.outcome(*command)
+                self.assertIn(f'install-source.sh" --dir "{self.root}"', said)
+                self.assertEqual("--service" in said, command == ["serve"])
+            with self.assertRaisesRegex(runtime.Refused, "stopped halfway"):
+                refuse_half_update(self.root, service=True)
+
+    def test_a_mark_that_stays_behind_never_blocks_a_start(self):
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        whole = (["", new], [old, old], [old, "ref: refs/heads/develop", old], ["odd", new])
+        for state in (*whole, [old, "ref: refs/heads/develop"], [old, "ref: refs/tags/x"]):
+            self.half_updated(*state)
+            self.assertEqual(self.outcome("start"), "ran", state)
+        mark, launcher = self.half_updated("unfinished\n")
+        os.utime(launcher, ns=(1, mark.stat().st_mtime_ns + 1))  # an older installer finished
+        self.assertEqual(self.outcome("start"), "ran")
+        mark.unlink()
+        self.assertEqual(self.outcome("start"), "ran")
+
+    def test_the_way_out_copies_the_database_before_anything_runs(self):
+        self.built_web()
+        self.half_updated("unfinished\n")
+        folder = self.root / "data/state"
+        folder.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(folder / "crewhub.db")) as db:
+            db.execute("CREATE TABLE words (word)")
+            db.execute("INSERT INTO words VALUES ('mine')")
+            db.commit()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.outcome("start", "--after-backup"), "ran")
+        (copy,) = (self.root / "data").glob("crewhub-before-*.db")
+        self.assertIn(str(copy), output.getvalue())
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+        with contextlib.closing(sqlite3.connect(copy)) as db:
+            self.assertEqual(db.execute("SELECT word FROM words").fetchall(), [("mine",)])
+        copy.unlink()
+        (folder / "crewhub.db").write_text("not a database, and long enough to be read" * 30)
+        self.assertIn("could not be copied", self.outcome("start", "--after-backup"))
+        self.assertEqual(list((self.root / "data").glob("crewhub-before-*")), [])
 
     def test_missing_build_does_not_rotate_setup_code(self):
         with (
@@ -712,7 +789,8 @@ else:
                 continue
             stat = path.lstat()
             content = path.readlink() if path.is_symlink() else path.is_file() and path.read_bytes()
-            changed = None if path.is_dir() else stat.st_mtime_ns
+            mark = path.name == ".crewhub-source-install"  # put back: its content counts
+            changed = None if path.is_dir() or mark else stat.st_mtime_ns
             found[str(name)] = (stat.st_mode, stat.st_ino, changed, content)
         return found
 
@@ -746,26 +824,32 @@ else:
             self.assertNotIn("npm", [call[0] for call in self.calls()])
             return done.stderr
 
-        self.assertNotIn("Do not start", refused())  # the installed version itself: no way back
+        self.assertNotIn("does not start now", refused())  # the installed version itself: no way back
         self.env["TEST_GIT_HEAD"] = "2" * 40
         said = refused()
-        self.assertIn("Do not start CrewHub yet", said)
+        self.assertIn("CrewHub does not start now", said)
         self.assertIn(back, said)
-        (self.install / ".crewhub-source-install").write_text("")  # made by an older installer
-        self.assertIn('/source" reflog', refused())
-        before = self.everything()
+        mark = self.install / ".crewhub-source-install"
         self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked
         failed = self.run_install()
         self.assertEqual(failed.returncode, 15, failed.stderr)
         self.assertIn("nothing is changed yet", failed.stdout)
-        self.assertEqual(self.everything(), before)
+        self.assertIn("the update is not finished", failed.stderr)
+        self.assertEqual(mark.read_text(), "unfinished\n")  # source/ is the new version already
         del self.env["TEST_FAIL_UV_STEP"]
+        self.assertIn("then rerun the installer. This lists them", refused())
+        mark.write_text("")  # made by an older installer: no commit to go by
+        before = self.everything()
+        done = self.run_install()
+        self.assertIn("then start as usual. This lists them", done.stderr)
+        self.assertEqual(mark.read_text(), "unfinished\n")
+        mark.write_text("")
+        self.assertEqual(self.everything(), before)
         self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
-        marker = self.install / ".crewhub-source-install"
-        self.assertEqual(marker.read_text().strip(), "2" * 40)
+        self.assertEqual(mark.read_text().strip(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
         self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
-        self.assertEqual(marker.read_text(), "")
+        self.assertEqual(mark.read_text(), "unfinished\n")
 
     def test_a_plugin_that_cannot_be_copied_or_removed_does_not_spoil_the_installation(self):
         """CL-915: a read-only folder left the lock behind, and CrewHub never started again."""
@@ -795,7 +879,7 @@ else:
         lock = self.root / "i/.install-lock"
         lock.mkdir(parents=True)
         probe = (
-            f"set -euo pipefail\ninstall_dir='{lock.parent}'\n{body}\n"
+            f"set -euo pipefail\nunfinished=\ninstall_dir='{lock.parent}'\n{body}\n"
             'rmdir() { kill -INT $$; kill -HUP $$; kill -TERM $$; command rmdir "$1"; }\n'
             "cleanup\n[ ! -e \"$install_dir/.install-lock\" ] && echo clean\n"
             "kill -INT $$\necho deaf\n"
@@ -1097,7 +1181,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "a350a83b418ece4795cdaaf76a8b8661ddb0c80513735ac9495cddcbd655a09d",
+            "0d423a1e52d77f08a9fd5bbabe5d6e41d23b7e45e6bb7bbf326ce6e1a202d05b",
         )
 
 

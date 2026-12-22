@@ -21,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from source_errors import Refused
+from source_errors import Refused, refuse_half_update
 from source_runtime import read_config
 
 # A smoke check's random token, passed to every service command it runs.
@@ -709,6 +709,7 @@ def main(root: Path, argv: list[str]) -> int:
     ):
         raise Refused("installation is being rebuilt; wait for the installer to finish")
     if args.action in ("install", "start", "restart"):
+        refuse_half_update(root, service=True)
         service.check_log_links()  # before any launchctl call, lock or stop
     if args.action == "status":
         return service.status()

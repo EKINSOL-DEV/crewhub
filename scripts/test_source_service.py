@@ -30,6 +30,7 @@ class OwnershipTests(unittest.TestCase):
     def setUp(self):
         self.root = MagicMock()
         (self.root / ".install-lock").exists.return_value = False
+        self.root.__truediv__.return_value.read_text.return_value = ""  # no half update
         self.s = service.Service.__new__(service.Service)
         self.make = Mock(return_value=self.s)
         self.events = []

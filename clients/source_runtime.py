@@ -12,11 +12,13 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from source_errors import Refused
+from source_errors import Refused, refuse_half_update
 
 
 def valid_config(owner: str, port: int) -> None:
@@ -83,6 +85,34 @@ def read_config(path: Path) -> tuple[str, int]:
     return owner, port
 
 
+def copy_database(root: Path) -> None:
+    """A checked copy of the database beside `data/state`, before a half update may change it."""
+    database = root / "data/state/crewhub.db"
+    if not database.exists():
+        return
+    copy = root / "data" / time.strftime("crewhub-before-%Y%m%d-%H%M%S.db")
+    made = False
+    try:
+        copy.touch(mode=0o600, exist_ok=False)
+        made = True
+        source, target = sqlite3.connect(database), sqlite3.connect(copy)
+        try:
+            source.backup(target)
+            target.execute("PRAGMA journal_mode = DELETE")
+            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("the copy is damaged")
+        finally:
+            source.close()
+            target.close()
+    except (OSError, sqlite3.Error) as exc:
+        if made:
+            copy.unlink(missing_ok=True)  # half a copy must not look like a backup
+        raise Refused(
+            f"the database could not be copied to {copy}: {exc}. Nothing was started"
+        ) from exc
+    print(f"The database is copied to {copy}")
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -91,7 +121,14 @@ def main(argv: list[str] | None = None) -> int:
     init = commands.add_parser("init")
     init.add_argument("--owner", required=True)
     init.add_argument("--port", type=int, required=True)
-    commands.add_parser("start", help="run in this terminal; Ctrl+C stops the server")
+    start = commands.add_parser(
+        "start", help="run in this terminal; Ctrl+C stops the server"
+    )
+    start.add_argument(
+        "--after-backup",
+        action="store_true",
+        help="after an update that stopped halfway: copy the database, then try to start",
+    )
     commands.add_parser("serve", help=argparse.SUPPRESS)
     service = commands.add_parser("service", help="manage the macOS background service")
     service.add_argument("args", nargs=argparse.REMAINDER)
@@ -122,6 +159,14 @@ def main(argv: list[str] | None = None) -> int:
         raise Refused(
             "installation path is too long for the socket; use a shorter --dir"
         )
+    after_backup = args.command == "start" and args.after_backup
+    if (root / ".install-lock").exists():
+        raise Refused(
+            "installation is being rebuilt; wait for the installer to finish "
+            "(if it was cut off, run it again: it says what to do)"
+        )
+    if not after_backup:
+        refuse_half_update(root, service=args.command == "serve")
     env = environment(root, owner, port)
     for path in (root / "data/state", root / "data/uploads", root / "run"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,10 +177,6 @@ def main(argv: list[str] | None = None) -> int:
             env,
         )
     if args.command in ("start", "serve"):
-        if (root / ".install-lock").exists():
-            raise Refused(
-                "installation is being rebuilt; wait for the installer to finish"
-            )
         if not (root / "source/apps/web/dist/index.html").is_file():
             raise Refused("web build is missing; rerun the installer")
         # Fail before rotating the setup code or opening the database.
@@ -151,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"port {port} is already in use; stop that server or change port in config.json"
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
+        if after_backup:
+            copy_database(root)
     if args.command == "serve":
         # launchd redirects output to a log: never issue or print a setup code here.
         # The interactive installer/setup-code command issues it after readiness.

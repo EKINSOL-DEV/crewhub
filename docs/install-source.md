@@ -160,13 +160,13 @@ restore a matching backup and source version together.
 
 **Before it changes anything, the installer checks the plugins in `source/plugins`.**
 If one does not fit the new version, it stops and names it. The installed program and
-your data are as they were, but `source/` is already the new version. Do not start
-CrewHub before you did one of these. With the macOS service, do it before you log in
-again, because the service then starts by itself:
+your data are as they were, but `source/` is already the new version, so CrewHub
+refuses to start until you did one of these:
 
 - **Go back.** The message shows the command that checks out the installed commit.
-  Then start as usual. After the first update with this installer the commit is not
-  recorded yet; the message then shows how to find it.
+  Then start as usual. At the first update with this installer the commit is not
+  recorded yet; the message then shows how to find it. If it says so, rerun the
+  installer after the checkout.
 - **Go on.** Fix the plugin and rerun the installer. Or rerun it with
   `--leave-out <plugin>`: CrewHub then starts without the plugin and
   [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the
@@ -177,6 +177,32 @@ own included. With one, rerun the installer without `--commit` after the checkou
 
 If you went back on the `develop` branch, run
 `git -C ~/.local/share/crewhub-source/source checkout develop` before the next update.
+
+## When an update stops halfway
+
+You closed the terminal, the network went away or the disk was full. CrewHub then does
+not start, also not at the next login on macOS, and it does not open your data. **Run the
+installer again**; the message shows the command. Only `start`, `serve`, `users` and
+`setup-code` refuse; stopping or removing the macOS service still works.
+
+If the installer cannot run now, this copies the database first and then tries to start
+what is there:
+
+```sh
+~/.local/share/crewhub-source/crewhub start --after-backup
+```
+
+It can still fail, because the program itself may be incomplete. If it starts, the
+database can become the new version, and you may see the old web app until the installer
+has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
+database, not the uploaded files. To go back to it:
+
+1. Stop CrewHub.
+2. Check out the earlier commit in `source/` and run the installer of that version.
+3. Remove `crewhub.db-wal` and `crewhub.db-shm` from `data/state/` if they are there,
+   and put the copy in the place of `data/state/crewhub.db`.
+
+What you did after the copy was made is then gone.
 
 ## Data, backup and removal
 
