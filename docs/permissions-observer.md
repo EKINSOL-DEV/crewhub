@@ -104,6 +104,14 @@ Like the observer, the write journal only WATCHES. It records which rows of the 
 changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
 sees changes. It lives in the connection's TEMP schema, never in the database file.
 
+**Edit history.** Ticket descriptions, reports, project types and ticket templates keep
+the version replaced by an edit. Automations and scheduled tasks record before and after
+values. These six history tables have one writer each. The inventory checks for a single
+INSERT that leaves the revision ID to SQLite, and rejects other writers, migration writes,
+trigger writes and cascading changes to those rows. The edit and its history share a
+transaction. Only the history copies have this exemption. The live records keep their own
+access checks.
+
 **Fixed names used by foreign keys.** Migrations 075, 098 and 106 populate `automation_when_types`,
 `owner_request_operations`, `ticket_history_fields` and `delivery_reasons`. These four tables
 hold names only. The inventory checks their exact seed statements, rows and single `id` key.
