@@ -286,6 +286,7 @@ class RuntimeTests(unittest.TestCase):
     def test_the_printed_commands_work_for_every_folder_name(self):
         root = Path("/srv/Crew Hub $HOME/it's")
         python = f"{root}/source/services/api/.venv/bin/python"  # not the one that runs this
+        exists = self.enterContext(patch.object(Path, "exists", return_value=True))
         runner = [python, f"{root}/source/clients/source_runtime.py", "--root", str(root)]
         installer = ["bash", f"{root}/source/scripts/install-source.sh", "--dir", str(root)]
         again, after_backup = source_errors.way_out(root, service=True)
@@ -296,6 +297,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(
             shlex.split(again), [*runner, "service", "stop", "&&", *installer, "--service"]
         )
+        exists.return_value = False  # the environment is gone: `&&` must still get to the installer
+        self.assertEqual(shlex.split(source_errors.way_out(root)[1])[0], sys.executable)
 
     def test_a_whole_installation_is_never_blocked(self):
         self.built_web()
@@ -309,6 +312,10 @@ class RuntimeTests(unittest.TestCase):
         ):
             launcher = self.half_updated(*state)
             self.assertEqual(self.outcome("start"), "ran", state)
+            whole = launcher.read_text()
+            for changed in (whole[:-1], whole + "\n", whole + "# mine\n"):
+                launcher.write_text(changed)
+                self.assertEqual(self.outcome("start"), "ran", changed)
         self.half_updated(f"# installed: {old}", "ref: refs/heads/unknown")
         for no_answer in (OSError("no git"), subprocess.TimeoutExpired("git", 5)):
             self.assertEqual(self.outcome("start", git=no_answer), "ran")
@@ -914,7 +921,7 @@ else:
         )
 
         def commands(said):
-            return [shlex.split(x, comments=True) for x in said.splitlines() if x[:4] == "    "]
+            return [shlex.split(x) for x in said.splitlines() if x[:4] == "    "]
 
         def refused():
             before = self.everything()
@@ -936,6 +943,7 @@ else:
         script = str(source / "scripts/install-source.sh")
         self.assertEqual(again, ["bash", script, "--dir", str(self.install)])
         self.assertEqual(after_backup[2:], ["--root", str(self.install), "start", "--after-backup"])
+        self.assertIn("After the checkout, do this instead", said)
         self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked: no network
         failed = self.run_install()
         self.assertEqual(failed.returncode, 15, failed.stderr)
@@ -951,6 +959,10 @@ else:
             self.assertNotIn("usual", said)
             self.assertEqual(commands(said)[0], ["git", "-C", str(source), "reflog"])
             self.assertEqual(commands(said)[1], again)
+            self.assertIn("instead of the two commands", said)
+        (self.install / ".service-orphan.plist").touch()  # a Mac with the service
+        self.assertEqual(commands(refused())[1], [*again, "--service"])
+        (self.install / ".service-orphan.plist").unlink()
         self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
         self.assertEqual(self.installed(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
@@ -1361,7 +1373,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "1473debdae1a89a469901ffa57fec003e484b8d7240c8cebb73ea9350e7f7566",
+            "286d36ece3784da07494f86acae9bd472029b43ebafcbcead6dbdae8a686674a",
         )
 
 

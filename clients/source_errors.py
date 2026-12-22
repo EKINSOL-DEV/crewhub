@@ -16,7 +16,7 @@ class Refused(Exception):
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
-LAUNCHER_END = 'source_runtime.py" --root "$root" "$@"\n'  # of every installer so far
+LAUNCHER_END = 'source_runtime.py" --root "$root" "$@"\n'  # its last line, of every installer so far
 
 
 def source_commit(root: Path) -> str | None:
@@ -50,7 +50,7 @@ def half_updated(root: Path) -> bool:
     """
     try:
         launcher = (root / "crewhub").read_text(encoding="utf-8")
-        if not launcher.endswith(LAUNCHER_END):
+        if LAUNCHER_END not in launcher + "\n":  # (somebody may have added a line)
             return True
         found = re.search(r"^# installed: (.*)$", launcher, re.MULTILINE)
         if found and COMMIT.fullmatch(found[1]):
@@ -69,7 +69,8 @@ def service_plist(root: Path) -> Path:
 def way_out(root: Path, *, service: bool = False) -> tuple[str, str]:
     """The command that runs the installer again, and the one that copies the database and starts.
     Not through the launcher: that can be the broken part."""
-    python = root / "source/services/api/.venv/bin/python"
+    own = root / "source/services/api/.venv/bin/python"
+    python = own if own.exists() else sys.executable
     runner = shlex.join([str(python), str(root / "source/clients/source_runtime.py")])
     folder = shlex.quote(str(root))
     script = shlex.quote(str(root / "source/scripts/install-source.sh"))

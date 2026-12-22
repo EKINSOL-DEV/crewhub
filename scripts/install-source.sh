@@ -133,9 +133,12 @@ cleanup() {
   fi
   trap - HUP INT TERM # the server that starts next must hear them
 }
+# For a power cut: what comes next must not reach the disk before what was written until now. Only
+# the disk of this installation: another one can be slow or gone. (Apple's sync ignores the option.
+# It also starts the writing and does not wait, so a cut in the first seconds can still lose the mark.)
+to_disk() { sync -f "$install_dir" 2>/dev/null || sync; }
 # The launcher says what is installed (source_errors.half_updated): a commit, or `unfinished`. An
 # older installer writes no such line. Always a new whole file moved in place: a start may read it.
-# The sync is for a power cut: what comes next must not reach the disk before the launcher.
 write_launcher() {
   local text='#!/usr/bin/env bash
 # installed: '"$1"'
@@ -150,7 +153,7 @@ exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_r
   check_launcher
   mv -f "$launcher_tmp" "$install_dir/crewhub"
   launcher_tmp=
-  sync
+  to_disk
 }
 launcher_tmp=
 locked=
@@ -466,15 +469,23 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
         printf 'change your data so that you cannot go back. First do one of these:\n'
         # Never "start as usual": an update that was cut off can have changed the program already.
         printf -- '- Go back: check out the version you had, then run its installer. Do not start before that.\n'
+        # (No comments and no <placeholders> in a command: the shell of a Mac refuses them.)
         if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then
           printf '    git -C %q checkout %s\n' "$install_dir/source" "$installed"
+          offline='After the checkout, do this instead of running the installer.' # that version knows it
         else
-          printf '    git -C %q reflog    # lists the commits; then: checkout <commit>\n' "$install_dir/source"
+          printf '  This lists the commits; check one out with "git checkout" in that folder:\n'
+          printf '    git -C %q reflog\n' "$install_dir/source"
+          offline='Do this instead of the two commands above.'
         fi
         option=
-        [ "$service" = no ] || option=' --service'
+        if [ "$service" = yes ] || [ -e "$install_dir/.service-orphan.plist" ] || { [ "$os" = darwin ] &&
+          grep -qsF "<string>$install_dir</string>" "$HOME"/Library/LaunchAgents/dev.crewhub.source.*.plist; }; then
+          option=' --service'
+        fi
+        printf '  Then the installer of that version:\n'
         printf '    bash %q --dir %q%s\n' "$install_dir/source/scripts/install-source.sh" "$install_dir" "$option"
-        printf -- '- No network now: without a checkout, this copies the database first and then tries to start what is there.\n'
+        printf -- '- No network? %s It copies the database first and then tries to start:\n' "$offline"
         printf '    %q %q --root %q start --after-backup\n' "$install_dir/source/services/api/.venv/bin/python" \
           "$install_dir/source/clients/source_runtime.py" "$install_dir"
       fi
@@ -540,7 +551,7 @@ fi
 ( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts --no-audit --no-fund; npm run build )
 python_bin=$install_dir/source/services/api/.venv/bin/python
 "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
-sync # all of the new version is on the disk before the launcher says so
+to_disk # all of the new version, before the launcher says so
 write_launcher "$new"
 unfinished=
 if [ "$service" = no ]; then

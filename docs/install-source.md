@@ -193,7 +193,8 @@ update with an older saved installer is cut off, CrewHub may start with a mix of
 and the new version and change your database without a copy. Do not start it and do not
 check out another version: first run the installer in `source/scripts/` to its end.
 Stop every `crewhub` command before an update, `users` and `setup-code` too: one that was
-already starting when the installer began is not held back.
+already starting when the installer began is not held back. On a Mac a power cut in the first
+seconds of an update can lose the note that it began: macOS starts the writing and does not wait.
 
 When the file `crewhub` is gone, the macOS service still starts. Its log then says so, with
 the command that makes the file again.
