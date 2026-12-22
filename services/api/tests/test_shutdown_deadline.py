@@ -210,13 +210,16 @@ def test_a_second_signal_is_the_same_stop_or_a_new_one(monkeypatch, signals, sig
     first = [sign] if sign == signal.SIGINT else []
     assert server.should_exit and server._captured_signals == first
     now[0] += later
+    order = Mock()
+    order.attach_mock(serve.signal.signal, "signal")
+    monkeypatch.setattr(serve.signal, "raise_signal", order.raise_signal)
     server.handle_exit(sign, None)
     assert (server._captured_signals == [*first, sign]) is (later > serve.SAME_STOP_S)
     assert server.force_exit is (sign == signal.SIGINT and later > serve.SAME_STOP_S)
     # At once only when the stop is longer than its own four seconds. The default comes first:
     # with this handler the signal would come back here for ever.
-    assert signals == ([sign] if later > 4 else [])
-    assert serve.signal.signal.mock_calls == ([call(sign, signal.SIG_DFL)] if signals else [])
+    at_once = [call.signal(sign, signal.SIG_DFL), call.raise_signal(sign)]
+    assert order.mock_calls == (at_once if later > 4 else [])
 
 
 def test_ctrl_c_and_a_stop_signal_together_are_one_stop(monkeypatch, signals):

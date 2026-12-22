@@ -205,7 +205,7 @@ GRACEFUL_SHUTDOWN_S = 3
 HANDOFF_S = 0.5
 # systemd and the launcher both pass on the same stop, at almost the same moment. A signal later
 # than this, counted from when Python gets to it, is a new one: the server still finishes its own
-# four seconds, as it always did, but does not wait for a longer write.
+# four seconds, as it always did, but after a SIGTERM it does not wait for a longer write.
 SAME_STOP_S = 1.0
 
 

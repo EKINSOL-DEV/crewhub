@@ -344,14 +344,14 @@ empty database. `crewhub service uninstall --purge-data` removes the install as 
 ## How the server ends
 
 After a stop signal the server has four seconds. A job that does not listen gets half a second more; then the server ends itself, with the database in hand. A write that is still open is waited for, everywhere: up to fifteen seconds in Docker and in the desktop app, twenty as a
-service, thirty in an installation from source on a Mac. Every five seconds the log says how long already (`The database is still in use`). Asking once more, with Ctrl-C or `kill`,
-ends the server: at once after its own four seconds, and before that when they are over. Two signals within one second are one. SQLite then undoes the write that was open, and the
-database stays whole. In Docker only `docker kill` does that.
+service, thirty in an installation from source on a Mac. Every five seconds the log says how long already (`The database is still in use`). If it is still there after four seconds,
+ask once more, with Ctrl-C or `kill`: that ends it at once. SQLite then undoes the write that was open, and the database stays whole. Asking again sooner can have no effect, and two signals
+within one second are one. In Docker only `docker kill` ends it at once.
 
 **A plugin that ignores the stop can keep the server there without a word**: the log ends with `Finished server process`, or stops before it, and the process stays. Docker, the desktop
-app, systemd and launchd end it after the seconds above; in a terminal, ask once more.
+app, systemd and launchd end it after the seconds above; in a terminal, ask once more after four seconds. If that does not help either, the plugin is inside one long call, and only `kill -9` ends the server.
 
-When the desktop app itself is killed, its server notices that and stops by itself. Nobody ends it then, so it waits for an open write as long as that takes.
+When the desktop app itself is killed, its server notices that and stops by itself. Then it waits for an open write as long as that takes, or until you log out or shut down.
 
 | Exit code | Meaning |
 |---|---|
