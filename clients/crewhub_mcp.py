@@ -112,7 +112,17 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool("lookup_tickets", "The title and column of up to 11 ticket keys.", "GET", "/api/tickets/lookup", {"keys": _p("query", _str(description="comma-separated ticket keys", maxLength=200), "keys", True, KEYS)}),
     Tool("show_ticket", "One ticket with its version.", "GET", "/api/tickets/{ref}", {"ref": REF_PARAM}),
-    Tool("ticket_comments", "The comments of a ticket.", "GET", "/api/tickets/{ref}/comments", {"ref": REF_PARAM}),
+    Tool(
+        "ticket_comments",
+        "One page of ticket threads, oldest first, with visible replies. Follow nextCursor until null, even on an empty page.",
+        "GET",
+        "/api/tickets/{ref}/comments",
+        {
+            "ref": REF_PARAM,
+            "limit": _p("query", {"type": "integer", "minimum": 1, "maximum": 100, "description": "Root threads per page (default 50)."}, "limit"),
+            "cursor": _p("query", _str(minLength=1, maxLength=200, description="The previous page's nextCursor for the same ticket."), "cursor", False, CURSOR),
+        },
+    ),
     Tool("ticket_history", "The history of a ticket.", "GET", "/api/tickets/{ref}/history", {"ref": REF_PARAM}),
     Tool("list_principals", "The ids of the people and agents (for assignee and waiting-on).", "GET", "/api/principals", {}, data=False),
     Tool(

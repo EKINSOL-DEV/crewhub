@@ -242,6 +242,96 @@ def test_the_closed_list_one_route_each_and_the_never_list_from_the_table(mcp: A
     assert moved.calls[0][2] == {"version": 3, "status": "review", "afterId": None}
 
 
+def test_ticket_comments_pages_keep_visible_replies_and_continue_after_an_empty_page(
+    mcp: Any,
+) -> None:
+    fake = Fake(mcp)
+    path = "/api/tickets/CL-314/comments"
+    pages = (
+        {
+            "comments": [{"id": "root-one", "parentId": None}],
+            "nextCursor": "WzUwXQ",
+            "remainingThreads": 0,
+            "readUpTo": None,
+        },
+        # Visibility is applied by the API after it chooses the root threads.
+        {"comments": [], "nextCursor": "WzUxXQ==", "remainingThreads": 0, "readUpTo": None},
+        {
+            "comments": [
+                {"id": "root-two", "parentId": None},
+                {"id": "reply", "parentId": "root-two"},
+            ],
+            "nextCursor": None,
+            "remainingThreads": 0,
+            "readUpTo": None,
+        },
+    )
+    arguments: dict[str, Any] = {"ref": "CL-314"}
+    for index, page in enumerate(pages, start=1):
+        fake.answer = page
+        result = fake.call("ticket_comments", arguments)
+        assert not result["isError"] and len(fake.calls) == index
+        assert result["content"][0]["text"] == mcp.DATA_NOTICE
+        assert json.loads(result["content"][1]["text"]) == result["structuredContent"] == page
+        cursor = result["structuredContent"]["nextCursor"]
+        if cursor is None:
+            break
+        arguments = {"ref": "CL-314", "limit": 1, "cursor": cursor}
+    assert fake.calls == [
+        ("GET", path, None),
+        ("GET", path + "?limit=1&cursor=WzUwXQ", None),
+        ("GET", path + "?limit=1&cursor=WzUxXQ%3D%3D", None),
+    ]
+    assert all("WzUxXQ" not in line and "CL-314" not in line for line in fake.lines)
+
+
+def test_ticket_comments_discovery_and_checked_optional_page_arguments(mcp: Any) -> None:
+    fake = Fake(mcp)
+    listing = fake.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    tool = next(t for t in listing["result"]["tools"] if t["name"] == "ticket_comments")
+    schema = tool["inputSchema"]
+    assert schema["required"] == ["ref"] and not schema["additionalProperties"]
+    props = schema["properties"]
+    assert set(props) == {"ref", "limit", "cursor"}
+    assert props["limit"]["minimum"] == 1 and props["limit"]["maximum"] == 100
+    assert props["cursor"]["minLength"] == 1 and props["cursor"]["maxLength"] == 200
+    for invalid in (
+        {"limit": 0},
+        {"limit": 101},
+        {"limit": True},
+        {"limit": 1.5},
+        {"limit": "10"},
+        {"cursor": 2},
+        {"cursor": ""},
+        {"cursor": "a" * 201},
+        {"cursor": "a&order=newest"},
+        {"hideGrill": False},
+        {"order": "newest"},
+    ):
+        assert fake.call("ticket_comments", {"ref": "CL-314", **invalid})["isError"]
+    assert not fake.calls
+    fake.call("ticket_comments", {"ref": "CL-314", "limit": 100})
+    fake.answer = mcp.ApiRefused("not_found: Ticket not found", 404)
+    result = fake.call("ticket_comments", {"ref": "CL-314", "cursor": "WzUwXQ"})
+    assert fake.calls == [
+        ("GET", "/api/tickets/CL-314/comments?limit=100", None),
+        ("GET", "/api/tickets/CL-314/comments?cursor=WzUwXQ", None),
+    ]
+    assert result["isError"] and "structuredContent" not in result
+    assert result["content"][0]["text"] == "not_found: Ticket not found (HTTP 404)"
+
+
+def test_ticket_comments_oversized_thread_keeps_the_cut_notice_without_advancing(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", 32)
+    fake = Fake(mcp, {"comments": [{"bodyText": "a" * 64}], "nextCursor": "WzUxXQ"})
+    result = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1, "cursor": "WzUwXQ"})
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1&cursor=WzUwXQ", None)]
+    assert "structuredContent" not in result and result["content"][0]["text"] == mcp.DATA_NOTICE
+    assert "[cut:" in result["content"][1]["text"]
+
+
 def test_arguments_are_checked_before_any_request_and_an_api_refusal_is_its_own_sentence(
     mcp: Any,
 ) -> None:
