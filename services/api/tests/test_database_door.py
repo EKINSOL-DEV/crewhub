@@ -166,6 +166,7 @@ REVIEWED = {
     (CONNECTION, "Database", "reading"): "HANDS OUT a ReadTx (no connection) for one block, under the lock",
     (CONNECTION, "Database", "exclusive"): "HANDS OUT the raw handle for one block, under the lock: the named door",
     (CONNECTION, "Database", "authorizer_open"): "only the id() of the object: no statement",
+    (CONNECTION, "Database", "hold_for_exit"): "asks if a write is open and keeps the lock for the exit: hands nothing out",
     (CONNECTION, "Database", "lock_held"): "asks the lock's owner only: hands nothing out",
     (CONNECTION, "Database", "owns"): "an identity comparison: no statement",
     (CONNECTION, "Database", "authorizing"): "an alias taken just before `with self.lock:`; its uses are inside",
@@ -192,6 +193,9 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
     ],
     ("Database", "close"): [
         (1, 'self._shared_conn.close()'),
+    ],
+    ("Database", "hold_for_exit"): [
+        (0, 'writing = not self.closed and self._shared_conn.in_transaction'),
     ],
     ("Database", "pragma"): [
         (1, "row = self._shared_conn.execute(f'PRAGMA {name}').fetchone()"),
