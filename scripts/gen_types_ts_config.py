@@ -421,6 +421,10 @@ OPTIONAL: dict[str, tuple[tuple[str, ...], str]] = {
         ("stored",),
         "optional in the web's hand copy (api/assistant.ts) before CL-610.2; the contract gives it as always present",
     ),
+    "DeliveryUpdatedPayload": (
+        ("code",),
+        "the event carries `code` only when an operator ended the notice unsent (CL-925)",
+    ),
     "DesktopAssistantOut": (
         ("trustTerminal",),
         "optional in the web's hand copy (api/desktopAssistant.ts) before CL-610.2; the contract gives it as always present",

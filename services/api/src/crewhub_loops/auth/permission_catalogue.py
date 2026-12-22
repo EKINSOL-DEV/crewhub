@@ -1115,6 +1115,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/tutorial/seen"): "own_state",
     # system_role
     ("POST", "/api/deliveries/claim"): "system_role",
+    ("POST", "/api/deliveries/settle"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/forwarded"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/requeue"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/retry-later"): "system_role",

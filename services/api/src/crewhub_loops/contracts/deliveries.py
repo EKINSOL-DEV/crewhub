@@ -1,8 +1,16 @@
 """Deliveries, the agent queue and coordinator notifications (PLAN §2, §5)."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from crewhub_loops.contracts.common import DeliveryReason, DeliveryState, Request, Response
+from pydantic import AwareDatetime, Field
+
+from crewhub_loops.contracts.common import (
+    DeliveryReason,
+    DeliveryState,
+    PrincipalId,
+    Request,
+    Response,
+)
 from crewhub_loops.contracts.tickets import TicketSummary
 
 
@@ -78,6 +86,31 @@ class RetryLaterResponse(Response):
     # @deprecated the old name of `notified`, with the same value; it goes after release 2
     # (CL-491.2 PR-2a')
     notify_gman: bool
+
+
+class SettleConfirm(Request):
+    """What the count said. Another count, other notices or a changed one: 409."""
+
+    count: Annotated[int, Field(ge=1)]
+    code: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
+
+
+class SettleRequest(Request):
+    """CL-925. Without `confirm` the answer only counts. `before` and `confirm` go together: exactly
+    this moment, this count and these notices, or nothing is settled."""
+
+    recipient_id: PrincipalId
+    before: AwareDatetime
+    confirm: SettleConfirm | None = None
+
+
+class SettleResponse(Response):
+    count: int  # the ordinary comments and mentions of this agent that waited since before `before`
+    code: str  # stands for the agent, the moment and exactly these notices: for `confirm`
+    limit: int  # the most that one confirmation settles
+    settled: bool  # False: counted only, nothing changed
+    left: dict[str, int]  # ticket notices that stay in the queue, per kind
+    old_names: dict[str, int]  # ticket notices that wait under an old name of this agent; they stay
 
 
 class UncertainRequest(Request):
