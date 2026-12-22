@@ -85,7 +85,8 @@ COMPOSE_RELEASE_REPORT = HookSpec(
         " first 50 tickets in release order. Each pair holds a key (up to 40 characters) and a"
         " redacted title (up to 120). Return a title (up to 120), a summary (up to 500), one or"
         " two lines (up to 500 each) and a bullet (up to 161) and fallback key (up to 40) per"
-        " listed ticket. Core validates and saves the report. No plugin can register this hook yet."
+        " listed ticket. Core validates and saves the report. Only the bundled release-report"
+        " implementation may register this hook."
     ),
 )
 DECISION_SPECS = (

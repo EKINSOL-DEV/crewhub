@@ -1,4 +1,4 @@
-"""Typed views for watchdog decisions and the reserved release report hook.
+"""Typed views for watchdog decisions and the release report hook.
 
 A decision hook is PURE: it is given one of these views, made of plain values (text, numbers, times
 as text, `None`), and answers with one of the answer types below. It is given no connection, no
@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
-# Every decision name is reserved, including report composition which has no owner yet.
+# Every decision name is reserved.
 # The loader and dispatcher use the explicit pairs below to decide which ones can run.
 DECISION_HOOKS = frozenset(
     {
@@ -36,9 +36,8 @@ DECISION_HOOKS = frozenset(
         "compose_release_report",
     }
 )
-# Only the genuine watchdog built-in may implement the four watchdog decisions.
-# A second owner needs an explicit decision and a new pair. Tests pin both lists.
-DECISION_OWNERS = frozenset({"watchdog-nudge"})
+# Each genuine built-in may implement only its own decisions. Tests pin both lists.
+DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report"})
 # Being eligible for one decision never authorises another. Keep the names above reserved even
 # if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
 DECISION_OWNER_BY_HOOK = types.MappingProxyType(
@@ -47,6 +46,7 @@ DECISION_OWNER_BY_HOOK = types.MappingProxyType(
         "on_planned_scan": "watchdog-nudge",
         "delivery_check": "watchdog-nudge",
         "compose_nudge": "watchdog-nudge",
+        "compose_release_report": "release-report",
     }
 )
 

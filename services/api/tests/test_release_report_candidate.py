@@ -19,6 +19,8 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import report_archive, reports
 from crewhub_loops.domain import shadow_evidence as ev
+from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.watchdog_shadow import compare, digest
@@ -31,7 +33,6 @@ from crewhub_loops.plugins import bundled, hook_load, loader
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookCollector
 from crewhub_loops.plugins.source_scan import internal_references
-from release_report_candidate.compose import compose
 from test_hooks_loading import bare
 from test_report_system import _published_release, _report_after, _world
 from world_db import migrated
@@ -39,9 +40,9 @@ from world_db import migrated
 STAMP = "2026-03-01T23:59:59.999Z"
 FEATURE = "release-report"
 HOOK = "compose_release_report"
-PACKAGE = Path(__file__).parent / "fixtures" / "bundled" / FEATURE
-# The offline fixture alone. It has no entry in the program's bundled inventory.
-FIXTURE_SHA256 = "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
+PACKAGE = Path(__file__).resolve().parents[3] / "plugins" / FEATURE
+# The package previously exercised offline, now checked against the generated inventory too.
+PACKAGE_SHA256 = "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,15 +50,14 @@ class OnlyHooks:
     hooks: HookCollector
 
 
-def staged_entry() -> ModuleType:
-    """Check the entire fixture before loading either source. Both module names are local
+def package_entry() -> ModuleType:
+    """Check the entire package before loading either source. Both module names are local
     to this import. The source loader never reads or writes bytecode."""
     manifest = loader.read_manifest(PACKAGE)
     assert manifest.id == FEATURE and manifest.sdk == 2
     assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
-    assert bundled.package_sha256(PACKAGE) == FIXTURE_SHA256
-    original = PACKAGE.parents[3] / "src" / "release_report_candidate" / "compose.py"
-    assert (PACKAGE / "compose.py").read_bytes() == original.read_bytes()
+    assert bundled.inventory(PACKAGE.parent)[FEATURE]["package_sha256"] == PACKAGE_SHA256
+    assert bundled.package_sha256(PACKAGE) == PACKAGE_SHA256
 
     def load(name: str, file: str) -> ModuleType:
         source = loader._SourceOnly(name, str(PACKAGE / file))
@@ -73,15 +73,16 @@ def staged_entry() -> ModuleType:
         return load("_test_release_report", "plugin.py")
 
 
-def staged_registration() -> Registration:
-    """Collect what the real register function offers in isolation, without granting ownership."""
+def registration(entry: ModuleType) -> Registration:
+    """The parity tests grant the package only the hook collector."""
     ctx = OnlyHooks(HookCollector(FEATURE))
-    assert staged_entry().register(ctx) is None
+    returned = entry.register(ctx)
+    assert returned is None
     (implementation,) = ctx.hooks.close()
     return Registration(FEATURE, (implementation,))
 
 
-def test_offline_package_only_contributes_the_report_decision():
+def test_the_package_only_contributes_the_report_decision():
     manifest = loader.read_manifest(PACKAGE)
     assert manifest.requires.hooks == ">=2.4.0 <3.0.0"
     assert manifest.requires.features == {"releases": ">=1.0.0 <2.0.0"}
@@ -100,7 +101,13 @@ def test_offline_package_only_contributes_the_report_decision():
         "from crewhub_loops.hooks.nudge_views import ReleaseReportComposition, ReleaseReportFacts",
         "from .compose import compose",
     }
-    table = Registry(SPECS).publish([staged_registration()])
+    helper = ast.parse((PACKAGE / "compose.py").read_bytes())
+    assert [
+        ast.unparse(node)
+        for node in ast.walk(helper)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+    ] == ["from dataclasses import dataclass"]
+    table = Registry(SPECS).publish([registration(package_entry())])
     assert set(table.impls) == {HOOK}
     (impl,) = table.impls[HOOK]
     assert impl.feature_id == FEATURE and impl.params == {"facts"}
@@ -110,31 +117,125 @@ def test_offline_package_only_contributes_the_report_decision():
     assert "_test_release_report.compose" not in sys.modules
 
 
-def test_offline_package_is_refused_by_discovery_and_the_registration_window():
+def test_the_program_package_alone_is_genuine_and_collection_defaults_to_closed(
+    monkeypatch: pytest.MonkeyPatch,
+):
     manifest = loader.read_manifest(PACKAGE)
-    assert FEATURE not in bundled.SHIPPED_BUNDLED | bundled.ENFORCED_BUNDLED
-    assert not bundled.is_bundled(PACKAGE, manifest)
-    with pytest.raises(PluginError) as refused:
+    assert FEATURE in bundled.SHIPPED_BUNDLED and not bundled.ENFORCED_BUNDLED
+    assert bundled.is_bundled(PACKAGE, manifest)
+    with monkeypatch.context() as override, pytest.raises(PluginError) as refused:
+        override.setattr(bundled, "program_plugins_dir", lambda: PACKAGE.parent / "other")
         loader.discover_plugins(PACKAGE.parent)
     assert (refused.value.reason, refused.value.plugin) == ("reserved_id", FEATURE)
     ctx = bare(manifest)
     with pytest.raises(PluginError, match="compose_release_report is not open") as closed:
-        hook_load.collect(manifest, staged_entry(), ctx, rank=0)
+        hook_load.collect(manifest, package_entry(), ctx, rank=0)
     assert (closed.value.reason, closed.value.plugin) == ("hooks_invalid", FEATURE)
     assert not ctx.timers and not ctx.router.routes
 
 
-def test_offline_package_cannot_run_through_either_dispatch_path(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("file", ["plugin.json", "plugin.py", "compose.py"])
+def test_changed_package_is_refused_at_discovery_and_again_before_import(
+    file: str, monkeypatch: pytest.MonkeyPatch
+):
+    manifest = loader.read_manifest(PACKAGE)
+    assert bundled.is_bundled(PACKAGE, manifest)
+    read = Path.read_bytes
+
+    def changed(path: Path) -> bytes:
+        return read(path) + (b" " if path == PACKAGE / file else b"")
+
+    monkeypatch.setattr(Path, "read_bytes", changed)
+    with pytest.raises(PluginError) as first:
+        loader.discover_plugins(PACKAGE.parent)
+    assert (first.value.reason, first.value.plugin) == ("reserved_id", FEATURE)
+    with pytest.raises(PluginError) as late:
+        loader._load_module(manifest, PACKAGE)
+    assert (late.value.reason, late.value.plugin) == ("bundled_changed", FEATURE)
+
+
+@pytest.mark.parametrize("kept", ["release", "release-report-extra"])
+def test_report_table_prefix_conflicts_stop_before_loading(kept: str):
+    with pytest.raises(PluginError) as present:
+        loader._refuse_overlap([FEATURE, kept])
+    assert present.value.reason == "prefix_overlap"
+    with pytest.raises(PluginError) as recorded:
+        loader.refuse_recorded_overlap([FEATURE], [kept])
+    assert (recorded.value.reason, recorded.value.plugin) == ("prefix_overlap", FEATURE)
+    loader.refuse_recorded_overlap([FEATURE], ["release-reports"])
+
+
+def test_the_report_package_applies_no_migration_and_writes_no_schema_row(db: Database):
+    manifest = loader.read_manifest(PACKAGE)
+    before = db.query_one("SELECT total_changes()")
+    installed, previous = loader._migrate(SimpleNamespace(db=db), manifest, PACKAGE)
+    assert previous == installed.version_applied == 0
+    assert db.query_one("SELECT total_changes()") == before
+    assert db.query_one("SELECT 1 FROM plugin_schema WHERE plugin_id = ?", (FEATURE,)) is None
+
+
+def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    read = loader.read_manifest
+
+    def guarded(folder: Path):
+        assert folder != PACKAGE
+        return read(folder)
+
+    monkeypatch.setattr(loader, "read_manifest", guarded)
+    found = loader.discover_plugins(PACKAGE.parent, {FEATURE})
+    assert found.genuine == {"watchdog-nudge"}
+    assert FEATURE not in {m.id for _, m in found}
+    bundled.require_present(found.genuine, ())
+    removed = bundled.Removal(FEATURE, "admin", STAMP, "removed", 1)
+    states = bundled.builtin_states(found.genuine, {FEATURE: removed}, {})
+    assert [(b.id, b.state) for b in states] == [(FEATURE, "removed"), ("watchdog-nudge", "ok")]
+
+
+def prepare_report(db: Database) -> hook_load.Prepared:
+    removed = bundled.read_removals(db)
+    assert removed == {}
+    found = loader.discover_plugins(PACKAGE.parent, removed)
+    manifest = next(m for _, m in found if m.id == FEATURE)
+    return hook_load.prepare(
+        manifests=[manifest],
+        sdk1_contexts={},
+        sdk2=[(PACKAGE, manifest)],
+        make_context=bare,
+        load_module=lambda *_: package_entry(),
+        isolated=found.genuine,
+        decisions_open=removed is not None,
+    )
+
+
+@pytest.mark.parametrize("enabled", [set(), {FEATURE}, {RELEASES}, {FEATURE, RELEASES}])
+def test_only_the_targeted_project_read_can_compose_and_both_switches_must_be_on(
+    db: Database, monkeypatch: pytest.MonkeyPatch, enabled: set[str]
+):
     monkeypatch.setattr(dispatch, "_targeted_logged", set())
-    registry = Registry(SPECS)
-    registry.publish([staged_registration()])
-    enabled = SimpleNamespace(enabled=lambda project_id: {FEATURE, "releases"})
+    before = db.query_one("SELECT total_changes()")
+    prepared = prepare_report(db)
+    store = FeatureStateStore()
+    switches = {name: FeatureState(True, 1, "lead", STAMP) for name in enabled}
+    monkeypatch.setattr(store, "read", lambda *_: switches)
+    unit = ReaderContext(db, store, prepared.graph)
     facts = ReleaseReportFacts(label="1.2.3", day=STAMP[:10], count=0, members=())
-    with Dispatcher(registry).session(enabled) as session:
+    with Dispatcher(prepared.registry).session(unit) as session:
         got = session.run_targeted(HOOK, FEATURE, project_id="demo", facts=facts)
-        assert got == Targeted("missing", reason="not_open")
+        if enabled == {FEATURE, RELEASES}:
+            assert got.status == "ok" and type(got.value) is ReleaseReportComposition
+            assert got.value.title == "Release 1.2.3"
+        else:
+            assert got == Targeted("missing", reason="not_enabled")
+        assert session.run_targeted(HOOK, FEATURE, facts=facts).reason == "bad_arguments"
+        assert (
+            session.run_targeted(HOOK, "watchdog-nudge", project_id="demo", facts=facts).reason
+            == "not_open"
+        )
         with pytest.raises(HookError, match="only through run_targeted"):
             session.call(HOOK, project_id="demo", facts=facts)
+    assert db.query_one("SELECT total_changes()") == before
 
 
 @pytest.fixture
@@ -152,10 +253,12 @@ def db() -> Iterator[Database]:
         database.close()
 
 
-def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
+def dispatch_report(db: Database, release_id: str) -> Targeted:
     """Core's facts boundary. No release row, raw titles or write context leave it."""
+    before = db.query_one("SELECT total_changes()")
     release = db.query_one(
-        "SELECT version, title, number, published_at FROM releases WHERE id = ?", (release_id,)
+        "SELECT project_id, version, title, number, published_at FROM releases WHERE id = ?",
+        (release_id,),
     )
     assert release is not None
     label = release["version"] or release["title"] or f"#{release['number']}"
@@ -172,9 +275,12 @@ def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
             for row in members[: reports.FACTS_SHOWN]
         ),
     )
-    result = compose(label=facts.label, day=facts.day, count=facts.count, members=facts.members)
+    entry = package_entry()
+    result = entry.compose(
+        label=facts.label, day=facts.day, count=facts.count, members=facts.members
+    )
     # The bounded preview must preserve the candidate's independent truncation behavior.
-    assert result == compose(
+    assert result == entry.compose(
         label=reports.copied(label, 10_000),
         day=release["published_at"][:10],
         count=len(members),
@@ -183,7 +289,7 @@ def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
             for row in members[: reports.FACTS_SHOWN]
         ),
     )
-    answer = staged_registration().impls[0](facts=facts)
+    answer = registration(entry).impls[0](facts=facts)
     assert type(answer) is ReleaseReportComposition
     assert answer == ReleaseReportComposition(
         title=result.title,
@@ -192,7 +298,19 @@ def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
         bullets=result.bullets,
         keys_only=result.keys_only,
     )
-    return answer
+    prepared = prepare_report(db)
+    unit = ReaderContext(db, FeatureStateStore(), prepared.graph)
+    with Dispatcher(prepared.registry).session(unit) as session:
+        got = session.run_targeted(HOOK, FEATURE, project_id=release["project_id"], facts=facts)
+    assert got == Targeted("ok", answer)
+    assert db.query_one("SELECT total_changes()") == before
+    return got
+
+
+def candidate(db: Database, release_id: str) -> ReleaseReportComposition:
+    value = dispatch_report(db, release_id).value
+    assert type(value) is ReleaseReportComposition
+    return value
 
 
 def matches_saved(
@@ -344,8 +462,9 @@ def emit_publication(tx: Tx, release: str) -> None:
 
 
 @pytest.mark.parametrize("published_event", [False, True])
+@pytest.mark.parametrize("reason", ["other", "key_like"])
 def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
-    db: Database, monkeypatch: pytest.MonkeyPatch, published_event: bool
+    db: Database, monkeypatch: pytest.MonkeyPatch, published_event: bool, reason: str
 ):
     release = _published_release(db, 1, "1.2.3", ["First"])
     copy = candidate(db, release)
@@ -356,7 +475,7 @@ def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
     def fail_after_write(*args, **kwargs):
         create(*args, **kwargs)
         attempts.append(kwargs["body_text"])
-        raise ApiError("validation_error", detail={"reason": "other"})
+        raise ApiError("validation_error", detail={"reason": reason})
 
     with monkeypatch.context() as scoped:
         scoped.setattr(reports, "create_report_in_tx", fail_after_write)
@@ -365,15 +484,23 @@ def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
                 emit_publication(tx, release)
             committed_seq = tx.max_seq
             reports.release_report_after_publish(tx, release)
-    assert attempts == ["\n".join((*copy.lines, *copy.bullets))]
+    # Even another key-like refusal on the fallback must end the retry and undo both writes.
+    expected = ["\n".join((*copy.lines, *copy.bullets))]
+    if reason == "key_like":
+        expected.append("\n".join((*copy.lines, *copy.keys_only)))
+    assert attempts == expected
     assert not db.query("SELECT id FROM reports")
     assert not db.query("SELECT seq FROM events WHERE type = 'report.created'")
     assert not db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
     published = db.query("SELECT seq FROM events WHERE type = 'release.published'")
     assert [row["seq"] for row in published] == ([committed_seq] if published_event else [])
     assert (bus.version, bus.last_seq) == (int(published_event), committed_seq)
-    _report_after(db, release)
-    matches_saved(db, release, copy, copy.bullets)
+    for _ in range(2):  # A clean retry succeeds immediately. A repeat adds no second notification.
+        with write_tx(db, bus) as tx:
+            reports.release_report_after_publish(tx, release)
+        (event,) = db.query("SELECT seq FROM events WHERE type = 'report.created'")
+        assert (bus.version, bus.last_seq) == (int(published_event) + 1, event["seq"])
+        matches_saved(db, release, copy, copy.bullets)
 
 
 @pytest.mark.parametrize(
@@ -433,7 +560,9 @@ def test_savepoint_failure_aborts_the_whole_transaction_before_notification(
 
 def test_the_composer_refuses_a_truncated_preview_without_a_matching_count():
     with pytest.raises(ValueError):
-        compose(label="1.2.3", day=STAMP[:10], count=2, members=(("DM-1", "First"),))
+        package_entry().compose(
+            label="1.2.3", day=STAMP[:10], count=2, members=(("DM-1", "First"),)
+        )
 
 
 @pytest.mark.parametrize("kind", ["full", "keys_only"])
@@ -441,10 +570,13 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
     db: Database, monkeypatch: pytest.MonkeyPatch, kind: str
 ):
     release = _published_release(db, 1, "1.2.3", ["First", "Second"])
-    copy = candidate(db, release)
     if kind == "keys_only":
         refuse_full_text_once(monkeypatch)
     _report_after(db, release)
+    before = db.query_one("SELECT total_changes()")
+    dispatched = dispatch_report(db, release)
+    copy = dispatched.value
+    assert type(copy) is ReleaseReportComposition
     (saved,) = db.query(
         "SELECT title, summary, body_json, body_text FROM reports"
         " WHERE source = 'release' AND source_ref = ?",
@@ -465,7 +597,7 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
         else replace(copy, bullets=copy.bullets[::-1])
     )
     answers = (
-        (Targeted("ok", copy), "equal"),
+        (dispatched, "equal"),
         (Targeted("ok", changed), "differ"),
         (Targeted("missing"), "missing"),
         (Targeted("failed"), "error"),
@@ -497,4 +629,5 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
         )
         assert tuple(case_row) == (*key, "differ", 0, digest(core, payload(changed)))
     assert not db.query("SELECT boot_id FROM builtin_shadow_boots")
+    assert db.query_one("SELECT total_changes()") == before
     matches_saved(db, release, copy, copy.keys_only if kind == "keys_only" else copy.bullets)

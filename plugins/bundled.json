@@ -2,6 +2,12 @@
   "format": 1,
   "plugins": [
     {
+      "id": "release-report",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
+    },
+    {
       "id": "watchdog-nudge",
       "version": "0.1.0",
       "sdk": 2,

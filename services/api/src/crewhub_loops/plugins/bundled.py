@@ -44,14 +44,12 @@ log = logging.getLogger(__name__)
 
 BUNDLED_BUILT_INS: frozenset[str] = frozenset({"release-report", "watchdog-nudge"})
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
-# broken release and stops the start). Empty until the packages ship: each PR that adds a
-# package adds its id here (R2 `release-report`, W3 `watchdog-nudge`), so nothing is demanded of a
-# program that does not carry it yet.
+# broken release and stops the start). Neither bundled decision is enforced during observation.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
 # The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
 # it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
 # are pinned by a test. A closed list: it grows with the package that ships.
-SHIPPED_BUNDLED: frozenset[str] = frozenset({"watchdog-nudge"})
+SHIPPED_BUNDLED: frozenset[str] = frozenset({"watchdog-nudge", "release-report"})
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200

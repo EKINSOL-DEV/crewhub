@@ -672,9 +672,10 @@ LOADER_HELPERS = {
 # opens a session, and only to ask a built-in through `run_targeted` on a READER (see
 # `test_the_shadow_setup_asks_only_through_run_targeted_on_a_reader`).
 SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
-# CL-859 W3d: the two files of the bundled built-in `watchdog-nudge` that name the hooks package:
-# `hookimpl` and the answer views, nothing else (`test_watchdog_nudge_package.py` pins the names).
+# The bundled decision packages name only hookimpl and their views. Their package tests pin
+# the exact imports of each of these files.
 BUNDLED_BUILT_IN_FILES = {
+    "plugins/release-report/plugin.py",
     "plugins/watchdog-nudge/plugin.py",
     "plugins/watchdog-nudge/decide.py",
 }
