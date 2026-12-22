@@ -684,8 +684,8 @@ def test_offline_replay_counts_answers_and_keeps_only_the_difference_digest(
     # Disposable evidence, separate from the source and from any watchdog boot.
     with closing(Database(":memory:")) as ledger:
         migrated(ledger)
-        boot = ev.start_boot(ledger)
-        ev.record_batch(ledger, boot, results, stop=True)
+        boot = ev.start_boot(ledger, owner="release-report")
+        ev.record_batch(ledger, boot, results, owner="release-report", stop=True)
         counters = ledger.query(
             "SELECT feature_id, hook, kind, boot_id, outcome, count FROM builtin_shadow ORDER BY outcome"
         )

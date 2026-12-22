@@ -143,9 +143,9 @@ def assert_loaded_report(
     kind = "keys_only" if keys_only else "full"
     with closing(Database(":memory:")) as ledger:
         migrated(ledger)
-        boot = ev.start_boot(ledger)
+        boot = ev.start_boot(ledger, owner=FEATURE)
         result = ev.Result(FEATURE, HOOK, kind, outcome, digest)
-        ev.record_batch(ledger, boot, [result], stop=True)
+        ev.record_batch(ledger, boot, [result], owner=FEATURE, stop=True)
         (row,) = ledger.query("SELECT feature_id, hook, kind, outcome, count FROM builtin_shadow")
         assert tuple(row) == (FEATURE, HOOK, kind, "equal", 1)
         assert not ledger.query("SELECT id FROM builtin_shadow_cases")
