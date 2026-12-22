@@ -1,4 +1,4 @@
-"""CL-610.9 batches 2 and 3 (desktop, service and server settings): the /api/desktop routes (and POST /api/desktop/proof) through the REAL door (`real_door`: nothing overridden). The fixture
+"""CL-610.9 batches 2 and 3 (desktop, service and server settings): the /api/desktop routes (and POST /api/desktop/proof) through the REAL door (`real_door`: all access checks run). The fixture
 is parametrized indirectly, one app setting per case, as route-access.txt's `settings` column names them: `desktop` (the sidecar: the desktop-only
 flag, plus the link to its own program that makes the assistant route exist), `service` (`service_profile=True`) and `server` (neither: these routes
 are not mounted there, except the assistant setup, which answers its own `not_desktop`). This file is the one test file that scripts/check_owner_id.py
@@ -88,6 +88,17 @@ def _sharing_denied(door, who, send, server, group):  # type: ignore[no-untyped-
     return False
 
 
+@pytest.fixture
+def _sharing_workers(real_door, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """The one-shot daemon can still be exiting after it delivers the awaited result.
+    Use this app's tracked AnyIO workers for the sharing requests and port reconciliation.
+    The door guard still checks for busy workers, new threads and unfinished tasks.
+    """
+    workers = real_door.db.workers
+    monkeypatch.setattr(workers, "offload", workers.run_sync)
+
+
+@pytest.mark.usefixtures("_sharing_workers")
 @_BY_SETTING
 @_BY_GROUP
 def test_desktop_sharing_is_read_by_the_owners_session(real_door, request, group) -> None:  # type: ignore[no-untyped-def]
@@ -105,6 +116,7 @@ def test_desktop_sharing_is_read_by_the_owners_session(real_door, request, group
         assert seen.status_code == 200
 
 
+@pytest.mark.usefixtures("_sharing_workers")
 @_BY_SETTING
 @_BY_GROUP
 def test_desktop_sharing_is_changed_by_the_owners_session(real_door, request, group) -> None:  # type: ignore[no-untyped-def]
