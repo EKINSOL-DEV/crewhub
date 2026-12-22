@@ -1,0 +1,152 @@
+"""Initialize dormant project access history in one owner transaction.
+
+No route or startup hook calls this writer. An unchanged catalogue comparison is a
+necessary precondition only. It cannot certify individual tickets or authorize a switch.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
+from crewhub_loops.domain import audit, project_access, project_access_standing
+from crewhub_loops.domain.permission_preview import comparison_version
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.ids import new_id
+from crewhub_loops.timeutil import now_iso
+
+if TYPE_CHECKING:
+    from crewhub_loops.api.state import AppState
+    from crewhub_loops.auth.deps import Principal
+
+SEED_AUDIT = "project-access.seed"
+_ORDINARY = frozenset(r.id for r in ORDINARY_ROLES)
+
+
+def _confirmed_mapping(
+    tx: Tx, caller: Principal, owner: str, expected_version: str
+) -> project_access_standing.Report:
+    try:
+        snapshot = project_access_standing.owner_snapshot(tx, caller, owner)
+        if snapshot.state != "unseeded":
+            raise ApiError("conflict", "Project access is already initialized")
+        # Without the marker access_state is unseeded even if the switch is already on.
+        switch = tx.query_one(
+            "SELECT value FROM global_features WHERE key = ?", (project_access.ENFORCED_KEY,)
+        )
+        if switch is not None and json.loads(str(switch["value"])) is not False:
+            raise ApiError("conflict", "Role enforcement must be off before initialization")
+        report = snapshot.report(retain_agent_work=False)
+    except ValueError:
+        raise ApiError("conflict", "This access comparison is unavailable") from None
+    if expected_version != comparison_version(report, None, owner_id=caller.id):
+        raise ApiError("stale", "Project access changed. Start the preview again.")
+    checked: set[int] = set()
+    for project in report.projects:
+        for person in project.comparison.principals:
+            # Include conditional and author-only losses. Planned Intake actions have no route.
+            # The comparison shares immutable tuples for identical standings.
+            for rows in (person.actions, person.transitions):
+                if id(rows) in checked:
+                    continue
+                if any(not row.planned and row.delta != "same" for row in rows):
+                    raise ApiError("conflict", "The mapping would change existing project access")
+                checked.add(id(rows))
+            source = "standard" if person.kinds == ("member",) else "legacy"
+            for grant in person.proposed:
+                if (
+                    grant.principal_id != person.principal_id
+                    or grant.role not in _ORDINARY
+                    or grant.source != source
+                ):
+                    raise ApiError("conflict", "Unexpected role in the standard mapping")
+    return report
+
+
+def _require_insert(complete: bool) -> None:
+    if not complete:
+        raise ApiError("conflict", "Incomplete project access initialization")
+
+
+def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
+    """Write the marker even for an empty installation. Return the shared operation id."""
+    committed = False
+
+    def acknowledge() -> None:
+        nonlocal committed
+        committed = True
+
+    with write_tx(app.db, app.bus, after_commit=acknowledge) as tx:
+        report = _confirmed_mapping(tx, caller, app.settings.owner_user_id, expected_version)
+        # An empty installation emits no revision event to enforce the identity freeze.
+        tx.assert_not_frozen(caller.id)
+        operation = new_id("op_")
+        saved = now_iso()
+        marker = tx.execute(
+            "INSERT INTO project_access_seed (id, operation_id, seeded_by, seeded_at)"
+            " VALUES (1, ?, ?, ?)",
+            (operation, caller.id, saved),
+        )
+        _require_insert(marker.rowcount == 1)
+        granted = 0
+        for project in report.projects:
+            view = project.comparison
+            revision = tx.execute(
+                "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
+                " plan_kind, saved_by, saved_at) VALUES (?, 1, ?, 'seed', ?, ?)",
+                (view.project_id, operation, caller.id, saved),
+            )
+            _require_insert(revision.rowcount == 1)
+            rows = [
+                (view.project_id, grant.principal_id, grant.role, grant.source)
+                for person in view.principals
+                for grant in person.proposed
+            ]
+            inserted = tx.executemany(
+                "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+                " VALUES (?, ?, ?, ?, 1)",
+                rows,
+            )
+            _require_insert(inserted.rowcount == len(rows))
+            granted += len(rows)
+            seq = tx.emit(
+                "project-access.revised",
+                actor_id=caller.id,
+                project_id=view.project_id,
+                payload={
+                    "projectId": view.project_id,
+                    "revision": 1,
+                    "planKind": "seed",
+                    "operationId": operation,
+                },
+            )
+            # A silently ignored insert can leave SQLite's last row id unchanged.
+            _require_insert(
+                tx.query_one(
+                    "SELECT 1 FROM events WHERE seq = ? AND type = 'project-access.revised'"
+                    " AND project_id = ? AND json_extract(payload, '$.operationId') = ?",
+                    (seq, view.project_id, operation),
+                )
+                is not None
+            )
+        entry = audit.record(
+            tx,
+            actor_id=caller.id,
+            action=SEED_AUDIT,
+            target_id=operation,
+            outcome="seeded",
+            evidence={"projects": len(report.projects), "granted": granted},
+        )
+        _require_insert(
+            tx.query_one(
+                "SELECT 1 FROM audit_entries WHERE id = ? AND action = ? AND target_id = ?",
+                (entry, SEED_AUDIT, operation),
+            )
+            is not None
+        )
+    # A commit guard may drop the entire transaction without raising to this caller.
+    if not committed:
+        raise ApiError("conflict", "Project access initialization was not committed")
+    return operation

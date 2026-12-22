@@ -21,7 +21,7 @@ from crewhub_loops.contracts.auth import (
     RestrictionRequest,
     RestrictionResultResponse,
 )
-from crewhub_loops.domain import project_access, restriction
+from crewhub_loops.domain import project_access, project_access_seed, restriction
 from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 617  # CL-853 S2: after the permission catalogue (615)
@@ -29,6 +29,8 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     # CL-853 S3: the operation, the state, the revision written per project and the counts
     restriction.MARK_AUDIT: {"operation", "state", "revisions", "ended", "assigned", "waitingOn"},
     restriction.CONVERT_AUDIT: {"operation", "state", "revisions", "granted"},
+    # Internal initialization only. Its operation id is the audit target.
+    project_access_seed.SEED_AUDIT: {"projects", "granted"},
 }
 router = APIRouter(prefix="/api")
 

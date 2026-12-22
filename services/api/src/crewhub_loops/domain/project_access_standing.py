@@ -199,8 +199,8 @@ def _projects(
     return tuple(inputs), details
 
 
-def _snapshot(app: AppState, caller: Principal) -> _Snapshot:
-    """Verify ownership and collect all inputs in the same read window."""
+def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> _Snapshot:
+    """Verify ownership and collect all inputs on the caller's read or write transaction."""
     if (
         caller.kind != "user"
         or caller.via != "session"
@@ -209,22 +209,25 @@ def _snapshot(app: AppState, caller: Principal) -> _Snapshot:
         or caller.bound_user is not None
     ):
         raise ApiError("owner_only", "Only the owner's own session can preview project access")
-    owner = app.settings.owner_user_id
-    with app.db.reading() as reader:
-        agent_access.require_owner(reader, caller.id, owner)
-        if access.is_restricted(reader, caller.id):
-            raise ApiError("owner_only", "A restricted account cannot preview project access")
-        state = access.access_state(reader)
-        seq = access.last_restriction_seq(reader)
-        # Use the same effective setting as the write boundary. A change back to the
-        # original mode still advances the revision and invalidates earlier pages.
-        key = features.AGENT_WRITE_BOUNDARY
-        mode = features.global_feature_mode(reader, key, owner_user_id=owner)
-        revision = features.get_global_feature(reader, key).revision
-        if mode not in get_args(BoundaryMode) or revision < 0:
-            raise ValueError("Invalid agent write boundary setting")
-        projects, details = _projects(reader, state)
+    agent_access.require_owner(reader, caller.id, owner)
+    if access.is_restricted(reader, caller.id):
+        raise ApiError("owner_only", "A restricted account cannot preview project access")
+    state = access.access_state(reader)
+    seq = access.last_restriction_seq(reader)
+    # Use the same effective setting as the write boundary. A change back to the
+    # original mode still advances the revision and invalidates earlier pages.
+    key = features.AGENT_WRITE_BOUNDARY
+    mode = features.global_feature_mode(reader, key, owner_user_id=owner)
+    revision = features.get_global_feature(reader, key).revision
+    if mode not in get_args(BoundaryMode) or revision < 0:
+        raise ValueError("Invalid agent write boundary setting")
+    projects, details = _projects(reader, state)
     return _Snapshot(state, seq, cast(BoundaryMode, mode), revision, owner, projects, details)
+
+
+def _snapshot(app: AppState, caller: Principal) -> _Snapshot:
+    with app.db.reading() as reader:
+        return owner_snapshot(reader, caller, app.settings.owner_user_id)
 
 
 def preview_stored(app: AppState, caller: Principal, *, retain_agent_work: bool = False) -> Report:
