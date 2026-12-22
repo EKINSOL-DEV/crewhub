@@ -86,6 +86,16 @@ class _Commit:
         self.done = True
 
 
+class BatchReceipt:
+    """Keep the original commit acknowledgement visible if the writer is interrupted."""
+
+    _commit: _Commit | None = None
+
+    @property
+    def committed(self) -> bool:
+        return self._commit is not None and self._commit.done
+
+
 def _require_insert(count: int) -> None:
     """A trigger can ignore the insert and leave the previous boot's row id in place."""
     if count != 1:
@@ -227,6 +237,7 @@ def record_batch(
     owner: str = "watchdog-nudge",
     require_open: bool = False,
     stop: bool | Callable[[], bool] = False,
+    receipt: BatchReceipt | None = None,
 ) -> None:
     """ONE ordinary write transaction for a batch: its counters, its cases, its taints
     (feature, reason, day) and its skipped counts (feature, hook, kind, day, n). A failure rolls the
@@ -236,6 +247,10 @@ def record_batch(
     batch's own time is read once."""
     stamp = now_iso()
     committed = _Commit()
+    if receipt is not None:
+        if receipt._commit is not None:
+            raise ValueError("shadow batch receipt already used")
+        receipt._commit = committed
     with write_tx(db, after_commit=committed) as tx:
         _require_owner(tx, boot_id, owner, require_open=require_open)
         mark = stop() if callable(stop) else stop

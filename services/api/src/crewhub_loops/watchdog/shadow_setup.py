@@ -170,25 +170,27 @@ class _ReportComparison:
                 self._taints.add(("worker_failed", ""))
         if not samples:
             return
-        cause: ev.TaintReason
+        cause: ev.TaintReason = "worker_failed"
         try:
             deadline = time.monotonic() + BUDGET_S
             for sample in samples:
                 if time.monotonic() >= min(deadline, self._source.deadline):
-                    cause, day = "budget", ev.today()
+                    cause = "budget"
                     break
                 result = _compare_report(self._state, sample)
                 if result.outcome in ("missing", "error"):
                     self._taints.add(("worker_failed", result.day))
                 self._results.append(result)
-            else:
-                return
-        except Exception:  # noqa: BLE001 - even a failed clock must leave no silent gap
-            cause, day = "worker_failed", _failure_day()
-        # A fresh batch starts with no results. Only the completed prefix has an outcome.
-        self._taints.add((cause, day))
-        for sample in samples[len(self._results) :]:
-            self._skips["keys_only" if sample.keys_only else "full", day] += 1
+        except Exception:  # noqa: BLE001 - a failed clock or comparison costs the suffix
+            cause = "worker_failed"
+        finally:
+            # Only the completed prefix has an outcome. Account for the rest even
+            # when the dispatcher propagates SystemExit or KeyboardInterrupt.
+            if len(self._results) < len(samples):
+                day = _failure_day()
+                self._taints.add((cause, day))
+                for sample in samples[len(self._results) :]:
+                    self._skips["keys_only" if sample.keys_only else "full", day] += 1
 
     def drain(self) -> int | None:
         """Return the number of committed outcomes including skips, or None on a blocked drain."""
@@ -244,6 +246,12 @@ class _ReportComparison:
             if self._timely is False:
                 self._flush()
             return False
+        except BaseException:
+            # An interrupt can land after the stop committed, during the final
+            # time check. Leave the disqualification for the next finish.
+            if not self._taints:
+                self._blocked("stopped_early")
+            raise
         finally:
             self._lock.release()
 
@@ -253,6 +261,7 @@ class _ReportComparison:
         return True
 
     def _flush(self, *, stopping: bool = False) -> bool:
+        receipt = ev.BatchReceipt()
         if not self._db.lock.acquire(blocking=False):
             self._blocked("write_busy")
             return False
@@ -266,17 +275,30 @@ class _ReportComparison:
                 owner=_REPORT,
                 require_open=self._timely is None,
                 stop=self._in_time if stopping else False,
+                receipt=receipt,
             )
-        except Exception:  # noqa: BLE001 - retain one tainted batch for the next call
-            self._blocked("write_failed")
+        except BaseException as exc:
+            if receipt.committed:
+                # The commit completed before control returned. Never replay it.
+                self._acknowledge()
+                if stopping:
+                    self._timely = False
+                self._blocked("worker_failed")
+            else:
+                self._blocked("write_failed")
+            if not isinstance(exc, Exception):
+                raise
             return False
         finally:
             self._db.lock.release()
+        self._acknowledge()
+        return True
+
+    def _acknowledge(self) -> None:
         self._tainted |= bool(self._taints)
         self._results.clear()
         self._skips.clear()
         self._taints.clear()
-        return True
 
     def _blocked(self, reason: ev.TaintReason) -> None:
         # One entry per cause even if the same batch remains blocked for days.

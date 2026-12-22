@@ -355,6 +355,71 @@ def test_a_failed_flush_retains_one_tainted_batch_without_asking_twice(state, mo
     assert taint["reason"] == "write_failed"
 
 
+@pytest.mark.parametrize("stopping", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_write_cannot_replay_a_commit_or_certify_a_rollback(
+    state, monkeypatch, stopping, committed
+):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    if stopping:
+        assert observer.drain() == 1
+    interrupt = SystemExit(7)
+    record = ev.record_batch
+
+    def after(*args, **kwargs):
+        record(*args, **kwargs)
+        raise interrupt
+
+    def before(conn):
+        raise interrupt
+
+    marker = commit_guard.set(before) if not committed else None
+    try:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as caught:
+            if committed:
+                patch.setattr(ev, "record_batch", after)
+            observer.finish(deadline=float("inf"))
+    finally:
+        if marker is not None:
+            commit_guard.reset(marker)
+    assert caught.value is interrupt
+    state.services.clear()
+    assert not observer.finish(deadline=float("inf"))
+    assert not observer.finish(deadline=float("inf"))
+    assert counters(db) == {("full", "equal"): 1}
+    assert stopped(db) is (stopping and committed)
+    (taint,) = db.query("SELECT reason FROM builtin_shadow_taints")
+    assert taint[0] == ("worker_failed" if committed else "write_failed")
+
+
+def test_interrupt_checking_a_committed_stop_keeps_the_stop_disqualified(state, monkeypatch):
+    db = state.db
+    observer = shadow_setup._ReportComparison(state, ReportInput(db))
+    interrupt = SystemExit(7)
+
+    def interrupted_clock():
+        raise interrupt
+
+    def before_commit(conn):
+        assert conn.execute("SELECT stopped_at FROM builtin_shadow_boots").fetchone()[0]
+        monkeypatch.setattr(shadow_setup, "time", SimpleNamespace(monotonic=interrupted_clock))
+
+    marker = commit_guard.set(before_commit)
+    try:
+        with pytest.raises(SystemExit) as caught:
+            observer.finish(deadline=float("inf"))
+    finally:
+        commit_guard.reset(marker)
+    assert caught.value is interrupt and stopped(db)
+    assert not observer.finish(deadline=float("inf"))
+    assert not observer.finish(deadline=float("inf"))
+    (taint,) = db.query("SELECT reason FROM builtin_shadow_taints")
+    assert taint[0] == "stopped_early"
+
+
 def test_an_input_can_belong_only_to_one_observer_on_its_own_database(state, monkeypatch):
     db = state.db
     source = ReportInput(db)
@@ -561,3 +626,43 @@ def test_mid_batch_failure_accounts_for_the_unfinished_suffix_once(
         "worker_failed"
     }
     assert "private comparison detail" not in caplog.text
+
+
+@pytest.mark.parametrize("signal", [SystemExit, KeyboardInterrupt])
+def test_interrupted_second_ask_accounts_for_the_unfinished_suffix_before_exit(
+    state, monkeypatch, signal
+):
+    db = state.db
+    source = ReportInput(db)
+    publish(db, source, monkeypatch)
+    sample = source.take()
+    assert sample is not None
+    queue = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, queue)
+    queue._items.put_nowait(sample)
+    queue._items.put_nowait(replace(sample, keys_only=True, members=((sample.members[0][0], ""),)))
+    queue._items.put_nowait(sample)
+    run = Session._run
+    sessions = []
+    interrupt = signal()
+
+    def interrupt_second(session, *args):
+        sessions.append(session)
+        if len(sessions) == 2:
+            raise interrupt
+        return run(session, *args)
+
+    monkeypatch.setattr(Session, "_run", interrupt_second)
+    with pytest.raises(signal) as caught:
+        observer.drain()
+    assert caught.value is interrupt
+    assert not observer.finish(deadline=float("inf"))
+    assert not observer.finish(deadline=float("inf"))
+    assert len(sessions) == 2 and all(not session.alive for session in sessions)
+    assert counters(db) == {
+        ("full", "equal"): 1,
+        ("keys_only", "skipped"): 1,
+        ("full", "skipped"): 1,
+    }
+    assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == ["worker_failed"]
+    assert not stopped(db)

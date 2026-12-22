@@ -2220,6 +2220,9 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
         # The oldest due and early tickets come from different projects.
         # Insert each tie in reverse ID order. The second project wins both.
         ages = {"CL-1": 140, "AA-2": 150, "AA-3": 140, "CL-4": 10, "CL-5": 20, "AA-6": 10}
+        # These come first in both early scans. They must not use a slot
+        # or hide the overflow when their project has been archived.
+        ages.update({"BB-7": 28, "BB-8": 27, "BB-9": 26})
         planned_world(db, *((key, to_iso(NOW - timedelta(minutes=m))) for key, m in ages.items()))
         sink: list[Any] = []
         with write_tx(db) as tx:
@@ -2229,8 +2232,19 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
                 (PLANNED_STAMP, PLANNED_STAMP),
             )
             tx.execute("UPDATE tickets SET project_id = 'pr_2' WHERE key LIKE 'AA-%'")
+            tx.execute(
+                "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at,"
+                " archived_at)"
+                " VALUES ('pr_3', 'retired', 'BB', 'Retired', 'lead', ?, ?, ?)",
+                (PLANNED_STAMP, PLANNED_STAMP, PLANNED_STAMP),
+            )
+            tx.execute("UPDATE tickets SET project_id = 'pr_3' WHERE key LIKE 'BB-%'")
             watchdog.planned_pass(
-                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1", "pr_2"}, sink=sink
+                tx,
+                now=NOW,
+                cfg=WatchdogConfig(mode="nudge"),
+                nudging={"pr_1", "pr_2", "pr_3"},
+                sink=sink,
             )
         assert [key for key, _, _ in sink[0].agent] == ["AA-2", "AA-3"]
         assert [key for key, _, _ in sink[0].early_agent] == ["CL-5", "AA-6"]
