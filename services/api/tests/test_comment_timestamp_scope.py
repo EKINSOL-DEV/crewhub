@@ -41,8 +41,8 @@ def effect(tid: str, action: str, *columns: str, status: str | None = None) -> w
     return wj.Scope((action,), (entry,))
 
 
-def stamp(tid: str, action: str) -> wj.Scope:
-    return effect(tid, action, "bookkeeping")
+def stamp(tid: str, action: str, status: str) -> wj.Scope:
+    return effect(tid, action, "bookkeeping", status=status)
 
 
 @pytest.mark.parametrize("command", [False, True])
@@ -60,7 +60,7 @@ def test_direct_and_hook_comments_touch_the_ticket_without_a_version_bump(
     else:
         body, text = comments.plugin_text_envelope("Hi")
         row = comments.create_comment(db, None, tid, actor_id="ada", body=body, body_text=text)
-    assert judged == [stamp(tid, "comment.create")]
+    assert judged == [stamp(tid, "comment.create", "backlog")]
     after = get_ticket(db, tid)
     assert after["updated_at"] == row["created_at"]
     assert after["version"] == ticket["version"]
@@ -85,7 +85,7 @@ def test_a_lead_claims_and_asks_once_then_the_persons_reply_clears_the_wait(
     action = "comment.create"
     clear = effect(tid, action, "wait", "bookkeeping")
     assert judged == [
-        stamp(tid, action),
+        stamp(tid, action, "backlog"),
         effect(tid, action, "assign", "bookkeeping"),
         clear,
         effect(tid, action, "wait"),
@@ -96,7 +96,7 @@ def test_a_lead_claims_and_asks_once_then_the_persons_reply_clears_the_wait(
     judged.clear()
     body, text = comments.plugin_text_envelope("Monday.")
     comments.create_comment(db, None, tid, actor_id="ada", body=body, body_text=text)
-    assert judged == [stamp(tid, action), clear, clear]  # migration 046 resets the asker
+    assert judged == [stamp(tid, action, "backlog"), clear, clear]  # migration 046 resets the asker
     assert history(db, tid, "waiting_on") == [("leader", None, "ada"), ("ada", "ada", None)]
 
 
@@ -111,7 +111,7 @@ def test_a_round_claim_clears_its_own_park_and_keeps_another_persons_park(
     grill.post_questions(db, None, tid, actor_id="leader", questions=["First?"])
     claim = effect(tid, "card.ask", "assign", "bookkeeping", "park")
     assert judged == [
-        stamp(tid, "card.ask"),
+        stamp(tid, "card.ask", "in_progress"),
         *([claim, claim] if parker == "leader" else [claim]),
         effect(tid, "card.ask", "wait", "bookkeeping"),
         effect(tid, "card.ask", "wait"),
@@ -122,7 +122,7 @@ def test_a_round_claim_clears_its_own_park_and_keeps_another_persons_park(
     judged.clear()
     grill.withdraw_round(db, None, tid, 1, actor_id="leader")
     clear = effect(tid, "card.withdraw", "wait", "bookkeeping")
-    assert judged == [stamp(tid, "card.withdraw"), clear, clear]
+    assert judged == [stamp(tid, "card.withdraw", "in_progress"), clear, clear]
     after = get_ticket(db, tid)
     assert after["waiting_on_id"] is after["waiting_asker_id"] is None
     assert after["version"] == before["version"] + 1
@@ -151,7 +151,10 @@ def test_a_review_reply_moves_only_this_ticket_before_automations_run(
     move = effect(
         tid, "comment.create", "move", "wait", "position", "bookkeeping", status="in_progress"
     )
-    assert judged == [stamp(tid, "comment.create"), move, move]
+    assert judged == [stamp(tid, "comment.create", "review"), move, move]
+    # The timestamp precedes the reply. Its scope expires before the ticket moves.
+    assert not wj._covered(judged[0], "tickets", "update", tid, None, "bookkeeping", "in_progress")
+    assert not wj._covered(judged[0], "tickets", "update", tid, None, "wait", "review")
     assert not wj._covered(move, "tickets", "update", tid, None, "move", "done")
     assert not wj._covered(move, "tickets", "update", tid, None, "assign", "in_progress")
     assert not wj._covered(move, "tickets", "update", "other", None, "wait", "in_progress")
@@ -175,7 +178,7 @@ def test_a_summary_belongs_to_the_action_that_sent_it_even_when_its_author_is_so
     judged.clear()
     for question in ("First?", "Second?"):
         grill.post_questions(db, None, tid, actor_id="leader", questions=[question])
-    ask = stamp(tid, "card.ask")
+    ask = stamp(tid, "card.ask", "review")
     assert judged == [
         ask,
         effect(tid, "card.ask", "wait", "bookkeeping"),
@@ -185,7 +188,7 @@ def test_a_summary_belongs_to_the_action_that_sent_it_even_when_its_author_is_so
 
     judged.clear()
     grill.answer(db, None, tid, 1, actor_id="ada", text="First answer")
-    answer = stamp(tid, "card.answer")
+    answer = stamp(tid, "card.answer", "review")
     assert judged == [answer]
     assert get_ticket(db, tid)["waiting_on_id"] == "ada"
 
@@ -198,7 +201,7 @@ def test_a_summary_belongs_to_the_action_that_sent_it_even_when_its_author_is_so
         expected = [answer]
     else:
         grill.withdraw_round(db, None, tid, 2, actor_id="leader")
-        expected = [stamp(tid, "card.withdraw")] * 2  # withdrawal note and summary
+        expected = [stamp(tid, "card.withdraw", "review")] * 2  # withdrawal note and summary
     if finish == "withdraw":
         expected += [effect(tid, "card.withdraw", "wait")] * 2  # handoff and asker reset
     else:

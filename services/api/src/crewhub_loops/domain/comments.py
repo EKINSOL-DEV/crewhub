@@ -204,8 +204,22 @@ def create_comment_in_tx(
         " body_text, created_at) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?)",
         (comment_id, ticket["id"], parent_id, root_id, actor_id, dumps(body), body_text, now),
     )
-    # The timestamp, any lead claim and the reply have separate, statement-sized scopes.
-    with _ticket_scope(tx, str(ticket["id"]), timestamp_action, {"bookkeeping"}):
+    # A reply can move the ticket later. The timestamp belongs to the original
+    # status and the initiating action, even when a summary has a different author.
+    actions = (timestamp_action,)
+    stamp: tuple[Entry, ...] = ()
+    if tx.write_journal_on:
+        stamp = (
+            Entry(
+                "tickets",
+                "update",
+                str(ticket["id"]),
+                columns=frozenset({"bookkeeping"}),
+                value=str(ticket["status"]),
+                actions=actions,
+            ),
+        )
+    with authorize(tx, actions, stamp):
         tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
     seq = tx.emit(
         "comment.created",

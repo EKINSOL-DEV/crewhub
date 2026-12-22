@@ -12,7 +12,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import features, milestone_handoff, milestone_members, milestones
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
-from test_park_kept_every_writer import world
+from test_park_kept_every_writer import history, world
 
 Batch = tuple[Database, sqlite3.Row, list[sqlite3.Row]]
 
@@ -82,10 +82,30 @@ def test_handoff_retry_and_withdraw_change_each_ticket_once_per_direction(batch:
     assert wj.counts() == {("tickets", "update", "covered"): 6}
 
 
-def test_the_handoff_covers_only_its_own_ticket_fields_and_not_the_board_move(
-    batch: Batch, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    db, ms, (held, assigned) = batch
+def test_another_recipient_cannot_take_a_batch_containing_an_assigned_ticket(batch: Batch) -> None:
+    db, ms, tickets = batch
+    held, assigned = tickets
+    with pytest.raises(ApiError) as refused:
+        milestone_handoff.hand_off(
+            db,
+            None,
+            ms["id"],
+            actor_id="nick",
+            recipient_id="lead2",
+            revision=ms["revision"],
+            tickets=[(t["id"], t["version"]) for t in tickets],
+            request_id="other-recipient",
+        )
+    assert refused.value.code == "snapshot_stale"
+    assert refused.value.detail["reasons"] == {assigned["id"]: "assigned_other"}
+    for before in tickets:
+        assert dict(get_ticket(db, before["id"])) == dict(before)
+    assert not history(db, held["id"], "assignee")
+    assert not db.query("SELECT id FROM milestone_handoffs")
+    assert not wj.counts()
+
+
+def observe_scopes(monkeypatch: pytest.MonkeyPatch) -> list[wj.Scope | None]:
     scopes: list[wj.Scope | None] = []
     covered = wj._covered
 
@@ -94,6 +114,55 @@ def test_the_handoff_covers_only_its_own_ticket_fields_and_not_the_board_move(
         return covered(scope, *row)
 
     monkeypatch.setattr(wj, "_covered", observe)
+    return scopes
+
+
+def test_unheld_ticket_only_gains_the_chosen_assignee_before_the_board_move(
+    batch: Batch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, ms, _ = batch
+    ticket = create_ticket(db, None, project="demo", actor_id="nick", title="Unassigned")
+    tid = ticket["id"]
+    attached, _ = milestone_members.attach_tickets(
+        db,
+        None,
+        ms["id"],
+        actor_id="nick",
+        revision=ms["revision"],
+        tickets=[(tid, ticket["version"])],
+    )
+    covered = wj._covered
+    scopes = observe_scopes(monkeypatch)
+    milestone_handoff.hand_off(
+        db,
+        None,
+        ms["id"],
+        actor_id="nick",
+        recipient_id="lead2",
+        revision=ms["revision"],
+        tickets=[(tid, attached[0]["version"])],
+        request_id="chosen-recipient",
+    )
+    claim, move = scopes
+    assert claim and claim.actions == ("milestone.handoff",)
+    assert covered(claim, "tickets", "update", tid, None, "assign", "backlog")
+    assert not covered(claim, "tickets", "update", tid, None, "structure", "backlog")
+    assert move and move.actions == ("ticket.move_plan",)
+    assert history(db, tid, "assignee") == [("nick", None, "lead2")]
+    assert not history(db, tid, "held")
+    assert get_ticket(db, tid)["version"] == attached[0]["version"] + 1
+    deliveries = db.query(
+        "SELECT recipient_id, reason FROM deliveries WHERE ticket_id = ? ORDER BY event_seq", (tid,)
+    )
+    assert [tuple(row) for row in deliveries] == [("lead", "new_ticket"), ("lead2", "planned")]
+
+
+def test_the_handoff_covers_only_its_own_ticket_fields_and_not_the_board_move(
+    batch: Batch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, ms, (held, assigned) = batch
+    covered = wj._covered
+    scopes = observe_scopes(monkeypatch)
     result, _ = hand_off(batch)
     milestone_handoff.withdraw(
         db, None, ms["id"], result["id"], actor_id="nick", revision=ms["revision"] + 1

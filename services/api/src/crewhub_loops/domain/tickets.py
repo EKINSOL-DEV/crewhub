@@ -303,22 +303,22 @@ def _feature_seed_effects(
     return (ready if AWAITING_DEPLOY_ID in keys else seed), tuple(entries)
 
 
-def _creation_scope(
+def _creation_effects(
     tx: Tx,
     ticket_id: str,
     project: sqlite3.Row,
     labels: list[sqlite3.Row],
     creation: _Creation,
-) -> AbstractContextManager[None]:
+) -> tuple[tuple[str, ...], tuple[Entry, ...], bool]:
     """One new ticket in its initial status and only its resolved label keys. The tutorial
     setup route is own state. A system seed outside that route has no human action to borrow."""
     if not tx.write_journal_on:
-        return nullcontext()
+        return (), (), False
     tutorial = is_tutorial_project(project)
     actor = _ticket_actor_kind(tx, creation.actor_id)
     if not tutorial and creation.feature_seed(actor):
         seed_actions, seed_entries = _feature_seed_effects(ticket_id, creation.status, labels)
-        return authorize(tx, seed_actions, seed_entries)
+        return seed_actions, seed_entries, False
     own = tutorial and not labels and creation.road == "tutorial" and creation.system_seed(actor)
     base = creation.base_action(actor, project, labels)
     actions = creation.actions(base)
@@ -350,7 +350,7 @@ def _creation_scope(
             label_actions = ("ticket.mark_ready",)
             actions += label_actions
         entries.append(Entry("ticket_labels", "insert", ticket_id, key=key, actions=label_actions))
-    return authorize(tx, actions, tuple(entries), own_state=own)
+    return actions, tuple(entries), own
 
 
 def require_may_change_ready(project: sqlite3.Row, actor: Party | None) -> None:
@@ -482,7 +482,8 @@ def create_ticket_in_tx(
     # a plain ticket leaves the two subtask columns out (NULL): it works before migration 042 too
     subtask_columns = "" if parent_row is None else ", parent_id, sub_number"
     subtask_marks = "" if parent_row is None else ", ?, ?"
-    with _creation_scope(tx, ticket_id, project_row, labels, creation):
+    actions, entries, own = _creation_effects(tx, ticket_id, project_row, labels, creation)
+    with authorize(tx, actions, entries, own_state=own):
         tx.execute(
             "INSERT INTO tickets (id, key, project_id, number, title, body_json, body_text, kind,"  # noqa: S608
             " status, priority, assignee_id, waiting_on_id, position, seed_id, created_by,"
