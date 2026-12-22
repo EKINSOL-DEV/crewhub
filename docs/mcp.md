@@ -69,9 +69,12 @@ If MCP marks a page as cut, retry with `limit` set to 1. Keep the same `ref` and
 that page. For the first page, keep omitting `cursor`.
 
 If one thread still exceeds 256 KiB of UTF-8 text, read the JSON text after the data notice. Each chunk
-contains whole visible records in `comments` and has no `structuredContent`. Append the records in order.
+contains visible comments in order and has no `structuredContent`. If a normal comment is too large on
+its own, the notice may say that MCP omitted the Markdown copy (`bodyMarkdown`). Read the complete rich
+text in `body`. The comment retains its attachments and metadata.
+
 On a partial chunk, pass its `afterComment` unchanged on the next call with `limit` still set to 1.
-Only the final suffix supplies `nextCursor`. That suffix may be empty. Drop `afterComment` before advancing
+Only the final chunk supplies `nextCursor`. That chunk may be empty. Drop `afterComment` before advancing
 to the next page, or stop if `nextCursor` is null.
 
 The client uses `afterComment` locally. It checks the last visible ID again on each fresh request.
