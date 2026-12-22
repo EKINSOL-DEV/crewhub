@@ -2,10 +2,12 @@
 
 import sqlite3
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
+from crewhub_loops.auth.permission_transitions import EDGE_TABLE, READY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain.common import Reader, strip_control
@@ -15,6 +17,7 @@ from crewhub_loops.domain.rights import (
     require_human_or_project_admin,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -112,7 +115,39 @@ def set_awaiting_deploy(tx: Tx, ticket_id: str, actor_id: str) -> bool:
     return True
 
 
-def clear_awaiting_deploy(tx: Tx, ticket_id: str, actor_id: str) -> bool:
+_DEPARTURES = frozenset(
+    (edge.rule_key, edge.actions)
+    for edge in EDGE_TABLE
+    if edge.from_status == "in_progress" and edge.to_status != edge.from_status
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadyRemoval:
+    """The checked caller's one ticket and actions. A move cannot borrow an explicit unmark."""
+
+    ticket_id: str
+    via: str  # unmark, publish or the exact transition rule key
+    actions: tuple[str, ...]
+
+    def supported(self) -> bool:
+        if (
+            type(self.via) is not str
+            or type(self.actions) is not tuple
+            or not self.actions
+            or not all(type(action) is str for action in self.actions)
+        ):
+            return False
+        if self.via == "unmark":
+            return self.actions == READY
+        if self.via == "publish":
+            return self.actions == ("release.publish",)
+        return (self.via, self.actions) in _DEPARTURES
+
+
+def clear_awaiting_deploy(
+    tx: Tx, ticket_id: str, actor_id: str, *, removal: ReadyRemoval | None = None
+) -> bool:
     """Drop the global `awaiting-deploy` label (by id) from the ticket, with a `labels` history row;
     True when it was there. Called wherever a ticket leaves In progress."""
     if (
@@ -124,10 +159,32 @@ def clear_awaiting_deploy(tx: Tx, ticket_id: str, actor_id: str) -> bool:
     ):
         return False
     before = sorted(r["name"] for r in ticket_label_rows(tx, ticket_id))
-    tx.execute(
-        "DELETE FROM ticket_labels WHERE ticket_id = ? AND label_id = ?",
-        (ticket_id, AWAITING_DEPLOY_ID),
-    )
+    # Even an unsupported call needs its own empty scope. An outer scope cannot cover it.
+    actions: tuple[str, ...] = ()
+    entries: tuple[Entry, ...] = ()
+    if (
+        tx.write_journal_on
+        and type(removal) is ReadyRemoval
+        and type(removal.ticket_id) is str
+        and removal.ticket_id == ticket_id
+        and removal.supported()
+    ):
+        actions = removal.actions
+        entries = (
+            Entry(
+                "ticket_labels",
+                "delete",
+                removal.ticket_id,
+                key=AWAITING_DEPLOY_ID,
+                actions=actions,
+                required_actions=actions if len(actions) > 1 else None,
+            ),
+        )
+    with authorize(tx, actions, entries):
+        tx.execute(
+            "DELETE FROM ticket_labels WHERE ticket_id = ? AND label_id = ?",
+            (ticket_id, AWAITING_DEPLOY_ID),
+        )
     tx.add_history(
         ticket_id, actor_id, "labels", before, [n for n in before if n != AWAITING_DEPLOY_NAME]
     )

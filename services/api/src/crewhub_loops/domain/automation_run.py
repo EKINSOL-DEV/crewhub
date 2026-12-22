@@ -464,17 +464,16 @@ def _run_rule(
 def _ticket_scope(
     tx: Tx,
     ticket_id: str,
-    action: Literal["add_label", "ask", "ask_person", "send_to"],
+    action: Literal["add_label", "ask", "send_to"],
     *,
-    bump: bool = True,
     touches_park: bool = False,
 ) -> AbstractContextManager[None]:
     """Observe the system action's own UPDATE, independently of the event that caused it.
-    Adding a label only bumps the ticket. Recording the asker only touches the wait."""
+    A question to a person has its own two scopes in waits.park_on."""
     if not tx.write_journal_on:
         return nullcontext()
-    groups = {"bookkeeping"} if bump else set()
-    if action in ("ask", "ask_person"):
+    groups = {"bookkeeping"}
+    if action == "ask":
         groups.add("wait")
     elif action == "send_to":
         groups.add("assign")
@@ -772,15 +771,16 @@ def _apply_ask_person(
         }
     text = f'Automation "{rules.display_name(rule.name)}" asks {person}: {action["question"]}'
 
-    wait = _ticket_scope(tx, ticket_id, "ask_person")
-    asker = _ticket_scope(tx, ticket_id, "ask_person", bump=False)
+    intent = (
+        waits.AskerIntent(ticket_id, SYSTEM, person, "ask_person") if tx.write_journal_on else None
+    )
     if not waits.park_on(
         tx,
         ticket,
         SYSTEM,
         person,
         flag=_flag(rule),
-        scope_for=lambda _tid, bump: wait if bump else asker,
+        intent=intent,
     ):
         return {"action": "ask_person", "ok": False, "reason": "the ticket could not wait on them"}
     _comment(tx, rule, ticket_id, text)

@@ -14,7 +14,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
-from crewhub_loops.auth.permission_transitions import actions_for_move
+from crewhub_loops.auth.permission_transitions import actions_for_move, what_it_does
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import waits
@@ -30,8 +30,8 @@ from crewhub_loops.domain.common import (
 )
 from crewhub_loops.domain.features import DEPLOY, feature_enabled
 from crewhub_loops.domain.labels import (
-    AWAITING_DEPLOY_ID,
     AWAITING_DEPLOY_NAME,
+    ReadyRemoval,
     clear_awaiting_deploy,
 )
 from crewhub_loops.domain.move_resolution import (  # the move's resolution rule (a leaf)
@@ -266,9 +266,14 @@ def move_ticket_in_tx(
         )
     # a person's move to Done is their "it's OK": the wait on them goes (CL-28)
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
-    with _move_scope(
-        tx, ticket, status, (resolution, reason)
-    ):  # CL-853 S4: observe mode, no refusal
+    result = (resolution, reason)
+    actions = _move_actions(ticket, status, result) if tx.write_journal_on else ()
+    removal = None
+    if tx.write_journal_on and changed and ticket["status"] == "in_progress":
+        stored = (ticket["resolution"], ticket["resolution_reason"])
+        effect = what_it_does("in_progress", stored, status, result)
+        removal = ReadyRemoval(ticket_id, f"move:in_progress>{status}:{effect}", actions)
+    with _move_scope(tx, ticket, status, result, actions=actions):
         with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
             seq = _apply_move(
                 tx,
@@ -282,7 +287,8 @@ def move_ticket_in_tx(
                 renumbered,
                 route=route,
                 extra=extra,
-                resolution=(resolution, reason),
+                resolution=result,
+                removal=removal,
             )
     if changed:  # a reorder inside a column does not claim the ticket
         claim_scope = partial(_move_claim_scope, tx, ticket, status, (resolution, reason))
@@ -316,17 +322,18 @@ def _move_actions(
 
 
 def _move_scope(
-    tx: Tx, ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    *,
+    actions: tuple[str, ...] = (),
 ) -> AbstractContextManager[None]:
-    """CL-853 S4 (§2.7 item 1): the scope of one move. Its footprint is the ticket's own row with
-    the NEW status (its `park` group only when the ticket is parked: a status change clears a park,
-    migration 109's trigger), and, when the move leaves In progress, the removal of the
-    awaiting-deploy label of that ticket (never an insert: an explicit Ready change is another
-    action). A journal that is off reads nothing of the ticket (an old schema may lack columns)."""
+    """Only the ticket update and its triggers. Leaving In progress clears Ready in a separate
+    scope with the same checked actions. An old schema may lack the journal-only columns."""
     if not tx.write_journal_on:
         return nullcontext()
     tid, old = str(ticket["id"]), str(ticket["status"])
-    actions = _move_actions(ticket, status, result)
     groups = {"bookkeeping", "position"}
     changed = old != status
     # A reorder normally keeps the resolution and closing time. _closed_at also fills a
@@ -338,14 +345,10 @@ def _move_scope(
         groups.add("wait")  # includes the trigger clearing the asker, never an explicit wait
     if changed and ticket["parked_until"] is not None:
         groups.add("park")
-    footprint = [
-        Entry("tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions)
-    ]
-    if old == "in_progress" and status != "in_progress":
-        footprint.append(
-            Entry("ticket_labels", "delete", tid, key=AWAITING_DEPLOY_ID, actions=actions)
-        )
-    return authorize(tx, actions, tuple(footprint))
+    entry = Entry(
+        "tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions
+    )
+    return authorize(tx, actions, (entry,))
 
 
 def _move_claim_scope(
@@ -398,6 +401,7 @@ def _apply_move(
     route: bool = True,
     extra: Mapping[str, Any] | None = None,
     resolution: tuple[str | None, str | None] = (None, None),
+    removal: ReadyRemoval | None = None,
 ) -> int:
     """The writes of a move: the row, the label clearing, history, the event and its deliveries
     (none with `route=False`). Returns the seq of the `ticket.moved` event."""
@@ -420,7 +424,7 @@ def _apply_move(
     )
     # leaving In progress ends "awaiting deploy": the label goes, with a history row
     cleared = (
-        clear_awaiting_deploy(tx, ticket_id, actor_id)
+        clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
         if changed and ticket["status"] == "in_progress"
         else False
     )
