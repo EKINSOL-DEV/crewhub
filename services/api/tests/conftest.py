@@ -826,6 +826,7 @@ from collections.abc import Iterator as _Iterator  # noqa: E402
 
 import pytest  # noqa: E402
 
+import crewhub_loops.auth.permission_observer as _observer  # noqa: E402
 import crewhub_loops.auth.write_boundary_record as _record  # noqa: E402
 
 _REAL_RECORD_MODULES = frozenset({"test_write_boundary", "test_cli_request_road"})
@@ -837,23 +838,34 @@ def _memory_record_open(self: Any) -> sqlite3.Connection:
     return conn
 
 
+# CL-923: the permission observer opens its own WAL file at every app start and checkpoints it at every stop, as the record above did. It keeps its worker, its schema and its
+# state, on an in-memory connection (`GET /api/permissions/observed` finds no file then and answers with no counts: test_permission_observer.py reads a filled one). `_REAL_RECORD_MODULES` keep this file too:
+# test_write_boundary.py counts the descriptors a whole app run leaves open, with both files in use.
+def _memory_observer_open(self: Any) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    conn.executescript(_observer._SCHEMA)
+    return conn
+
+
 @pytest.fixture(autouse=True)
 def _record_in_memory(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.module.__name__ not in _REAL_RECORD_MODULES:
         monkeypatch.setattr(_record.Recorder, "_open", _memory_record_open)
+        monkeypatch.setattr(_observer.Observer, "_open", _memory_observer_open)
 
 
 @_contextlib.contextmanager
 def record_in_memory_for_module_app() -> "_Iterator[None]":
-    """CL-683: the same in-memory write-boundary record for an app a test MODULE builds once (a module-scoped fixture starts before the
+    """CL-683: the same in-memory write-boundary record and permission observer for an app a test MODULE builds once (a module-scoped fixture starts before the
     function-scoped `_record_in_memory` above): enter it before the app starts and keep it for the app's life. No database on disk."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_record.Recorder, "_open", _memory_record_open)
+        mp.setattr(_observer.Observer, "_open", _memory_observer_open)
         yield
 
 
-# CL-684: no test file leaves a write-boundary database on disk (test rule 2). Judged by the RESULT, per test file. Excepted BY NAME: the two modules that test the recorder itself
-# (`_REAL_RECORD_MODULES`: they need the real file). The scan looks only at the folders THIS worker made while the file ran (the new entries of `getbasetemp()`: under xdist that is the worker's own `popen-gwN` folder,
+# CL-684: no test file leaves a write-boundary database on disk (test rule 2), nor (CL-923) a permission observer's. Judged by the RESULT, per test file. Excepted BY NAME:
+# the two modules that test the recorder itself (`_REAL_RECORD_MODULES`: they need the real files). The scan looks only at the folders THIS worker made while the file ran (the new entries of `getbasetemp()`: under xdist that is the worker's own `popen-gwN` folder,
 # so a file of another worker's module cannot be blamed on this one, and the cost stays in the file's own folders). Not seen: a state folder made outside the session's temporary folder
 # (`tempfile.mkdtemp` and the like); the tests that do that build their app per test, where `_record_in_memory` above already applies.
 _RECORD_FILE_ALLOWED = _REAL_RECORD_MODULES
@@ -869,16 +881,18 @@ def _no_write_boundary_file_left(
     yield
     if module in _RECORD_FILE_ALLOWED:
         return
+    names = (_record.FILE_NAME, _observer.FILE_NAME)
     found = []
     for name in sorted(set(os.listdir(base)) - before):
         top = base / name
-        if name.startswith("write-boundary.db"):
+        if name.startswith(names):
             found.append(top)
         elif top.is_dir():
-            found.extend(top.rglob("write-boundary.db*"))
+            for file in names:
+                found.extend(top.rglob(f"{file}*"))
     if found:
         pytest.fail(
-            f"{module}.py left a write-boundary database on disk ({found[0].relative_to(base)}"
+            f"{module}.py left a database of an app's own worker on disk ({found[0].relative_to(base)}"
             f"{' and more' if len(found) > 1 else ''}): start its module-scoped app inside "
             "`with conftest.record_in_memory_for_module_app():` (before the app starts, kept for its whole life)",
             pytrace=False,
@@ -1442,6 +1456,7 @@ class _DoorWorld:
                 "CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config")
             )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
+            mp.setattr(_observer.Observer, "_open", _memory_observer_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only
             )  # no plugin timer is scheduled in a test world (see `RealDoor.plugin_timers`)
