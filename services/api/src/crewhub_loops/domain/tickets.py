@@ -40,7 +40,7 @@ from crewhub_loops.domain.routing import (
     route_assignment,
     route_ticket_created,
 )
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
 from crewhub_loops.ids import new_ticket_id, parse_ticket_ref
@@ -709,13 +709,8 @@ class _Patch:
     groups: frozenset[str]
 
 
-def _patch_scope(
-    tx: Tx, patch: _Patch, ticket: sqlite3.Row, *, version_for: tuple[str, ...] | None = None
-) -> AbstractContextManager[None]:
+def _patch_scope(tx: Tx, patch: _Patch, ticket: sqlite3.Row) -> AbstractContextManager[None]:
     actions, columns = patch.actions, patch.groups
-    if version_for is not None:
-        actions = tuple(sorted(set(actions).union(version_for)))
-        columns = frozenset({"bookkeeping"})
     entry = Entry(
         "tickets",
         "update",
@@ -991,12 +986,19 @@ def update_ticket(
                 [str(label["id"]) for label in label_change],
                 known_patch=patch is not None,
             )
-        with (
-            _patch_scope(tx, patch, ticket, version_for=label_actions)
-            if patch is not None
-            else nullcontext()
-        ):
-            change_ticket(tx, ticket_id, now=now)
+        version_intent = None
+        if patch is not None:
+            actions = tuple(sorted(set(patch.actions).union(label_actions)))
+            bookkeeping = Entry(
+                "tickets",
+                "update",
+                str(ticket["id"]),
+                columns=frozenset({"bookkeeping"}),
+                value=str(ticket["status"]),
+                required_actions=actions,
+            )
+            version_intent = TicketChange(tx.write_identity, bookkeeping, now=now)
+        change_ticket(tx, ticket_id, now=now, intent=version_intent)
         if body_revision:
             from crewhub_loops.domain import body_revisions  # noqa: PLC0415 - import cycle
 

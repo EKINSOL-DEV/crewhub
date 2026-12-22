@@ -12,6 +12,7 @@ from crewhub_loops.auth.permission_transitions import CREATIONS
 from crewhub_loops.domain import features, ready_for_deploy
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
+from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from test_park_kept_every_writer import world
@@ -157,8 +158,8 @@ def test_ready_bookkeeping_excludes_other_tickets_and_unrelated_columns(
     wj.sandbox(db)  # Deliberately plant two writes outside the expected footprint.
     bump = ready_for_deploy.change_ticket
 
-    def also_edit(tx: Tx, ticket_id: str) -> None:
-        bump(tx, ticket_id)
+    def also_edit(tx: Tx, ticket_id: str, *, intent: TicketChange) -> None:
+        bump(tx, ticket_id, intent=intent)
         bump(tx, str(other["id"]))
         tx.execute("UPDATE tickets SET title = 'unrelated' WHERE id = ?", (ticket_id,))
 

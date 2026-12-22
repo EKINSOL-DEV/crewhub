@@ -6,13 +6,12 @@ import json
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Collection, Sequence
-from contextlib import AbstractContextManager
 from types import TracebackType
 from typing import Any, Protocol
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain.routing import SMOKE_LABEL, Party, Route
-from crewhub_loops.domain.ticket_write import change_assignee
+from crewhub_loops.domain.ticket_write import Assignment, change_assignee
 from crewhub_loops.domain.tx import Tx
 
 # CL-624 step 3: the type of the `check_typed` callback a route that takes TYPED text hands to the
@@ -317,7 +316,7 @@ def auto_assign_lead(
     actor_id: str,
     *,
     bump_version: bool,
-    scope_for: Callable[[str, bool], AbstractContextManager[None]] | None = None,
+    assignment: Assignment | None = None,
 ) -> bool:
     """An agent that is the project lead acts on a ticket nobody holds: it takes the ticket.
 
@@ -331,7 +330,7 @@ def auto_assign_lead(
     if not is_project_lead(tx, ticket, actor_id):
         return False
     ticket_id = str(ticket["id"])
-    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version, scope_for=scope_for)
+    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version, assignment=assignment)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,

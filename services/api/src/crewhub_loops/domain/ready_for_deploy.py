@@ -22,7 +22,7 @@ from crewhub_loops.domain.labels import (
     set_awaiting_deploy,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active, require_may_change_ready
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
@@ -102,8 +102,7 @@ def set_ready(
         bookkeeping = Entry(
             "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )
-        with authorize(tx, actions, (bookkeeping,)):
-            change_ticket(tx, ticket_id)
+        change_ticket(tx, ticket_id, intent=TicketChange(tx.write_identity, bookkeeping))
         payload: dict[str, Any] = {"changed": ["labels"], "readyForDeploy": ready}
         tx.emit("ticket.updated", actor_id=actor_id, ticket_id=ticket_id, payload=payload)
         return get_ticket(tx, ticket_id)

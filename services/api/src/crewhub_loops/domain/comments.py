@@ -3,8 +3,7 @@
 import json
 import sqlite3
 from collections.abc import Callable
-from contextlib import AbstractContextManager
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -31,7 +30,7 @@ from crewhub_loops.domain.routing import (
     route_comment,
 )
 from crewhub_loops.domain.subtasks import is_subtask, note_change
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import Assignment, TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
@@ -155,20 +154,24 @@ def create_comment(
         )
 
 
-def _ticket_scope(
+def _reply_intent(
     tx: Tx,
     ticket_id: str,
     action: CommentAction,
     columns: set[str],
+    expected: dict[str, object],
     *,
     status: str | None = None,
-) -> AbstractContextManager[None]:
+    now: str | None = None,
+) -> TicketChange | None:
     """One effect of the checked comment or card action, ending before events and callbacks."""
+    if not tx.write_journal_on or action not in get_args(CommentAction):
+        return None
     actions = (action,)
     entry = Entry(
         "tickets", "update", ticket_id, columns=frozenset(columns), value=status, actions=actions
     )
-    return authorize(tx, actions, (entry,))
+    return TicketChange(tx.write_identity, entry, expected, now=now)
 
 
 def create_comment_in_tx(
@@ -230,14 +233,14 @@ def create_comment_in_tx(
     mentioned = mentioned_parties(tx, body_text, body) if mentions else []
     actor = require_party(tx, actor_id)
     if actor.kind == "agent":
-
-        def claim_scope(tid: str, touches_park: bool) -> AbstractContextManager[None]:
-            groups = {"assign", "bookkeeping"}
-            if touches_park:
-                groups.add("park")
-            return _ticket_scope(tx, tid, timestamp_action, groups)
-
-        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=True, scope_for=claim_scope)
+        assignment = (
+            Assignment(
+                tx.write_identity, str(ticket["id"]), actor_id, actor_id, (timestamp_action,)
+            )
+            if tx.write_journal_on and timestamp_action in get_args(CommentAction)
+            else None
+        )
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=True, assignment=assignment)
         if claimed and is_subtask(ticket):
             note_change(
                 tx,
@@ -294,19 +297,15 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAct
     groups = {"move", "position", "wait", "bookkeeping"}
     if tx.write_journal_on and ticket["parked_until"] is not None:
         groups.add("park")  # migration 109 clears a park on a status change
-    with _ticket_scope(tx, ticket_id, action, groups, status="in_progress"):
-        change_ticket(
-            tx,
-            ticket_id,
-            {
-                "status": "in_progress",
-                "waiting_on_id": None,
-                "position": position,
-                "status_changed_at": now,
-                "closed_at": None,
-            },
-            now=now,
-        )
+    fields: dict[str, object] = {
+        "status": "in_progress",
+        "waiting_on_id": None,
+        "position": position,
+        "status_changed_at": now,
+        "closed_at": None,
+    }
+    intent = _reply_intent(tx, ticket_id, action, groups, fields, status="in_progress", now=now)
+    change_ticket(tx, ticket_id, fields, now=now, intent=intent)
     tx.add_history(ticket_id, actor_id, "status", "review", "in_progress")
     tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
     tx.emit(
@@ -345,8 +344,9 @@ def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: Comme
     ):
         return
     ticket_id = str(ticket["id"])
-    with _ticket_scope(tx, ticket_id, action, {"wait", "bookkeeping"}):
-        change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    fields: dict[str, object] = {"waiting_on_id": None}
+    intent = _reply_intent(tx, ticket_id, action, {"wait", "bookkeeping"}, fields)
+    change_ticket(tx, ticket_id, fields, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
     tx.emit(
         "ticket.updated",

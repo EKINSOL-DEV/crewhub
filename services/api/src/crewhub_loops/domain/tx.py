@@ -60,6 +60,12 @@ def dispatch_is_open(reader: "Reader") -> bool:
     return row is None or str(row["value"]) != "0"
 
 
+class WriteIdentity:
+    """Compare by identity only. Evidence cannot use it to inspect or write a transaction."""
+
+    __slots__ = ()
+
+
 class Tx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
@@ -83,6 +89,7 @@ class Tx:
         # CL-853 S4: the write journal (`write_journal.py`): on for this transaction, and the
         # footprint of
         # each scope its body opened, by scope id
+        self.write_identity = WriteIdentity()
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
         # strict test mode only: (first seq, last seq, group key) per statement with journal rows

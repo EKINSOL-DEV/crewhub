@@ -21,7 +21,6 @@ a move to Done. A person's own comment never asks (v1).
 import json
 import re
 import sqlite3
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -30,7 +29,7 @@ from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import MENTION_RE
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.domain.write_journal import Entry, authorize
@@ -211,9 +210,10 @@ class AskerIntent:
         return self.action in ("comment.create", "card.ask", "ticket.progress", "ticket.set_wait")
 
 
-def _wait_scope(
+def _wait_intent(
     tx: Tx,
     ticket_id: str,
+    waiting_on: str | None,
     action: Literal[
         "ticket.withdraw_wait",
         "ticket.progress",
@@ -226,14 +226,14 @@ def _wait_scope(
     ],
     *,
     bookkeeping: bool = False,
-) -> AbstractContextManager[None]:
+) -> TicketChange | None:
     """The wait change includes migration 046. Only a version bump needs bookkeeping."""
     if not tx.write_journal_on:
-        return nullcontext()
+        return None
     actions = (action,)
     columns = frozenset({"wait", "bookkeeping"}) if bookkeeping else frozenset({"wait"})
     entry = Entry("tickets", "update", ticket_id, columns=columns, actions=actions)
-    return authorize(tx, actions, (entry,))
+    return TicketChange(tx.write_identity, entry, {"waiting_on_id": waiting_on}, bump=bookkeeping)
 
 
 def park_for_question(
@@ -280,12 +280,12 @@ def park_on(
         or not intent.matches(ticket_id, actor_id, person_id)
     ):
         intent = None
-    with (
-        _wait_scope(tx, ticket_id, intent.action, bookkeeping=True)
+    change = (
+        _wait_intent(tx, ticket_id, person_id, intent.action, bookkeeping=True)
         if intent is not None
-        else authorize(tx, (), ())
-    ):
-        change_ticket(tx, ticket_id, {"waiting_on_id": person_id})
+        else None
+    )
+    change_ticket(tx, ticket_id, {"waiting_on_id": person_id}, intent=change)
     record_asker(tx, ticket_id, actor_id, person_id=person_id, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], person_id)
     tx.emit(
@@ -493,8 +493,12 @@ def clear_withdrawn(
     a `ticket.updated` with `reason: "withdrawn"`. The caller decided that `actor_id` may."""
     ticket_id = str(ticket["id"])
     # Question rounds share the clear operation, but have their own catalogue action.
-    with _wait_scope(tx, ticket_id, action, bookkeeping=True):
-        change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    change = (
+        _wait_intent(tx, ticket_id, None, action, bookkeeping=True)
+        if action in ("ticket.withdraw_wait", "card.withdraw")
+        else None
+    )
+    change_ticket(tx, ticket_id, {"waiting_on_id": None}, intent=change)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.emit(
         "ticket.updated",
@@ -668,14 +672,14 @@ def set_wait(
     ticket_id = str(ticket["id"])
     # A card hands the wait back to its asking agent without a version bump or a new asker.
     # Only an explicit board wait can also put an asker on record here.
-    if explicit_move:
-        scope = _wait_scope(tx, ticket_id, "ticket.set_wait")
-    elif card_action is not None and not put_on_record:
-        scope = _wait_scope(tx, ticket_id, card_action)
-    else:
-        scope = nullcontext()
-    with scope:
-        change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)
+    change = None
+    if explicit_move and card_action is None:
+        change = _wait_intent(tx, ticket_id, new_id, "ticket.set_wait")
+    elif (
+        not explicit_move and card_action in ("card.answer", "card.withdraw") and not put_on_record
+    ):
+        change = _wait_intent(tx, ticket_id, new_id, card_action)
+    change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False, intent=change)
     if put_on_record:
         intent = (
             AskerIntent(ticket_id, actor_id, new_id, "ticket.set_wait")

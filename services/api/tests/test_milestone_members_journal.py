@@ -10,6 +10,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import features, milestones
 from crewhub_loops.domain import milestone_members as members
 from crewhub_loops.domain import write_journal as wj
+from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
 from crewhub_loops.domain.tx import Tx
 from test_park_kept_every_writer import world
@@ -115,8 +116,8 @@ def test_the_membership_scope_excludes_another_ticket_position_and_later_writes(
     change, record = members.change_ticket, members.record
     scopes: list[wj.Scope] = []
 
-    def extra(tx: Tx, tid: str, sets: dict[str, object], *, now: str) -> None:
-        change(tx, tid, sets, now=now)
+    def extra(tx: Tx, tid: str, sets: dict[str, object], *, now: str, intent: TicketChange) -> None:
+        change(tx, tid, sets, now=now, intent=intent)
         scopes.extend(tx.write_scopes.values())
         change(tx, other["id"])
         change(tx, tid, {"position": 42})

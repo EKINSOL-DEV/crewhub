@@ -6,6 +6,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain import relations
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.projects import create_project
+from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
 from crewhub_loops.domain.tx import Tx
 from test_park_kept_every_writer import history, world
@@ -59,8 +60,8 @@ def test_each_scope_excludes_the_other_ticket_and_text_edits(
     wj.sandbox(db)
     bump = relations.change_ticket
 
-    def also_edit(tx: Tx, ticket_id: str, *, now: str) -> None:
-        bump(tx, ticket_id, now=now)
+    def also_edit(tx: Tx, ticket_id: str, *, now: str, intent: TicketChange) -> None:
+        bump(tx, ticket_id, now=now, intent=intent)
         if ticket_id == blocked:
             # Even the other side's version bump belongs to a separate scope.
             bump(tx, blocker, now=now)

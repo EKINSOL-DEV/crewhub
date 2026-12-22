@@ -21,7 +21,7 @@ from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
     ReleaseRestoreAction,
-    _archive_scope,
+    _restore_intent,
     archive_ticket_tx,
     eligible_clauses,
     new_batch_id,
@@ -491,8 +491,12 @@ def _unarchive_member(
     ticket = get_ticket(tx, ticket_id)
     now = now_iso()
     position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-    with _archive_scope(tx, ticket_id, action, restoring=True):
-        change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
+    intent = _restore_intent(
+        tx, ticket_id, position, now, release_id=release["id"], release_action=action
+    )
+    change_ticket(
+        tx, ticket_id, {"archived_at": None, "position": position}, now=now, intent=intent
+    )
     tx.add_history(ticket_id, actor_id, "archived", True, False)
     tx.add_history(ticket_id, actor_id, "release", label, None)
     tx.emit(

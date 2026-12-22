@@ -29,17 +29,14 @@ the right to take it back because it is no longer a member), a wait ON the agent
 result, for the audit), milestone owner, release carrier and the agent-action queue.
 """
 
-from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from functools import partial
 
 from crewhub_loops.domain import delegations, subtasks
 from crewhub_loops.domain.common import create_deliveries, load_party, require_party
 from crewhub_loops.domain.deliveries import report_comment_gone, settle_obsolete
 from crewhub_loops.domain.routing import route_assignment
-from crewhub_loops.domain.ticket_write import change_assignee
+from crewhub_loops.domain.ticket_write import Assignment, change_assignee
 from crewhub_loops.domain.tx import Tx
-from crewhub_loops.domain.write_journal import Entry, authorize
 
 AGENT_REMOVED = "agent_removed"
 WAKE_STATUSES = frozenset({"in_progress", "review"})
@@ -131,17 +128,6 @@ def hand_lead_report_comments(
     return handed
 
 
-def _handoff_scope(tx: Tx, tid: str, touches_park: bool) -> AbstractContextManager[None]:
-    # Only the assignment statement belongs to the handoff. Its event may run
-    # automations, whose effects must be recorded under their own actions.
-    actions = ("project.members_remove",)
-    groups = {"assign", "bookkeeping"}
-    if touches_park:
-        groups.add("park")
-    entry = Entry("tickets", "update", tid, columns=frozenset(groups), actions=actions)
-    return authorize(tx, actions, (entry,))
-
-
 def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str) -> Handoff:
     """Hand the agent's open tickets of the project to its lead, or unassign them (module text)."""
     result = Handoff()
@@ -159,7 +145,10 @@ def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str)
 
     for ticket in open_tickets:
         ticket_id = str(ticket["id"])
-        change_assignee(tx, ticket_id, actor_id, lead_id, scope_for=partial(_handoff_scope, tx))
+        assignment = Assignment(
+            tx.write_identity, ticket_id, actor_id, lead_id, ("project.members_remove",)
+        )
+        change_assignee(tx, ticket_id, actor_id, lead_id, assignment=assignment)
         seq = tx.emit(
             "ticket.updated",
             actor_id=actor_id,

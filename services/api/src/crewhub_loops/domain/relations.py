@@ -31,10 +31,10 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import Route
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize
+from crewhub_loops.domain.write_journal import Entry
 from crewhub_loops.timeutil import now_iso
 
 UNTIL_REVIEW = "until_review"
@@ -155,8 +155,9 @@ def _record(
         bookkeeping = Entry(
             "tickets", "update", tid, columns=frozenset({"bookkeeping"}), actions=actions
         )
-        with authorize(tx, actions, (bookkeeping,)):
-            change_ticket(tx, tid, now=now)
+        change_ticket(
+            tx, tid, now=now, intent=TicketChange(tx.write_identity, bookkeeping, now=now)
+        )
         tx.add_history(
             tid,
             actor_id,
