@@ -2,8 +2,11 @@
 
 <uploads>/.tmp/<random>.part      streaming target, removed on overflow, error or cancel
 <uploads>/<yyyy>/<mm>/<at_id>     final place (`storage_key`), reached by `os.replace`
+<uploads>/.aside/<day>/<storage_key>  files the database does not know, kept for a while (CL-931).
+                                  Inside the uploads folder: only there is moving always a rename
 """
 
+import errno
 import os
 import re
 import secrets
@@ -12,7 +15,7 @@ import stat
 import sys
 import time
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 STORAGE_KEY_RE = re.compile(r"\d{4}/\d{2}/at_[0-9A-Z]{12}")
@@ -30,6 +33,10 @@ else:
 
 def tmp_dir(root: Path) -> Path:
     return root / ".tmp"
+
+
+def aside_dir(root: Path) -> Path:
+    return root / ".aside"
 
 
 def _ensure_dir(path: Path) -> None:
@@ -147,3 +154,61 @@ def iter_stored(root: Path) -> Iterator[tuple[str, Path]]:
                 key = f"{year.name}/{month.name}/{entry.name}"
                 if STORAGE_KEY_RE.fullmatch(key) and entry.is_file(follow_symlinks=False):
                     yield key, Path(entry.path)
+
+
+def _move(root: Path, source: Path, parts: tuple[str, ...]) -> None:
+    """Rename `source` to `root/<parts>`, or raise `OSError` and leave it where it is. Never a copy
+    and never over an existing file (`rename` would replace it). Only the janitor moves files here
+    and keys are random, so nothing can appear between the look and the rename."""
+    target = root
+    for part in parts[:-1]:
+        target = target / part
+        _ensure_dir(target)
+    target = target / parts[-1]
+    if os.path.lexists(target):
+        raise FileExistsError(errno.EEXIST, "a file with that name is there already", str(target))
+    os.rename(source, target)
+
+
+def ensure_aside(root: Path) -> None:
+    _ensure_dir(aside_dir(root))
+
+
+def set_aside(root: Path, key: str, day: date) -> None:
+    if not STORAGE_KEY_RE.fullmatch(key):
+        raise ValueError("bad storage key")
+    _move(root, root / key, (aside_dir(root).name, day.isoformat(), *key.split("/")))
+
+
+def bring_back(root: Path, key: str, path: Path) -> None:
+    if not STORAGE_KEY_RE.fullmatch(key):
+        raise ValueError("bad storage key")
+    _move(root, path, tuple(key.split("/")))
+
+
+def iter_aside(root: Path) -> Iterator[tuple[date, str, Path]]:
+    """`(day it was moved, storage_key, path)` of every file set aside (no symlinks followed)."""
+    try:
+        days = list(os.scandir(aside_dir(root)))
+    except FileNotFoundError:
+        return
+    for entry in days:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", entry.name):
+            continue
+        try:
+            day = date.fromisoformat(entry.name)
+        except ValueError:
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            for key, path in iter_stored(Path(entry.path)):
+                yield day, key, path
+
+
+def prune_aside(root: Path) -> None:
+    """Remove the empty folders under `.aside`; `rmdir` refuses one that still holds a file."""
+    for day in aside_dir(root).glob("????-??-??"):
+        for folder in (*day.glob("*/*"), *day.glob("*"), day):
+            try:
+                folder.rmdir()
+            except OSError:
+                continue

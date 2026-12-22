@@ -237,6 +237,24 @@ a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or
 starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
 many audit rows were written since the commit, and starts that previous release.
 
+**When the backup holds no uploads** (every daily snapshot folder: it has only the database), your current uploads folder stays in use.
+**The uploads belong with the database.** Attachments are files in the uploads folder; the database only
+knows their names. Back them up together, and **copy the current uploads folder before you put an
+older database back**. The older database does not know the attachments that were added after it. CrewHub
+then protects those files, but only for a while:
+
+- They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
+  back, start CrewHub, and they return by themselves.
+- **After 30 days in `.aside` they are removed for good.** The log gives the number.
+- With more than 10 files the database does not know, CrewHub moves and removes nothing, and the log says
+  `STOPPED`. Put the newer database back, or make the empty file `~/.local/state/crewhub-loops/uploads/.aside/LET-GO`
+  to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
+- **A CrewHub version from before this protection removes such files at its first start.** When you
+  go back to an older version, your own copy of the uploads folder is the only protection.
+
+An attachment that somebody deleted after the backup does not come back: the older database lists it,
+but its file is gone.
+
 **After a restore into a NEW service install (a backup of another install, for example the old container install's; CL-725).** The service made its keys at install, against the empty
 database it had then, and the restore put another database in its place. Those keys are not known to the restored database and no step fixes that yet. **Stop and ask** before you start
 the service when you see it in one of three places (`crewhub service status` shows its `keys: ATTENTION` line once the service ran, and is red): a warning near the end of the restore's output (a second `keys:` line can follow it), `keys: the restored database does not know these key files of

@@ -183,6 +183,28 @@ installation directory to a private backup location. At minimum retain
 rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
 Copying only `crewhub.db` while the server is running is not a safe backup.
 
+### Putting a backup back
+
+Stop the server first. Move the current `data/` folder aside instead of deleting it, and put the whole
+`data/` folder of the backup in its place. Use the source version that belongs to it.
+
+**The uploads belong with the database.** Attachments are files in the uploads folder; the database only
+knows their names. Back them up together, and **copy the current uploads folder before you put an
+older database back**. The older database does not know the attachments that were added after it. CrewHub
+then protects those files, but only for a while:
+
+- They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
+  back, start CrewHub, and they return by themselves.
+- **After 30 days in `.aside` they are removed for good.** The log gives the number.
+- With more than 10 files the database does not know, CrewHub moves and removes nothing, and the log says
+  `STOPPED`. Put the newer database back, or make the empty file `data/uploads/.aside/LET-GO`
+  to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
+- **A CrewHub version from before this protection removes such files at its first start.** When you
+  go back to an older version, your own copy of the uploads folder is the only protection.
+
+An attachment that somebody deleted after the backup does not come back: the older database lists it,
+but its file is gone.
+
 To uninstall, stop the server and remove the installation directory. **This also
 deletes all accounts, tickets and uploads**: keep a backup first if you need them.
 For a foreground install, no system service or shell profile entry needs removing.
