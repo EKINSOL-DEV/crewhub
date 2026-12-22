@@ -18,6 +18,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import table_sort
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.board import DONE_WINDOW_DAYS
 from crewhub_loops.domain.common import (
     Reader,
@@ -37,7 +38,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize
+from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -113,19 +114,65 @@ ReleaseArchiveAction = Literal["release.draft", "release.edit", "release.delete"
 ReleaseRestoreAction = Literal["release.edit", "release.delete"]
 
 
+class TutorialRemoval:
+    """Journal only. One transaction, one active run and one update per ticket or subtask."""
+
+    def __init__(self, tx: Tx, actor_id: str, run_id: str, project_id: str) -> None:
+        self._tx = tx
+        self._actor_id = actor_id
+        self._project_id = project_id
+        self._members: set[str] = set()
+        if not tx.write_journal_on:
+            return
+        try:
+            if not is_human_admin(tx, actor_id):
+                return
+            rows = tx.query(
+                "SELECT t.id FROM tutorial_runs r"
+                " JOIN projects p ON p.id = r.project_id AND p.tutorial_run_id = r.id"
+                " JOIN tutorial_run_tickets rt ON rt.run_id = r.id"
+                " JOIN tickets t ON t.id = rt.ticket_id AND t.project_id = p.id"
+                " WHERE r.id = ? AND p.id = ? AND r.archived_at IS NULL AND t.archived_at IS NULL",
+                (run_id, project_id),
+            )
+        except sqlite3.Error:
+            if not tx.conn.in_transaction:
+                raise
+            note_unsupported("tutorial removal")
+            return
+        self._members = {str(row["id"]) for row in rows}
+
+    def take(self, tx: Tx, ticket: sqlite3.Row, actor_id: str) -> bool:
+        if (
+            tx is not self._tx
+            or actor_id != self._actor_id
+            or ticket["project_id"] != self._project_id
+            or ticket["archived_at"] is not None
+            or ticket["id"] not in self._members
+        ):
+            return False
+        self._members.remove(ticket["id"])
+        return True
+
+
 def _archive_scope(
     tx: Tx,
     ticket_id: str,
     action: Literal["ticket.archive", "ticket.unarchive"] | ReleaseArchiveAction,
     *,
     restoring: bool = False,
+    clears_wait: bool = False,
 ) -> AbstractContextManager[None]:
-    """One ticket, including each subtask in turn. Archiving clears the wait and its asker
+    """One ticket, including each subtask in turn. Archiving clears an existing wait and its asker
     (migration 046), while restoring sets the ticket's position in its column."""
     if not tx.write_journal_on:
         return nullcontext()
     actions = (action,)
-    groups = {"bookkeeping", "structure", "position" if restoring else "wait"}
+    groups = {"bookkeeping", "structure"}
+    if restoring:
+        groups.add("position")
+    elif clears_wait:
+        groups.add("wait")
     entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=actions)
     return authorize(tx, actions, (entry,))
 
@@ -140,6 +187,7 @@ def archive_ticket_tx(
     batch_size: int | None = None,
     release_id: str | None = None,
     release_action: ReleaseArchiveAction | None = None,
+    tutorial_removal: TutorialRemoval | None = None,
 ) -> None:
     """Archive one ticket in the caller's transaction: column, history, one `ticket.archived`.
 
@@ -153,12 +201,40 @@ def archive_ticket_tx(
         action = release_action
     elif reason in ("single", "archive_all"):
         action = "ticket.archive"
-    with (
-        releasing(tx, ticket, actor_id),  # an archived blocker counts as Done (T64)
-        _archive_scope(tx, ticket_id, action) if action is not None else nullcontext(),
-    ):
+    clears_wait = ticket["waiting_on_id"] is not None
+    scope: AbstractContextManager[None]
+    if reason == "tutorial_removed" or tutorial_removal is not None:
+        # A reason alone proves nothing. Only the active run can identify its own rows,
+        # including each child in the cascade. No ticket or release action applies.
+        entries: tuple[Entry, ...] = ()
+        if (
+            tx.write_journal_on
+            and reason == "tutorial_removed"
+            and release_id is None
+            and release_action is None
+            and isinstance(tutorial_removal, TutorialRemoval)
+            and tutorial_removal.take(tx, ticket, actor_id)
+        ):
+            groups = {"structure", "bookkeeping"}
+            if clears_wait:
+                groups.add("wait")  # also covers migration 046 clearing the asker
+            entries = (
+                Entry(
+                    "tickets",
+                    "update",
+                    ticket_id,
+                    columns=frozenset(groups),
+                    value=str(ticket["status"]),
+                ),
+            )
+        scope = authorize(tx, (), entries, own_state=bool(entries))
+    elif action is not None:
+        scope = _archive_scope(tx, ticket_id, action, clears_wait=clears_wait)
+    else:
+        scope = nullcontext()
+    with releasing(tx, ticket, actor_id), scope:  # an archived blocker counts as Done (T64)
         change_ticket(tx, ticket_id, {"archived_at": now, "waiting_on_id": None}, now=now)
-    if ticket["waiting_on_id"] is not None:
+    if clears_wait:
         tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.add_history(ticket_id, actor_id, "archived", False, True)
     tx.emit(
@@ -186,6 +262,7 @@ def archive_ticket_tx(
                 batch_size=batch_size,
                 release_id=release_id,
                 release_action=release_action,
+                tutorial_removal=tutorial_removal,
             )
 
 

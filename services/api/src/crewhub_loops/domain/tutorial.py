@@ -24,7 +24,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import Kind, Priority, Status
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delegations
-from crewhub_loops.domain.archive import archive_ticket_tx
+from crewhub_loops.domain.archive import TutorialRemoval, archive_ticket_tx
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import all_keys, create_project_tx, project_busy
 from crewhub_loops.domain.rights import require_human
@@ -278,6 +278,7 @@ def remove(db: Database, bus: Bus | None, *, actor_id: str) -> dict[str, Any]:
             " AND t.parent_id IS NULL",  # a parent archives its subtasks with it (CL-111)
             (run_id, project_id),
         )
+        removal = TutorialRemoval(tx, actor_id, run_id, project_id)
         batch = new_id(PREFIXES["ticket"])
         for ticket in tickets:
             archive_ticket_tx(
@@ -287,6 +288,7 @@ def remove(db: Database, bus: Bus | None, *, actor_id: str) -> dict[str, Any]:
                 reason="tutorial_removed",
                 batch_id=batch,
                 batch_size=len(tickets),
+                tutorial_removal=removal,
             )
         busy = project_busy(tx, project_id)
         if busy["draftRelease"] is not None:
