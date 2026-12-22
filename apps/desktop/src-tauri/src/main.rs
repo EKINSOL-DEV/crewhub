@@ -4,7 +4,7 @@
 //! when `/api/health` answers, the window shows the API's own web app on `http://127.0.0.1:<port>` (same origin as in a browser). The window has NO Tauri
 //! capability (see capabilities/default.json): pages cannot call the app; the app only evaluates text into its OWN pages and navigates the window.
 //! A taken port is waited for up to 5 s (a probe every 250 ms: the holder is usually this app's own previous sidecar), then told and OFFERED a different one (menu); it is never changed silently. Single instance. Closing the window hides it; Quit stops the
-//! sidecar (SIGTERM, 5 s, SIGKILL, by pid). If the app itself is killed, the sidecar's parent-pid watchdog stops it.
+//! sidecar (SIGTERM, 15 s, SIGKILL, by pid). If the app itself is killed, the sidecar's parent-pid watchdog stops it.
 //!
 //! Development knobs (not settings): `CHL_SIDECAR_BIN` (the sidecar program), `CHL_APP_DATA` (the data folder). The lab's own knobs are in labknobs.rs,
 //! compiled in only with the feature `lab`.

@@ -136,6 +136,7 @@ async def test_timed_out_sharing_marks_the_database_busy_without_another_wait(
 def ending(monkeypatch):
     """A finished stop with a job that did not listen. Records what happens, in order."""
     happened: list[object] = []
+    monkeypatch.setattr(shutdown, "_pools", [])  # the real ones serve every later login test
     job = SimpleNamespace(daemon=False, join=lambda wait: happened.append(f"job had {wait}"))
     monkeypatch.setattr(serve.threading, "enumerate", lambda: [job])
     monkeypatch.setattr(serve.logging, "shutdown", lambda: happened.append("log out"))
@@ -144,7 +145,7 @@ def ending(monkeypatch):
     def end(*, failed: bool = False, free: bool = True) -> list[object]:
         def hold(wait: float) -> bool:
             if not free and wait != threading.TIMEOUT_MAX:
-                assert wait == serve.OPEN_WRITE_S < 1  # four seconds are gone, Docker gives five
+                assert wait == serve.OPEN_WRITE_S < 1  # after the four seconds of the stop
                 happened.append("write open")
                 return False
             happened.append("database held")
