@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
-from crewhub_loops.domain import audit, project_access, project_access_standing
+from crewhub_loops.domain import audit, delegations, project_access, project_access_standing
 from crewhub_loops.domain.permission_preview import comparison_version
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import new_id
@@ -95,7 +95,8 @@ def _first_revision(
         rows,
     )
     _require_insert(inserted.rowcount == len(rows))
-    seq = tx.emit(
+    seq = delegations.emit(
+        tx,
         "project-access.revised",
         actor_id=actor_id,
         project_id=project_id,
