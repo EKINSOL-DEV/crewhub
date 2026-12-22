@@ -16,6 +16,7 @@ import importlib.util
 import inspect
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -214,9 +215,13 @@ def _check_sdk2_manifest(manifest: PluginManifest) -> None:
 class Found(list[tuple[Path, PluginManifest]]):
     """What `discover_plugins` found, with ONE verdict on which of it is a genuine bundled built-in
     (CL-859 R1a): decided once here, and every later step (admission, isolation, health) uses this
-    answer, never a second reading of the package."""
+    answer, never a second reading of the package.
+
+    `without_migrations`: the genuine ones whose package brings no migration, the only plugins an
+    overlap of table prefixes can spare (`_refuse_overlap`)."""
 
     genuine: frozenset[str] = frozenset()
+    without_migrations: frozenset[str] = frozenset()
 
 
 def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
@@ -242,17 +247,40 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
             )
         seen[manifest.id] = folder
         found.append((folder, manifest))
-    _refuse_overlap([m.id for _, m in found])
     found.genuine = frozenset(m.id for f, m in found if bundled.is_bundled(f, m))
+    found.without_migrations = frozenset(
+        m.id for f, m in found if m.id in found.genuine and not _brings_migrations(f)
+    )
+    _refuse_overlap([m.id for _, m in found], found.without_migrations)
     _refuse_reserved(found, found.genuine)
     return found
 
 
-def _refuse_overlap(ids: list[str]) -> None:
+def _brings_migrations(folder: Path) -> bool:
+    """Whether a package holds anything in `migrations/`. Fails closed: a folder that cannot be
+    read, or an entry the runner would refuse, counts as migrations. Not `glob`, which can hide a
+    read error."""
+    try:
+        with os.scandir(folder / "migrations") as entries:
+            return next(entries, None) is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _refuse_overlap(ids: list[str], spared: Collection[str] = ()) -> None:
     """`demo` owns `p_demo_...`, which would also be `demo-other`'s `p_demo_other_...`: refuse the
-    start, before anything is migrated or imported."""
+    start, before anything is migrated or imported.
+
+    `spared`: the genuine bundled built-ins without tables. A name this program chose must not stop
+    an installation whose own plugin was there first, and such a built-in has no table to protect.
+    Every other pair is refused, with or without tables: the prefix is also what `ctx.write()` may
+    write to, so a plugin without tables could write its neighbour's."""
     for n, one in enumerate(ids):
         for other in ids[n + 1 :]:
+            if one in spared or other in spared:
+                continue
             if migrations.prefixes_overlap(one, other):
                 a, b = sorted((one, other), key=len)  # the shorter prefix is the one that owns
                 raise PluginError(
@@ -263,12 +291,19 @@ def _refuse_overlap(ids: list[str]) -> None:
                 )
 
 
-def refuse_recorded_overlap(ids: list[str], recorded: list[str]) -> None:
+def refuse_recorded_overlap(
+    ids: list[str], recorded: list[str], without_migrations: Collection[str] = ()
+) -> None:
     """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A plugin whose table
     prefix overlaps the prefix of a RECORDED id other than its own would own those kept tables
     (`demo` and a kept `p_demo_other_notes`): refuse the start, before anything is migrated, naming
-    both. A plugin re-added under its own id keeps its tables."""
+    both. A plugin re-added under its own id keeps its tables.
+
+    `without_migrations`: the genuine bundled built-ins whose package brings none. One is spared
+    only when it has no row of its own either (a row means it has tables)."""
     for a in ids:
+        if a in without_migrations and a not in recorded:
+            continue
         for r in recorded:
             if migrations.prefixes_overlap(a, r):
                 pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
@@ -572,6 +607,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         refuse_recorded_overlap(
             [m.id for _, m in found],
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
+            found.without_migrations,
         )
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
