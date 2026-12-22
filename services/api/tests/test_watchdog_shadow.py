@@ -1692,13 +1692,13 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 
 
 BOUNDED_SHUTDOWN = [
-    "deadline = clock.begin()",
+    "deadline = clock.workers_deadline()",
     "sweeper.cancel()",
     "provision_work.stop()",
     "if provisioner is not None:\n    provisioner.cancel()",
     "if sharing is not None:\n    await close_sharing(clock, sharing.shutdown)",
-    "recorder.stop(timeout=min(2.0, clock.remaining()))",
-    "observer.stop(timeout=min(2.0, clock.remaining()))",
+    "recorder.stop(timeout=min(2.0, clock.for_workers()))",
+    "observer.stop(timeout=min(2.0, clock.for_workers()))",
     "try:\n    await lifecycle.close(deadline=deadline)\nfinally:\n"
     "    watchdog_stopped = watchdog.close(deadline)\n"
     "    uploads_stopped = uploads.close(deadline)\n"

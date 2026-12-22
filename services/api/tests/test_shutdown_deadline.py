@@ -16,33 +16,34 @@ from crewhub_loops.shutdown import ShutdownClock
 
 
 @pytest.mark.parametrize(
-    ("safe", "idle", "seconds", "flushed"),
+    ("safe", "free", "left", "written"),
     [
-        (False, True, 2, False),
+        (True, True, 2, True),
+        (False, True, 2, True),  # a worker that did not stop decides about the close only
         (True, False, 2, False),
         (True, True, 0, False),
-        (True, True, 2, True),
     ],
 )
-def test_final_flush_never_waits_for_a_database_worker(monkeypatch, safe, idle, seconds, flushed):
-    db, flush = Mock(), Mock()
-    warn = Mock()
-    monkeypatch.setattr(main.reader_log, "warn_unflushed", warn)
+def test_last_write_needs_a_free_database_and_time(monkeypatch, safe, free, left, written):
+    db, log = Mock(), Mock()
+    monkeypatch.setattr(main, "reader_log", log)
     db.lock_held.return_value = False
-    db.lock.acquire.return_value = idle
-    monkeypatch.setattr(main.reader_log, "flush", flush)
-    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=seconds), safe=safe)
-    if safe:
-        db.lock.acquire.assert_called_once_with(blocking=False)
-    else:
-        db.lock.acquire.assert_not_called()
-    db.close_if_idle.assert_called_once_with(workers_stopped=safe and idle)
-    assert db.lock.release.called == (safe and idle)
-    assert flush.called == db.pragma.called == flushed
-    assert warn.call_count == int(not flushed)
-    if flushed:
-        db.pragma.assert_called_once_with("busy_timeout = 0")
-        flush.assert_called_once_with(db, force=True)
+    db.lock.acquire.return_value = free
+    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=left), safe=safe)
+    # It waits for the lock only with the time the write itself does not need.
+    db.lock.acquire.assert_called_once_with(timeout=max(0, left - main.LAST_WRITE_S))
+    db.close_if_idle.assert_called_once_with(workers_stopped=safe and free)
+    assert db.lock.release.called == free
+    assert log.flush.called == written
+    log.warn_unflushed.assert_called_once_with()
+
+
+def test_workers_never_use_up_the_time_of_the_last_write():
+    now = [0.0]
+    clock = ShutdownClock(now=lambda: now[0])
+    now[0] = clock.workers_deadline()  # every one of them took all it could get
+    assert clock.for_workers() == 0
+    assert clock.remaining() > main.LAST_WRITE_S
 
 
 def _server(monkeypatch: pytest.MonkeyPatch) -> serve.Server:

@@ -75,7 +75,7 @@ from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
-from crewhub_loops.shutdown import ShutdownClock, run_daemon
+from crewhub_loops.shutdown import LAST_WRITE_S, ShutdownClock, run_daemon
 from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
@@ -248,17 +248,18 @@ class _RequestWorkers:
 
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
     # A cancelled request can still own the lock, even on this thread (the lock reenters).
-    if not safe or db.lock_held() or not db.lock.acquire(blocking=False):
+    # Another thread's short read is waited for, but only with the time the write can miss.
+    if db.lock_held() or not db.lock.acquire(timeout=max(0.0, clock.remaining() - LAST_WRITE_S)):
         reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=False)
         return
     try:
         # Two decisions: a job that can still run keeps the database open, but the free lock is
         # enough to write the log now. That job finds the connection's busy wait as it was.
-        idle = bool(db.workers.seal_if_idle())
+        idle = safe and bool(db.workers.seal_if_idle())
         # The flush can retry twice at 100 ms. Leave room for that and for the write, and
         # disable SQLite's own busy wait meanwhile.
-        if clock.remaining() > 0.45:
+        if clock.remaining() >= LAST_WRITE_S:
             busy_timeout = None if idle else db.pragma("busy_timeout")
             try:
                 db.pragma("busy_timeout = 0")
@@ -266,8 +267,7 @@ def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
             finally:
                 if busy_timeout is not None:
                     db.pragma(f"busy_timeout = {busy_timeout}")
-        else:
-            reader_log.warn_unflushed()
+        reader_log.warn_unflushed()  # says nothing when everything is written
         db.close_if_idle(workers_stopped=idle)
     finally:
         db.lock.release()
@@ -384,7 +384,7 @@ def create_app(
             freeze_routes(app, assert_route_checks)
             yield
         finally:
-            deadline = clock.begin()
+            deadline = clock.workers_deadline()  # begins the stop when no signal did
             sweeper.cancel()
             # Cancelling the coroutine does not join a running provisioning tick.
             provision_work.stop()
@@ -392,8 +392,8 @@ def create_app(
                 provisioner.cancel()
             if sharing is not None:
                 await close_sharing(clock, sharing.shutdown)
-            recorder.stop(timeout=min(2.0, clock.remaining()))
-            observer.stop(timeout=min(2.0, clock.remaining()))
+            recorder.stop(timeout=min(2.0, clock.for_workers()))
+            observer.stop(timeout=min(2.0, clock.for_workers()))
             if shadow is not None:
                 # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
                 # watchdog) stop first, then the shadow, inside ONE deadline, so that the line

@@ -13,6 +13,11 @@ from weakref import WeakSet
 
 import anyio
 
+# What the stop keeps for its last write (`reader_log`): two tries 100 ms apart, and the write.
+LAST_WRITE_S = 0.45
+# The workers stop a little earlier, so that the database lock can be waited for as well.
+WORKERS_MARGIN_S = 0.5
+
 
 @dataclass
 class ShutdownClock:
@@ -27,6 +32,14 @@ class ShutdownClock:
 
     def remaining(self) -> float:
         return max(0.0, self.begin() - self.now())
+
+    def workers_deadline(self) -> float:
+        """The end for everything that must stop before the last write. A worker that does not
+        listen uses up its own time, never the time of that write."""
+        return self.begin() - WORKERS_MARGIN_S
+
+    def for_workers(self) -> float:
+        return max(0.0, self.workers_deadline() - self.now())
 
 
 class WorkersClosedError(RuntimeError):
