@@ -463,6 +463,13 @@ def test_a_quote_keeps_its_text_but_only_the_reply_addresses_people(
     assert _standing(client, key, "outsider-a") == (False, "no_standing")
     # The search text joins the handle to both code spans. The document separates them.
     assert _standing(client, key, "outsider-c") == (True, "mention")
+    # The plain search text joins the code to the handle. An older quote
+    # must not take the only slot away from this newly authored mention.
+    _comment(client, key, bodyMarkdown="> @reader")
+    newest = _comment(client, key, bodyMarkdown="`deploy`@reader")
+    size = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (newest["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", size)
+    assert _standing(client, key, "reader") == (True, "mention")
     monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", 0)
     assert _standing(client, key, "outsider-c") == (False, "no_standing")
 
@@ -586,6 +593,15 @@ def test_a_mention_in_a_large_comment_gives_standing_and_a_quoted_one_does_not(
         _comment(client, key, bodyMarkdown=f"ask @helper{suffix} and @peer{suffix}")
     assert _standing(client, key, "peer") == (False, "no_standing")
     assert _standing(client, key, "helper") == (True, "mention")
+
+    # The preview finds only the longer name. The complete document also
+    # mentions the reader and is newer than the exact name in the quote.
+    _comment(client, key, bodyMarkdown="> @reader")
+    newest = _comment(client, key, bodyMarkdown="@reader-team please ask @reader")
+    length = db.query_one("SELECT length(body_json) FROM comments WHERE id=?", (newest["id"],))[0]
+    monkeypatch.setattr(write_boundary, "MENTION_TEXT_MAX", len("@reader-team"))
+    monkeypatch.setattr(write_boundary, "MENTION_LARGE_JSON_TOTAL", length)
+    assert _standing(client, key, "reader") == (True, "mention")
 
 
 def test_an_ordinary_author_cannot_suppress_mentions_with_copy_metadata(client: TestClient) -> None:

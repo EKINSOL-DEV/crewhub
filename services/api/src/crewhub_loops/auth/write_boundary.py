@@ -175,8 +175,8 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
     `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`. Only a comment's
     document tells a mention from a quote, so a larger one is read too, never its plain text
-    instead, until `MENTION_LARGE_JSON_TOTAL` is used up. Exact names in the search text
-    have first claim on that allowance."""
+    instead, until `MENTION_LARGE_JSON_TOTAL` is used up. Search previews that may contain
+    a complete name, including clipped previews, have first claim on that allowance."""
     from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
 
     needle = "@" + agent_id
@@ -194,7 +194,10 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
     # that hold the handle are kept (at most `MENTION_COMMENTS_MAX`, one more says "more matches").
     kept = 0
-    exact: list[sqlite3.Row] = []
+    # Code before a mention disappears from the authored text but touches
+    # the handle in this preview. Only use the right edge to set priority.
+    complete_name = re.compile(re.escape(needle) + r"(?![a-z0-9-])")
+    priority: list[sqlite3.Row] = []
     ambiguous: list[sqlite3.Row] = []
     for row in reader.query(
         "SELECT n, id, length(body_json) AS json_length,"
@@ -231,21 +234,24 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
         if kept > MENTION_COMMENTS_MAX:
             bounded = True  # more matches than are read
             continue
-        if int(row["full_length"]) > MENTION_TEXT_MAX:
+        clipped = int(row["full_length"]) > MENTION_TEXT_MAX
+        if clipped:
             bounded = True
         if row["generated"]:
             continue  # generated comments still count towards both limits
         text = str(row["t"])
         if row["j"] is not None:
             candidates.append((text, row["j"], True))
-        elif agent_id in extract_mention_handles(text):
-            exact.append(row)
+        elif clipped or complete_name.search(text):
+            # A clipped preview may show only a longer name even when a
+            # complete mention follows later in the same document.
+            priority.append(row)
         else:
             # SQL also finds longer names. Inline code beside a real handle
             # can look identical in plain text, so keep these for any space left.
             ambiguous.append(row)
     large_left = MENTION_LARGE_JSON_TOTAL
-    for row in exact + ambiguous:
+    for row in priority + ambiguous:
         large_left -= int(row["json_length"])
         if large_left < 0:
             bounded = True  # plain text would re-activate quoted or copied handles
