@@ -160,6 +160,7 @@ def _move(root: Path, source: Path, parts: tuple[str, ...]) -> None:
     """Rename `source` to `root/<parts>`, or raise `OSError` and leave it where it is. Never a copy
     and never over an existing file (`rename` would replace it). Only the janitor moves files here
     and keys are random, so nothing can appear between the look and the rename."""
+    source.lstat()  # a file that is gone leaves no empty folders behind
     target = root
     for part in parts[:-1]:
         target = target / part

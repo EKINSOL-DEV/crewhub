@@ -195,15 +195,23 @@ then protects those files, but only for a while:
 
 - They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
   back, start CrewHub, and they return by themselves.
-- **After 30 days in `.aside` they are removed for good.** The log gives the number.
-- With more than 10 files the database does not know, CrewHub moves and removes nothing, and the log says
-  `STOPPED`. Put the newer database back, or make the empty file `data/uploads/.aside/LET-GO`
+- **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
+  computer's clock: one that stays wrong by weeks can end them early.
+- With more than 10 files the database does not know, the clean-up stops, and the log says
+  `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `data/uploads/.aside/LET-GO`
   to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
 - **A CrewHub version from before this protection removes such files at its first start.** When you
   go back to an older version, your own copy of the uploads folder is the only protection.
 
-An attachment that somebody deleted after the backup does not come back: the older database lists it,
-but its file is gone.
+What you find afterwards depends on what you put back:
+
+- **The database and the uploads:** newer attachments are only in the folder you moved aside, so keep it.
+  An attachment that was deleted after the backup is back: delete it again.
+- **Only the database:** newer attachments are protected as above. An attachment that was deleted after the
+  backup is in the list again, but its file is gone.
+
+The log is what CrewHub prints in the terminal where you started it. The macOS service shows it with
+`crewhub service logs`.
 
 To uninstall, stop the server and remove the installation directory. **This also
 deletes all accounts, tickets and uploads**: keep a backup first if you need them.

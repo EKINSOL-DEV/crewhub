@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { agentSummaryPath, useDockAgents } from "../../api/agents";
+import { deleteAttachment } from "../../api/attachments";
 import { api, ApiError, shouldRetry } from "../../api/client";
 import { chatCanOpen, dmKeys, dmThreadPath, liveLeadOf, useBubblesFeature } from "../../api/dm";
 import { useSession } from "../../state/session";
@@ -90,8 +91,10 @@ export function useChat(agent: string, person: string) {
     send.mutate({ bodyMarkdown: markdown, clientId });
   };
   /* Pasted, dropped or picked files: a chip each (uploading, then ready or failed). The draft keeps the chips, so a closed and reopened chat or a thread switch keeps
-     them; a refused file never makes a request. An upload that finishes after its chip was removed is ignored (the server sweeps the unbound row after 24 h). */
+     them; a refused file never makes a request. A file whose chip is removed is deleted on the server at once, also when it was still going up (CL-931: else it stays there for a month).
+     Not when the message may already hold it (sent, no answer yet or none that says it was refused): deleting it would take the file out of that message. */
   const patchFile = (id: string, patch: Partial<StagedFile>) => qc.setQueryData<ChatDraft>(draftKey, (c) => ({ ...(c ?? emptyDraft()), files: (c ?? emptyDraft()).files.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
+  const discard = (attachmentId: string) => void deleteAttachment(attachmentId).catch(() => undefined);
   const stage = (file: File) => {
     const id = crypto.randomUUID();
     const base = { id, name: file.name || "image.png", size: file.size, mime: file.type };
@@ -99,10 +102,19 @@ export function useChat(agent: string, person: string) {
     const refused = count >= MAX_CHAT_FILES ? "too_many_in_chat" : file.size > MAX_UPLOAD_BYTES ? "payload_too_large" : null;
     qc.setQueryData<ChatDraft>(draftKey, (c) => ({ ...(c ?? emptyDraft()), files: [...(c ?? emptyDraft()).files, refused ? { ...base, state: "error", error: refused } : { ...base, state: "uploading" }] }));
     if (refused) return;
-    postFile(file).then((a) => patchFile(id, { state: "ready", attachmentId: a.id, mime: a.mime, size: a.size }), (e: unknown) => patchFile(id, { state: "error", error: uploadErrorCode(e) }));
+    postFile(file).then((a) => {
+      if (!qc.getQueryData<ChatDraft>(draftKey)?.files.some((f) => f.id === id)) return discard(a.id);
+      patchFile(id, { state: "ready", attachmentId: a.id, mime: a.mime, size: a.size });
+    }, (e: unknown) => patchFile(id, { state: "error", error: uploadErrorCode(e) }));
   };
   const attach = (files: File[]) => files.forEach(stage);
-  const removeFile = (id: string) => qc.setQueryData<ChatDraft>(draftKey, (c) => ({ ...(c ?? emptyDraft()), files: (c ?? emptyDraft()).files.filter((f) => f.id !== id) }));
+  const removeFile = (id: string) => {
+    const now = qc.getQueryData<ChatDraft>(draftKey) ?? emptyDraft();
+    const attachmentId = now.files.find((f) => f.id === id)?.attachmentId;
+    const maybeSent = attachmentId && !now.reason && !now.gated && now.submittedText?.includes(attachmentId);
+    if (attachmentId && !maybeSent) discard(attachmentId);
+    updateDraft({ files: now.files.filter((f) => f.id !== id) });
+  };
   const read = useMutation({ scope: { id: `dm-read-${agent}` }, mutationFn: (lastReadMessageId: string) => api.put<void>(`${path}/read`, { lastReadMessageId }),
     onSuccess: () => qc.invalidateQueries({ queryKey: dmKeys.threads }) });
   return { messages, summary, draft: draft.data, updateDraft, submit, read, attach, removeFile };

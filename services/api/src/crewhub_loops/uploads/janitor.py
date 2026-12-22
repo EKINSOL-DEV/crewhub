@@ -10,8 +10,8 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -28,10 +28,11 @@ LET_GO = "LET-GO"  # an empty file with this name in `.aside`: a person lets a s
 class Swept:
     """What one round did, and what it left."""
 
-    drafts: int = 0  # rows deleted
+    drafts: int = 0  # unsent files moved to `.aside`, their rows deleted
     returned: int = 0
-    moved: int = 0
+    moved: int = 0  # files without a row moved to `.aside`
     expired: int = 0
+    due: set[Path] = field(default_factory=set)  # old enough to go, if the next round agrees
     failed: int = 0  # files that could not be moved or removed: they stay where they are
     why: str = ""  # the reason of the last one
     aside: int = 0  # files in `.aside` after this round
@@ -54,12 +55,13 @@ def _age(path: Path) -> float:
         return 0.0
 
 
-def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool:
-    """One file's move or removal. A failure leaves that file alone and the round goes on."""
+def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool | None:
+    """One file's move or removal; None when the file is not there. A failure (False) leaves that
+    file alone and the round goes on."""
     try:
         step(*args)
     except FileNotFoundError:  # a person removed it meanwhile
-        return False
+        return None
     except OSError as exc:
         swept.failed += 1
         swept.why = exc.strerror or type(exc).__name__
@@ -67,8 +69,13 @@ def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool:
     return True
 
 
-def sweep(db: Database, root: Path, *, startup: bool = False) -> Swept:
-    """One round. The order matters: files come back before anything is moved or removed."""
+def sweep(
+    db: Database, root: Path, *, startup: bool = False, due: Collection[Path] = frozenset()
+) -> Swept:
+    """One round. The order matters: files come back before anything is moved or removed.
+
+    `due`: what the round before found old enough to go. Only that can be removed for its age, so
+    a clock that is wrong at a start, or jumps, has until the next round to be put right."""
     swept = Swept()
     store.sweep_tmp(root, older_than=None if startup else limits.STALE_TMP_SECONDS)
     stored = list(store.iter_stored(root))
@@ -83,8 +90,14 @@ def sweep(db: Database, root: Path, *, startup: bool = False) -> Swept:
     for day, key, path in aside:
         if live.get(key) and _done(swept, store.bring_back, root, key, path):
             swept.returned += 1
+        elif live.get(key) is False:  # a person deleted it, also while the janitor is stopped
+            _done(swept, store.discard, path)
         else:
             waiting.append((day, key, path))
+    for key, path in stored:  # deleted by a person, but not from the disk (the unlink failed, or
+        # an agent that was removed: its picture)
+        if live.get(key) is False and _age(path) >= limits.UNBOUND_TTL_SECONDS:
+            _done(swept, store.discard, path)
 
     let_go = store.aside_dir(root) / LET_GO
     going_on = let_go.is_file()
@@ -93,7 +106,7 @@ def sweep(db: Database, root: Path, *, startup: bool = False) -> Swept:
         swept.held, swept.held_bytes = len(unknown), sum(map(_size, unknown))
         _done(swept, store.ensure_aside, root)  # so that a person can put LET-GO in it
     else:
-        _tidy(db, root, swept, stored, waiting, live, going_on=going_on)
+        _tidy(db, root, swept, stored, waiting, live, due, going_on=going_on)
         if going_on and sum(path.exists() for path in unknown) <= limits.MAX_UNKNOWN_FILES:
             _done(swept, store.discard, let_go)  # it counts once, never for a later restore
     if swept.returned or swept.expired:
@@ -111,42 +124,44 @@ def _tidy(
     stored: list[tuple[str, Path]],
     waiting: list[tuple[date, str, Path]],
     live: dict[str, bool],
+    due: Collection[Path],
     *,
     going_on: bool,
 ) -> None:
     today = utcnow().date()
-    # The DELETE runs in `BEGIN IMMEDIATE`, the lock `bind` holds while it checks and updates: a
-    # row is either bound or deleted, never both. Files are moved after the commit.
+    # In `BEGIN IMMEDIATE`, the lock `bind` holds while it checks and updates: a draft is either
+    # bound or it goes, never both. Its row goes only when its file did: after a move that failed
+    # it stays a draft, for the next round, and never looks like a file nobody knows.
     with db.write() as conn:
-        drafts = [
-            str(r["storage_key"])
-            for r in conn.execute(
-                "DELETE FROM attachments WHERE bound_at IS NULL AND ticket_id IS NULL"
-                " AND created_at < ? RETURNING storage_key",
-                (iso_after(-limits.UNBOUND_TTL_SECONDS),),
-            )
-        ]
-    swept.drafts = len(drafts)
-    for key in drafts:
-        # After an older backup this can be a file that was put on a ticket later.
-        swept.moved += _done(swept, store.set_aside, root, key, today)
+        for row in conn.execute(
+            "SELECT id, storage_key, deleted_at FROM attachments"
+            " WHERE bound_at IS NULL AND ticket_id IS NULL AND created_at < ?",
+            (iso_after(-limits.UNBOUND_TTL_SECONDS),),
+        ).fetchall():
+            key = str(row["storage_key"])
+            if row["deleted_at"] is not None:  # a person took it away: never set aside
+                gone = _done(swept, store.discard, root / key)
+            else:
+                # After an older backup this can be a file that was put on a ticket later.
+                gone = _done(swept, store.set_aside, root, key, today)
+                swept.drafts += gone is True
+            if gone is not False:
+                conn.execute("DELETE FROM attachments WHERE id = ?", (row["id"],))
 
     # A younger file may be an upload in flight (moved into place, its row not yet written).
     unknown_age = limits.STALE_TMP_SECONDS if going_on else limits.UNBOUND_TTL_SECONDS
     for key, path in stored:
-        if key not in live:
-            if _age(path) >= unknown_age:
-                swept.moved += _done(swept, store.set_aside, root, key, today)
-        elif not live[key] and _age(path) >= limits.UNBOUND_TTL_SECONDS:
-            _done(swept, store.discard, path)  # a person deleted it, the unlink failed then
+        if key not in live and _age(path) >= unknown_age:
+            swept.moved += _done(swept, store.set_aside, root, key, today) is True
 
     oldest = today - timedelta(days=limits.ASIDE_DAYS)
     for day, key, path in waiting:
-        if key in live:
-            if not live[key]:
-                _done(swept, store.discard, path)
-        elif day < oldest:
-            swept.expired += _done(swept, store.discard, path)
+        if key in live or day >= oldest:
+            continue
+        if path in due:
+            swept.expired += _done(swept, store.discard, path) is True
+        else:
+            swept.due.add(path)
 
 
 class Janitor:
@@ -157,6 +172,8 @@ class Janitor:
         self._root = root
         self._interval = limits.JANITOR_INTERVAL_SECONDS if interval is None else interval
         self._told: dict[str, int] = {}  # what the log said last: no repeating every hour
+        self._held_told = 0.0  # when it last said that it is stopped
+        self._due: set[Path] = set()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="uploads-janitor", daemon=True)
 
@@ -180,7 +197,9 @@ class Janitor:
 
     def _run_once(self, *, startup: bool = False) -> None:
         try:
-            self._tell(sweep(self._db, self._root, startup=startup))
+            swept = sweep(self._db, self._root, startup=startup, due=self._due)
+            self._due = swept.due
+            self._tell(swept)
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
         except Exception:
@@ -195,7 +214,11 @@ class Janitor:
     def _tell(self, swept: Swept) -> None:
         folder = store.aside_dir(self._root)
         if swept.drafts:
-            log.info("uploads janitor: removed %d unbound drafts", swept.drafts)
+            log.info(
+                "uploads janitor: moved %d unsent files, over a day old, to %s",
+                swept.drafts,
+                folder,
+            )
         if swept.returned:
             log.info("uploads janitor: %d files came back from %s", swept.returned, folder)
         if swept.moved:
@@ -225,9 +248,12 @@ class Janitor:
                 swept.aside,
                 swept.aside_bytes / limits.MIB,
             )
-        if self._news("held", swept.held):
+        now = time.monotonic()
+        again = swept.held and now - self._held_told >= limits.HELD_AGAIN_SECONDS
+        if self._news("held", swept.held) or again:
+            self._held_told = now
             log.warning(
-                "uploads janitor: STOPPED, nothing is moved or removed: the database does not know"
+                "uploads janitor: STOPPED, nothing is cleaned up: the database does not know"
                 " %d uploaded files (%.1f MB). Was an older backup put back? Then put the newer"
                 " database back to keep these files. To go on without them, make the empty file %s:"
                 " they then move aside and are removed after %d days.",

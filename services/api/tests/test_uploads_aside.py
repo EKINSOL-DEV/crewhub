@@ -5,6 +5,7 @@ import os
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -67,6 +68,13 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> World:
     return World(tmp_path / "uploads")
 
 
+def delete(db: Database, *keys: str) -> None:
+    """What a person does: the row stays and says so."""
+    with db.write() as conn:
+        for key in keys:
+            conn.execute("UPDATE attachments SET deleted_at = ? WHERE storage_key = ?", (OLD, key))
+
+
 def on_day(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
     now = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
     monkeypatch.setattr(janitor, "utcnow", lambda: now)
@@ -83,7 +91,8 @@ def test_attachments_survive_an_older_database_and_come_back_with_the_newer_one(
     world.start(older)
     assert world.there(before)
     assert world.aside() == {draft_then: TODAY, after: TODAY}
-    assert "moved 2 files" in caplog.text
+    assert "moved 1 files the database does not know" in caplog.text
+    assert "moved 1 unsent files" in caplog.text
 
     world.start(newer)
     assert all(map(world.there, (before, draft_then, after)))
@@ -96,12 +105,17 @@ def test_a_file_set_aside_goes_after_thirty_days_unless_the_database_knows_it(
 ) -> None:
     lost, known = world.file(1), world.file(2)
     world.start(world.database())
+    server = janitor.Janitor(world.database(), world.root)
     on_day(monkeypatch, TODAY + timedelta(days=30))
-    world.start(world.database())
+    for _ in range(3):
+        server._run_once()
     assert set(world.aside()) == {lost, known}
     on_day(monkeypatch, TODAY + timedelta(days=31))
-    world.start(world.database(known))
-    assert world.there(known) and not world.aside() and not world.there(lost)
+    server = janitor.Janitor(world.database(known), world.root)
+    server._run_once(startup=True)
+    assert world.there(known) and set(world.aside()) == {lost}
+    server._run_once()
+    assert not world.aside() and not world.there(lost)
     assert "removed 1 files that were in" in caplog.text
 
 
@@ -111,21 +125,29 @@ def test_many_unknown_files_stop_the_clean_up_until_a_person_lets_it_go_on(
     earlier = world.file(99)
     world.start(world.database())
     on_day(monkeypatch, TODAY + timedelta(days=40))
-    draft = world.file(98)
+    draft, removed = world.file(98), world.file(97)
     # Most are new: they would otherwise pass one by one as they get a day old.
     unknown = [world.file(n, hours=48 if n < 3 else 2) for n in range(11)]
-    older = world.database(drafts=(draft,))
+    older = world.database(removed, drafts=(draft,))
+    delete(older, removed)
     server = janitor.Janitor(older, world.root)
     for _ in range(3):
         server._run_once()
     assert all(map(world.there, (*unknown, draft))) and set(world.aside()) == {earlier}
+    assert not world.there(removed)  # a person deleted it: that goes on
     let_go = store.aside_dir(world.root) / "LET-GO"
     stops = [r.getMessage() for r in caplog.records if "STOPPED" in r.message]
     assert len(stops) == 1 and "11 uploaded files" in stops[0] and str(let_go) in stops[0]
+    server._held_told -= limits.HELD_AGAIN_SECONDS  # a week later
+    server._run_once()
+    server._run_once()
+    assert caplog.text.count("STOPPED") == 2
 
     let_go.touch()
     server._run_once()
-    assert set(world.aside()) == {*unknown, draft} and not let_go.exists()
+    assert set(world.aside()) == {earlier, *unknown, draft} and not let_go.exists()
+    server._run_once()
+    assert set(world.aside()) == {*unknown, draft}
 
 
 def test_a_let_go_that_was_not_needed_never_counts_for_a_later_restore(world: World) -> None:
@@ -141,14 +163,68 @@ def test_ordinary_drafts_uploads_in_flight_and_deleted_files_keep_their_rules(wo
     in_flight = world.file(50, hours=0)
     removed = [world.file(60), world.file(61)]
     db = world.database(*removed, drafts=drafts)
-    with db.write() as conn:
-        conn.execute("UPDATE attachments SET deleted_at = ? WHERE bound_at IS NOT NULL", (OLD,))
+    delete(db, *removed)
     store.set_aside(world.root, removed[1], TODAY)
     world.start(db)
     assert set(world.aside()) == set(drafts) and world.there(in_flight)
     assert not any(map(world.there, removed))
     left = db.query_one("SELECT COUNT(*) AS n FROM attachments WHERE deleted_at IS NULL")
     assert left is not None and left["n"] == 0
+
+
+def test_a_clock_that_is_wrong_for_one_round_removes_nothing(world: World, monkeypatch) -> None:
+    lost = world.file(1)
+    world.start(world.database())
+    server = janitor.Janitor(world.database(), world.root)
+    for days in (400, 0, 400, 0):  # at the start, and a jump later
+        on_day(monkeypatch, TODAY + timedelta(days=days))
+        server._run_once(startup=days == 400)
+        assert set(world.aside()) == {lost}
+
+
+def test_a_known_file_that_cannot_come_back_is_never_removed_for_its_age(
+    world: World, monkeypatch
+) -> None:
+    known = world.file(1)
+    world.start(world.database())
+    on_day(monkeypatch, TODAY + timedelta(days=99))
+    server = janitor.Janitor(world.database(known), world.root)
+    with monkeypatch.context() as full:
+        full.setattr(store.os, "rename", Mock(side_effect=OSError(28, "No space left")))
+        for _ in range(3):
+            server._run_once()
+    assert set(world.aside()) == {known}
+    server._run_once()
+    assert world.there(known)
+
+
+def test_a_draft_that_a_person_deleted_is_never_set_aside(world: World, monkeypatch) -> None:
+    left, gone, lost = world.file(1), world.file(2), world.file(3)
+    for key in (gone, lost):
+        (world.root / key).unlink()
+    db = world.database(drafts=(left, gone, lost))
+    delete(db, left, gone)
+    with monkeypatch.context() as open_elsewhere:
+        open_elsewhere.setattr(store, "discard", Mock(side_effect=PermissionError(13, "In use")))
+        world.start(db)
+    assert world.there(left) and not world.aside()
+    world.start(db)
+    assert not world.there(left) and not store.aside_dir(world.root).exists()
+    assert not db.query("SELECT id FROM attachments")
+
+
+def test_drafts_that_cannot_be_moved_stay_drafts_and_are_no_alarm(
+    world: World, monkeypatch, caplog
+) -> None:
+    drafts = tuple(world.file(n) for n in range(12))
+    server = janitor.Janitor(world.database(drafts=drafts), world.root)
+    with monkeypatch.context() as full:
+        full.setattr(store.os, "rename", Mock(side_effect=OSError(28, "No space left")))
+        server._run_once()
+        server._run_once()
+    assert all(map(world.there, drafts)) and "STOPPED" not in caplog.text
+    server._run_once()
+    assert set(world.aside()) == set(drafts)
 
 
 def test_a_file_that_comes_back_never_replaces_one_that_is_there(world: World, caplog) -> None:

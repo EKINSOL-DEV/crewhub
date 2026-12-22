@@ -25,6 +25,7 @@ UNBOUND_TTL_SECONDS = 24 * 3600  # janitor: unbound drafts older than this are d
 STALE_TMP_SECONDS = 3600  # janitor: `.tmp` files older than this are removed
 JANITOR_INTERVAL_SECONDS = 3600
 ASIDE_DAYS = 30  # CL-931: a file the database does not know is kept this long after it was moved
+HELD_AGAIN_SECONDS = 7 * 24 * 3600  # CL-931: a stopped janitor says so again after this long
 MAX_UNKNOWN_FILES = 10  # CL-931: more files without a row than this and the janitor stops
 RETRY_AFTER_SECONDS = 5
 
@@ -34,6 +35,7 @@ __all__ = [
     "DECODE_TIMEOUT",
     "JANITOR_INTERVAL_SECONDS",
     "MAX_CONCURRENT",
+    "HELD_AGAIN_SECONDS",
     "IMAGE_SIZE",
     "MAX_FIELDS",
     "MAX_FIELD_BYTES",
