@@ -60,15 +60,13 @@ const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hoo
 
 /* The reasons whose answer is a new name: the plugin does not come back under this one, so its data stays with the old name. */
 const NEEDS_NEW_NAME: readonly LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap"];
-/* A new name that always fits the 24 characters of an id, and never begins with the old one. */
-const newName = (id: string) => `my-${id}`.slice(0, 24).replace(/-+$/, "");
 
 /* CL-915: installed and not running, because it no longer fits this version. It has no switch and no secrets here: nothing of it runs. */
 function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly LeftOutPlugin[] }) {
   const { t } = useT();
   const { isAdmin } = useSession();
   const named = (id = "") => all.find((p) => p.id === id)?.title ?? id; /* the title its own card has */
-  const words = { id: plugin.id, example: newName(plugin.id), prefix: `p_${plugin.id.replace(/-/g, "_")}_`, needs: named(plugin.chain[0]), root: named(plugin.chain[plugin.chain.length - 1]) };
+  const words = { id: plugin.id, prefix: `p_${plugin.id.replace(/-/g, "_")}_`, needs: named(plugin.chain[0]), root: named(plugin.chain[plugin.chain.length - 1]) };
   return (
     <Card as="section" aria-labelledby={`plugin-${plugin.id}-title`} data-testid={`plugin-left-out-${plugin.id}`}>
       <Card.Header title={plugin.title} titleId={`plugin-${plugin.id}-title`} action={<Chip tone="warn">{t("plugins.leftOut.chip")}</Chip>} />
