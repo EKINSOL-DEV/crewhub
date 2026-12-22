@@ -24,3 +24,15 @@ def opened_sdk2_context(
         pass
     control.open()
     return ctx
+
+
+def seed_secret_owner(state: Any, plugin_id: str = "vault", name: str = "token") -> None:
+    """Retained secret inventory for core API tests. No plugin code is loaded or granted access."""
+    from pathlib import Path
+
+    from crewhub_loops.plugins.loader import Installed
+
+    manifest = PluginManifest(id=plugin_id, version="0.1.0", title=plugin_id, sdk=2, secrets=[name])
+    reader = state.services["plugin_secrets"].reader_for(plugin_id, [name])
+    context = opened_sdk2_context(manifest, state.db, state.bus, reader)
+    state.services["plugins"].installed[plugin_id] = Installed(manifest, Path("."), context=context)

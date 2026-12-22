@@ -769,10 +769,8 @@ def test_a_rollback_in_a_query_with_returning_ends_the_journal_for_the_next_bare
 def test_a_plugin_write_that_sqlite_rolled_back_ends_the_journal_for_the_next_bare_write() -> None:
     import sqlite3
 
-    from fastapi import APIRouter
-
     from crewhub_loops.contracts.plugins import PluginManifest
-    from crewhub_loops.plugins.context import PluginContext
+    from sdk2_context import opened_sdk2_context
 
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")
@@ -781,9 +779,9 @@ def test_a_plugin_write_that_sqlite_rolled_back_ends_the_journal_for_the_next_ba
         w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
         w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 2}
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     wj.reset_process_state()
     with pytest.raises(sqlite3.OperationalError, match="no transaction"):
         with ctx.write() as own:

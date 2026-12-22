@@ -23,9 +23,8 @@ def test_each_plugin_is_one_line_and_a_refused_one_says_why(
     ):
         pass
     lines = [r.getMessage() for r in caplog.records]
-    assert (
-        "plugin demo: loaded, version 0.1.0, schema version 1, 1 migration(s) applied now" in lines
-    )
+    msg = "plugin demo: loaded (sdk 2), version 0.1.0, schema version 1, 1 migration(s) applied now"
+    assert msg in lines
     assert any(line.startswith("plugins: 1 loaded from") and "(demo)" in line for line in lines)
     caplog.clear()
     make_plugin(
@@ -104,7 +103,7 @@ def test_a_plugins_own_plugin_error_cannot_put_its_text_in_the_log(
         with TestClient(app_for(tmp_path, plugins)):
             pass
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
-        "plugin demo: register_failed (PluginError)"
+        "plugin demo: register_failed (PluginOwnFailure)"
     ]
     for text in ("SENTENCE-TEXT", "REASON-TEXT", "OTHER-PLUGIN-TEXT", "/etc/passwd"):
         assert text not in caplog.text

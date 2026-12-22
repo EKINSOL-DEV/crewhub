@@ -29,7 +29,6 @@ class State:
     router: APIRouter
     secret: Callable[[str], str | None]
     control: WindowControl
-    shut_until_opened: bool
 
 
 _TABLE: "WeakKeyDictionary[object, State]" = WeakKeyDictionary()

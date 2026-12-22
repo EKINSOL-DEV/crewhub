@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.bus import Bus
@@ -16,17 +16,24 @@ from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.plugins.context import NestedWriteError, PluginContext
+from crewhub_loops.plugins.context import NestedWriteError
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.settings import Settings
+from sdk2_context import opened_sdk2_context
 from world_db import migrated
 
 
 def _plugin(directory: Path, plugin_id: str, register: str = "pass") -> None:
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
-    manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1}
+    manifest = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id,
+        "sdk": 2,
+        "requires": {"hooks": ">=2.0.0 <3.0.0"},
+    }
     (folder / "plugin.json").write_text(json.dumps(manifest))
     (folder / "plugin.py").write_text(f"def register(ctx):\n    {register}\n")
     table = f"p_{plugin_id.replace('-', '_')}_notes"
@@ -81,18 +88,30 @@ def test_a_transaction_sqlite_ended_stays_refused_when_a_second_write_opens_insi
     with db.write() as w:
         w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {
+            "id": "mine",
+            "version": "1.0.0",
+            "title": "Mine",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        }
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     # SQLite ends the first transaction itself (the `INSERT OR ROLLBACK` below). ANOTHER plugin's block opened
     # inside is refused before BEGIN (CL-885: one write block per Database on a thread, whatever SQLite's state;
     # it used to commit on its own), so nothing of it is written; the first block's own commit finds no transaction
     with db.write() as w:
         w.execute("CREATE TABLE p_other_notes (id INTEGER PRIMARY KEY, text TEXT)")
     other_manifest = PluginManifest.model_validate(
-        {"id": "other", "version": "1.0.0", "title": "Other", "sdk": 1}
+        {
+            "id": "other",
+            "version": "1.0.0",
+            "title": "Other",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        }
     )
-    other = PluginContext(other_manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    other = opened_sdk2_context(other_manifest, db, None, lambda name: "s")
     with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
         with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
             old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
@@ -116,9 +135,15 @@ def test_a_handle_sqlite_ended_stays_unusable_while_a_new_transaction_is_open() 
     with db.write() as w:
         w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {
+            "id": "mine",
+            "version": "1.0.0",
+            "title": "Mine",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        }
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     with pytest.raises(sqlite3.OperationalError, match="no transaction"), ctx.write() as old:
         with pytest.raises(sqlite3.IntegrityError):  # SQLite rolls the transaction back itself
             old.execute("INSERT OR ROLLBACK INTO p_mine_notes (id, text) VALUES (1, 'dup')")
@@ -137,9 +162,15 @@ def test_a_ctx_write_inside_another_is_refused_at_once_and_nothing_else_changes(
     with db.write() as w:
         w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {
+            "id": "mine",
+            "version": "1.0.0",
+            "title": "Mine",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        }
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     with ctx.write() as outer:
         outer.execute("INSERT INTO p_mine_notes (id, text) VALUES (1, 'outer')")
         with pytest.raises(PluginError, match="inside another ctx.write") as refused:
@@ -176,9 +207,15 @@ def test_a_same_plugin_block_after_sqlite_ended_the_first_is_refused_and_writes_
     with db.write() as w:
         w.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {
+            "id": "mine",
+            "version": "1.0.0",
+            "title": "Mine",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        }
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     with pytest.raises(PluginError, match="inside another ctx.write") as refused:
         with ctx.write() as outer:
             with pytest.raises(sqlite3.IntegrityError):

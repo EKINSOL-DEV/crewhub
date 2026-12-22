@@ -2,7 +2,7 @@
 core runner's
 `discover()` and `statements()`, ONE transaction per plugin, recorded in `plugin_schema`. The core
 `user_version`
-is never touched. A plugin may create, alter and fill only tables, indexes and triggers named
+is never touched. A plugin may create, alter and fill only tables and indexes named
 `p_<id>_...`
 (`-` of the id becomes `_`); a changed applied file is refused."""
 
@@ -19,7 +19,7 @@ from crewhub_loops.plugins.errors import PluginError
 _FORBIDDEN = re.compile(
     r"^\s*(?:pragma|attach|detach|vacuum|reindex|begin|commit|rollback|savepoint|release)\b", re.I
 )
-# sdk 1: a plugin installs no trigger and no view (a trigger can sit on a core table).
+# A plugin installs no trigger and no view (a trigger can sit on a core table).
 _NO_OBJECT = re.compile(r"^\s*create\s+(?:temp(?:orary)?\s+)?(trigger|view)\b", re.I)
 # The object a DDL/DML statement names; it must carry the plugin's prefix.
 _TARGET = re.compile(
@@ -99,7 +99,7 @@ def check_statement(plugin_id: str, statement: str) -> None:
     if banned is not None:
         raise PluginError(
             f"plugin {plugin_id}: a migration may not CREATE {banned.group(1).upper()}"
-            " (sdk 1: a plugin makes tables and indexes only)"
+            " (a plugin makes tables and indexes only)"
         )
     found = _TARGET.match(statement)
     if found is None:

@@ -146,10 +146,10 @@ def plugin_ask_host(
     is_human: bool,
     host: str | None,
 ) -> str:
-    """The ONE place the rules of a plugin's host-task ask live (`ctx.host_task` of an SDK 1 plugin
+    """The ONE place the rules of a plugin's host-task ask live (`ctx.host_task`
     and the `host_task.ask` command of a feature): the task is one the plugin declared AND the
     core's closed list knows and is not core-only; a person asks; the host is THIS computer
-    (`host` None) or, for a plugin made for the older SDK, the id it names (anything but this
+    (`host` None) or its explicit id (anything but this
     computer is the core's `not_found`, checked again by the ask). Returns the host id to ask.
     `plugin` is the plugin's ID, which is the feature ID of that plugin (`hook_load`)."""
     if task not in declared or task not in CORE_TASKS or task in CORE_ONLY_TASKS:

@@ -210,7 +210,7 @@ FORBIDDEN_NAMES = {
     "every",  # a timer, wrapped or not
     "timers",  # a timer assigned or appended to
     "partial",
-    "on_unload",  # an SDK 1 callback
+    "on_unload",  # a direct unload callback
     "sys",
     "importlib",
     "__import__",
@@ -222,7 +222,7 @@ FORBIDDEN_NAMES = {
 }
 
 
-def test_each_file_has_exactly_the_imports_it_may_and_names_no_route_timer_or_sdk1_callback():
+def test_each_file_has_exactly_the_imports_it_may_and_names_no_route_timer_or_direct_callback():
     for name, expected in IMPORTS.items():
         froms: set[tuple[int, str | None, tuple[str, ...]]] = set()
         plain: set[str] = set()

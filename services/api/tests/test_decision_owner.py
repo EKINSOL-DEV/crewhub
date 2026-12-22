@@ -147,7 +147,6 @@ def prepare_with(
     manifest = manifest_of(plugin_id)
     return hook_load.prepare(
         manifests=[manifest],
-        sdk1_contexts={},
         sdk2=[(Path("/nowhere"), manifest)],
         load_module=lambda m, folder: module or module_marking("compose_nudge"),
         make_context=lambda m: bare(m),

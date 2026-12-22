@@ -1,37 +1,11 @@
-"""What a plugin's `register(ctx)` is given (CL-259). It is the plugin's ONLY gateway to the server:
+"""The shared operations of the SDK 2 context.
 
-- `ctx.router`: an APIRouter under `/api/plugins/<id>`, every route of it behind a signed-in
-person (a key is
-  refused) and, when the path has `{slug}` or `{ref}`, behind the project's switch: the project of
-  a ticket route is
-  resolved from the ticket HERE, so a plugin cannot forget it (409 `plugin_off`).
-- `ctx.read`: a reader (it may read any table); `ctx.write()`: a write transaction whose
-statements may only change
-  the plugin's OWN tables (`p_<id>_...`), checked per statement.
-- `ctx.comment(...)`: adds a comment through the comment domain function, as the caller (history,
-deliveries
-  and versions stay right). No raw SQL on core tables, ever.
-- `ctx.secret(name)`: a function bound at load to THIS plugin's id and its declared names; it
-  returns the value of a secret the plugin declares in plugin.json (a human admin set it on the
-  Settings screen), refuses any other name, and gives None when it is not set or cannot be
-  opened. The context holds no store, no key and no key path. This removes the handle; it is not a
-  wall: trusted Python in the API process can still inspect closures, import the server's modules
-  and reach the app state, so a plugin is read like any pull request before it is installed.
-- `ctx.http()`: an httpx client that calls only the hosts the plugin declares (https, no proxy from
-  the environment, every redirect hop checked). A plugin that declares a secret must declare hosts.
-- `ctx.every(seconds, fn)`: runs `fn()` on a timer, at least 60 s apart (CL-501 S2). The loader owns
-  one asyncio task per registration; `fn` runs in a worker thread, never overlaps itself (the wait
-  starts when it ends), and a `fn` that raises is logged (plugin id and exception name only) and
-  does not stop the timer. At most 4 timers per plugin; they stop with the app.
-- `ctx.on_unload(undo)`: every registration comes with its undo, run in reverse when the plugin is
-unloaded.
-- `ctx.this_machine()`: THIS computer (CL-768: crewhub runs on one device), the install's working
-  host, or None. The SDK has no other computer: `usable_machine`, `usable_machines`,
-  `usable_machine_from`, `machine_label` and `EnabledProject.folders_host_id` were removed; a plugin
-  made for the older SDK that calls one meets a refusal in words (409 in a route, the same refusal
-  logged in a timer, a stopped start in `register`).
+Registration collects guarded routes, timers and hooks while database access stays closed.
+After validation and migrations, writes are limited to the plugin's own tables. Core operations
+require their declared commands and the usual caller and project checks. The manifest reader
+rejects secrets, outbound hosts and installation-wide routes.
 
-A plugin is TRUSTED Python: these are rules the loader and review check, not a wall."""
+A plugin runs trusted Python in the API process and requires code review."""
 
 import logging
 import re
@@ -103,24 +77,6 @@ class ThisMachine:
     from."""
 
     id: str
-    twg_installed: bool | None
-
-
-@dataclass(frozen=True)
-class Machine:
-    """Kept importable only (CL-768): nothing of the SDK returns it any more. It goes with the next
-    SDK version."""
-
-    id: str
-    label: str
-
-
-@dataclass(frozen=True)
-class MachineTwg:
-    """Kept importable only (CL-768), as `Machine`."""
-
-    id: str
-    label: str
     twg_installed: bool | None
 
 
@@ -306,7 +262,7 @@ def _gate(ctx: "ContextBase") -> None:
     exist must not touch the database, so the start stops with `hooks_invalid`). It reads the
     loader's table, never an attribute of the context."""
     state = loader_state.of(ctx)
-    if state.shut_until_opened and state.control.state is not Window.OPEN:
+    if state.control.state is not Window.OPEN:
         raise core_refusal(
             state,
             f"plugin {state.plugin_id}: the database is not open yet: use it in a route or"
@@ -325,9 +281,9 @@ def core_refusal(state: "loader_state.State", message: str, reason: str = "refus
 
 
 def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
-    """The host tasks a plugin may ask for: SDK 1 its manifest's list; SDK 2 the list only with
+    """The plugin can ask for its declared tasks only with
     the command `host_task.ask` (both from the frozen copy)."""
-    if reviewed.sdk == 1 or "host_task.ask" in reviewed.commands:
+    if "host_task.ask" in reviewed.commands:
         return reviewed.host_tasks
     return ()
 
@@ -365,17 +321,13 @@ class NestedWriteError(PluginError, ApiError):
 
 
 class ContextBase:
-    """What a plugin context gives under every SDK: the router, the readers and writers, the
+    """The SDK 2 context provides the router, the readers and writers, the
     helpers, the timers and the secret handle. The context DECIDES nothing by itself: the plugin
     id, the frozen reviewed manifest, the router, the secret reader and the registration window
     live in the loader's table (`loader_state`), keyed by this object. The window is ONE state
     (`window.Window`), moved only through the control the table holds (the window around
-    `register(ctx)`, then the opening after validation and migrations). `_SHUT_UNTIL_OPENED` is
-    the policy of a class, read once when the context is built: a context that registers BEFORE its
-    migrations ran (the SDK 2 contexts) refuses every database road, `ctx.secret` included, until
-    the window is OPEN. An SDK 1 context never refuses: its migrations ran before `register`."""
-
-    _SHUT_UNTIL_OPENED = True  # a base context starts shut; `PluginContext` (SDK 1) never is
+    `register(ctx)`, then the opening after validation and migrations). Database access stays closed
+    during registration. The loader opens the database only after migrations succeed."""
 
     def __init__(
         self,
@@ -396,7 +348,6 @@ class ContextBase:
                 router,
                 secret,
                 WindowControl(),
-                type(self)._SHUT_UNTIL_OPENED,
             ),
         )
         # CL-852 (S3): who is switched on where is read through the feature state store; a context
@@ -538,7 +489,7 @@ class ContextBase:
         greeting into it): redacted first (`agent_validation.redact_copied`). Set `copied` when
         forwarding stored text so handles in it do not address anyone."""
         reviewed = self._st.reviewed
-        if reviewed.sdk != 1 and "comment.create" not in reviewed.commands:
+        if "comment.create" not in reviewed.commands:
             raise core_refusal(
                 self._st,
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
@@ -684,49 +635,3 @@ class ContextBase:
                 self._st, f"plugin {self._st.plugin_id}: at most {EVERY_MAX_PER_PLUGIN} timers"
             )
         self.timers.append((seconds, fn))
-
-
-class PluginContext(ContextBase):
-    """The SDK 1 context: everything `ContextBase` gives, plus `ctx.on_unload` and the names CL-768
-    removed (a refusal in words, for a plugin made for the older SDK). Its behaviour is exactly what
-    `PluginContext` was before it was split. Its database is open from the start."""
-
-    _SHUT_UNTIL_OPENED = False
-
-    def __init__(
-        self,
-        manifest: PluginManifest,
-        db: Database,
-        bus: Bus,
-        router: APIRouter,
-        secret: Callable[[str], str | None],
-        transport: httpx.BaseTransport | None = None,
-        feature_states: FeatureStateStore | None = None,
-    ) -> None:
-        super().__init__(manifest, db, bus, router, secret, transport, feature_states)
-        self.undo: list[Callable[[], None]] = []
-
-    @property
-    def in_register(self) -> bool:
-        """True while the loader runs this plugin's `register(ctx)` (CL-768: a name the SDK removed
-        refuses with `sdk_removed` there). Read-only: the window is the loader's."""
-        return self._in_register
-
-    def on_unload(self, undo: Callable[[], None]) -> None:
-        self.undo.append(undo)
-
-    def usable_machine(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine")
-
-    def usable_machine_from(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machine_from")
-
-    def usable_machines(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: `this_machine()`."""
-        self._removed("ctx.usable_machines")
-
-    def machine_label(self, *_: object, **__: object) -> NoReturn:
-        """Removed in CL-768: there is one computer, `this_machine()`."""
-        self._removed("ctx.machine_label")

@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.errors import install_error_handlers
@@ -30,7 +30,9 @@ from crewhub_loops.db.connection import (
     NestedWriteBlockError,
 )
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.plugins.context import NestedWriteError, PluginContext
+from crewhub_loops.plugins.context import NestedWriteError
+from crewhub_loops.plugins.hook_context import Sdk2Context
+from sdk2_context import opened_sdk2_context
 from world_db import migrated
 
 HERE = "test_nested_write_block::"
@@ -311,21 +313,28 @@ def test_a_failed_begin_and_a_closed_block_leave_the_next_block_free(
 # --- The plugin SDK (CL-885): the three methods that open a core write of their own, inside a plugin's write block.
 
 
-def plugin_world() -> tuple[Database, PluginContext]:
+def plugin_world() -> tuple[Database, Sdk2Context]:
     db = Database(":memory:")
     migrated(db)
     with db.write() as w:
         w.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1, "hostTasks": [TASK]}
+        {
+            "id": "mine",
+            "version": "1.0.0",
+            "title": "Mine",
+            "sdk": 2,
+            "hostTasks": [TASK],
+            "commands": ["comment.create", "host_task.ask"],
+        }
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     return db, ctx
 
 
 TASK = "twg.bitbucket.prs"
 PERSON = Principal(id="u_owner", kind="user", display_name="Owner", via="session", role="admin")
-CALLS: dict[str, Callable[[PluginContext], object]] = {
+CALLS: dict[str, Callable[[Sdk2Context], object]] = {
     "comment": lambda ctx: ctx.comment("T-1", actor_id="u_owner", text="hello"),
     "host_task": lambda ctx: ctx.host_task(
         TASK, {"workspace": "ws", "repo": "r"}, "h1", asked_by=PERSON
