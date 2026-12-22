@@ -46,20 +46,24 @@ _AdminSession = Annotated[Principal, Depends(require_admin_session)]
 @router.get("/access/state")
 def access_state(_: _AdminSession, state: StateDep) -> dict[str, object]:
     """The installation's access state, the restricted people and the newest restriction event."""
-    return {
-        "state": project_access.access_state(state.db),
-        "restricted": project_access.restricted_ids(state.db),
-        "lastRestrictionSeq": project_access.last_restriction_seq(state.db),
-    }
+    with state.db.reading() as reader:
+        return {
+            "state": project_access.access_state(reader),
+            "restricted": project_access.restricted_ids(reader),
+            "lastRestrictionSeq": project_access.last_restriction_seq(reader),
+        }
 
 
 @router.get("/projects/{slug}/access")
 def project_access_read(slug: str, _: _AdminSession, state: StateDep) -> dict[str, object]:
     """A project's access revisions (oldest first) and its live role rows."""
-    project = get_project(state.db, slug)
-    project_id = str(project["id"])
+    with state.db.reading() as reader:
+        project_id = str(get_project(reader, slug)["id"])
+        current = project_access.access_state(reader)
+        revisions = project_access.revisions(reader, project_id)
+        roles = project_access.live_roles(reader, project_id)
     return {
-        "state": project_access.access_state(state.db),
+        "state": current,
         "revisions": [
             {
                 "revision": r.revision,
@@ -69,7 +73,7 @@ def project_access_read(slug: str, _: _AdminSession, state: StateDep) -> dict[st
                 "savedAt": r.saved_at,
                 "note": r.note,
             }
-            for r in project_access.revisions(state.db, project_id)
+            for r in revisions
         ],
         "roles": [
             {
@@ -78,7 +82,7 @@ def project_access_read(slug: str, _: _AdminSession, state: StateDep) -> dict[st
                 "source": r.source,
                 "fromRevision": r.from_rev,
             }
-            for r in project_access.live_roles(state.db, project_id)
+            for r in roles
         ],
     }
 
@@ -90,7 +94,10 @@ def _grants(body: ConversionPreviewRequest) -> list[restriction.Grant]:
 @router.post("/users/{user_id}/restriction/preview")
 def restriction_preview(user_id: str, admin: _AdminSession, state: StateDep) -> dict[str, object]:
     """What marking the person restricted would do, and the hash its confirmation carries."""
-    preview = restriction.preview_marking(state.db, user_id, admin.id, state.settings.owner_user_id)
+    with state.db.reading() as reader:
+        preview = restriction.preview_marking(
+            reader, user_id, admin.id, state.settings.owner_user_id
+        )
     return RestrictionPreviewResponse.model_validate(preview).dump()
 
 
@@ -117,9 +124,11 @@ def conversion_preview(
     user_id: str, body: ConversionPreviewRequest, admin: _AdminSession, state: StateDep
 ) -> dict[str, object]:
     """What converting the person back would do in every project, and the hash."""
-    preview = restriction.preview_conversion(
-        state.db, user_id, admin.id, state.settings.owner_user_id, _grants(body)
-    )
+    grants = _grants(body)
+    with state.db.reading() as reader:
+        preview = restriction.preview_conversion(
+            reader, user_id, admin.id, state.settings.owner_user_id, grants
+        )
     return RestrictionPreviewResponse.model_validate(preview).dump()
 
 

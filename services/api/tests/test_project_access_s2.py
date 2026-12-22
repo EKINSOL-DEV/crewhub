@@ -5,7 +5,7 @@ break, and their tables can only be widened by a rebuild."""
 
 import sqlite3
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from fastapi import FastAPI
@@ -272,15 +272,21 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
         assert project_access.last_restriction_seq(reader) == 3
 
 
-def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
+def _client(project_db: Any, who: dict[str, Principal]) -> TestClient:
     app = FastAPI()
     install_error_handlers(app)
     app.include_router(router.router)
-    who: dict[str, Principal] = {}
+    state = SimpleNamespace(db=project_db, settings=SimpleNamespace(owner_user_id="ada"))
     app.dependency_overrides[current_principal] = lambda: who["now"]
-    app.dependency_overrides[get_state] = lambda: SimpleNamespace(db=project_db)
-    client = TestClient(app)
-    admin, agent = "admin", "agent"
+    app.dependency_overrides[get_state] = lambda: state
+    return TestClient(app)
+
+
+def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
+    who: dict[str, Principal] = {}
+    client = _client(project_db, who)
+    admin: Final = "admin"
+    agent: Final = "agent"
     callers = {
         "session": Principal(id="ada", kind="user", display_name="A", via="session", role=admin),
         "admin by key": Principal(id="ada", kind="user", display_name="A", via="key", role=admin),
@@ -349,3 +355,76 @@ def test_the_database_holds_a_restricted_person_in_place(project_db: Any) -> Non
         "an ordinary role": "restricted_intake_only",
         "the intake role": "written",
     }
+
+
+@pytest.mark.parametrize(
+    ("path", "last_read"),
+    [
+        ("/api/access/state", "last_restriction_seq"),
+        ("/api/projects/alpha/access", "live_roles"),
+        ("/api/users/u-r/restriction/preview", "restriction_seq"),
+        ("/api/users/u-r/conversion/preview", "restriction_seq"),
+    ],
+)
+def test_one_access_response_never_mixes_two_commits(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch, path: str, last_read: str
+) -> None:
+    """Let another admin change access just before the last read if the lock is free."""
+    restricted = "/conversion/" in path
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('u-r', 'user', 'R', 't')"
+        )
+        conn.execute(
+            "INSERT INTO users (principal_id, role, updated_at) VALUES ('u-r', 'member', 't')"
+        )
+        conn.execute(SEED.format(""))
+        conn.execute(REV.format(""), (1, "seed1", "seed"))
+        if restricted:
+            conn.execute(EVENT.format(""), (1, "set"))
+        else:
+            conn.execute(
+                "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+                " VALUES ('pr_1', 'u-r', 'planner', 'standard', 1)"
+            )
+
+    admin = Principal(id="ada", kind="user", display_name="A", via="session", role="admin")
+    client = _client(project_db, {"now": admin})
+
+    def read() -> Any:
+        return client.post(path, json={}) if path.endswith("/preview") else client.get(path)
+
+    before = read()
+    assert before.status_code == 200
+    changed = False
+
+    def change_if_free() -> None:
+        nonlocal changed
+        if changed or project_db.lock_held():
+            return
+        with project_db.write() as conn:
+            if restricted:
+                conn.execute(EVENT.format(""), (2, "cleared"))
+            else:
+                conn.execute(EVENT.format(""), (1, "set"))
+                conn.execute(REV.format(""), (2, "op1", "marking"))
+                conn.execute("UPDATE project_roles SET to_rev = 2 WHERE principal_id = 'u-r'")
+        changed = True
+
+    original = getattr(project_access, last_read)
+
+    def interleave(*args: Any) -> Any:
+        change_if_free()
+        return original(*args)
+
+    monkeypatch.setattr(project_access, last_read, interleave)
+    during = read()
+    change_if_free()  # a blocked writer commits as soon as the response has its data
+    after = read()
+    assert during.json() == before.json()
+    if path.endswith("/preview"):
+        assert after.status_code == 409  # the operation no longer applies
+    elif path.endswith("/state"):
+        assert after.json() == {"state": "seeded", "restricted": ["u-r"], "lastRestrictionSeq": 1}
+    else:
+        assert after.json()["revisions"][-1]["revision"] == 2 and after.json()["roles"] == []
