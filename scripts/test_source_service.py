@@ -262,9 +262,13 @@ class ServiceTests(unittest.TestCase):
             patch.object(service.Path, "home", return_value=self.home),
             patch.object(service, "login_uid", return_value=os.getuid()),
             patch.object(service.socket, "socket"),
+            patch.object(
+                service, "migrate_first", side_effect=lambda env, damaged: self.migrated(damaged)
+            ),
         ):
             p.start()
             self.addCleanup(p.stop)
+        self.migrated = lambda damaged: self.calls.append(("migrate", damaged))
         self.s = service.Service(self.root)
         self.active = False
         self.calls = []
@@ -291,6 +295,29 @@ class ServiceTests(unittest.TestCase):
         elif args[0] == "bootout":
             self.active = False
         return subprocess.CompletedProcess(args, code, out, "")
+
+    def test_the_database_is_migrated_before_launchd_starts_the_server(self):
+        """CL-926: a large database takes longer than the 60 seconds a loaded service has."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+            self.s.migrate_damaged = True
+            self.s.stop()
+            self.s.start()
+        steps = [c for c in self.calls if c[0] in ("migrate", "bootstrap", "bootout")]
+        self.assertEqual(
+            [s if s[0] == "migrate" else s[0] for s in steps],
+            [("migrate", False), "bootstrap", "bootout", ("migrate", True), "bootstrap"],
+        )
+
+        def refuses(_damaged):
+            raise service.Refused("the reason is above")
+
+        self.s.stop()
+        self.s.plist.unlink()
+        self.migrated = refuses
+        with self.assertRaises(service.Refused):
+            self.s.install()
+        self.assertFalse(self.s.plist.exists())
 
     def test_install_stop_restart_and_remove_keep_data(self):
         with contextlib.redirect_stdout(io.StringIO()):

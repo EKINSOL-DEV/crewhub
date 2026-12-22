@@ -6,13 +6,14 @@ umask 077
 fail() { printf 'crewhub: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service] [--leave-out PLUGIN]
+Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service] [--leave-out PLUGIN] [--migrate-damaged]
 Install the browser app locally on Linux/macOS, then run it in this terminal.
 Requires Git, curl and uv. Python 3.13 and Node are provisioned locally if needed.
 Defaults: ~/.local/share/crewhub-source, owner admin, port 8091, ref develop.
 Re-running resumes installation without updating source or replacing configuration.
 --service installs and starts a macOS LaunchAgent instead of running in this terminal.
 --leave-out goes on although this version cannot run that plugin (repeat for more).
+--migrate-damaged goes on, this once, although the database is damaged already: more of it can get lost.
 HELP
 }
 install_dir=${HOME:?HOME is required}/.local/share/crewhub-source
@@ -24,11 +25,13 @@ ref_given=no
 start=yes
 service=no
 leave_out=()
+damaged=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --no-start) start=no; shift ;;
     --service) service=yes; shift ;;
+    --migrate-damaged) damaged=(--migrate-damaged); shift ;;
     --leave-out=?*) leave_out+=("$1"); shift ;;
     --dir|--owner|--port|--ref|--commit|--leave-out)
       [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value"
@@ -456,10 +459,15 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
     "$uv_bin" "${sync_args[@]}" --no-install-project --no-build
     "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api
   )
+  # An older version, when you go back to it, does not know the question about the database.
+  look=()
+  if grep -q -- --before-build "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py"; then
+    look=(--before-build ${damaged[@]+"${damaged[@]}"})
+  fi
   checked=0
   # (Bash 3.2 calls an empty array unset, hence the +.)
   "$check_dir/.venv/bin/python" -I -B -m crewhub_loops.plugins.check --plugins "$check_dir/plugins" \
-    "${database[@]}" ${leave_out[@]+"${leave_out[@]}"} || checked=$?
+    ${look[@]+"${look[@]}"} "${database[@]}" ${leave_out[@]+"${leave_out[@]}"} || checked=$?
   if [ "$checked" != 0 ]; then
     unfinished= # the message below says what to do
     {
@@ -556,10 +564,10 @@ to_disk # all of the new version, before the launcher says so
 write_launcher "$new"
 unfinished=
 if [ "$service" = no ]; then
-printf '\nInstalled. Start/restart: %q start\n' "$install_dir/crewhub"
+printf '\nInstalled. Start/restart: %q start%s\n' "$install_dir/crewhub" "${damaged[*]+ --migrate-damaged}"
 printf 'Stop with Ctrl+C. This runs the browser app; host agents and background services are separate.\n'
 fi
 cleanup
 trap - EXIT
-if [ "$service" = yes ]; then exec "$install_dir/crewhub" service install; fi
-if [ "$start" = yes ]; then exec "$install_dir/crewhub" start; fi
+if [ "$service" = yes ]; then exec "$install_dir/crewhub" service install ${damaged[@]+"${damaged[@]}"}; fi
+if [ "$start" = yes ]; then exec "$install_dir/crewhub" start ${damaged[@]+"${damaged[@]}"}; fi
