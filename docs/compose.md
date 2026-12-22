@@ -176,8 +176,8 @@ API then makes no copy, and its log says so at every start.
    ```
 
 3. **Only when the version you had refuses the database** ("made by a newer version"), or when the new
-   version has already run: put a copy back. The log lists them with their times; after a good start
-   they are called `kept-...`. Take the **oldest copy that was made after you last used the
+   version has already run: put a copy back. They are in `state/backup`, with their time (UTC) in the
+   name; after a good start they are called `kept-...`. Take the **oldest copy that was made after you last used the
    version you go back to**. Is there none, then the update changed nothing and there is nothing to
    put back. What you did after the time of the copy is then gone.
 

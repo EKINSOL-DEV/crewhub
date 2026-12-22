@@ -188,8 +188,9 @@ database first and checks the copy. That happens at the first start, before the 
 
 - **Where:** `data/state/backup/before-<n>-migration-<from>-to-<to>-<time>.db`, or
   `before-<n>-plugins-at-<version>-<time>.db`. It holds the database, not the uploaded
-  files. The copies of an update that has not ended are one set. When the new version has started, they get the name `kept-...`; the last two sets stay. Until
-  then the first copy never goes, however often a start fails.
+  files. The copies of an update that has not ended are one set. When the new version has started,
+  they get the name `kept-...`; the last two sets stay. Until then the first copy never goes,
+  however often a start fails.
 - **The installer asks before it changes anything** whether there is room (twice the database, plus
   700 MB for itself and the migration) and whether the database is whole. If not, it stops. The
   installed program and your data are as they were; go back or go on as described above.
@@ -202,8 +203,8 @@ yourself when you no longer need it.
 
 **If the first start still refuses,** because the disk filled up after the check or because a
 migration failed, the new program is already installed. With the macOS service, first run
-`crewhub service stop`: otherwise it tries again and again, with a copy each time. Then make room and
-start again, or go back:
+`crewhub service stop`: otherwise it tries again and again. Then make room and start again, or go
+back:
 
 ```sh
 git -C ~/.local/share/crewhub-source/source checkout <the commit you had>
