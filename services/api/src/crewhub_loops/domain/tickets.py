@@ -35,7 +35,6 @@ from crewhub_loops.domain.features import MILESTONES, require_feature
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID, resolve_labels, ticket_label_rows
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.routing import (
-    Party,
     extract_mention_handles,
     route_assignment,
     route_ticket_created,
@@ -353,16 +352,6 @@ def _creation_effects(
     return actions, tuple(entries), own
 
 
-def require_may_change_ready(project: sqlite3.Row, actor: Party | None) -> None:
-    """An explicit change of the Ready label needs a person or the designated project lead."""
-    if actor is None or not (
-        actor.kind == "user" or (actor.kind == "agent" and actor.id == project["lead_id"])
-    ):
-        raise ApiError(
-            "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
-        )
-
-
 def create_ticket_in_tx(
     tx: Tx,
     *,
@@ -419,10 +408,6 @@ def create_ticket_in_tx(
     require_assignable(tx, waiting_on_id, "waitingOnId")
     require_human_party_in_tutorial(tx, project_row, assignee_id, "assigneeId")
     require_human_party_in_tutorial(tx, project_row, waiting_on_id, "waitingOnId")
-    if waiting_on_id is not None and status != "done":
-        from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
-
-        waits.check_initial_wait(tx, actor_id, str(project_row["id"]), assignee_id, waiting_on_id)
     labels = resolve_labels(tx, str(project_row["id"]), label_ids)
     parent_row: sqlite3.Row | None = None
     if parent is not None:
@@ -459,10 +444,6 @@ def create_ticket_in_tx(
         has_template=template is not None,
         has_wait=waiting_on_id is not None,
     )
-    if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
-        actor = load_party(tx, actor_id)
-        if not creation.feature_seed(actor.kind if actor else None):
-            require_may_change_ready(project_row, actor)
     sub_number: int | None = None
     if (
         parent_row is not None
@@ -809,7 +790,7 @@ def update_ticket(
         _check_title(str(changes["title"]))
     with write_tx(db, bus) as tx, judged_last(check_typed):
         ticket = get_ticket(tx, ref)
-        project_row = require_active_project(tx, str(ticket["project_id"]))
+        require_active_project(tx, str(ticket["project_id"]))
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         ticket_id = str(ticket["id"])
@@ -905,8 +886,6 @@ def update_ticket(
                         "tutorial_locked", "A tutorial ticket keeps its smoke and tutorial labels"
                     )
             changed_ids = wanted_ids ^ {str(r["id"]) for r in current}
-            if AWAITING_DEPLOY_ID in changed_ids:
-                require_may_change_ready(project_row, load_party(tx, actor_id))
             if changed_ids:
                 label_change = wanted
                 history.append(

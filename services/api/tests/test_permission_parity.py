@@ -4081,10 +4081,18 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
 }
 
 
+# These fields follow the ceiling of the form that carries them, not the ceiling of the
+# dedicated action: whoever may create or edit the ticket may set them there.
+FORM_CEILING = {
+    "ticket.mark_ready:creation-label": "ticket.create",
+    "ticket.mark_ready:generic-patch-label": "ticket.set_fields",
+    "ticket.set_wait:creation-person-wait": "ticket.create",
+}
+
+
 def variant_roads(name: str) -> set[Road]:
     action = name.split(":")[0]
-    # Ready is a field on the create and edit forms. Judge it against the Ready
-    # ceiling while exercising the actual form, separate from the dedicated POST.
+    # Exercise the actual form, separate from the dedicated request.
     if name in ("ticket.mark_ready:creation-label", "ticket.set_wait:creation-person-wait"):
         return set(declared_roads("ticket.create"))
     if name == "ticket.mark_ready:generic-patch-label":
@@ -4153,12 +4161,14 @@ def test_a_second_branch_on_the_same_road(world: World, name: str, branch: str, 
 def check_variant(world: World, name: str, road: Road, kind: str, run: VariantProbe) -> None:
     assert world.mode == "log"
     action = name.split(":")[0]
+    ceiling = FORM_CEILING.get(name, action)
     seen = []
     for who, state in requests_of(action, kind):
         response = run(world, who, state, road)
         assert sent_road(world.client.app, response) == road
-        seen.append(classify(response, action, kind, road, variant=name))
-    assert observed_letter(seen[:-1] or seen, seen[-1], META[action]) == letter(action, kind), seen
+        seen.append(classify(response, ceiling, kind, road, variant=name))
+    expected = letter(ceiling, kind)
+    assert observed_letter(seen[:-1] or seen, seen[-1], META[ceiling]) == expected, seen
 
 
 def variants_complete(pending: set[str], cells: list[VariantCase], extras: list[ExtraCase]) -> bool:

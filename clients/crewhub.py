@@ -1646,6 +1646,8 @@ def subtask_error(exc: CliError, parent: str, adding: bool = True) -> CliError |
         "parent_closed": f"{parent} is Done or archived: it takes no new subtask",
         "carrier_ticket": f"{parent} is a release's carrier ticket: it has no subtasks",
     }.get(code)
+    if code == "forbidden" and "may add subtasks" not in str(exc):
+        return None  # refused for another reason than who may add subtasks: the server's own words
     return None if words is None else CliError(words, EXIT_ERROR, exc.detail, exc.status)
 
 
