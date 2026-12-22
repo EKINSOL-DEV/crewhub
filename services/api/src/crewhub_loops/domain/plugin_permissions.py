@@ -284,16 +284,12 @@ def check_switch(
             raise ApiError("forbidden", f"Plugin {plugin} needs active project access")
         policy.review(app, tx, project_id)
         return
+    item = _installed(app, plugin)
     if not disabling:
         return
-    item = _installed(app, plugin)
     policy = item.permission_policy
     if policy is None or policy.before_disable is None:
         return
-    check = policy.checks.get((plugin, policy.before_disable))
-    if not callable(check):
-        raise ApiError("conflict", f"Plugin {plugin} is missing a switch-off check")
-
     # A stale review has no authority to run code or veto removal of access.
     # An authorized, current veto still has to answer explicitly.
     if (
@@ -310,6 +306,8 @@ def check_switch(
             raise
         log.warning("Plugin %s expired approval skipped during switch-off", plugin)
         return
+    # Only a still-authorized guard is mandatory. Review checks that it is callable.
+    check = policy.checks[plugin, policy.before_disable]
     change = Change(plugin, policy.plugin.channel, project_id, "plugin.switch", None)
     try:
         accepted = check(change)

@@ -477,3 +477,83 @@ def test_an_unauthorized_writer_cannot_see_plugin_availability(app: AppState) ->
         checked_write(app, MEMBER, "pr_2", "unknown", action=RULE.action, status="review"),
     ):
         pytest.fail("A missing project right admitted a write")
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+@pytest.mark.parametrize("reason", ["discarded", "former admin", "owner changed", "inactive"])
+def test_a_missing_guard_blocks_only_while_authorized(
+    app: AppState, route: str, reason: str
+) -> None:
+    request = replace(_install(app), permissions=(), before_disable="working")
+    item = app.services["plugins"].get("demo")
+    item.permission_policy = PluginPolicy(
+        request.plugin,
+        (),
+        {},
+        {"pr_1": (Approval(app, ADMIN, request), GuardConsent(app, OWNER, request))},
+        before_disable="working",
+    )
+    with pytest.raises(ApiError, match="switched by someone else"):
+        _switch(app, route, False, 0, OWNER)
+    with pytest.raises(ApiError, match="Plugin demo is missing a check"):
+        _switch(app, route, False, 1, OWNER)
+    assert state_of(app.db, "pr_1", "demo") == (True, 1)
+    if reason == "discarded":
+        loader_state.forget(item.context)
+    elif reason == "former admin":
+        with app.db.write() as conn:
+            conn.execute("UPDATE users SET disabled=1 WHERE principal_id='kim'")
+    elif reason == "owner changed":
+        app.settings = Settings.model_construct(owner_user_id=ADMIN.id)
+    else:
+        with app.db.write() as conn:
+            conn.execute("UPDATE global_features SET value='false' WHERE key='roles_enforced'")
+    _switch(app, route, False, 1, OWNER)
+    assert state_of(app.db, "pr_1", "demo") == (False, 2)
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_an_absent_plugin_has_no_switch(app: AppState, route: str, enabled: bool) -> None:
+    _install(app)
+    with pytest.raises(ApiError) as missing:
+        _switch(app, route, enabled, 0, plugin="absent")
+    assert missing.value.code == "not_found"
+    assert state_of(app.db, "pr_1", "absent") == (False, 0)
+
+
+def test_a_body_error_rolls_back_and_a_notification_error_cannot_undo_a_commit(
+    app: AppState, caplog: pytest.LogCaptureFixture
+) -> None:
+    request = _install(app)
+    checks: list[Change] = []
+    notices: list[Change] = []
+
+    def check(change: Change) -> bool:
+        checks.append(change)
+        return True
+
+    def notify(change: Change) -> None:
+        notices.append(change)
+        raise RuntimeError("private notice")
+
+    app.services["plugins"].get("demo").permission_policy = PluginPolicy(
+        request.plugin,
+        request.permissions,
+        {KEY: check},
+        {"pr_1": (Approval(app, ADMIN, request), GuardConsent(app, OWNER, request))},
+        notify=notify,
+    )
+    with (
+        pytest.raises(RuntimeError, match="cancelled"),
+        checked_write(app, MEMBER, "pr_1", "demo", action=RULE.action, status="review") as tx,
+    ):
+        tx.execute("INSERT INTO p_demo_log VALUES ('aborted')")
+        raise RuntimeError("cancelled")
+    assert not checks and not notices and not app.db.query("SELECT * FROM p_demo_log")
+    with checked_write(app, MEMBER, "pr_1", "demo", action=RULE.action, status="review") as tx:
+        tx.execute("INSERT INTO p_demo_log VALUES ('saved')")
+    assert checks == notices and len(notices) == 1
+    assert [r[0] for r in app.db.query("SELECT value FROM p_demo_log")] == ["saved"]
+    assert "Plugin demo notification failed" in caplog.text
+    assert "private notice" not in caplog.text
