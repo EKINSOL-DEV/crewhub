@@ -53,8 +53,21 @@ command = "operator-provided-stdio-alias"
 3. Discover tickets with `list_tickets` using the agreed project slug as `project`. Use `list_projects` only
    if the identity allows it. A reader can read tickets in a member project without access to the project list.
 4. Call `show_ticket` and `ticket_comments` with the same known shared ticket key as `ref`. Check the project,
-   ticket, version and a known ordinary comment against the shared instance. Pick a short thread because
-   `ticket_comments` returns the first page and readers may see fewer comments.
+   ticket, version and a known ordinary comment against the shared instance. Readers may see fewer comments.
+
+### Read all visible comments
+
+Start with `ticket_comments` and the ticket's `ref`. Each call makes one request. The API selects the oldest
+root threads first and includes their visible replies. The optional `limit` counts root threads (1–100,
+default 50), so a page can contain more comments than the limit.
+
+For each next page, send the same `ref` and copy the previous page's `nextCursor` unchanged into `cursor`.
+Stop when `nextCursor` is null. A page may be empty after visibility filtering and still have a next page.
+`remainingThreads` can be zero throughout this ordering.
+
+If MCP marks the result as cut, retry that page with a smaller `limit` and the same input cursor.
+For the first page, keep omitting `cursor`. If even one thread exceeds the result size limit,
+report that the read is incomplete.
 
 ### Writes and failures
 
