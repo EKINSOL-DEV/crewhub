@@ -476,6 +476,58 @@ def test_late_timer_leaves_the_batch_to_the_shutdown_coordinator(db, batch, monk
 
 
 @pytest.fixture
+def reads(db):
+    with db.exclusive("test table") as conn:
+        conn.execute(
+            "CREATE TABLE reader_reads (ts, agent_id, fingerprint, method, route, project,"
+            " status, minute, hits)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX once ON reader_reads"
+            " (agent_id, fingerprint, method, route, status, minute) WHERE minute IS NOT NULL"
+        )
+    return lambda: [row["hits"] for row in db.query("SELECT hits FROM reader_reads")]
+
+
+def stop_in_time(db):
+    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=2), safe=True)
+
+
+def test_stop_writes_the_viewer_hits_while_a_job_keeps_the_database(db, batch, reads, caplog):
+    finish = db.workers.reserve()
+    stop_in_time(db)
+    assert reads() == [3]
+    assert caplog.messages == [
+        "Database left open at shutdown because a worker may still be using it"
+    ]
+    assert db.pragma("busy_timeout") == 5000
+    reader_log.flush(db)  # a timer that comes late
+    with db.write() as conn:  # the job goes on
+        conn.execute("INSERT INTO reader_reads (hits) VALUES (1)")
+    finish()
+    assert reads() == [3, 1]
+
+
+@pytest.mark.parametrize("holder", ["log lock", "timer"])
+def test_stop_leaves_a_batch_it_cannot_take_and_says_so(
+    db, batch, reads, monkeypatch, caplog, holder
+):
+    db.workers.reserve()
+    if holder == "timer":
+        batch.clear()
+        monkeypatch.setattr(reader_log, "_writing", {1: 3})
+        stop_in_time(db)
+    else:
+        with reader_log._lock:
+            stop_in_time(db)
+        assert batch
+    reason = "3 pending hits" if holder == "timer" else "batch busy"
+    assert f"Shutdown skipped the final viewer log flush ({reason})" in caplog.messages
+    assert reads() == []
+    assert db.pragma("busy_timeout") == 5000
+
+
+@pytest.fixture
 def upload(db, monkeypatch):
     service = uploads.UploadService.__new__(uploads.UploadService)
     service.db = db
