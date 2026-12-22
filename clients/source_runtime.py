@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -86,30 +88,33 @@ def read_config(path: Path) -> tuple[str, int]:
 
 
 def copy_database(root: Path) -> None:
-    """A checked copy of the database beside `data/state`, before a half update may change it."""
-    database = root / "data/state/crewhub.db"
+    """A checked copy of the database beside `data/state`, before a half update may change it.
+    The function comes from `source/`: the installed program can be incomplete now."""
+    database, folder = root / "data/state/crewhub.db", root / "data"
     if not database.exists():
         return
-    copy = root / "data" / time.strftime("crewhub-before-%Y%m%d-%H%M%S.db")
-    made = False
+    path = root / "source/services/api/src/crewhub_loops/checked_copy.py"
+    spec = importlib.util.spec_from_file_location("checked_copy", path)
+    checked_copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checked_copy)
+    copy = folder / time.strftime("crewhub-before-%Y%m%d-%H%M%S.db")
+    held = os.open(folder, os.O_RDONLY)
     try:
-        copy.touch(mode=0o600, exist_ok=False)
-        made = True
-        source, target = sqlite3.connect(database), sqlite3.connect(copy)
-        try:
-            source.backup(target)
-            target.execute("PRAGMA journal_mode = DELETE")
-            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise sqlite3.DatabaseError("the copy is damaged")
-        finally:
-            source.close()
-            target.close()
-    except (OSError, sqlite3.Error) as exc:
-        if made:
-            copy.unlink(missing_ok=True)  # half a copy must not look like a backup
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one copy at a time
+        if copy.exists():
+            raise FileExistsError(errno.EEXIST, "it exists already; try again")
+        checked_copy.copy(database, copy)
+    except checked_copy.Damaged:
         raise Refused(
-            f"the database could not be copied to {copy}: {exc}. Nothing was started"
+            "the database is damaged, so it was not copied. Nothing was started"
+        ) from None
+    except (checked_copy.CopyFailed, OSError, sqlite3.Error) as exc:
+        why = str(exc) or "the copy is not good, the database itself is"
+        raise Refused(
+            f"the database could not be copied to {copy}: {why}. Nothing was started"
         ) from exc
+    finally:
+        os.close(held)
     print(f"The database is copied to {copy}")
 
 
@@ -162,8 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     after_backup = args.command == "start" and args.after_backup
     if (root / ".install-lock").exists():
         raise Refused(
-            "installation is being rebuilt; wait for the installer to finish "
-            "(if it was cut off, run it again: it says what to do)"
+            "installation is being rebuilt; wait for the installer to finish. If none is "
+            f"running, a power cut left the empty folder {root / '.install-lock'}: remove it"
         )
     if not after_backup:
         refuse_half_update(root, service=args.command == "serve")

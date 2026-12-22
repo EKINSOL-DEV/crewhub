@@ -124,12 +124,33 @@ mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is runni
 cleanup() {
   trap '' HUP INT TERM # a second Ctrl-C must not leave the lock and the downloads behind
   if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp"; fi
-  if [ -n "${downloads:-}" ]; then rm -rf "$downloads"; fi
+  if [ -n "${downloads:-}" ]; then
+    # A read-only folder in the copy of a plugin cannot be removed.
+    if [ -d "$downloads/check/plugins" ]; then chmod -R u+rwX "$downloads/check/plugins" || :; fi
+    rm -rf "$downloads" || :
+  fi
   rmdir "$install_dir/.install-lock"
-  if [ -n "$unfinished" ] && [ -e "$install_dir/crewhub" ]; then
+  if [ -n "$unfinished" ]; then
     printf 'crewhub: the update is not finished. CrewHub refuses to start until this installer has run to its end.\n' >&2 || :
   fi
   trap - HUP INT TERM # the server that starts next must hear them
+}
+# The launcher says what is installed (source_errors.half_updated): a commit, or `unfinished`. An
+# older installer writes no such line. Always a new whole file moved in place: a start may read it.
+write_launcher() {
+  local text='#!/usr/bin/env bash
+# installed: '"$1"'
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd -P)
+exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_runtime.py" --root "$root" "$@"'
+  check_launcher
+  launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX")
+  printf '%s\n' "$text" > "$launcher_tmp"
+  [ "$(cat "$launcher_tmp")" = "$text" ] || fail 'cannot write the launcher'
+  chmod 700 "$launcher_tmp"
+  check_launcher
+  mv -f "$launcher_tmp" "$install_dir/crewhub"
+  launcher_tmp=
 }
 launcher_tmp=
 downloads=
@@ -391,12 +412,14 @@ else
 fi
 export UV_CACHE_DIR="$install_dir/tools/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
-# CL-915: source/ can already be the new version. From here on every start refuses, until the last
-# step records the commit (source_errors.refuse_half_update).
-installed=$(cat "$install_dir/.crewhub-source-install") # a commit; empty after an older installer
-if [ "$installed" != "$(git -C "$install_dir/source" rev-parse HEAD)" ]; then
-  printf 'unfinished\n' > "$install_dir/.crewhub-source-install"
-  unfinished=yes
+# CL-915: source/ can already be the new version. A start sees that when the launcher names the
+# installed commit; one of an older installer names none, so it is marked now.
+new=$(git -C "$install_dir/source" rev-parse HEAD)
+installed=
+if [ -e "$install_dir/crewhub" ]; then
+  installed=$(sed -n 's/^# installed: //p' "$install_dir/crewhub")
+  [ -n "$installed" ] || write_launcher unfinished
+  [ "$installed" = "$new" ] || unfinished=yes
 fi
 # Before anything changes, ask the new version which plugin it would not run. It answers
 # from an environment of its own in the download folder, beside a copy of the plugins: a program
@@ -410,7 +433,6 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
   mkdir "$check_dir"
   if [ -d "$install_dir/source/plugins" ]; then
     cp -RP "$install_dir/source/plugins" "$check_dir/plugins" || fail 'cannot copy the plugins to check them; see the line above. Nothing was changed'
-    chmod -R u+rwX "$check_dir/plugins" # a read-only folder could not be removed at the end
   fi
   (
     cd "$install_dir/source/services/api"
@@ -425,11 +447,9 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
     "${database[@]}" ${leave_out[@]+"${leave_out[@]}"} || checked=$?
   if [ "$checked" != 0 ]; then
     unfinished= # the message below says what to do
-    # The installed program is whole. (Without a recorded commit every start keeps refusing.)
-    if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$installed" > "$install_dir/.crewhub-source-install"; fi
     {
       printf 'crewhub: stopped before the installation. Nothing was changed: not the installed program, not your data.\n'
-      if [ -e "$install_dir/crewhub" ] && [ "$installed" != "$(git -C "$install_dir/source" rev-parse HEAD)" ]; then
+      if [ -e "$install_dir/crewhub" ] && [ "$installed" != "$new" ]; then
         printf 'CrewHub does not start now: source/ is already the new version, and with it the installed one could\n'
         printf 'change your data so that you cannot go back. First do one of these:\n'
         if [[ $installed =~ ^[0-9a-f]{40}$ ]]; then
@@ -489,8 +509,10 @@ export npm_config_audit=false
 export npm_config_update_notifier=false
 export npm_config_fund=false
 printf 'Installing locked dependencies and building the web app…\n'
-printf 'unfinished\n' > "$install_dir/.crewhub-source-install"  # also for a rerun of the same commit
-unfinished=yes
+if [ -e "$install_dir/crewhub" ]; then # also for a rerun of the same commit
+  write_launcher unfinished
+  unfinished=yes
+fi
 (
   cd "$install_dir/source/services/api"
   # Install wheels first, including the build backend from uv.lock.
@@ -502,19 +524,7 @@ unfinished=yes
 ( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts --no-audit --no-fund; npm run build )
 python_bin=$install_dir/source/services/api/.venv/bin/python
 "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
-check_launcher
-launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX")
-cat > "$launcher_tmp" <<'LAUNCHER'
-#!/usr/bin/env bash
-set -euo pipefail
-root=$(cd "$(dirname "$0")" && pwd -P)
-exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_runtime.py" --root "$root" "$@"
-LAUNCHER
-chmod 700 "$launcher_tmp"
-check_launcher
-mv -f "$launcher_tmp" "$install_dir/crewhub"
-launcher_tmp=
-git -C "$install_dir/source" rev-parse HEAD > "$install_dir/.crewhub-source-install"
+write_launcher "$new"
 unfinished=
 if [ "$service" = no ]; then
 printf '\nInstalled. Start/restart: "%s/crewhub" start\n' "$install_dir"

@@ -152,8 +152,8 @@ remove that **empty directory only after checking no installer is running**.
 
 Re-running does **not** update Git or switch versions. For an intentional
 update, stop the app and back up as below. On the default `develop` branch,
-run `git -C ~/.local/share/crewhub-source/source pull --ff-only` and rerun the
-installer. An installation pinned with `--commit` uses a detached checkout.
+run `git -C ~/.local/share/crewhub-source/source pull --ff-only` and then
+`bash ~/.local/share/crewhub-source/source/scripts/install-source.sh`. An installation pinned with `--commit` uses a detached checkout.
 Fetch and check out the new reviewed commit explicitly, then rerun the installer
 with its full SHA. Schema migrations may prevent downgrades. To roll back,
 restore a matching backup and source version together.
@@ -182,8 +182,14 @@ If you went back on the `develop` branch, run
 
 You closed the terminal, the network went away or the disk was full. CrewHub then does
 not start, also not at the next login on macOS, and it does not open your data. **Run the
-installer again**; the message shows the command. Only `start`, `serve`, `users` and
-`setup-code` refuse; stopping or removing the macOS service still works.
+installer again**; the message shows the command. Do the same when `crewhub` does nothing
+at all: its file can then be empty. Only `start`, `serve`, `users` and `setup-code`
+refuse; stopping or removing the macOS service still works.
+
+Update with the installer in `source/scripts/`, not with a file you saved earlier. If an
+update with an older saved installer is cut off, CrewHub may start with a mix of the old
+and the new version and change your database without a copy. Do not start it and do not
+check out another version: first run the installer in `source/scripts/` to its end.
 
 If the installer cannot run now, this copies the database first and then tries to start
 what is there:
@@ -195,7 +201,8 @@ what is there:
 It can still fail, because the program itself may be incomplete. If it starts, the
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
-database, not the uploaded files. To go back to it:
+database, not the uploaded files. Every try makes one more copy; the oldest is from
+before the update. To go back to it:
 
 1. Stop CrewHub.
 2. Check out the earlier commit in `source/` and run the installer of that version.

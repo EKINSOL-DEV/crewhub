@@ -33,7 +33,7 @@ SPEC = importlib.util.spec_from_file_location(
 runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
 
-from source_errors import refuse_half_update  # noqa: E402 - beside the runtime
+from source_errors import LAUNCHER_END, half_updated, refuse_half_update  # noqa: E402 - beside the runtime
 
 
 class ReplacedProcess(Exception):
@@ -205,17 +205,15 @@ class RuntimeTests(unittest.TestCase):
         ):
             self.call("start")
 
-    def half_updated(self, mark, head="ref: refs/heads/develop", branch=""):
-        """The installation with this mark, and a launcher older than the mark."""
+    def half_updated(self, line, head="ref: refs/heads/develop", branch=""):
+        """The installation with this line in its launcher, and `source/` on this commit."""
         git = self.root / "source/.git"
         (git / "refs/heads").mkdir(parents=True, exist_ok=True)
         (git / "HEAD").write_text(head + "\n")
         (git / "refs/heads/develop").write_text(branch + "\n")
-        path, launcher = self.root / ".crewhub-source-install", self.root / "crewhub"
-        path.write_text(mark)
-        launcher.touch()
-        os.utime(launcher, ns=(1, path.stat().st_mtime_ns - 1))
-        return path, launcher
+        launcher = self.root / "crewhub"
+        launcher.write_text(f"#!/usr/bin/env bash\n{line}\nexec python {LAUNCHER_END}")
+        return launcher
 
     def outcome(self, *args):
         """How a command ends: refused, or it got as far as running something."""
@@ -236,33 +234,50 @@ class RuntimeTests(unittest.TestCase):
         self.built_web()
         old, new = "1" * 40, "2" * 40
         commands = (["start"], ["serve"], ["setup-code"], ["users", "list"])
-        for state in (["unfinished\n"], [old, new], [old, "ref: refs/heads/develop", new]):
-            self.half_updated(*state)
+        states = {
+            "cut off": lambda: self.half_updated("# installed: unfinished"),
+            "not begun": lambda: self.half_updated(f"# installed: {old}", new),
+            "a branch": lambda: self.half_updated(f"# installed: {old}", branch=new),
+            "after git gc": lambda: self.half_updated(f"# installed: {old}", "ref: refs/heads/gone"),
+            "empty launcher": lambda: self.half_updated("").write_text(""),
+            "half a launcher": lambda: self.half_updated("").write_text("#!/usr/bin/env bash\nexec"),
+        }
+        for name, state in states.items():
+            state()
+            (self.root / "source/.git/packed-refs").write_text(f"# x\n{new} refs/heads/gone\n")
             for command in commands:
                 said = self.outcome(*command)
+                self.assertIn("stopped halfway", said, name)
                 self.assertIn(f'install-source.sh" --dir "{self.root}"', said)
+                self.assertEqual('service stop && bash "' in said, command == ["serve"])
                 self.assertEqual("--service" in said, command == ["serve"])
-            with self.assertRaisesRegex(runtime.Refused, "stopped halfway"):
+            with self.assertRaisesRegex(runtime.Refused, "service stop && bash"):
                 refuse_half_update(self.root, service=True)
 
-    def test_a_mark_that_stays_behind_never_blocks_a_start(self):
+    def test_a_whole_installation_is_never_blocked(self):
         self.built_web()
         old, new = "1" * 40, "2" * 40
-        whole = (["", new], [old, old], [old, "ref: refs/heads/develop", old], ["odd", new])
-        for state in (*whole, [old, "ref: refs/heads/develop"], [old, "ref: refs/tags/x"]):
-            self.half_updated(*state)
+        for state in (
+            ["", new],  # an older installer finished: it writes no such line
+            [f"# installed: {old}", old],
+            [f"# installed: {old}", "ref: refs/heads/develop", old],
+            [f"# installed: {old}", "ref: refs/heads/unknown"],
+            ["# installed: odd", new],
+        ):
+            launcher = self.half_updated(*state)
             self.assertEqual(self.outcome("start"), "ran", state)
-        mark, launcher = self.half_updated("unfinished\n")
-        os.utime(launcher, ns=(1, mark.stat().st_mtime_ns + 1))  # an older installer finished
-        self.assertEqual(self.outcome("start"), "ran")
-        mark.unlink()
+        launcher.unlink()  # run by hand
         self.assertEqual(self.outcome("start"), "ran")
 
     def test_the_way_out_copies_the_database_before_anything_runs(self):
         self.built_web()
-        self.half_updated("unfinished\n")
+        self.half_updated("# installed: unfinished")
         folder = self.root / "data/state"
         folder.mkdir(parents=True)
+        package = self.root / "source/services/api/src/crewhub_loops"
+        package.mkdir(parents=True)
+        shutil.copy(REPO / "services/api/src/crewhub_loops/checked_copy.py", package)
+        (self.root / "data/.copy-in-progress.tmp").write_text("cut off in an earlier try")
         with contextlib.closing(sqlite3.connect(folder / "crewhub.db")) as db:
             db.execute("CREATE TABLE words (word)")
             db.execute("INSERT INTO words VALUES ('mine')")
@@ -276,7 +291,8 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT word FROM words").fetchall(), [("mine",)])
         copy.unlink()
         (folder / "crewhub.db").write_text("not a database, and long enough to be read" * 30)
-        self.assertIn("could not be copied", self.outcome("start", "--after-backup"))
+        self.assertIn("not a database. Nothing", self.outcome("start", "--after-backup"))
+        self.assertEqual(list((self.root / "data").glob(".copy-in-progress*")), [])
         self.assertEqual(list((self.root / "data").glob("crewhub-before-*")), [])
 
     def test_missing_build_does_not_rotate_setup_code(self):
@@ -789,8 +805,7 @@ else:
                 continue
             stat = path.lstat()
             content = path.readlink() if path.is_symlink() else path.is_file() and path.read_bytes()
-            mark = path.name == ".crewhub-source-install"  # put back: its content counts
-            changed = None if path.is_dir() or mark else stat.st_mtime_ns
+            changed = None if path.is_dir() else stat.st_mtime_ns
             found[str(name)] = (stat.st_mode, stat.st_ino, changed, content)
         return found
 
@@ -829,27 +844,61 @@ else:
         said = refused()
         self.assertIn("CrewHub does not start now", said)
         self.assertIn(back, said)
-        mark = self.install / ".crewhub-source-install"
-        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked
+        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked: no network
         failed = self.run_install()
         self.assertEqual(failed.returncode, 15, failed.stderr)
         self.assertIn("nothing is changed yet", failed.stdout)
         self.assertIn("the update is not finished", failed.stderr)
-        self.assertEqual(mark.read_text(), "unfinished\n")  # source/ is the new version already
+        self.assertEqual(self.installed(), old)  # so the way back needs no network either
         del self.env["TEST_FAIL_UV_STEP"]
-        self.assertIn("then rerun the installer. This lists them", refused())
-        mark.write_text("")  # made by an older installer: no commit to go by
-        before = self.everything()
-        done = self.run_install()
+        launcher = self.install / "crewhub"
+        launcher.write_text(launcher.read_text().replace(f"# installed: {old}\n", ""))
+        done = self.run_install()  # after an older installer: no commit to go by
         self.assertIn("then start as usual. This lists them", done.stderr)
-        self.assertEqual(mark.read_text(), "unfinished\n")
-        mark.write_text("")
-        self.assertEqual(self.everything(), before)
+        self.assertEqual(self.installed(), "unfinished")
+        self.assertIn("then rerun the installer. This lists them", refused())
         self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
-        self.assertEqual(mark.read_text().strip(), "2" * 40)
+        self.assertEqual(self.installed(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
         self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
-        self.assertEqual(mark.read_text(), "unfinished\n")
+        self.assertEqual(self.installed(), "unfinished")
+
+    def installed(self):
+        """The line of the launcher, or None."""
+        found = re.search("^# installed: (.*)$", (self.install / "crewhub").read_text(), re.M)
+        return found and found[1]
+
+    def test_an_older_installer_after_a_new_one(self):
+        """CL-915. It writes no line: what it finished starts, what it left halfway does not."""
+        old, new = "1" * 40, "2" * 40
+        git = self.install / "source/.git"
+        older = self.root / "older.sh"
+        text = self.installer.read_text()
+        older.write_text(text.replace("\n# installed: '\"$1\"'\n", "\n").replace("write_launcher unfinished", ":"))
+
+        def run(commit, script=None, **env):
+            self.env["TEST_GIT_HEAD"] = commit
+            newer, self.installer = self.installer, script or self.installer
+            self.env.update(env)
+            try:
+                done = self.run_install()
+            finally:
+                self.installer = newer
+                for name in env:
+                    del self.env[name]
+            (git / "HEAD").write_text(commit + "\n")
+            return done.returncode, half_updated(self.install)
+
+        self.assertEqual(run(old), (0, False))
+        self.assertEqual(run(new, older), (0, False))
+        self.assertEqual(run(old), (0, False))
+        failed, refuses = run(new, older, TEST_FAIL_BUILD="1")
+        self.assertTrue(failed and refuses)
+        failed, refuses = run(new, TEST_FAIL_BUILD="1")
+        self.assertTrue(failed and refuses)
+        shutil.copytree(self.install, self.root / "copy", copy_function=shutil.copyfile)
+        self.assertTrue(half_updated(self.root / "copy"))  # a copy without the times of the files
+        self.assertEqual(run(new, older), (0, False))
 
     def test_a_plugin_that_cannot_be_copied_or_removed_does_not_spoil_the_installation(self):
         """CL-915: a read-only folder left the lock behind, and CrewHub never started again."""
@@ -866,7 +915,8 @@ else:
         done = self.run_install()
         self.assertEqual(done.returncode, 0, done.stderr)
         (plugin / "plugin.py").chmod(0)
-        done = self.run_install()
+        (source / "plugins/other").mkdir()
+        done = self.run_install()  # `cp` stops before the end, and the cleanup still removes all
         self.assertEqual(done.returncode, 1)
         self.assertIn("cannot copy the plugins to check them", done.stderr)
         self.assertFalse((self.install / ".install-lock").exists())
@@ -1181,7 +1231,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "0d423a1e52d77f08a9fd5bbabe5d6e41d23b7e45e6bb7bbf326ce6e1a202d05b",
+            "308c63a4b879bdf31ab195008c9313c4cd3aca5bf9351cee636ee721e78affcc",
         )
 
 

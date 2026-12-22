@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
 import source_runtime as runtime
 import source_service as service
+from source_errors import LAUNCHER_END
 
 
 class OwnershipTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class OwnershipTests(unittest.TestCase):
     def setUp(self):
         self.root = MagicMock()
         (self.root / ".install-lock").exists.return_value = False
-        self.root.__truediv__.return_value.read_text.return_value = ""  # no half update
+        self.root.__truediv__.return_value.read_text.return_value = LAUNCHER_END  # whole
         self.s = service.Service.__new__(service.Service)
         self.make = Mock(return_value=self.s)
         self.events = []

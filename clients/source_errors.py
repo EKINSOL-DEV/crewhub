@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 
@@ -11,46 +12,52 @@ class Refused(Exception):
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
+LAUNCHER_END = 'source_runtime.py" --root "$root" "$@"\n'  # of every installer so far
 
 
 def source_commit(root: Path) -> str | None:
     """The commit `source/` stands on, or None when its files do not say it plainly."""
     git = root / "source/.git"
     head = (git / "HEAD").read_text(encoding="utf-8").strip()
-    if head.startswith("ref: refs/heads/"):
-        head = (git / head.removeprefix("ref: ")).read_text(encoding="utf-8").strip()
+    if head.startswith("ref: "):
+        ref = head.removeprefix("ref: ")
+        try:
+            head = (git / ref).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:  # `git gc` puts the branches together in one file
+            packed = (git / "packed-refs").read_text(encoding="utf-8")
+            head = next((x[:40] for x in packed.splitlines() if x[41:] == ref), "")
     return head if COMMIT.fullmatch(head) else None
 
 
 def half_updated(root: Path) -> bool:
-    """CL-915. The installer writes `unfinished` before it changes anything, and the installed
-    commit as its very last step. Half updated is: that word, or a `source/` that stands on another
-    commit than the installed one. Whatever cannot be read counts as whole: only a sure sign blocks.
+    """CL-915. The launcher says what is installed: `unfinished` from before the first change until
+    the end, or a commit, which must be the one of `source/`. Without that line an older installer
+    finished, if the launcher is whole. What cannot be read never blocks: only a sure sign does.
     """
-    mark, launcher = root / ".crewhub-source-install", root / "crewhub"
     try:
-        installed = mark.read_text(encoding="utf-8").strip()
-        if installed == "unfinished":
-            # An older installer does not know the word and leaves it, but every installer ends
-            # with the launcher: a launcher newer than the mark means that one finished.
-            return not (
-                launcher.exists() and launcher.stat().st_mtime_ns > mark.stat().st_mtime_ns
-            )
-        if COMMIT.fullmatch(installed):
-            return source_commit(root) not in (None, installed)
+        launcher = (root / "crewhub").read_text(encoding="utf-8")
+        found = re.search(r"^# installed: (.*)$", launcher, re.MULTILINE)
+        if not found:
+            return not launcher.endswith(LAUNCHER_END)  # empty, or cut off by a full disk
+        if COMMIT.fullmatch(found[1]):
+            return source_commit(root) not in (None, found[1])
+        return found[1] == "unfinished"
     except (OSError, ValueError):
-        pass
-    return False  # empty: made by an older installer
+        return False
 
 
 def refuse_half_update(root: Path, *, service: bool = False) -> None:
     if not half_updated(root):
         return
-    option = " --service" if service else ""
+    stop = option = ""
+    if service:  # launchd keeps it trying, and the installer refuses beside it. Not through the
+        # launcher: that can be the broken part.
+        runner = f'"{sys.executable}" "{root}/source/clients/source_runtime.py" --root "{root}"'
+        stop, option = f"{runner} service stop && ", " --service"
     raise Refused(
         "an update stopped halfway. Nothing was started and your data was not opened. "
         "Run the installer again:\n"
-        f'    bash "{root}/source/scripts/install-source.sh" --dir "{root}"{option}\n'
+        f'    {stop}bash "{root}/source/scripts/install-source.sh" --dir "{root}"{option}\n'
         "If that cannot be done now (no network), this copies the database first and then "
         "tries to start what is there:\n"
         f'    "{root}/crewhub" start --after-backup'
