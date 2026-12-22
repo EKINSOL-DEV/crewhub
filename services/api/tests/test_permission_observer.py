@@ -1,6 +1,7 @@
 """CL-865: the roles shadow. In memory, no file, no process, no waiting."""
 
 import asyncio
+import json
 import sqlite3
 import threading
 from dataclasses import replace
@@ -181,9 +182,9 @@ def test_a_full_queue_drops_and_a_failing_observer_never_touches_the_request() -
     assert not collision(mine, Path("/s/crewhub.db"), Path("/s/write-boundary.db"))
 
 
-def test_a_write_through_the_app_is_stored_by_the_worker() -> None:
-    """CL-923: the whole road of one event, from the request to the stored row. Every step of it
-    swallows its own failure, so an observer that loses each event looks healthy without this."""
+def test_one_event_is_followed_from_the_request_to_the_stored_row() -> None:
+    """CL-923: every step of this road swallows its own failure, so an observer that loses each
+    event looks healthy without this. A hand-made request: no app is started."""
     observer = Observer(path=Path(":memory:"))
     conn = observer._conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.executescript(po._SCHEMA)
@@ -217,6 +218,22 @@ def test_a_write_through_the_app_is_stored_by_the_worker() -> None:
     observer._run()  # the worker's own loop, in this thread: no thread is started
     assert stored == [("ag_1", "POST /api/tickets", "allowed", 1)]  # several actions: the road
     assert observer.health()["written"] == 1 and observer.health()["droppedFailed"] == 0
+
+
+def test_the_stored_counts_become_an_answer_the_route_can_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CL-923: `read_observed` past `is_file`: no app of a test has the file on disk any more, so
+    `test_every_get_route.py` gets the empty answer."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.executescript(po._SCHEMA)
+    row = Judged("2026-12-18", "p", "a", "agent", "x", "allowed", "deny", "deny", "none", "bad")
+    write_row(conn, row, Counts(0, 0))
+    monkeypatch.setattr(po.sqlite3, "connect", lambda *a, **k: conn)
+    body = po.read_observed(Path(__file__), "2026-12-18", None)  # any file that exists
+    assert "readFailed" not in body
+    sent = json.loads(json.dumps(body))
+    assert [r["writes"] for r in sent["perProject"]] == [1] and len(sent["findings"]) == 1
 
 
 @pytest.mark.parametrize("project", [1, None])

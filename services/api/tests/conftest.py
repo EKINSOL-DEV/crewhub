@@ -839,7 +839,7 @@ def _memory_record_open(self: Any) -> sqlite3.Connection:
 
 
 # CL-923: the permission observer opens its own WAL file at every app start and checkpoints it at every stop, as the record above did. It keeps its worker, its schema and its
-# state, on an in-memory connection (`GET /api/permissions/observed` finds no file then and answers with no counts). `_REAL_RECORD_MODULES` keep this file too:
+# state, on an in-memory connection (`GET /api/permissions/observed` finds no file then and answers with no counts: test_permission_observer.py reads a filled one). `_REAL_RECORD_MODULES` keep this file too:
 # test_write_boundary.py counts the descriptors a whole app run leaves open, with both files in use.
 def _memory_observer_open(self: Any) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
