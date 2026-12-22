@@ -65,9 +65,19 @@ For each next page, send the same `ref` and copy the previous page's `nextCursor
 Stop when `nextCursor` is null. A page may be empty after visibility filtering and still have a next page.
 `remainingThreads` can be zero throughout this ordering.
 
-If MCP marks the result as cut, retry that page with a smaller `limit` and the same input cursor.
-For the first page, keep omitting `cursor`. If even one thread exceeds the result size limit,
-report that the read is incomplete.
+If MCP marks a page as cut, retry with `limit` set to 1. Keep the same `ref` and input `cursor` throughout
+that page. For the first page, keep omitting `cursor`.
+
+If one thread still exceeds 256 KiB of UTF-8 text, read the JSON text after the data notice. Each chunk
+contains whole visible records in `comments` and has no `structuredContent`. Append the records in order.
+On a partial chunk, pass its `afterComment` unchanged on the next call with `limit` still set to 1.
+Only the final suffix supplies `nextCursor`. That suffix may be empty. Drop `afterComment` before advancing
+to the next page, or stop if `nextCursor` is null.
+
+The client uses `afterComment` locally. It checks the last visible ID again on each fresh request.
+There is no saved snapshot. If visibility or the thread changes, discard the chunks and restart the page.
+Report an incomplete read if a single comment cannot fit, the API response exceeds the 8 MiB transport
+limit or cannot be decoded, or a retry still fails.
 
 ### Writes and failures
 

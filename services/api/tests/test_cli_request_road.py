@@ -292,7 +292,8 @@ def test_ticket_comments_discovery_and_checked_optional_page_arguments(mcp: Any)
     schema = tool["inputSchema"]
     assert schema["required"] == ["ref"] and not schema["additionalProperties"]
     props = schema["properties"]
-    assert set(props) == {"ref", "limit", "cursor"}
+    assert set(props) == {"ref", "limit", "cursor", "afterComment"}
+    assert props["afterComment"]["minLength"] == props["afterComment"]["maxLength"] == 15
     assert props["limit"]["minimum"] == 1 and props["limit"]["maximum"] == 100
     assert props["cursor"]["minLength"] == 1 and props["cursor"]["maxLength"] == 200
     for invalid in (
@@ -305,6 +306,12 @@ def test_ticket_comments_discovery_and_checked_optional_page_arguments(mcp: Any)
         {"cursor": ""},
         {"cursor": "a" * 201},
         {"cursor": "a&order=newest"},
+        {"afterComment": "cm_000000000001"},
+        {"limit": 2, "afterComment": "cm_000000000001"},
+        {"limit": 1, "afterComment": None},
+        {"limit": 1, "afterComment": 42},
+        {"limit": 1, "afterComment": "cm_00000000000I"},
+        {"limit": 1, "afterComment": "cm_000000000001&cursor=x"},
         {"hideGrill": False},
         {"order": "newest"},
     ):
@@ -330,6 +337,180 @@ def test_ticket_comments_oversized_thread_keeps_the_cut_notice_without_advancing
     assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1&cursor=WzUwXQ", None)]
     assert "structuredContent" not in result and result["content"][0]["text"] == mcp.DATA_NOTICE
     assert "[cut:" in result["content"][1]["text"]
+
+
+def visible_comments(n: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": f"cm_{i:012d}",
+            "ticketId": "tk_000000000033",
+            "rootId": "cm_000000000001",
+            "parentId": None if i == 1 else "cm_000000000001",
+            "bodyMarkdown": 'A "line"\n' + "🌘" * 45,
+        }
+        for i in range(1, n + 1)
+    ]
+
+
+@pytest.mark.parametrize("cursor", [None, "WzUwXQ=="])
+@pytest.mark.parametrize("next_cursor", [None, "WzUxXQ"])
+def test_a_long_visible_thread_resumes_one_request_at_a_time_before_the_next_root(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch, cursor: str | None, next_cursor: str | None
+) -> None:
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", 700)
+    rows = visible_comments(7)
+    page = {"nextCursor": next_cursor, "comments": rows, "remainingThreads": 0}
+    fake = Fake(mcp, page)
+    args: dict[str, Any] = {"ref": "CL-314", "limit": 1}
+    path = "/api/tickets/CL-314/comments?limit=1"
+    if cursor:
+        args["cursor"] = cursor
+        path += "&cursor=WzUwXQ%3D%3D"
+    recovered = []
+    for i in range(len(rows)):
+        result = fake.call("ticket_comments", args)
+        assert not result["isError"] and "structuredContent" not in result
+        assert result["content"][0]["text"] == mcp.DATA_NOTICE
+        text = result["content"][1]["text"]
+        assert len(text.encode("utf-8")) <= mcp.RESULT_MAX_CHARS
+        chunk = json.loads(text)
+        assert (
+            chunk["comments"]
+            and chunk["comments"] == rows[len(recovered) : len(recovered) + len(chunk["comments"])]
+        )
+        recovered.extend(chunk["comments"])
+        assert fake.calls == [("GET", path, None)] * (i + 1)
+        if "afterComment" not in chunk:
+            assert "suffix" in chunk["notice"] and chunk["nextCursor"] == next_cursor
+            break
+        assert "[cut:" in chunk["notice"] and "nextCursor" not in chunk
+        assert chunk["afterComment"] == recovered[-1]["id"]
+        args["afterComment"] = chunk["afterComment"]
+    else:
+        pytest.fail("the response did not reach the final suffix")
+    assert len(fake.calls) >= 3 and recovered == rows
+    assert all(
+        "cm_" not in line and "WzU" not in line and "CL-314" not in line for line in fake.lines
+    )
+    if next_cursor:
+        later_id = "cm_000000000008"
+        other = {**rows[0], "id": later_id, "rootId": later_id, "bodyMarkdown": "Next thread"}
+        fake.answer = {"comments": [other], "nextCursor": None}
+        later = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1, "cursor": next_cursor})
+        assert later["structuredContent"] == fake.answer
+        assert fake.calls[-1] == ("GET", path.split("&")[0] + "&cursor=WzUxXQ", None)
+
+
+def test_comment_continuation_rechecks_visible_records_and_never_uses_an_old_copy(mcp: Any) -> None:
+    root, hidden, reply = visible_comments(3)
+    page = {"comments": [root, reply], "nextCursor": None}
+    fake = Fake(mcp, page)
+    args = {"ref": "CL-314", "limit": 1, "afterComment": root["id"]}
+    suffix = fake.call("ticket_comments", args)
+    assert not suffix["isError"] and "structuredContent" not in suffix
+    assert json.loads(suffix["content"][1]["text"])["comments"] == [reply]
+    for visible in ([], [hidden, reply], [root, root, reply], [root, reply, reply]):
+        fake.answer = {**page, "comments": visible}
+        result = fake.call("ticket_comments", args)
+        assert result["isError"] and "structuredContent" not in result
+        assert root["id"] not in str(result) and reply["bodyMarkdown"] not in str(result)
+    fake.answer = mcp.ApiRefused("not_found: Ticket not found", 404)
+    denied = fake.call("ticket_comments", args)
+    assert (
+        denied["isError"]
+        and denied["content"][0]["text"] == "not_found: Ticket not found (HTTP 404)"
+    )
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1", None)] * 6
+
+
+def test_comment_continuation_needs_a_consistent_visible_page(mcp: Any) -> None:
+    root, reply = visible_comments(2)
+    page = {"nextCursor": "WzUxXQ", "comments": [root, reply]}
+    fake = Fake(mcp, page)
+    args = {"ref": root["ticketId"], "limit": 1, "cursor": "WzUwXQ", "afterComment": root["id"]}
+    for malformed in (
+        {"comments": [root, reply]},
+        {**page, "nextCursor": args["cursor"]},
+        {**page, "nextCursor": "bad&arg=value"},
+        {**page, "comments": [root, {**reply, "id": "invalid"}]},
+        {**page, "comments": [root, {**reply, "rootId": reply["id"]}]},
+        {**page, "comments": [root, {**reply, "ticketId": "tk_000000000034"}]},
+        {**page, "comments": [{**r, "ticketId": "tk_000000000034"} for r in (root, reply)]},
+        {
+            **page,
+            "comments": [{k: v for k, v in r.items() if k != "rootId"} for r in (root, reply)],
+        },
+        {
+            **page,
+            "comments": [{k: v for k, v in r.items() if k != "ticketId"} for r in (root, reply)],
+        },
+    ):
+        fake.answer = malformed
+        result = fake.call("ticket_comments", args)
+        assert result["isError"] and "structuredContent" not in result
+        assert "nextCursor" not in str(result) and reply["id"] not in str(result)
+
+
+def test_comment_continuation_after_last_visible_reply_without_a_visible_root(mcp: Any) -> None:
+    _, first, last = visible_comments(3)
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [first, last]})
+    for anchor, remaining in ((first, [last]), (last, [])):
+        result = fake.call(
+            "ticket_comments", {"ref": "CL-314", "limit": 1, "afterComment": anchor["id"]}
+        )
+        assert not result["isError"] and "structuredContent" not in result
+        suffix = json.loads(result["content"][1]["text"])
+        assert "suffix" in suffix["notice"] and "afterComment" not in suffix
+        assert suffix["comments"] == remaining and suffix["nextCursor"] == "WzUxXQ"
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments?limit=1", None)] * 2
+
+
+def test_ticket_comments_keep_a_full_page_at_the_utf8_byte_limit(
+    mcp: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = visible_comments(2)
+    page = {"nextCursor": None, "comments": rows}
+    size = len(json.dumps(page, ensure_ascii=False).encode("utf-8"))
+    fake = Fake(mcp, page)
+    args = {"ref": "CL-314", "limit": 1}
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", size)
+    assert fake.call("ticket_comments", args)["structuredContent"] == page
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", size - 1)
+    result = fake.call("ticket_comments", args)
+    assert not result["isError"] and "structuredContent" not in result
+    chunk = json.loads(result["content"][1]["text"])
+    assert "nextCursor" not in chunk and chunk["comments"] == rows[:1]
+    assert chunk["afterComment"] == rows[0]["id"]
+    assert len(fake.calls) == 2
+
+
+def test_a_single_comment_that_cannot_fit_never_advances_or_leaks_a_partial_record(
+    mcp: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", 400)
+    row = {**visible_comments(1)[0], "bodyMarkdown": "private text" * 55}
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": [row]})
+    result = fake.call("ticket_comments", {"ref": "CL-314", "limit": 1})
+    assert result["isError"] and "structuredContent" not in result
+    assert result["content"][0]["text"] == mcp.DATA_NOTICE
+    text = result["content"][1]["text"]
+    assert "[cut:" in text and "comment" in text
+    assert "private text" not in text and "WzUxXQ" not in text and row["id"] not in text
+    assert len(fake.calls) == 1
+
+
+def test_a_cut_multi_root_page_never_offers_its_server_cursor(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp, "RESULT_MAX_CHARS", 400)
+    fake = Fake(mcp, {"nextCursor": "WzUxXQ", "comments": visible_comments(4)})
+    result = fake.call("ticket_comments", {"ref": "CL-314"})
+    assert "structuredContent" not in result and result["content"][0]["text"] == mcp.DATA_NOTICE
+    text = result["content"][1]["text"]
+    assert "[cut:" in text and "limit" in text and "WzUxXQ" not in text
+    assert fake.calls == [("GET", "/api/tickets/CL-314/comments", None)]
 
 
 def test_arguments_are_checked_before_any_request_and_an_api_refusal_is_its_own_sentence(
