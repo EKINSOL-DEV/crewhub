@@ -1568,6 +1568,7 @@ def _clear_upload_rate_limiter(limiter: Any) -> None:
 def _clear_stream_limiter(limiter: Any) -> None:
     limiter.by_principal.clear()
     limiter.total = 0
+    limiter.generations.clear()
 
 
 def _require_idle_database_lock(lock: Any) -> None:
