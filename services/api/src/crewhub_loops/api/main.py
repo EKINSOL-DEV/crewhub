@@ -248,22 +248,27 @@ class _RequestWorkers:
 
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
     # A cancelled request can still own the lock, even on this thread (the lock reenters).
-    acquired = safe and not db.lock_held() and db.lock.acquire(blocking=False)
-    if not acquired or not db.workers.seal_if_idle():
-        if acquired:
-            db.lock.release()
+    if not safe or db.lock_held() or not db.lock.acquire(blocking=False):
         reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=False)
         return
     try:
-        # A prune and a flush can each retry twice at 100 ms. Leave room for both and
-        # disable SQLite's own busy wait on this connection which is about to be closed.
+        # Two decisions: a job that can still run keeps the database open, but the free lock is
+        # enough to write the log now. That job finds the connection's busy wait as it was.
+        idle = bool(db.workers.seal_if_idle())
+        # The flush can retry twice at 100 ms. Leave room for that and for the write, and
+        # disable SQLite's own busy wait meanwhile.
         if clock.remaining() > 0.45:
-            db.pragma("busy_timeout = 0")
-            reader_log.flush(db, force=True)
+            busy_timeout = None if idle else db.pragma("busy_timeout")
+            try:
+                db.pragma("busy_timeout = 0")
+                reader_log.flush(db, force=True)
+            finally:
+                if busy_timeout is not None:
+                    db.pragma(f"busy_timeout = {busy_timeout}")
         else:
             reader_log.warn_unflushed()
-        db.close_if_idle(workers_stopped=True)
+        db.close_if_idle(workers_stopped=idle)
     finally:
         db.lock.release()
 

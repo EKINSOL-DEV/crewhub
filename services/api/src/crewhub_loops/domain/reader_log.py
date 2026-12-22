@@ -45,6 +45,7 @@ def record(
     try:
         finish = db.workers.reserve()
     except WorkersClosedError:
+        log.warning("Reader read log: a row was not written because the server is stopping")
         return
     try:
         if aggregate:
@@ -118,6 +119,10 @@ def warn_unflushed() -> None:
         hits = sum(entry[0] for entry in _counts.values()) + sum(_writing.values())
     finally:
         _lock.release()
+    _warn_pending(hits)
+
+
+def _warn_pending(hits: int) -> None:
     if hits:
         log.warning(
             "Shutdown skipped the final viewer log flush (%d pending %s)",
@@ -129,10 +134,11 @@ def warn_unflushed() -> None:
 def flush(db: Database, *, force: bool = False) -> None:
     """Write the counted viewer rows in one transaction, at most once a minute (`force`: the
     API's stop). Also the hourly pruning: it runs here whatever the minute guard says, so the
-    retention holds with the watchdog off and only viewer traffic. Never raises; what could not
-    be written is dropped (a lost minute), never kept to grow."""
+    retention holds with the watchdog off and only viewer traffic. Not with `force`: many expired
+    rows would take the stop past its deadline, and the next start prunes anyway. Never raises;
+    what could not be written is dropped (a lost minute), never kept to grow."""
     if force:
-        # The coordinator already excluded all workers and owns the database lock.
+        # The coordinator owns the database lock. Other workers may still be alive.
         _flush(db, force=True)
         return
     try:
@@ -147,22 +153,33 @@ def flush(db: Database, *, force: bool = False) -> None:
 
 def _flush(db: Database, *, force: bool) -> None:
     global _flushed_at, _timer  # noqa: PLW0603
+    if not force:  # no retention at the stop: its time has no bound, and the next start prunes
+        try:
+            _maybe_prune(db)
+        except Exception:  # noqa: BLE001
+            log.exception("reader read log: the retention failed")
+    if not _lock.acquire(blocking=not force):  # the stop never waits: the batch stays, with a line
+        warn_unflushed()
+        return
     try:
-        _maybe_prune(db)
-    except Exception:  # noqa: BLE001
-        log.exception("reader read log: the retention failed")
-    with _lock:
+        if force:
+            # A batch the timer took is the timer's to write: never twice, but it may come too late.
+            _warn_pending(sum(_writing.values()))
         if not _counts:
             return
         if not force and time.monotonic() - _flushed_at < FLUSH_EVERY_S:
             return
         _flushed_at = time.monotonic()
         taken = dict(_counts)
-        _writing[id(taken)] = sum(entry[0] for entry in taken.values())
+        if not force:  # the stop holds the database lock until its batch is written
+            _writing[id(taken)] = sum(entry[0] for entry in taken.values())
         _counts.clear()
         if _timer is not None:
-            _timer.cancel()
+            if not force:  # cancel takes the timer's own lock; a late timer finds nothing to write
+                _timer.cancel()
             _timer = None
+    finally:
+        _lock.release()
     try:
         with db.write() as conn:
             conn.executemany(
@@ -179,8 +196,9 @@ def _flush(db: Database, *, force: bool) -> None:
     except Exception:  # noqa: BLE001
         log.exception("viewer read log: %d counted rows were not written", len(taken))
     finally:
-        with _lock:
-            del _writing[id(taken)]
+        if not force:
+            with _lock:
+                del _writing[id(taken)]
 
 
 def prune(db: Database) -> int:
