@@ -21,6 +21,7 @@ import logging
 import sqlite3
 import unicodedata
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import timedelta
 from typing import Any
 
@@ -771,5 +772,8 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
                 and cause.detail.get("reason") == "key_like"
             ):
                 continue
-            logger.warning("reports: no report for release %s", release_id, exc_info=cause)
+            # The report rolled back cleanly. Keep its contents out of the warning and
+            # keep a failing log handler from aborting publication.
+            with suppress(Exception):
+                logger.warning("reports: no report for release %s", release_id)
         return

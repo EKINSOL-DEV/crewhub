@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import logging
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -10,6 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -17,7 +19,7 @@ import pytest
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import report_archive, reports
+from crewhub_loops.domain import release_actions, report_archive, reports
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.feature_enablement import ReaderContext
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
@@ -34,6 +36,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_context import HookCollector
 from crewhub_loops.plugins.source_scan import internal_references
 from test_hooks_loading import bare
+from test_park_kept_every_writer import draft_release, world
 from test_report_system import _published_release, _report_after, _world
 from world_db import migrated
 
@@ -42,7 +45,7 @@ FEATURE = "release-report"
 HOOK = "compose_release_report"
 PACKAGE = Path(__file__).resolve().parents[3] / "plugins" / FEATURE
 # The package previously exercised offline, now checked against the generated inventory too.
-PACKAGE_SHA256 = "40c870432a21558d9f10e130465779270bd0d6106808654b6fc40436bea42a51"
+PACKAGE_SHA256 = "d3cad02647fae5cf5fa65248ef3c96543fe9be7420d1c6e2b54d199ae731c690"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +85,21 @@ def registration(entry: ModuleType) -> Registration:
     return Registration(FEATURE, (implementation,))
 
 
+def test_the_package_requires_an_api_that_admits_the_report_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2.4 declared the hook and views. The package could first register it in 2.5.
+    monkeypatch.setattr(loader, "HOOK_API_VERSION", "2.4.0")
+    with pytest.raises(PluginError) as refused:
+        loader.read_manifest(PACKAGE)
+    assert (refused.value.reason, refused.value.plugin) == ("invalid_manifest", FEATURE)
+    monkeypatch.setattr(loader, "HOOK_API_VERSION", "2.5.0")
+    assert loader.read_manifest(PACKAGE).id == FEATURE
+
+
 def test_the_package_only_contributes_the_report_decision():
     manifest = loader.read_manifest(PACKAGE)
-    assert manifest.requires.hooks == ">=2.4.0 <3.0.0"
+    assert manifest.requires.hooks == ">=2.5.0 <3.0.0"
     assert manifest.requires.features == {"releases": ">=1.0.0 <2.0.0"}
     assert not (manifest.commands or manifest.host_tasks or manifest.installation_wide)
     assert not (manifest.hosts or manifest.secrets)
@@ -501,6 +516,63 @@ def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
         (event,) = db.query("SELECT seq FROM events WHERE type = 'report.created'")
         assert (bus.version, bus.last_seq) == (int(published_event) + 1, event["seq"])
         matches_saved(db, release, copy, copy.bullets)
+
+
+@pytest.mark.parametrize("broken_handler", [False, True])
+def test_report_failure_warning_cannot_undo_publication_or_reveal_the_error(
+    monkeypatch: pytest.MonkeyPatch, broken_handler: bool
+) -> None:
+    records: list[logging.LogRecord] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+            if broken_handler:
+                raise OSError("Warning unavailable")
+
+    logger = logging.Logger(__name__)
+    logger.addHandler(Capture())
+    create = reports.create_report_in_tx
+
+    def fail_after_write(*args: Any, **kwargs: Any) -> None:
+        create(*args, **kwargs)
+        raise ValueError("Synthetic report content")
+
+    bus = Bus()
+    database, _ = world()
+    with closing(database) as db:
+        draft, carrier = draft_release(db)
+        rid = draft["id"]
+        with db.write() as conn:
+            conn.execute("UPDATE releases SET notes_text = 'Changes' WHERE id = ?", (rid,))
+        with monkeypatch.context() as scoped:
+            scoped.setattr(reports, "logger", logger)
+            scoped.setattr(reports, "create_report_in_tx", fail_after_write)
+            release_actions.publish_release(
+                db, bus, rid, actor_id="nick", is_admin=True, revision=draft["revision"], force=True
+            )
+        (release,) = db.query("SELECT state, revision FROM releases WHERE id = ?", (rid,))
+        assert tuple(release) == ("published", draft["revision"] + 1)
+        (ticket,) = db.query("SELECT status FROM tickets WHERE id = ?", (carrier,))
+        assert ticket["status"] == "review"
+        (event,) = db.query("SELECT seq FROM events WHERE type = 'release.published'")
+        assert (bus.version, bus.last_seq) == (1, event["seq"])
+        assert not db.query("SELECT id FROM reports")
+        assert not db.query("SELECT seq FROM events WHERE type = 'report.created'")
+        assert not db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+        (warning,) = records
+        assert warning.exc_info is None
+        assert warning.getMessage() == f"reports: no report for release {rid}"
+
+        for _ in range(2):
+            with write_tx(db, bus) as tx:
+                reports.release_report_after_publish(tx, rid)
+        (report,) = db.query("SELECT id, source, source_ref FROM reports")
+        assert (report["source"], report["source_ref"]) == ("release", rid)
+        (audit,) = db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
+        assert audit["target_id"] == report["id"]
+        (created,) = db.query("SELECT seq FROM events WHERE type = 'report.created'")
+        assert (bus.version, bus.last_seq) == (2, created["seq"])
 
 
 @pytest.mark.parametrize(
