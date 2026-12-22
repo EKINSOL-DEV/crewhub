@@ -2,6 +2,7 @@
 
 import signal
 import socket
+import threading
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
@@ -9,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 import uvicorn
 
-from crewhub_loops import serve, sharing_port
+from crewhub_loops import serve, sharing_port, shutdown
 from crewhub_loops.api import main
 from crewhub_loops.settings import Settings
 from crewhub_loops.shutdown import ShutdownClock
@@ -135,16 +136,19 @@ async def test_timed_out_sharing_marks_the_database_busy_without_another_wait(
 def ending(monkeypatch):
     """A finished stop with a job that did not listen. Records what happens, in order."""
     happened: list[object] = []
-    job = SimpleNamespace(daemon=False)
+    job = SimpleNamespace(daemon=False, join=lambda wait: happened.append(f"job had {wait}"))
     monkeypatch.setattr(serve.threading, "enumerate", lambda: [job])
     monkeypatch.setattr(serve.logging, "shutdown", lambda: happened.append("log out"))
     clock = ShutdownClock(now=lambda: 0, deadline=0)
 
     def end(*, failed: bool = False, free: bool = True) -> list[object]:
         def hold(wait: float) -> bool:
-            assert wait == serve.OPEN_WRITE_S  # four seconds are gone, Docker gives five
-            happened.append("database held" if free else "write open")
-            return free
+            if not free and wait != threading.TIMEOUT_MAX:
+                assert wait == serve.OPEN_WRITE_S < 1  # four seconds are gone, Docker gives five
+                happened.append("write open")
+                return False
+            happened.append("database held")
+            return True
 
         clock.hold_database = hold
         serve.end_itself(clock, failed=failed, leave=happened.append)
@@ -154,12 +158,18 @@ def ending(monkeypatch):
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_process_ends_itself_with_the_database_held_and_the_log_out(ending, failed):
-    assert ending.end(failed=failed) == ["database held", "log out", int(failed)]
+def test_process_ends_itself_with_the_database_held_and_the_log_out(ending, failed, caplog):
+    assert ending.end(failed=failed) == ["job had 0.5", "database held", "log out", int(failed)]
+    assert [r.levelname for r in caplog.records] == ["WARNING"]  # seen after a deploy, code 0 too
 
 
-def test_process_never_ends_itself_during_a_write(ending):
-    assert ending.end(free=False) == ["write open"]
+@pytest.mark.parametrize("daemon", [False, True])  # Python would not wait for a watchdog's write
+def test_process_never_ends_during_a_write_of_any_thread(ending, daemon, caplog):
+    ending.job.daemon = daemon
+    happened = ending.end(free=False)
+    assert happened[-1] == ("database held" if daemon else 0)
+    assert happened.index("write open") < happened.index("database held")
+    assert "A write is still open" in caplog.text
 
 
 def test_process_never_ends_itself_before_the_stop_said_its_lines(ending):
@@ -169,7 +179,25 @@ def test_process_never_ends_itself_before_the_stop_said_its_lines(ending):
 
 def test_nothing_changes_when_no_thread_is_left(ending):
     ending.job.daemon = True
-    assert ending.end() == []
+    assert ending.end() == ["database held"]
+
+
+def test_an_idle_login_thread_is_not_a_job(monkeypatch, caplog):
+    pools: list[object] = []
+    monkeypatch.setattr(shutdown, "_pools", pools)
+    shutdown.process_pool(1, "login").submit(int).result()
+    clock = ShutdownClock(hold_database=lambda _: True)
+    serve.end_itself(clock, failed=False, leave=pytest.fail)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("error, code", [(KeyboardInterrupt(), 0), (SystemExit(3), 3)])
+def test_an_asked_stop_is_no_error_and_an_exit_code_is_kept(ending, error, code, caplog):
+    try:
+        raise error
+    except BaseException:  # noqa: BLE001
+        assert ending.end()[-1] == code
+    assert "ended with an error" not in caplog.text
 
 
 def test_error_that_ends_the_server_is_logged_and_in_the_exit_code(ending, caplog):

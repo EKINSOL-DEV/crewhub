@@ -7,7 +7,6 @@ credentials (`api/security.py`); the Host/Origin guard still applies to both.
 """
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -26,6 +25,7 @@ from crewhub_loops.auth.setup_token import TOKEN_RE
 from crewhub_loops.contracts.auth import LoginResponse, PrincipalOut
 from crewhub_loops.contracts.common import Request as RequestModel
 from crewhub_loops.domain import setup_lead
+from crewhub_loops.shutdown import process_pool
 
 MOUNT_ORDER = 20  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -47,7 +47,7 @@ router = APIRouter(prefix="/api")
 MAX_SETUP_BODY_BYTES = 8 * 1024
 
 # Argon2 runs on its own small pool, never the shared request threadpool.
-_POOL = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_VERIFIES, thread_name_prefix="setup")
+_POOL = process_pool(MAX_CONCURRENT_VERIFIES, "setup")
 
 
 class SetupAdminRequest(RequestModel):

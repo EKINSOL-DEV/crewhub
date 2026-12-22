@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from concurrent.futures import Executor, Future
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -43,6 +43,23 @@ class ShutdownClock:
 
     def for_workers(self) -> float:
         return max(0.0, self.workers_deadline() - self.now())
+
+
+_pools: list[ThreadPoolExecutor] = []
+
+
+def process_pool(max_workers: int, name: str) -> ThreadPoolExecutor:
+    """A pool that lives as long as the process. Its idle threads are not jobs, but Python cannot
+    tell them apart: `close_process_pools` sends them home before anyone counts."""
+    pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=name)
+    _pools.append(pool)
+    return pool
+
+
+def close_process_pools() -> None:
+    """At the end of the process only: these pools take no work afterwards."""
+    for pool in _pools:
+        pool.shutdown(wait=False)
 
 
 class WorkersClosedError(RuntimeError):

@@ -256,7 +256,7 @@ def _hold_for_exit(db: Database, timeout: float) -> bool:
     read log out: with the database in hand it is written now, without SQLite's own wait."""
     if not db.hold_for_exit(timeout):
         return False
-    if reader_log.waiting():
+    if reader_log.waiting() and not db.closed:  # closed: the last write failed and said so
         db.pragma("busy_timeout = 0")
         reader_log.flush(db, force=True)
     return True

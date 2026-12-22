@@ -36,7 +36,7 @@ from crewhub_loops.db.migrate import (
 )
 from crewhub_loops.domain import schedule
 from crewhub_loops.settings import Settings
-from crewhub_loops.shutdown import ShutdownClock
+from crewhub_loops.shutdown import ShutdownClock, close_process_pools
 
 # Windows only (CL-457): Windows has no fcntl (no flock). Only the Unix socket's lock
 # (`_take_lock`) uses it, and the sidecar binds no Unix socket on Windows (it serves TCP only).
@@ -310,21 +310,28 @@ def make_config(settings: Settings) -> uvicorn.Config:
 
 def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -> None:
     """Run `server` on the two listeners; on the way out remove the socket file if it is ours."""
-    failed = True
     try:
         server.run(sockets=[unix.sock, tcp_sock])
-        lifespan = getattr(server, "lifespan", None)
-        failed = lifespan is None or lifespan.error_occurred or lifespan.should_exit
     finally:
         tcp_sock.close()
         unix.close()
         if isinstance(server, Server):
+            lifespan = getattr(server, "lifespan", None)
+            failed = lifespan is None or lifespan.error_occurred or lifespan.should_exit
             end_itself(server.shutdown_clock, failed=failed)
 
 
-# How long after the stop's own 4 s an open write may still finish before the process gives up
-# ending itself. Compose ends it after 5 s.
-OPEN_WRITE_S = 0.5
+# Counted from the end of the stop's own 4 s. A job that does not listen keeps the time it always
+# had; only then does the process end itself. An open write gets a little more. Compose ends the
+# process after 5 s.
+JOBS_S = 0.5
+OPEN_WRITE_S = 0.8
+
+
+def _jobs() -> list[threading.Thread]:
+    """The threads that Python itself waits for at its exit."""
+    main = threading.main_thread()
+    return [t for t in threading.enumerate() if not t.daemon and t is not main]
 
 
 def end_itself(
@@ -336,23 +343,38 @@ def end_itself(
     shows: uvicorn sends itself the stop signal again. Process 1 ignores that signal, so it stayed
     until Docker killed it (exit 137).
 
-    Only after the stop's last lines, and only while holding the database: a write that is open is
-    never cut off here, and what was committed is already in the file. The owner lock is not
-    released: it goes with the process, so no other server starts beside the job. An error stays
-    visible: its text is logged and the exit code is 1."""
+    Only after the stop's last lines, and whichever way the process ends, only while holding the
+    database: a write of ANY thread that is open is never cut off here (Python does not wait for
+    the watchdog or a plugin's timer), and what was committed is already in the file. The owner lock
+    is not released: it goes with the process, so no other server starts beside the job. An error
+    stays visible: its text is logged and it keeps its exit code."""
     hold = clock.hold_database
-    alive = [t for t in threading.enumerate() if not t.daemon and t is not threading.main_thread()]
-    if hold is None or not alive:
-        return  # the stop did not finish, or nothing keeps the process: Python's own exit
-    error = sys.exc_info()
-    if error[0] is not None:
-        log.error("The server ended with an error", exc_info=error)
+    if hold is None:
+        return  # the stop did not finish: Python's own exit
+    error = sys.exc_info()[1]
+    close_process_pools()
+    for job in _jobs():
+        job.join(max(0.0, clock.begin() + JOBS_S - clock.now()))
     if not hold(clock.begin() + OPEN_WRITE_S - clock.now()):
-        log.warning("A write is still open after the stop: the process waits for its job")
-        return
-    log.info("The process ends itself: %d thread(s) did not stop", len(alive))
+        log.warning("A write is still open after the stop: the process waits for it")
+        if not hold(threading.TIMEOUT_MAX):
+            return  # this thread's own, of a cancelled request: nobody can finish it any more
+    jobs = _jobs()
+    if not jobs:
+        return  # Python's own exit; the database stays held
+    if isinstance(error, Exception):
+        log.error("The server ended with an error", exc_info=error)
+    log.warning("The process ends itself: %d job(s) did not stop", len(jobs))
     logging.shutdown()  # every line above is out before the process is gone
-    leave(1 if failed or error[0] is not None else 0)
+    leave(_exit_code(error, failed=failed))
+
+
+def _exit_code(error: BaseException | None, *, failed: bool) -> int:
+    if isinstance(error, SystemExit) and isinstance(error.code, int) and error.code:
+        return error.code
+    # Ctrl-C is a stop that was asked for, like SIGTERM: not an error to restart after.
+    asked = error is None or isinstance(error, KeyboardInterrupt)
+    return int(failed or not asked)
 
 
 def refuse_newer_database(settings: Settings) -> int | None:
