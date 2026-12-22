@@ -1,8 +1,8 @@
 """CL-887: signal handling, request drain and app shutdown use one server's deadline."""
 
 import signal
-import threading
 import socket
+import threading
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
