@@ -2208,6 +2208,38 @@ def test_the_edges_29_30_and_119_120_minutes_are_real_comparisons(pkg: SimpleNam
         assert got and all(equal for _, equal in got), (minutes, got)
 
 
+def test_planned_limits_keep_global_time_and_id_order_across_projects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A project must not take all the slots just because its rows are read first."""
+    monkeypatch.setattr(watchdog, "MAX_PLANNED", 2)
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 2)
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        # The oldest due and early tickets come from different projects.
+        # Insert each tie in reverse ID order. The second project wins both.
+        ages = {"CL-1": 140, "AA-2": 150, "AA-3": 140, "CL-4": 10, "CL-5": 20, "AA-6": 10}
+        planned_world(db, *((key, to_iso(NOW - timedelta(minutes=m))) for key, m in ages.items()))
+        sink: list[Any] = []
+        with write_tx(db) as tx:
+            tx.execute(
+                "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+                " VALUES ('pr_2', 'other', 'AA', 'Other', 'lead', ?, ?)",
+                (PLANNED_STAMP, PLANNED_STAMP),
+            )
+            tx.execute("UPDATE tickets SET project_id = 'pr_2' WHERE key LIKE 'AA-%'")
+            watchdog.planned_pass(
+                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1", "pr_2"}, sink=sink
+            )
+        assert [key for key, _, _ in sink[0].agent] == ["AA-2", "AA-3"]
+        assert [key for key, _, _ in sink[0].early_agent] == ["CL-5", "AA-6"]
+        assert [key for key, _, _ in sink[0].early_coordinator] == ["CL-5", "AA-6"]
+        assert watchdog.ShadowLost("on_planned_scan", "planned_early_overflow") in sink
+    finally:
+        db.close()
+
+
 def test_a_band_of_told_tickets_cannot_starve_the_young_ones_and_an_overflow_is_a_loss(
     pkg: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
