@@ -1,6 +1,8 @@
 #!/bin/sh
 # POSIX entry point: use this file's immutable commit URL, then pipe to sh.
 # The source installer owns provisioning and its path safety checks.
+# The download and its check have their own exits; they do not depend on how a version of
+# the shell applies set -e to a ( ... ) block.
 main() {
     set -eu
     umask 077
@@ -44,7 +46,8 @@ main() {
     [ "$(uname -s)" = Darwin ] || { echo 'crewhub: service install currently supports macOS only' >&2; exit 1; }
     command -v curl >/dev/null 2>&1 || { echo 'crewhub: curl is required' >&2; exit 1; }
     command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || { echo 'crewhub: sha256sum or shasum is required' >&2; exit 1; }
-    work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-install.XXXXXXXX")
+    work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-install.XXXXXXXX") || {
+        echo 'crewhub: cannot create a temporary folder' >&2; exit 1; }
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
@@ -52,17 +55,17 @@ main() {
     status=$(curl -q -fsS --proto '=https' --tlsv1.2 \
         --retry 3 --connect-timeout 10 --max-time 120 \
         "https://raw.githubusercontent.com/EKINSOL-DEV/crewhub/$commit/scripts/install-source.sh" \
-        --write-out '%{http_code}' -o "$work/install-source.sh")
+        --write-out '%{http_code}' -o "$work/install-source.sh") || {
+        echo 'crewhub: the installer could not be downloaded; nothing was run' >&2; exit 1; }
     [ "$status" = 200 ] || { echo 'crewhub: installer download did not return HTTP 200' >&2; exit 1; }
-    (
-        cd "$work"
-        printf '%s  %s\n' "$installer_sha256" install-source.sh > selected.sha256
-        if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum -c selected.sha256
-        else
-            shasum -a 256 -c selected.sha256
-        fi
-    )
+    # Compare the digest itself: an empty or failed answer is never the pinned value.
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual_sha256=$(sha256sum < "$work/install-source.sh") || actual_sha256=
+    else
+        actual_sha256=$(shasum -a 256 < "$work/install-source.sh") || actual_sha256=
+    fi
+    [ "${actual_sha256%% *}" = "$installer_sha256" ] || {
+        echo 'crewhub: the downloaded installer does not match its SHA-256; nothing was run' >&2; exit 1; }
     /bin/bash "$work/install-source.sh" --commit "$commit" --service "$@"
 }
 
