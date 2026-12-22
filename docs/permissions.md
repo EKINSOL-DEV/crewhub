@@ -233,7 +233,12 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
 - **`auth/permission_check.py`** answers what the catalogue says (`decide`) and turns a principal into catalogue kinds (`caller_kinds`; the parity
   test goes through it). The owner preview uses these answers for comparison only.
   `ENFORCING` is false and the test asserts it stays false while any cell is unprobed.
+  `tests/test_permission_enforcing.py` also pins it to false, and pins that no code in `services/api/src` reads it: connecting it is a
+  step of CL-853.
   Conditional (`C`, `O`) checks may still depend on the individual request.
+- **A writer in `scripts/write-scoped-writers.txt` opens its own authorization. That does not mean that every call of it is covered.**
+  `change_ticket` (`domain/ticket_write.py`) writes under `_UNCOVERED` when its caller hands it no evidence, or evidence that does not
+  match the write. Such a write goes through today; it becomes a refusal before enforcement is turned on (CL-853).
 - **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
   `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
   state, and derives the letter from the outcomes (allowed in all: `Y`; allowed in every favourable state and refused in the unfavourable

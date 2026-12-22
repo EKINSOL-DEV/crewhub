@@ -347,17 +347,31 @@ def test_requested_lead_moves_a_parked_carrier_once_and_clears_the_previous_aske
     assert row["parked_until"] is None
 
 
-def test_direct_carrier_overwrite_is_uncovered_and_identical_body_is_a_noop(
+def test_replacing_a_description_is_covered_only_through_the_release_edit(
     db: Database,
     strict_on: None,
 ) -> None:
+    """`replace_body` opens no scope of its own: its caller, the edit of a release, does. A direct
+    call still writes and keeps the old text, but the journal sees it as uncovered."""
     from crewhub_loops.domain import body_revisions
     from crewhub_loops.domain.tickets import plain_doc
     from crewhub_loops.domain.tx import write_tx
 
-    _, carrier = draft_release(db)
-    before = get_ticket(db, carrier)
+    made, carrier = draft_release(db)
+    original = get_ticket(db, carrier)["body_text"]
     wj.sandbox(db)
+    release_actions.patch_release(
+        db,
+        None,
+        made["id"],
+        actor_id="nick",
+        is_admin=True,
+        revision=made["revision"],
+        ticket_ids=[],
+    )
+    assert wj.enabled() and wj.sandbox_take() == ([], [])
+    before = get_ticket(db, carrier)
+    assert before["body_text"] != original
     envelope = plain_doc("New list")
     with write_tx(db) as tx:
         assert body_revisions.replace_body(tx, before, "lead", envelope, "New list")
@@ -370,7 +384,7 @@ def test_direct_carrier_overwrite_is_uncovered_and_identical_body_is_a_noop(
     assert rows[0][3].endswith("domain/body_revisions.py::replace_body")
     assert get_ticket(db, carrier)["body_text"] == "New list"
     revisions = body_revisions.list_revisions(db, carrier)
-    assert len(revisions) == 1 and revisions[0]["changedBy"]["id"] == "lead"
+    assert [r["changedBy"]["id"] for r in revisions] == ["lead", "nick"]
     assert (
         body_revisions.get_revision(db, carrier, revisions[0]["id"])["bodyText"]
         == before["body_text"]
