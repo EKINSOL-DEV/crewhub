@@ -58,6 +58,9 @@ function Contributes({ tabs, cards }: { tabs: number; cards: number }) {
 /* The reasons whose own text leaves a fact out (which plugin, which versions): the server's sentence says it. */
 const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hook_version", "sdk_version"];
 
+/* The reasons whose answer is a new name: the plugin does not come back under this one, so its data stays with the old name. */
+const NEEDS_NEW_NAME: readonly LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap"];
+
 /* CL-915: installed and not running, because it no longer fits this version. It has no switch and no secrets here: nothing of it runs. */
 function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly LeftOutPlugin[] }) {
   const { t } = useT();
@@ -70,7 +73,7 @@ function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly Lef
         <p>{t(`plugins.leftOut.why.${plugin.reason}`, words)}</p>
         <p>{t(`plugins.leftOut.help.${plugin.reason}`, words)}</p>
         {WITH_DETAILS.includes(plugin.reason) ? <p className="hint">{t("plugins.leftOut.details", { message: plugin.message })}</p> : null}
-        <p className="muted">{t("plugins.leftOut.kept", { version: plugin.version })}</p>
+        <p className="muted">{t(NEEDS_NEW_NAME.includes(plugin.reason) ? "plugins.leftOut.keptOldName" : "plugins.leftOut.kept", { version: plugin.version })}</p>
       </Card.Body>
     </Card>
   );

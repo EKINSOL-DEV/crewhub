@@ -29,6 +29,8 @@ it("each left-out plugin has a card that says it is not running, why and what he
     const card = within(screen.getByTestId(`plugin-left-out-${plugin.id}`));
     expect(card.getByText("Not running")).toBeInTheDocument();
     for (const part of ["why", "help"]) expect(I18N.en[`plugins.leftOut.${part}.${plugin.reason}`]).toBeTruthy();
+    const renamed = plugin.reason === "reserved_id" || plugin.reason === "prefix_overlap";
+    expect(card.getByText(renamed ? /stays under the old name/ : /runs again once it fits/)).toBeInTheDocument();
     expect(card.queryByText(/plugins\.leftOut|\{\w+\}/)).toBeNull(); // no missing word, no unfilled place
   }
   expect(screen.getByText("Solve Plugin 0 first.")).toBeInTheDocument(); // the end of the chain, by the title of its card

@@ -14,6 +14,7 @@ const plugins: Record<string, string> = {
   "plugins.off": "The {plugin} plugin is off for this project. An admin switches it on in Settings > Plugins.",
   "plugins.leftOut.chip": "Not running",
   "plugins.leftOut.kept": "Version {version} is installed. Its data and project switches are kept, and it runs again once it fits.",
+  "plugins.leftOut.keptOldName": "Version {version} is installed. Its data stays under the old name.",
   "plugins.leftOut.why.reserved_id": "crewhub now uses the name {id} for a feature of its own.",
   "plugins.leftOut.help.reserved_id": "Rename the plugin, for example to my-{id}. A name that begins with {id}- can clash with its own old tables. Under a new name it starts with empty tables and is off in every project.",
   "plugins.leftOut.why.prefix_overlap": "Its table names overlap those of a plugin that was installed here before and still has tables.",
