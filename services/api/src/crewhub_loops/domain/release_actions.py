@@ -525,8 +525,10 @@ def publish_release(
     against a versioned repo (its snapshot), a version (409 `version_required`). An already
     published release answers 200 with no event. The carrier goes to Review, waiting on the
     requester."""
-    pending = report_input.pending(db, target)
-    with write_tx(db, bus, after_commit=pending) as tx:
+    with (
+        report_input.pending(db, target) as pending,
+        write_tx(db, bus, after_commit=pending) as tx,
+    ):
         party = load_party(tx, actor_id)
         release = _live(tx, release_id)
         if party is None:

@@ -107,8 +107,8 @@ def start_boot(db: Database, *, owner: str = "watchdog-nudge") -> int:
     return int(boot)
 
 
-def _require_owner(tx: Tx, boot_id: int, owner: str, *, require_open: bool = False) -> None:
-    """Check the worker independently of any labels carried by its data."""
+def _require_owner(tx: Tx, boot_id: int, owner: str, *, require_open: bool = False) -> bool:
+    """Check the worker independently of its data and return whether it has stopped."""
     row = tx.query_one(
         "SELECT stopped_at FROM builtin_shadow_boots WHERE boot_id = ? AND feature_id = ?",
         (boot_id, owner),
@@ -117,6 +117,7 @@ def _require_owner(tx: Tx, boot_id: int, owner: str, *, require_open: bool = Fal
         raise ValueError("wrong shadow boot owner")
     if require_open and row["stopped_at"] is not None:
         raise ValueError("shadow boot ended")
+    return row["stopped_at"] is not None
 
 
 def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
@@ -126,8 +127,8 @@ def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
         " WHERE boot_id = ? AND feature_id = ? AND stopped_at IS NULL",
         (now_iso(), boot_id, owner),
     )
-    if not changed.rowcount:  # an earlier stop of the same worker is harmless
-        _require_owner(tx, boot_id, owner)
+    if not changed.rowcount and not _require_owner(tx, boot_id, owner):
+        raise RuntimeError("Incomplete shadow evidence")
 
 
 def today() -> str:

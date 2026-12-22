@@ -57,6 +57,152 @@ def counters(db: Database):
     return {(r["kind"], r["outcome"]): r["count"] for r in rows}
 
 
+def stopped(db: Database) -> bool:
+    (row,) = db.query(
+        "SELECT stopped_at FROM builtin_shadow_boots WHERE feature_id = ?", (FEATURE,)
+    )
+    return row[0] is not None
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_finish_excludes_new_writers_and_waits_for_the_whole_offer(state, monkeypatch, retry):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    monkeypatch.setattr(shadow_setup, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    offer = Pending.__call__
+    observed = []
+
+    def interrupt(pending):
+        if pending.written is None:
+            return offer(pending)
+        observed.append(observer.finish(deadline=1.0))
+        with report_input.pending(db, source) as later:
+            observed.append(later is not None)
+        offer(pending)
+        observed.append(observer.finish(deadline=1.0))
+        observed.append(stopped(db))
+
+    monkeypatch.setattr(Pending, "__call__", interrupt)
+    bus = publish(db, source, monkeypatch, retry)
+    assert observed == [False] * 4
+    assert not counters(db)
+    assert observer.finish(deadline=1.0)
+    monkeypatch.setattr(observer, "_take", lambda: pytest.fail("reader re-entered"))
+    assert observer.finish(deadline=1.0)
+    assert stopped(db) and observer.drain() == 0
+    assert counters(db) == {("keys_only" if retry else "full", "equal"): 1}
+    assert bus.version == (2 if retry else 1) and not source.losses()
+
+
+@pytest.mark.parametrize("when", ["offer", "flush"])
+def test_finish_cannot_renew_its_deadline_during_a_publish_or_flush(state, monkeypatch, when):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(shadow_setup, "time", clock)
+    if when == "offer":
+        with report_input.pending(db, source):
+            assert not observer.finish(deadline=1.0)
+        clock.monotonic = lambda: 1.0
+        assert publish(db, source, monkeypatch).version == 1
+        assert not source.losses() and not counters(db)
+    else:
+        publish(db, source, monkeypatch)
+
+        def expire(conn):
+            clock.monotonic = lambda: 1.0
+
+        marker = commit_guard.set(expire)
+        try:
+            assert not observer.finish(deadline=1.0)
+        finally:
+            commit_guard.reset(marker)
+        assert counters(db) == {("full", "equal"): 1}
+    assert not observer.finish(deadline=2.0) and not stopped(db)
+
+
+@pytest.mark.parametrize("drop_taint", [False, True])
+def test_committed_drain_does_not_make_a_late_stop_timely(state, monkeypatch, drop_taint):
+    db = state.db
+    observer = shadow_setup._ReportComparison(state, ReportInput(db))
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(shadow_setup, "time", clock)
+
+    def delay_stop(conn):
+        assert conn.execute("SELECT stopped_at FROM builtin_shadow_boots").fetchone()[0]
+        clock.monotonic = lambda: 1.0
+        if drop_taint and conn.execute("SELECT id FROM builtin_shadow_taints").fetchone():
+            raise WriteDropped
+
+    marker = commit_guard.set(delay_stop)
+    try:
+        assert not observer.finish(deadline=1.0)
+    finally:
+        commit_guard.reset(marker)
+    assert stopped(db)  # all data was drained, the stop commit itself took too long
+    assert len(db.query("SELECT id FROM builtin_shadow_taints")) == (0 if drop_taint else 1)
+    monkeypatch.setattr(observer, "_take", lambda: pytest.fail("reader re-entered"))
+    assert not observer.finish(deadline=2.0) and observer.drain() is None
+    assert not observer.finish(deadline=2.0)
+    reasons = sorted(r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints"))
+    assert reasons == (["stopped_early", "write_failed"] if drop_taint else ["stopped_early"])
+
+
+def test_finish_during_a_comparison_cuts_off_the_next_ask(state, monkeypatch):
+    db = state.db
+    source = ReportInput(db)
+    publish(db, source, monkeypatch)
+    sample = source.take()
+    assert sample is not None
+    queue = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, queue)
+    queue._items.put_nowait(sample)
+    queue._items.put_nowait(sample)
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(shadow_setup, "time", clock)
+    targeted = Session.run_targeted
+    attempts = []
+
+    def interrupt(*args, **kwargs):
+        attempts.append(observer.finish(deadline=0.001))
+        clock.monotonic = lambda: 0.001
+        return targeted(*args, **kwargs)
+
+    monkeypatch.setattr(Session, "run_targeted", interrupt)
+    assert observer.drain() == 2 and attempts == [False]
+    assert counters(db) == {("full", "equal"): 1, ("full", "skipped"): 1}
+    assert not observer.finish(deadline=2.0) and not stopped(db)
+
+
+def test_finish_flushes_the_retained_batch_and_remaining_queue_without_certifying(
+    state, monkeypatch
+):
+    db = state.db
+    source = ReportInput(db)
+    publish(db, source, monkeypatch)
+    sample = source.take()
+    assert sample is not None
+    queue = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, queue)
+    queue._items.put_nowait(sample)
+
+    def drop(conn):
+        raise WriteDropped
+
+    marker = commit_guard.set(drop)
+    try:
+        assert observer.drain() is None
+    finally:
+        commit_guard.reset(marker)
+    queue._items.put_nowait(replace(sample, label="different"))
+    assert not observer.finish(deadline=float("inf"))
+    assert not observer.finish(deadline=float("inf")) and not stopped(db)
+    assert counters(db) == {("full", "equal"): 1, ("full", "differ"): 1}
+    assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == ["write_failed"]
+
+
 @pytest.mark.parametrize("retry", [False, True])
 def test_reader_compares_only_the_committed_branch_once(state, monkeypatch, retry):
     db = state.db
@@ -113,6 +259,7 @@ def test_unavailable_answers_taint_the_report_run(state, monkeypatch, caplog, fa
     assert counters(db) == {("full", "error" if failure == "reader" else "missing"): 1}
     (taint,) = db.query("SELECT feature_id, reason FROM builtin_shadow_taints")
     assert tuple(taint) == (FEATURE, "worker_failed")
+    assert not observer.finish(deadline=float("inf")) and not stopped(db)
     assert not db.query("SELECT id FROM builtin_shadow_cases")
     assert "private report content" not in caplog.text
 
@@ -170,6 +317,7 @@ def test_queue_loss_and_late_loss_each_count_once_on_the_day_of_loss(state, monk
     offer()
     assert observer.drain() == 1 and observer.drain() == 0
     assert queue.losses() == {"full": 2}
+    assert not observer.finish(deadline=float("inf")) and not stopped(db)
     taints = db.query("SELECT reason, day FROM builtin_shadow_taints")
     assert {tuple(row) for row in taints} == {
         ("queue_full", "2026-03-01"),
@@ -264,6 +412,26 @@ def test_ignored_boot_never_reuses_the_previous_report_run(state, monkeypatch):
     assert observer.drain() == 1 and observer.drain() == 0
     (result,) = db.query("SELECT boot_id FROM builtin_shadow")
     assert result["boot_id"] == previous + 1
+
+
+def test_ignored_stop_rolls_back_the_batch_but_an_existing_stop_is_idempotent(state):
+    db = state.db
+    boot = ev.start_boot(db, owner=FEATURE)
+    sample = ev.Result(FEATURE, HOOK, "full", "equal")
+    with db.write() as conn:
+        conn.execute(
+            "CREATE TRIGGER skip_stop BEFORE UPDATE ON builtin_shadow_boots"
+            " BEGIN SELECT RAISE(IGNORE); END"
+        )
+    with pytest.raises(RuntimeError, match="shadow evidence"):
+        ev.record_batch(db, boot, [sample], owner=FEATURE, stop=True)
+    assert not counters(db)
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER skip_stop")
+    ev.record_batch(db, boot, [sample], owner=FEATURE, stop=True)
+    ev.record_batch(db, boot, [], owner=FEATURE, stop=True)
+    assert counters(db) == {("full", "equal"): 1}
+    assert db.query("SELECT boot_id FROM builtin_shadow_boots WHERE stopped_at IS NOT NULL")
 
 
 @pytest.mark.parametrize(

@@ -142,14 +142,17 @@ class _ReportComparison:
     """An explicit consumer for one source and one boot. No producer or timer is armed.
 
     Each drain handles at most one bounded batch. If persistence fails, retain only the
-    counts and digests for a later flush. Nothing here declares a clean stop. Only the
-    future lifecycle owner can know when every producer has returned from after-commit.
+    counts and digests for a later flush. A clean stop certifies the drain only.
+    It says nothing about agreement, observation coverage or readiness to switch.
     """
 
     def __init__(self, state: Any, source: ReportInput) -> None:
         self._state = state
         self._db: Database = state.db
+        self._source = source
         self._lock = threading.Lock()
+        self._tainted = False
+        self._timely: bool | None = None  # set once the stop transaction commits
         self._results: list[ev.Result] = []
         self._skips: Counter[tuple[str, str]] = Counter()
         self._taints: set[tuple[ev.TaintReason, str]] = set()
@@ -171,7 +174,7 @@ class _ReportComparison:
         try:
             deadline = time.monotonic() + BUDGET_S
             for sample in samples:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= min(deadline, self._source.deadline):
                     cause, day = "budget", ev.today()
                     break
                 result = _compare_report(self._state, sample)
@@ -192,35 +195,88 @@ class _ReportComparison:
         if self._state.db is not self._db or not self._lock.acquire(blocking=False):
             return None
         try:
-            if not (self._results or self._skips):
-                self._compare_batch()
-            total = len(self._results) + self._skips.total()
-            if not total:
-                return 0
-            if not self._db.lock.acquire(blocking=False):
-                self._blocked("write_busy")
-                return None
-            try:
-                ev.record_batch(
-                    self._db,
-                    self._boot,
-                    self._results,
-                    [(_REPORT, reason, day) for reason, day in self._taints],
-                    [(_REPORT, _COMPOSE, kind, day, n) for (kind, day), n in self._skips.items()],
-                    owner=_REPORT,
-                    require_open=True,
-                )
-            except Exception:  # noqa: BLE001 - retain one tainted batch for the next call
-                self._blocked("write_failed")
-                return None
-            finally:
-                self._db.lock.release()
-            self._results.clear()
-            self._skips.clear()
-            self._taints.clear()
-            return total
+            if self._timely is not None:
+                return 0 if self._timely else None
+            return self._drain()
         finally:
             self._lock.release()
+
+    def _drain(self) -> int | None:
+        if not (self._results or self._skips):
+            self._compare_batch()
+        total = len(self._results) + self._skips.total()
+        if (total or self._taints) and not self._flush():
+            return None
+        return total
+
+    def finish(self, *, deadline: float) -> bool:
+        """Seal immediately, then try without waiting. Retry within the original deadline.
+
+        Once the last producer returns, at most one retained batch and one queue remain.
+        No boot can stop clean after an earlier taint, even if every flush later succeeds.
+        """
+        if self._state.db is not self._db or not self._source.seal(deadline):
+            return False
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self._timely is not None:
+                if self._taints:
+                    self._flush()  # only a late stop's failed taint write can remain
+                return self._timely
+            if self._results or self._skips:
+                self._in_time()
+                if not self._flush():
+                    return False
+            self._in_time()
+            if self._drain() is None or self._tainted:
+                return False
+            self._in_time()
+            if not self._flush(stopping=True):
+                return False
+            # A committed stop proves the drain. If COMMIT itself overran the
+            # deadline, disqualify that boot without replaying any comparisons.
+            self._timely = False
+            self._timely = self._in_time()
+            return self._timely
+        except Exception:  # noqa: BLE001 - a failed clock or missed deadline ends the attempt
+            self._blocked("stopped_early")
+            if self._timely is False:
+                self._flush()
+            return False
+        finally:
+            self._lock.release()
+
+    def _in_time(self) -> bool:
+        if not time.monotonic() < self._source.deadline:
+            raise TimeoutError
+        return True
+
+    def _flush(self, *, stopping: bool = False) -> bool:
+        if not self._db.lock.acquire(blocking=False):
+            self._blocked("write_busy")
+            return False
+        try:
+            ev.record_batch(
+                self._db,
+                self._boot,
+                self._results,
+                [(_REPORT, reason, day) for reason, day in self._taints],
+                [(_REPORT, _COMPOSE, kind, day, n) for (kind, day), n in self._skips.items()],
+                owner=_REPORT,
+                require_open=self._timely is None,
+                stop=self._in_time if stopping else False,
+            )
+        except Exception:  # noqa: BLE001 - retain one tainted batch for the next call
+            self._blocked("write_failed")
+            return False
+        finally:
+            self._db.lock.release()
+        self._tainted |= bool(self._taints)
+        self._results.clear()
+        self._skips.clear()
+        self._taints.clear()
+        return True
 
     def _blocked(self, reason: ev.TaintReason) -> None:
         # One entry per cause even if the same batch remains blocked for days.

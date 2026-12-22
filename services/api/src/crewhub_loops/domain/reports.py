@@ -821,8 +821,10 @@ def retry_due_release_report(
     sees the new deadline or the completed report. No historical release is inferred
     to need a report. A disabled project must not block other projects in the queue.
     """
-    pending = report_input.pending(db, target)
-    with write_tx(db, bus, after_commit=pending) as tx:
+    with (
+        report_input.pending(db, target) as pending,
+        write_tx(db, bus, after_commit=pending) as tx,
+    ):
         now = utcnow()
         due = tx.query_one(
             "SELECT r.id, r.state, r.deleted_at,"

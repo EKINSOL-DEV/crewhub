@@ -52,6 +52,22 @@ class ReportInput:
         self._pending: Counter[Loss] = Counter()
         self._claimed = False
         self._sampled = False
+        self._active = 0
+        self._cutoff: float | None = None
+
+    def seal(self, deadline: float) -> bool:
+        """End admission now. Keep the queue writable until all earlier offers return."""
+        with self._lock:
+            self._cutoff = deadline if self._cutoff is None else min(self._cutoff, deadline)
+            if self._active:
+                return False
+            self.close()
+            return True
+
+    @property
+    def deadline(self) -> float:
+        with self._lock:
+            return float("inf") if self._cutoff is None else self._cutoff
 
     def close(self) -> None:
         """Stop accepting offers, leaving committed samples available to drain."""
@@ -165,5 +181,20 @@ class Pending:
         target._lose(kind, reason)
 
 
-def pending(db: Database, target: ReportInput | None) -> Pending | None:
-    return None if target is None else Pending(db, target)
+@contextmanager
+def pending(db: Database, target: ReportInput | None) -> Iterator[Pending | None]:
+    """Cover the full write, including its after-commit callback or a rollback without one."""
+    if target is None:
+        yield None
+        return
+    with target._lock:
+        offer = Pending(db, target) if target._cutoff is None else None
+        if offer is not None:
+            target._active += 1
+    try:
+        yield offer
+    finally:
+        if offer is not None:
+            offer.written = None  # a dropped transaction never ran the callback
+            with target._lock:
+                target._active -= 1
