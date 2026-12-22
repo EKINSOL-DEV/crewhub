@@ -15,6 +15,7 @@ WRITE_INVENTORY (CL-853 B3a, `write_roads.py`) compares the governed writers wit
 no write scope covers, as pairs (writer, table), and the tables of other database files against
 their pins (`write-pending-writers.txt`, `write-other-databases.txt`). SYSTEM_ACTIONS (B3b) compares
 the closed automation actions with their declared governed effects, through helpers and triggers.
+EDIT_HISTORY verifies the sole history inserts beside edits to live records.
 REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
 FROZEN_TABLES verifies that three legacy tables have no row writers or new schema changes.
 """
@@ -247,6 +248,76 @@ def check_reference_tables(
         rows = conn.execute(f'SELECT id FROM main."{table}" ORDER BY id')  # noqa: S608
         if [row[0] for row in rows] != sorted(ids):
             problems.append(f"{table}: rows differ from the original seed")
+    return problems
+
+
+# Only these history writers may append audit copies. Never grant their source tables
+# an exemption from the journal, or allow the writer to choose an existing revision id.
+EDIT_HISTORY = {
+    "ticket_body_revisions": "domain/body_revisions.py::keep",
+    "report_revisions": "domain/reports.py::keep",
+    "project_type_revisions": "domain/project_type_store.py::_revision",
+    "ticket_template_revisions": "domain/ticket_template_store.py::_revision",
+    "automation_revisions": "domain/automations.py::_revision",
+    "scheduled_task_revisions": "domain/scheduled_tasks.py::_revision",
+}
+
+
+def check_edit_history(
+    conn: sqlite3.Connection, scanner: ws.Scanner, migrations: Iterable[tuple[str, str]]
+) -> list[str]:
+    """Require one plain INSERT per history table, with no second or indirect writer.
+
+    The UPDATE and DELETE triggers alone do not rule out INSERT OR REPLACE. The
+    writer must leave id to SQLite and use bound values for every copied column.
+    """
+    problems = []
+    tables = frozenset(EDIT_HISTORY)
+    for writer, hits in sorted(cws.governed_sites(scanner, tables, {}).items()):
+        for table in sorted(hits):
+            if EDIT_HISTORY[table] != writer:
+                problems.append(f"{table}: unexpected history writer {writer}")
+    for source, hits in sorted(cws.trigger_closure(conn, frozenset(tables_of(conn))).items()):
+        for table in sorted(hits):
+            if source in tables or table in tables:
+                problems.append(f"{table}: trigger write from {source}")
+    for path, script in migrations:
+        for sql in statements(script):
+            for _, table in ws.write_targets(sql):
+                if table in tables:
+                    problems.append(f"{table}: migration write in {path}")
+    for table, writer in EDIT_HISTORY.items():
+        for fk in conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (table,)):
+            if any(action not in ("NO ACTION", "RESTRICT") for action in (fk[5], fk[6])):
+                problems.append(f"{table}: mutating foreign key from {fk[2]}")
+        key = conn.execute(
+            "SELECT name, type FROM pragma_table_xinfo(?, 'main') WHERE pk > 0", (table,)
+        )
+        if [tuple(row) for row in key] != [("id", "INTEGER")]:
+            problems.append(f"{table}: expected a generated integer id")
+        declaration = cat.EXEMPT.get(table)
+        if declaration is None or declaration.columns[:1] != ("id",):
+            problems.append(f"{table}: missing history exemption with generated id")
+            continue
+        fn = scanner.funcs.get(writer)
+        calls = [call for call, name in fn.write_calls if name == table] if fn else []
+        columns = declaration.columns[1:]
+        values = ", ".join("?" for _ in columns)
+        expected = " ".join(
+            ("INSERT INTO", table, f"({', '.join(columns)})", "VALUES", f"({values})")
+        )
+        if not (
+            fn is not None
+            and fn.executions == 1
+            and len(calls) == 1
+            and isinstance(calls[0], ast.Call)
+            and isinstance(calls[0].func, ast.Attribute)
+            and calls[0].func.attr == "execute"
+            and calls[0].args
+            and isinstance(calls[0].args[0], ast.Constant)
+            and calls[0].args[0].value == expected
+        ):
+            problems.append(f"{table}: expected one append in {writer}")
     return problems
 
 
@@ -753,6 +824,7 @@ def main() -> int:
     runs = {
         "GOVERNED_TABLES": check_governed_tables(conn, core, owner, live()),
         "WRITE_INVENTORY": inventory(conn, scanner),
+        "EDIT_HISTORY": check_edit_history(conn, scanner, reference_migrations()),
         "REFERENCE_TABLES": check_reference_tables(conn, scanner, reference_migrations()),
         "FROZEN_TABLES": check_frozen_tables(conn, scanner)
         + check_frozen_migrations(reference_migrations()),

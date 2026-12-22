@@ -126,6 +126,40 @@ EXEMPT: dict[str, Exempt] = {
             "report_comment_id", "scheduled_run_id",
         ),
     ),
+    # EDIT_HISTORY checks each sole writer. The source records retain their own disposition.
+    "ticket_body_revisions": Exempt(
+        "body_revisions.keep copies the previous ticket description alongside the edit",
+        ("id", "ticket_id", "version", "actor_id", "ts", "body_json", "body_text"),
+    ),
+    "report_revisions": Exempt(
+        "reports.keep copies the previous report text for history and export",
+        (
+            "id", "report_id", "version", "actor_id", "ts",
+            "title", "summary", "body_json", "body_text",
+        ),
+    ),
+    "project_type_revisions": Exempt(
+        "project_type_store._revision records the state of a project type before an edit",
+        (
+            "id", "type_id", "version", "actor_id", "ts",
+            "label", "explainer", "skills_json", "archived_at",
+        ),
+    ),
+    "ticket_template_revisions": Exempt(
+        "ticket_template_store._revision records the template version an edit replaces",
+        (
+            "id", "template_name", "version", "actor_id", "ts",
+            "label", "kinds_json", "body_json", "hints_json",
+        ),
+    ),
+    "automation_revisions": Exempt(
+        "automations._revision logs the before and after values of a rule change",
+        ("id", "automation_id", "version", "actor_id", "ts", "before_json", "after_json"),
+    ),
+    "scheduled_task_revisions": Exempt(
+        "scheduled_tasks._revision logs the before and after values of a task change",
+        ("id", "task_id", "version", "actor_id", "ts", "before_json", "after_json"),
+    ),
     # REFERENCE_TABLES checks all four for their sole migration seed and no product writers.
     "automation_when_types": Exempt(
         "Migration 075 seeds the fixed automation trigger names", ("id",)
@@ -271,7 +305,6 @@ PENDING: frozenset[str] = frozenset(
         "attachments",
         "audit_entries",
         "automation_layouts",
-        "automation_revisions",
         "automation_runs",
         "automation_settings",
         "automations",
@@ -331,7 +364,6 @@ PENDING: frozenset[str] = frozenset(
         "project_roles",
         "project_repos",
         "project_starts",
-        "project_type_revisions",
         "project_types_made",
         "projects",
         "reader_reads",
@@ -339,17 +371,14 @@ PENDING: frozenset[str] = frozenset(
         "releases",
         "restriction_events",
         "report_comments",
-        "report_revisions",
         "reports",
         "scheduled_run_outputs",
-        "scheduled_task_revisions",
         "scheduled_task_runs",
         "scheduled_tasks",
         "scheduled_tasks_settings",
         "service_key_files",
         "sessions",
         "team_snapshot",
-        "ticket_body_revisions",
         "ticket_checklist_items",
         "ticket_checklists",
         "ticket_grill",
@@ -358,7 +387,6 @@ PENDING: frozenset[str] = frozenset(
         "ticket_relations",
         "ticket_rule_overrides",
         "ticket_template_assignments",
-        "ticket_template_revisions",
         "ticket_template_type_marks",
         "ticket_template_use",
         "ticket_templates",
