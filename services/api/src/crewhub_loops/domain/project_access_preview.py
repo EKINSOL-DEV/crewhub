@@ -21,6 +21,7 @@ from crewhub_loops.auth import permission_check as check
 from crewhub_loops.auth import permission_roles as roles
 from crewhub_loops.auth import permission_transitions as transitions
 from crewhub_loops.domain import project_access as access
+from crewhub_loops.domain.project_access_triage import is_triage_lead
 
 if TYPE_CHECKING:
     from crewhub_loops.auth.deps import Principal
@@ -145,17 +146,19 @@ def _mapping(actor: Standing, kinds: tuple[str, ...]) -> tuple[Grant, ...]:
     )
 
 
-def _held(grants: tuple[Grant, ...], kinds: tuple[str, ...]) -> tuple[roles.Role, ...]:
+def _held(
+    grants: tuple[Grant, ...], kinds: tuple[str, ...], actor: Standing
+) -> tuple[roles.Role, ...]:
     """Union live sources once, retaining the individual sources on the preview."""
     for grant in grants:
         if grant.role not in _ROLES:
             raise ValueError("Unknown project role")
         if grant.source not in {"standard", "legacy", "conversion", "admin", "auto"}:
             raise ValueError("Unknown grant source")
-        if grant.source == "auto" and (
-            grant.role != roles.LEAD_TRIAGE.id or "designated_lead" not in kinds
-        ):
-            raise ValueError("Automatic triage requires the designated lead")
+        if grant.source == "auto" and grant.role != roles.LEAD_TRIAGE.id:
+            raise ValueError("Only lead triage can be automatic")
+        if grant.role == roles.LEAD_TRIAGE.id and not is_triage_lead(actor, kinds):
+            raise ValueError("Lead triage requires the designated lead")
         if grant.role in _EXPLICIT and grant.source not in {"admin", "auto"}:
             raise ValueError("An explicit-only role has no explicit source")
         if "intake_person" in kinds and grant.role != roles.INTAKE.id:
@@ -316,8 +319,8 @@ def _principal(
     kinds = check.caller_kinds(p, designated_lead=p.id == project.lead_id)
     if proposal is None:
         proposal = _mapping(actor, kinds) if state == "unseeded" else stored
-    live = _held(stored, kinds)
-    candidate = _held(proposal, kinds)
+    live = _held(stored, kinds, actor)
+    candidate = _held(proposal, kinds, actor)
     # The simulation adds only the named work to the standard mapping, never to an
     # explicit proposal or stored policy. Keep the original result visible separately.
     working_agent = bool(set(kinds) & {"router", "designated_lead", "operator"}) or (

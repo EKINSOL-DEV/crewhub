@@ -163,6 +163,41 @@ def test_explicit_intake_never_turns_into_ordinary_access_or_an_admin_default() 
     )
 
 
+@pytest.mark.parametrize("source", ["auto", "admin"])
+@pytest.mark.parametrize("holder", [PERSON, ADMIN, replace(AGENT, operator=True)])
+def test_lead_triage_cannot_supply_a_non_lead_with_the_shared_ask_action(
+    source: str, holder: Principal
+) -> None:
+    base = replace(
+        project(standing(holder), standing(replace(AGENT, id="designated"))),
+        lead_id="designated",
+        live_roles=(),
+    )
+    proposed = Grant(holder.id, "lead_triage", source)
+    stored = RoleRow(holder.id, "lead_triage", source, 1)
+    for candidate in (replace(base, proposal=(proposed,)), replace(base, live_roles=(stored,))):
+        with pytest.raises(ValueError, match="designated lead"):
+            preview("seeded", (candidate,), owner_id=None)
+
+
+def test_lead_triage_preserves_explicit_source_and_cannot_automate_a_different_role() -> None:
+    grants = tuple(Grant(AGENT.id, "lead_triage", source) for source in ("admin", "auto"))
+    base = replace(project(standing(AGENT)), lead_id=AGENT.id, live_roles=(), proposal=grants)
+    (lead,) = preview("active", (base,), owner_id=None)[0].principals
+    assert lead.proposed == grants
+    assert rows(lead)["intake.ask"].proposed == "conditional"
+    assert rows(lead)["intake.admit"].proposed == "deny"
+    with pytest.raises(ValueError, match="designated lead"):
+        preview(
+            "active",
+            (replace(base, standings=(replace(standing(AGENT), external=True),)),),
+            owner_id=None,
+        )
+    wrong_role = replace(base, proposal=(Grant(AGENT.id, "triager", "auto"),))
+    with pytest.raises(ValueError, match="Only lead triage"):
+        preview("active", (wrong_role,), owner_id=None)
+
+
 def test_archived_projects_and_disabled_people_remain_visible_without_new_writes() -> None:
     team = project(
         standing(ADMIN),
