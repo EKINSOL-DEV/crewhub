@@ -2220,8 +2220,8 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
         # The oldest due and early tickets come from different projects.
         # Insert each tie in reverse ID order. The second project wins both.
         ages = {"CL-1": 140, "AA-2": 150, "AA-3": 140, "CL-4": 10, "CL-5": 20, "AA-6": 10}
-        # These come first in both early scans. They must not use a slot
-        # or hide the overflow when their project has been archived.
+        # Older tickets from an archived project must never use a slot
+        # or hide overflow in either early scan.
         ages.update({"BB-7": 28, "BB-8": 27, "BB-9": 26})
         planned_world(db, *((key, to_iso(NOW - timedelta(minutes=m))) for key, m in ages.items()))
         sink: list[Any] = []
@@ -2266,10 +2266,20 @@ def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
         planned_world(db, *((f"CL-{i}", since) for i in range(1, 10 if extra else 9)))
         sink: list[Any] = []
         with write_tx(db) as tx:
-            # At equal times, each level has different holes, including a full
-            # page with nothing left to send. Neither level may skip a later ID.
-            for level, recipient, keep in (("agent", "lead", 2), ("coordinator", "coord", 6)):
-                for i in range(1, 8):
+            # The first full page is parked. After it, each level has a
+            # different set of prior notices, all at the same timestamp.
+            tx.execute(
+                "UPDATE tickets SET parked_until = ?, parked_by = 'other',"
+                " parked_reason = 'waiting', parked_at = ? WHERE key IN ('CL-1','CL-2','CL-3')",
+                (to_iso(NOW + timedelta(minutes=5)), since),
+            )
+            tx.execute(
+                "INSERT INTO planned_notice (ticket_id, since, level, recipient_id,"
+                " notification_id, created_at) VALUES ('t_CL-8', ?, 'agent', 'other', 'n', ?)",
+                (since, since),
+            )
+            for level, recipient, keep in (("agent", "lead", 4), ("coordinator", "coord", 6)):
+                for i in (4, 5, 6, 7):
                     if i != keep:
                         tx.execute(
                             "INSERT INTO planned_notice (ticket_id, since, level, recipient_id,"
@@ -2279,7 +2289,7 @@ def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
             assert watchdog.planned_pass(
                 tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
             ) == (0, 0)
-        assert [r[0] for r in sink[0].early_agent] == ["CL-2", "CL-8"]
+        assert [r[0] for r in sink[0].early_agent] == ["CL-4", "CL-8"]
         assert [r[0] for r in sink[0].early_coordinator] == ["CL-6", "CL-8"]
         lost = watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")
         assert (lost in sink) is extra

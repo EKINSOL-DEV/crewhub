@@ -1559,60 +1559,55 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 # The two levels have independent cutoffs and eligibility. The extra row
 # records overflow without counting an excluded ticket towards either limit.
 MAX_EARLY = 200
-_EARLY_RANGE = """t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
-    AND t.assignee_id IS NOT NULL AND {BOUND}
-    AND t.project_id IN (SELECT value FROM json_each(:nudging))"""
-_EARLY_ELIGIBLE = """p.archived_at IS NULL
-    AND EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
-    AND {EXCLUSION} IS NULL AND {LEVEL}""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
-_EARLY_AGENT = _EARLY_ELIGIBLE.replace(
-    "{LEVEL}",
-    """{TELLABLE} AND NOT EXISTS (
-        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
-        AND n.level = 'agent' AND n.recipient_id = t.assignee_id)""",
-).replace("{TELLABLE}", _TELLABLE)
-_EARLY_COORD = _EARLY_ELIGIBLE.replace(
-    "{LEVEL}",
-    """:lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
-        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
-        AND n.level = 'coordinator' AND n.recipient_id = :lead)""",
-)
+# Filter already notified tickets by their exact episode and recipient before
+# ordering. They can otherwise fill many pages after a threshold change.
+_EARLY_AGENT = """NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'agent' AND n.recipient_id = t.assignee_id)"""
+_EARLY_COORD = """:lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'coordinator' AND n.recipient_id = :lead)"""
 
-# Order narrow rows before the expensive exclusions. Each level keeps its own
-# cursor, including the ID to break ties across projects and page boundaries.
+# The more expensive exclusions run on one ordered page at a time. Return
+# excluded rows too, so a page with no eligible tickets still has a cursor.
 _EARLY_PAGE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
-        ({ELIGIBLE}) AS eligible
+        (EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
+         AND {EXCLUSION} IS NULL AND {TELLABLE}) AS eligible
     FROM (
-        SELECT t.id, t.status_changed_at FROM tickets t WHERE {RANGE}
+        SELECT t.id, t.status_changed_at FROM tickets t
+        WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
+          AND t.assignee_id IS NOT NULL AND {BOUND}
+          AND t.project_id IN (SELECT p.id FROM projects p JOIN json_each(:nudging) j
+                               ON p.id = j.value WHERE p.archived_at IS NULL)
+          AND {UNTOLD}
         ORDER BY t.status_changed_at, t.id LIMIT :page_size
     ) AS ordered CROSS JOIN tickets t ON t.id = ordered.id
-    JOIN projects p ON p.id = t.project_id
-    ORDER BY ordered.status_changed_at, ordered.id""".replace("{RANGE}", _EARLY_RANGE)
-_EARLY_FIRST = _EARLY_PAGE.replace("{BOUND}", "t.status_changed_at > :cut")
-_EARLY_NEXT = _EARLY_PAGE.replace("{BOUND}", "(t.status_changed_at, t.id) > (:since, :after_id)")
+    ORDER BY ordered.status_changed_at, ordered.id""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+_AGENT_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_AGENT).replace("{TELLABLE}", _TELLABLE)
+_COORD_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_COORD).replace("{TELLABLE}", "1")
+_EARLY_FIRST = "t.status_changed_at > :cut"
+_EARLY_NEXT = "(t.status_changed_at, t.id) > (:since, :after_id)"
 
 
 def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
     """Collect the first eligible tickets and one overflow row, even across empty pages."""
-    predicate = _EARLY_COORD if coordinator else _EARLY_AGENT
+    page = _COORD_PAGE if coordinator else _AGENT_PAGE
     most = MAX_EARLY + 1
-    # Leave room for a few exclusions without requiring another ordered scan.
-    page_size = most + most // 4
-    query = _EARLY_FIRST.replace("{ELIGIBLE}", predicate)
-    bindings = {**params, "page_size": page_size}
+    bound = _EARLY_FIRST
+    bindings = {**params, "page_size": most}
     eligible: list[sqlite3.Row] = []
     while True:
-        rows = tx.query(query, bindings)
+        rows = tx.query(page.replace("{BOUND}", bound), bindings)
         for row in rows:
             if row["eligible"]:
                 eligible.append(row)
                 if len(eligible) == most:
                     return eligible
-        if len(rows) < page_size or (coordinator and not params["lead"]):
+        if len(rows) < most:
             return eligible
         # The last raw row advances the cursor even if every row was excluded.
         bindings.update(since=rows[-1]["since"], after_id=rows[-1]["id"])
-        query = _EARLY_NEXT.replace("{ELIGIBLE}", predicate)
+        bound = _EARLY_NEXT
 
 
 def planned_pass(
