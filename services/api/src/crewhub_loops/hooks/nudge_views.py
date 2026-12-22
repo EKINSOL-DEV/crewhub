@@ -1,4 +1,4 @@
-"""Typed views for watchdog decisions and the release report hook.
+"""Typed views for watchdog, release report and automation decisions.
 
 A decision hook is PURE: it is given one of these views, made of plain values (text, numbers, times
 as text, `None`), and answers with one of the answer types below. It is given no connection, no
@@ -34,10 +34,11 @@ DECISION_HOOKS = frozenset(
         "delivery_check",
         "compose_nudge",
         "compose_release_report",
+        "plan_automations",
     }
 )
 # Each genuine built-in may implement only its own decisions. Tests pin both lists.
-DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report"})
+DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report", "automations"})
 # Being eligible for one decision never authorises another. Keep the names above reserved even
 # if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
 DECISION_OWNER_BY_HOOK = types.MappingProxyType(
@@ -47,6 +48,7 @@ DECISION_OWNER_BY_HOOK = types.MappingProxyType(
         "delivery_check": "watchdog-nudge",
         "compose_nudge": "watchdog-nudge",
         "compose_release_report": "release-report",
+        "plan_automations": "automations",
     }
 )
 
@@ -343,6 +345,86 @@ class ReleaseReportComposition:
             raise ValueError("Invalid release report list")
 
 
+@dataclass(frozen=True, kw_only=True)
+class AutomationAction:
+    """The index in the rule identifies the stored action. Only local references cross the hook.
+
+    None means the ticket's creator for ask_person and an unavailable lead for ask or send_to.
+    """
+
+    kind: str
+    target: int | None
+    skill: int | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AutomationRule:
+    """The index in the incoming tuple breaks ties in position, in stored ID order."""
+
+    position: int
+    when: tuple[int, ...]
+    filters: tuple[int, ...]
+    actions: tuple[AutomationAction, ...]
+    stop_after: bool
+    has_checklist: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class AutomationFacts:
+    """One event, up to 50 enabled rules and only the resources those rules reference.
+
+    A condition has the same positive integer in a rule and in the current facts iff the
+    field and value are identical. A missing from-status condition matches any source.
+    Resource references only have meaning within this call. Each agent entry holds its
+    reference, enabled, lead, external and project membership flags, in that order.
+    """
+
+    conditions: tuple[int, ...]
+    rules: tuple[AutomationRule, ...]
+    allowed_labels: tuple[int, ...]
+    ticket_labels: tuple[int, ...]
+    agents: tuple[tuple[int, bool, bool, bool, bool], ...]
+    skills: tuple[int, ...]
+    people: tuple[int, ...]
+    creator: int | None
+    waiting_on: int | None
+    waiting_on_person: bool
+    ticket_open: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class AutomationDecision:
+    """Ordered rule indices, results and one bit per stored action of a matching rule.
+
+    No action can be added, edited or reordered. Core checks indices, count, order,
+    results and all bits against the plan for the original event before accepting parity.
+    """
+
+    rules: tuple[tuple[int, str, tuple[bool, ...]], ...]
+
+    def __post_init__(self) -> None:
+        if type(self.rules) is not tuple or len(self.rules) > 50:
+            raise ValueError("Invalid automation plan")
+        seen: set[int] = set()
+        for item in self.rules:
+            if type(item) is not tuple or len(item) != 3:
+                raise ValueError("Invalid rule decision")
+            index, result, actions = item
+            if (
+                type(index) is not int
+                or not 0 <= index < 50
+                or index in seen
+                or type(result) is not str
+                or result not in ("would_act", "not_touched", "stopped")
+                or type(actions) is not tuple
+                or len(actions) > 5
+                or (result == "would_act") != bool(actions)
+                or any(type(a) is not bool for a in actions)
+            ):
+                raise ValueError("Invalid rule decision")
+            seen.add(index)
+
+
 # The EXACT classes a decision hook may answer (CL-859 W3b): a bare answer base or any other
 # subclass
 # of it is refused by `run_targeted`, because a caller reads "not a Deny" as "send".
@@ -352,6 +434,7 @@ ANSWER_TYPES: dict[str, tuple[type, ...]] = {
     "delivery_check": (Allow, Deny),
     "compose_nudge": (Composition,),
     "compose_release_report": (ReleaseReportComposition,),
+    "plan_automations": (AutomationDecision,),
 }
 
 
@@ -376,6 +459,10 @@ VIEW_CLASSES: tuple[type, ...] = (
     Composition,
     ReleaseReportFacts,
     ReleaseReportComposition,
+    AutomationAction,
+    AutomationRule,
+    AutomationFacts,
+    AutomationDecision,
 )
 # The classes a PLUGIN builds (its answers): a new REQUIRED field there would break a plugin that
 # builds one; a new field of a class core builds (a fact the plugin only reads) is an addition.
@@ -390,6 +477,7 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
         "ComposedGroup",
         "Composition",
         "ReleaseReportComposition",
+        "AutomationDecision",
     }
 )
 

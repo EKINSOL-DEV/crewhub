@@ -109,6 +109,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         "on_planned_scan": "declared_only",
         "on_state_changed": "declared_only",
         "on_unload": "called",
+        "plan_automations": "declared_only",
     }
     assert [j["id"] for j in d.describe_installed()["jobs"]] == ["a", "b", "c"]  # rank, feature, id
     assert {v for v in DECLARATION_SPEC.values() if v} <= {s.name for s in SPECS}  # real spec names

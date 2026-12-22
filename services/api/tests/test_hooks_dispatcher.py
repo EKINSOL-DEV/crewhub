@@ -675,6 +675,7 @@ SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
 # The bundled decision packages name only hookimpl and their views. Their package tests pin
 # the exact imports of each of these files.
 BUNDLED_BUILT_IN_FILES = {
+    "plugins/automations/plugin.py",
     "plugins/release-report/plugin.py",
     "plugins/watchdog-nudge/plugin.py",
     "plugins/watchdog-nudge/decide.py",
@@ -825,7 +826,24 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     # `sdk1_adapter.py` writes down an SDK 1 plugin's undos. No
     # domain, route, client or other plugin file imports it, and `loader.py` holds no import of it
     # (it cannot re-export a `Dispatcher`).
-    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP}
+    # The offline projection imports the four immutable shapes only. It never opens a
+    # dispatcher session or invokes a hook itself.
+    projector = f"{SERVER_PLUGINS}/automation_compare.py"
+    source = (root / projector).read_bytes()
+    names = {
+        ".".join(parts[2:])
+        for parts in _named(source, [*TOP, "plugins"])
+        if parts[:2] == ["crewhub_loops", "hooks"]
+    }
+    assert names == {
+        "nudge_views",
+        "nudge_views.AutomationAction",
+        "nudge_views.AutomationRule",
+        "nudge_views.AutomationFacts",
+        "nudge_views.AutomationDecision",
+    }
+    assert not _dispatches(source) and b"run_targeted" not in source
+    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP, projector}
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object

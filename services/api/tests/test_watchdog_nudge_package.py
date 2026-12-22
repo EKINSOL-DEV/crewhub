@@ -46,7 +46,8 @@ from world_db import migrated
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "plugins" / "watchdog-nudge"
 REPORT_PACKAGE = ROOT / "plugins" / "release-report"
-SHIPPED = ("release-report", "watchdog-nudge")
+AUTOMATION_PACKAGE = ROOT / "plugins" / "automations"
+SHIPPED = ("automations", "release-report", "watchdog-nudge")
 WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
@@ -108,7 +109,7 @@ def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_remo
     assert (PACKAGE / "text.py").read_bytes() == (domain / "nudge_text.py").read_bytes()
 
 
-def test_the_inventory_entries_are_the_hashes_of_the_two_complete_packages():
+def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
     """No folder is copied or filtered: each folder must hold exactly its committed files (a
     cache, a `.DS_Store` or an editor file fails here, as it would fail the loader) and hash to
     the entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
@@ -117,6 +118,12 @@ def test_the_inventory_entries_are_the_hashes_of_the_two_complete_packages():
     assert {p.name for p in REPORT_PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
     assert bundled.SHIPPED_BUNDLED == frozenset(SHIPPED)
     assert bundled.inventory(ROOT / "plugins") == {
+        "automations": {
+            "id": "automations",
+            "version": "0.1.0",
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(AUTOMATION_PACKAGE),
+        },
         "release-report": {
             "id": "release-report",
             "version": "0.1.0",
@@ -311,12 +318,19 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
         state = started(bundled.program_plugins_dir(), tmp_path)
     lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.name == LOGGER]
     assert lines == [
+        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
         (LOGGER, "INFO", "built-in plugin release-report: ok (genuine)"),
         (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
     ]
     registry = state.services["plugins"]
     assert [(b.id, b.state) for b in registry.builtins] == [(name, "ok") for name in SHIPPED]
     table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
+    (automation,) = table.impls["plan_automations"]
+    assert automation.feature_id == "automations" and automation.params == {"facts"}
+    assert "automations" not in table.capabilities
+    assert all(item.feature_id != "automations" for item in table.jobs)
+    assert not [r for feature, r in table.routes if feature == "automations"]
+    assert registry.installed["automations"].version_applied == 0
     (report,) = table.impls["compose_release_report"]
     assert report.feature_id == "release-report" and report.params == {"facts"}
     assert not (report.core or report.wrapper)
@@ -402,8 +416,11 @@ def test_absent_report_does_not_change_the_watchdog_start_line(
     removed: tuple[str, ...], level: str, message: str, caplog: pytest.LogCaptureFixture
 ):
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        bundled.report_shipped(bundled.program_plugins_dir(), {"watchdog-nudge"}, removed, ())
+        bundled.report_shipped(
+            bundled.program_plugins_dir(), {"automations", "watchdog-nudge"}, removed, ()
+        )
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
+        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
         (LOGGER, level, f"built-in plugin release-report: {message}"),
         (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
     ]
@@ -443,6 +460,7 @@ def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
         base = tmp_path / "real" / "source"
         site = base / "services" / "api" / ".venv" / "lib" / "python3.13" / "site-packages"
     plugins = base / "plugins"
+    shutil.copytree(AUTOMATION_PACKAGE, plugins / "automations")
     shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
     shutil.copytree(REPORT_PACKAGE, plugins / "release-report")
     shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
@@ -476,6 +494,7 @@ def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
         with caplog.at_level(logging.INFO, logger=LOGGER):
             bundled.report_shipped(spelled, SHIPPED, {}, {})
         assert [r.getMessage() for r in caplog.records] == [
+            "built-in plugin automations: ok (genuine)",
             "built-in plugin release-report: ok (genuine)",
             "built-in plugin watchdog-nudge: ok (genuine)",
         ], spelled
