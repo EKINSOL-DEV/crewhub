@@ -229,12 +229,18 @@ def test_a_built_in_that_is_not_genuine_is_never_spared(
 
 @pytest.mark.parametrize("state", ["present", "present with tables", "removed, row kept"])
 @pytest.mark.parametrize(
-    ("first", "second"), [("git", "git-x"), ("bitbucket", "bitbucket-x"), ("demo", "demo-other")]
+    ("first", "second"),
+    [
+        ("git", "git-x"),
+        ("bitbucket", "bitbucket-x"),
+        ("demo", "demo-other"),
+        ("release", "release-report-x"),  # the spared `release-report` is read between these two
+    ],
 )
 def test_every_other_overlap_is_refused_as_before(
     tmp_path: Path, program: Path, db: Database, first: str, second: str, state: str
 ) -> None:
-    if first == "demo":
+    if first in ("demo", "release"):  # made here; the other two are shipped, with their tables
         add(program, first, tables=True)
     else:
         shutil.copytree(
