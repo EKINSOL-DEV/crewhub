@@ -23,7 +23,7 @@ import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -812,10 +812,26 @@ def _clear_retry(tx: Tx, release_id: str) -> None:
     )
 
 
+_DUE_RELEASE_REPORT = (
+    "SELECT r.id, r.state, r.deleted_at,"
+    " EXISTS (SELECT 1 FROM reports"
+    " WHERE source = 'release' AND source_ref = r.id) AS saved"
+    " FROM releases r WHERE r.report_retry_at <= ?"
+    " AND r.report_retry_label IS NOT NULL AND r.report_retry_step IS NOT NULL"
+    " ORDER BY r.report_retry_at, r.id LIMIT 1"
+)
+
+
+def release_report_due(reader: Reader, *, now: datetime) -> bool:
+    """An indexed hint for the ordinary watchdog tick. An idle tick needs no report write."""
+    return reader.query_one(_DUE_RELEASE_REPORT, (to_iso(now),)) is not None
+
+
 def retry_due_release_report(
     db: Database, bus: Bus | None, *, target: report_input.ReportInput | None = None
 ) -> bool:
-    """Process at most one due record. The scheduler stays disconnected until the move.
+    """Process at most one record due now. Recheck after acquiring the write lock
+    because another writer may have acted or the clock may have moved back.
 
     The same write transaction selects and resolves the record, so a second worker
     sees the new deadline or the completed report. No historical release is inferred
@@ -826,15 +842,7 @@ def retry_due_release_report(
         write_tx(db, bus, after_commit=pending) as tx,
     ):
         now = utcnow()
-        due = tx.query_one(
-            "SELECT r.id, r.state, r.deleted_at,"
-            " EXISTS (SELECT 1 FROM reports"
-            " WHERE source = 'release' AND source_ref = r.id) AS saved"
-            " FROM releases r WHERE r.report_retry_at <= ?"
-            " AND r.report_retry_label IS NOT NULL AND r.report_retry_step IS NOT NULL"
-            " ORDER BY r.report_retry_at, r.id LIMIT 1",
-            (to_iso(now),),
-        )
+        due = tx.query_one(_DUE_RELEASE_REPORT, (to_iso(now),))
         if due is None:
             return False
         release_id = str(due["id"])

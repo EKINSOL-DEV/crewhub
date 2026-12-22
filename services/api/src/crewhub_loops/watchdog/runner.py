@@ -15,16 +15,18 @@ import logging
 import sqlite3
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, commit_guard
 from crewhub_loops.domain import (
     automation_quiet,
     consistency,
     reader_log,
     report_archive,
+    reports,
     scheduled_tasks,
 )
 from crewhub_loops.domain import watchdog as domain
@@ -121,6 +123,7 @@ class Watchdog:
             self._consistency(moment)
             self._retention()
             self._report_retention(moment)
+            self._retry_release_report(moment)
             reader_log.flush(self._db)  # F4: the viewer keys' counted minute, one transaction
             automation_quiet.tick(self._db, self._bus, now=moment)  # CL-312 7a: never raises
             self._scheduled(moment)  # CL-497 S4: never raises
@@ -186,6 +189,28 @@ class Watchdog:
             self._stop.set()
         except Exception:
             log.warning("reader read log retention failed", exc_info=True)
+
+    def _retry_release_report(self, moment: datetime) -> None:
+        """One due publication per ordinary tick, independent of the archive sweep and fast loop."""
+        # A request guard may silently roll back a tick that returned normally.
+        # Only the unguarded background loop should attempt recovery.
+        if self.cfg.mode == "off" or self._stop.is_set() or commit_guard.get() is not None:
+            return
+        try:
+            if reports.release_report_due(self._db, now=moment) and not self._stop.is_set():
+                reports.retry_due_release_report(self._db, self._bus)
+        except Exception as exc:
+            if isinstance(exc, sqlite3.ProgrammingError):
+                # A bad binding in recovery must not stop unrelated work on an open database.
+                try:
+                    self._db.query_one("SELECT 1")
+                except Exception as probe:
+                    if isinstance(probe, sqlite3.ProgrammingError):
+                        self._stop.set()
+                        return
+            # Keep report contents out of the log. Even a failed handler must stay local.
+            with suppress(Exception):
+                log.warning("release report retry failed")
 
     def _report_retention(self, moment: datetime) -> None:
         """CL-498 S9: the daily sweep that ARCHIVES (never deletes) old reports. The day of each
