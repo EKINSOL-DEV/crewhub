@@ -12,7 +12,7 @@ from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tickets import get_ticket
 from test_archive_journal import family
-from test_park_kept_every_writer import draft_release, park, world
+from test_park_kept_every_writer import draft_release, history, park, world
 
 
 @pytest.fixture
@@ -144,6 +144,29 @@ def test_edit_of_parked_carrier_and_refusal_of_stale_or_unauthorized_edits(
     assert get_ticket(db, carrier)["parked_kept_for"] == "lead2"
 
 
+def test_title_only_edit_leaves_the_description_intact_and_repeating_it_is_a_noop(
+    db: Database, changes: list[wj.Entry]
+) -> None:
+    made, carrier = draft_release(db)
+    before = get_ticket(db, carrier)
+    changes.clear()
+    revision = made["revision"]
+    for _ in range(2):
+        edited = release_actions.patch_release(
+            db, None, made["id"], actor_id="nick", is_admin=True, revision=revision, title="Update"
+        )
+        revision = edited["revision"]
+    after = get_ticket(db, carrier)
+    assert changes == [
+        updated(carrier, "release.edit", "text"),
+        updated(carrier, "release.edit", "bookkeeping"),
+    ]
+    assert revision == made["revision"] + 1 and after["version"] == before["version"] + 1
+    assert history(db, carrier, "title") == [("nick", before["title"], after["title"])]
+    assert after["body_json"] == before["body_json"] and not history(db, carrier, "body")
+    assert not db.query_one("SELECT 1 FROM ticket_body_revisions WHERE ticket_id = ?", (carrier,))
+
+
 def test_publication_accounts_for_review_and_only_the_ready_label(
     db: Database, changes: list[wj.Entry]
 ) -> None:
@@ -172,6 +195,46 @@ def test_publication_accounts_for_review_and_only_the_ready_label(
         "SELECT 1 FROM ticket_labels WHERE ticket_id = ? AND label_id = ?",
         (carrier, AWAITING_DEPLOY_ID),
     )
+
+
+@pytest.mark.parametrize(("waiting_on", "asker"), [("pat", "a1"), (None, None)])
+def test_publication_never_claims_an_unchanged_wait(
+    db: Database, changes: list[wj.Entry], waiting_on: str | None, asker: str | None
+) -> None:
+    made, carrier = draft_release(db)
+    requested = release_actions.request_publish(
+        db, None, made["id"], actor_id="nick", revision=made["revision"]
+    )
+    with db.write() as conn:
+        conn.execute("UPDATE releases SET notes_text = 'Changes' WHERE id = ?", (made["id"],))
+        if waiting_on is None:
+            # A requester disabled after asking for publication receives no new wait.
+            conn.execute("UPDATE users SET disabled = 1 WHERE principal_id = 'nick'")
+        else:
+            conn.execute(
+                "INSERT INTO principals (id, kind, display_name, created_at)"
+                " VALUES ('pat', 'user', 'Pat', 't')"
+            )
+            conn.execute(
+                "INSERT INTO users (principal_id, role, updated_at) VALUES ('pat', 'member', 't')"
+            )
+            conn.execute(
+                "UPDATE tickets SET waiting_on_id = ?, waiting_asker_id = ? WHERE id = ?",
+                (waiting_on, asker, carrier),
+            )
+    before = get_ticket(db, carrier)
+    assert (before["waiting_on_id"], before["waiting_asker_id"]) == (waiting_on, asker)
+    changes.clear()
+    release_actions.publish_release(
+        db, None, made["id"], actor_id="lead", is_admin=False, revision=requested["revision"]
+    )
+    after = get_ticket(db, carrier)
+    assert after["status"] == "review" and after["version"] == before["version"] + 1
+    assert (after["waiting_on_id"], after["waiting_asker_id"]) == (waiting_on, asker)
+    assert not history(db, carrier, "waiting_on")
+    assert changes == [
+        updated(carrier, "release.publish", "move", "position", "bookkeeping", value="review")
+    ]
 
 
 def test_failed_member_edit_restores_ticket_history_and_revision(
