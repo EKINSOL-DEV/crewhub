@@ -54,6 +54,7 @@ def test_one_snapshot_of_the_saved_attempt_after_commit(
             commit_guard.reset(guard)
         _publish(db, bus, draft, target=queue)  # idempotent
         assert not reports.retry_due_release_report(db, bus, target=queue)
+        assert queue.seal(1.0)  # neither no-op left its producer active
         (saved,) = db.query("SELECT title, summary, body_json, body_text FROM reports")
         sample = queue.take()
         assert sample is not None
@@ -116,6 +117,7 @@ def test_rollback_after_saving_never_offers_a_report(
             commit_guard.reset(guard)
         assert queue.take() is None and queue.losses() == {}
         assert not db.query("SELECT id FROM reports") and bus.version == 0
+        assert queue.seal(1.0)  # rollback never calls the after-commit hook
 
 
 @pytest.mark.parametrize("failure", ["closing", "foreign", "failed", "full"])

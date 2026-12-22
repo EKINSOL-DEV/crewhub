@@ -702,6 +702,12 @@ def facts_body(lines: list[str], bullets: list[str] | None = None) -> tuple[dict
     return envelope, "\n".join([*lines, *(bullets or [])])
 
 
+def rendered_facts(lines: tuple[str, ...], bullets: tuple[str, ...]) -> tuple[str, str]:
+    """The two stored body fields for comparing an automatic report without writing one."""
+    body, text = facts_body(list(lines), list(bullets))
+    return dumps(body), text
+
+
 class _ReportWriteError(Exception):
     """Distinguish a writer failure from an error in the savepoint itself."""
 
@@ -815,8 +821,10 @@ def retry_due_release_report(
     sees the new deadline or the completed report. No historical release is inferred
     to need a report. A disabled project must not block other projects in the queue.
     """
-    pending = report_input.pending(db, target)
-    with write_tx(db, bus, after_commit=pending) as tx:
+    with (
+        report_input.pending(db, target) as pending,
+        write_tx(db, bus, after_commit=pending) as tx,
+    ):
         now = utcnow()
         due = tx.query_one(
             "SELECT r.id, r.state, r.deleted_at,"

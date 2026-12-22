@@ -1123,29 +1123,29 @@ class ShadowGrouping:
     groups: tuple[tuple[str, tuple[str, ...]], ...]  # recipient and ordered keys, including repeats
 
 
+_GroupMember = tuple[str, str, str | None, str | None]
+
+
+def _delivery_members(rows: list[tuple[sqlite3.Row, str | None]]) -> Iterator[_GroupMember]:
+    for row, delivery in rows:
+        yield str(row["key"]), str(row["assignee_id"]), str(row["project_id"]), delivery
+
+
 def _shadow_grouping(
     sink: list[Any],
     now: datetime,
     kind: str,
     recipient: str,
-    rows: list[tuple[sqlite3.Row, str | None]],
+    candidates: Iterable[_GroupMember],
     groups: Iterable[tuple[str, Iterable[sqlite3.Row]]],
 ) -> None:
     """Only multi-ticket batches exercise grouping. Compare at the queue boundary, before
     dispatch, notification deduplication or Planned windows can suppress a group. The line
     comparison remains separate and uses the tickets still live when the line is rendered."""
-    if len(rows) < 2:
-        return
     try:
-        members = tuple(
-            (
-                str(r["key"]),
-                str(r["assignee_id"]),
-                None if kind.startswith("planned_") else str(r["project_id"]),
-                delivery,
-            )
-            for r, delivery in rows
-        )
+        members = tuple(candidates)
+        if len(members) < 2:
+            return
         answer = tuple((who, tuple(str(r["key"]) for r in part)) for who, part in groups)
         sink.append(ShadowGrouping(kind, now, recipient, members, answer))
     except Exception:  # noqa: BLE001 - count a lost comparison, never fail the tick
@@ -1455,7 +1455,7 @@ def _tick(
             now,
             "stall",
             "",
-            stall_rows,
+            _delivery_members(stall_rows),
             (
                 (part[0].routes[0].recipient_id, (n.ctx.ticket for n in part))
                 for part in nudge_groups.values()
@@ -1467,7 +1467,7 @@ def _tick(
             now,
             "attention",
             "coordinator",
-            attention_rows,
+            _delivery_members(attention_rows),
             (("coordinator", (c.ticket for c in chunk)) for chunk in chunks),
         )
     if sink is not None and unanswered_rows:
@@ -1476,7 +1476,7 @@ def _tick(
             now,
             "unanswered",
             "coordinator",
-            unanswered_rows,
+            _delivery_members(unanswered_rows),
             (("coordinator", (c.ticket for c in part)) for part in escalations.values()),
         )
     if not reset and not grace:
@@ -1556,37 +1556,58 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 )
 
 
-# CL-859 W3g-2b: the Planned tickets BELOW a threshold, read only for a collecting shadow so the
-# built-in's threshold test is asked about them too. One query PER LEVEL, with that level's own
-# eligibility (tellable / not the coordinator's own / not told) in the SQL, so a slot is never spent
-# on a ticket that is no candidate and one band cannot starve the other; oldest first (nearest to
-# its threshold). `MAX_EARLY + 1` rows are fetched: the extra one says "there were more".
+# The two levels have independent cutoffs and eligibility. The extra row
+# records overflow without counting an excluded ticket towards either limit.
 MAX_EARLY = 200
-_EARLY_BASE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since
-    FROM tickets t JOIN projects p ON p.id = t.project_id
-    WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
-      AND p.archived_at IS NULL AND t.assignee_id IS NOT NULL
-      AND t.project_id IN (SELECT value FROM json_each(:nudging))
-      AND EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
-      AND {EXCLUSION} IS NULL
-      AND {LEVEL}
-    ORDER BY t.status_changed_at, t.id LIMIT :most"""
-_PLANNED_EARLY_AGENT = (
-    _EARLY_BASE.replace(
-        "{LEVEL}",
-        """t.status_changed_at > :agent_cut AND {TELLABLE} AND NOT EXISTS (
-        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
-        AND n.level = 'agent' AND n.recipient_id = t.assignee_id)""",
-    )
-    .replace("{TELLABLE}", _TELLABLE)
-    .replace("{EXCLUSION}", _PLANNED_EXCLUSION)
-)
-_PLANNED_EARLY_COORD = _EARLY_BASE.replace(
-    "{LEVEL}",
-    """t.status_changed_at > :late_cut AND :lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
-        SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
-        AND n.level = 'coordinator' AND n.recipient_id = :lead)""",
-).replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+# Filter already notified tickets by their exact episode and recipient before
+# ordering. They can otherwise fill many pages after a threshold change.
+_EARLY_AGENT = """NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'agent' AND n.recipient_id = t.assignee_id)"""
+_EARLY_COORD = """:lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'coordinator' AND n.recipient_id = :lead)"""
+
+# The more expensive exclusions run on one ordered page at a time. Return
+# excluded rows too, so a page with no eligible tickets still has a cursor.
+_EARLY_PAGE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
+        (EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
+         AND {EXCLUSION} IS NULL AND {TELLABLE}) AS eligible
+    FROM (
+        SELECT t.id, t.status_changed_at FROM tickets t
+        WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
+          AND t.assignee_id IS NOT NULL AND {BOUND}
+          AND t.project_id IN (SELECT p.id FROM projects p JOIN json_each(:nudging) j
+                               ON p.id = j.value WHERE p.archived_at IS NULL)
+          AND {UNTOLD}
+        ORDER BY t.status_changed_at, t.id LIMIT :page_size
+    ) AS ordered CROSS JOIN tickets t ON t.id = ordered.id
+    ORDER BY ordered.status_changed_at, ordered.id""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+_AGENT_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_AGENT).replace("{TELLABLE}", _TELLABLE)
+_COORD_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_COORD).replace("{TELLABLE}", "1")
+_EARLY_FIRST = "t.status_changed_at > :cut"
+_EARLY_NEXT = "(t.status_changed_at, t.id) > (:since, :after_id)"
+
+
+def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
+    """Collect the first eligible tickets and one overflow row, even across empty pages."""
+    page = _COORD_PAGE if coordinator else _AGENT_PAGE
+    most = MAX_EARLY + 1
+    bound = _EARLY_FIRST
+    bindings = {**params, "page_size": most}
+    eligible: list[sqlite3.Row] = []
+    while True:
+        rows = tx.query(page.replace("{BOUND}", bound), bindings)
+        for row in rows:
+            if row["eligible"]:
+                eligible.append(row)
+                if len(eligible) == most:
+                    return eligible
+        if len(rows) < most:
+            return eligible
+        # The last raw row advances the cursor even if every row was excluded.
+        bindings.update(since=rows[-1]["since"], after_id=rows[-1]["id"])
+        bound = _EARLY_NEXT
 
 
 def planned_pass(
@@ -1647,18 +1668,21 @@ def planned_pass(
     )
     by_agent: dict[str, list[sqlite3.Row]] = {}
     late: list[sqlite3.Row] = []
-    agent_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
-    late_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    agent_rows: list[_GroupMember] = []
+    late_rows: list[_GroupMember] = []
     told = _planned_told(tx, [str(r["id"]) for r in due])
     for r in due:
         tid, since, who = str(r["id"]), str(r["since"]), str(r["assignee_id"])
+        # Capture a single immutable member for both levels in the original SQL order.
+        if sink is not None:
+            member = (str(r["key"]), who, None, None)
         if r["tellable"] and (tid, since, "agent", who) not in told:
-            if agent_rows is not None:
-                agent_rows.append((r, None))
+            if sink is not None:
+                agent_rows.append(member)
             by_agent.setdefault(who, []).append(r)
         if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
-            if late_rows is not None:
-                late_rows.append((r, None))
+            if sink is not None:
+                late_rows.append(member)
             late.append(r)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     # read BEFORE this pass writes its own notices; nothing at all without a shadow
@@ -1753,24 +1777,27 @@ def _shadow_planned(
                 resolved[person] = _resolved(tx, person)
             return resolved[person]
 
+        agent_groups = [(who_is(who), items) for who, items in sorted(by_agent.items())]
         agent = tuple(
-            (str(r["key"]), str(r["since"]), who_is(who))
-            for who, items in sorted(by_agent.items())
+            (str(r["key"]), str(r["since"]), recipient)
+            for recipient, items in agent_groups
             for r in items
         )
         coordinator = who_is(lead) if lead else ""
-        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now), "most": MAX_EARLY + 1}
-        young_agent = tx.query(
-            _PLANNED_EARLY_AGENT,
-            {**shared, "agent_cut": to_iso(now - timedelta(minutes=cfg.planned_agent_min))},
+        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now)}
+        young_agent = _early_rows(
+            tx,
+            {**shared, "cut": to_iso(now - timedelta(minutes=cfg.planned_agent_min))},
+            coordinator=False,
         )
-        young_coord = tx.query(
-            _PLANNED_EARLY_COORD,
+        young_coord = _early_rows(
+            tx,
             {
                 **shared,
-                "late_cut": to_iso(now - timedelta(minutes=cfg.planned_coordinator_min)),
+                "cut": to_iso(now - timedelta(minutes=cfg.planned_coordinator_min)),
                 "lead": lead,
             },
+            coordinator=True,
         )
         over = len(young_agent) > MAX_EARLY or len(young_coord) > MAX_EARLY
         early_agent = tuple(

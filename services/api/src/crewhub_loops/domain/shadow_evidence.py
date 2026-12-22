@@ -77,27 +77,57 @@ class Result:
     day: str = ""  # the UTC day of the comparison; empty: the batch's own day
 
 
+class _Commit:
+    """A commit guard can roll a write back without raising into its caller."""
+
+    done = False
+
+    def __call__(self) -> None:
+        self.done = True
+
+
+class BatchReceipt:
+    """Keep the original commit acknowledgement visible if the writer is interrupted."""
+
+    _commit: _Commit | None = None
+
+    @property
+    def committed(self) -> bool:
+        return self._commit is not None and self._commit.done
+
+
+def _require_insert(count: int) -> None:
+    """A trigger can ignore the insert and leave the previous boot's row id in place."""
+    if count != 1:
+        raise RuntimeError("Incomplete shadow evidence")
+
+
 def start_boot(db: Database, *, owner: str = "watchdog-nudge") -> int:
     """A new boot row (its id is the database's, monotonic). Returns the id."""
-    with write_tx(db) as tx:
+    committed = _Commit()
+    with write_tx(db, after_commit=committed) as tx:
         cur = tx.execute(
             "INSERT INTO builtin_shadow_boots (started_at, feature_id) VALUES (?, ?)",
             (now_iso(), owner),
         )
+        _require_insert(cur.rowcount)
         boot = cur.lastrowid
-    if boot is None:  # an INSERT always sets it; a refusal raised above
+    if boot is None or not committed.done:
         raise RuntimeError("no boot id")
     return int(boot)
 
 
-def _require_owner(tx: Tx, boot_id: int, owner: str) -> None:
-    """Check the worker independently of any labels carried by its data."""
+def _require_owner(tx: Tx, boot_id: int, owner: str, *, require_open: bool = False) -> bool:
+    """Check the worker independently of its data and return whether it has stopped."""
     row = tx.query_one(
-        "SELECT 1 FROM builtin_shadow_boots WHERE boot_id = ? AND feature_id = ?",
+        "SELECT stopped_at FROM builtin_shadow_boots WHERE boot_id = ? AND feature_id = ?",
         (boot_id, owner),
     )
     if row is None:
         raise ValueError("wrong shadow boot owner")
+    if require_open and row["stopped_at"] is not None:
+        raise ValueError("shadow boot ended")
+    return row["stopped_at"] is not None
 
 
 def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
@@ -107,8 +137,8 @@ def stop_boot(tx: Tx, boot_id: int, *, owner: str = "watchdog-nudge") -> None:
         " WHERE boot_id = ? AND feature_id = ? AND stopped_at IS NULL",
         (now_iso(), boot_id, owner),
     )
-    if not changed.rowcount:  # an earlier stop of the same worker is harmless
-        _require_owner(tx, boot_id, owner)
+    if not changed.rowcount and not _require_owner(tx, boot_id, owner):
+        raise RuntimeError("Incomplete shadow evidence")
 
 
 def today() -> str:
@@ -136,11 +166,12 @@ def raise_counter(
         (n, *key),
     )
     if moved.rowcount == 0:
-        tx.execute(
+        inserted = tx.execute(
             "INSERT INTO builtin_shadow (feature_id, hook, kind, outcome, day, boot_id, count)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             (*key, n),
         )
+        _require_insert(inserted.rowcount)
 
 
 def add_case(tx: Tx, boot_id: int, result: Result, stamp: str = "") -> bool:
@@ -155,7 +186,7 @@ def add_case(tx: Tx, boot_id: int, result: Result, stamp: str = "") -> bool:
     )
     if held is not None and int(held["n"]) >= CASES_PER_KEY:
         return False
-    tx.execute(
+    inserted = tx.execute(
         "INSERT INTO builtin_shadow_cases (id, feature_id, hook, kind, outcome, slow, digest, day,"
         " boot_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -172,6 +203,7 @@ def add_case(tx: Tx, boot_id: int, result: Result, stamp: str = "") -> bool:
             stamp or now_iso(),
         ),
     )
+    _require_insert(inserted.rowcount)
     return True
 
 
@@ -180,7 +212,7 @@ def add_taint(
 ) -> None:
     if reason not in TAINT_REASONS or feature_id not in FEATURES:
         raise ValueError("a taint has a known reason and feature")
-    tx.execute(
+    inserted = tx.execute(
         "INSERT INTO builtin_shadow_taints (id, feature_id, reason, day, boot_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?)",
         (
@@ -192,6 +224,7 @@ def add_taint(
             stamp or now_iso(),
         ),
     )
+    _require_insert(inserted.rowcount)
 
 
 def record_batch(
@@ -202,7 +235,9 @@ def record_batch(
     skipped: Iterable[tuple[str, str, str, str, int]] = (),
     *,
     owner: str = "watchdog-nudge",
+    require_open: bool = False,
     stop: bool | Callable[[], bool] = False,
+    receipt: BatchReceipt | None = None,
 ) -> None:
     """ONE ordinary write transaction for a batch: its counters, its cases, its taints
     (feature, reason, day) and its skipped counts (feature, hook, kind, day, n). A failure rolls the
@@ -211,8 +246,13 @@ def record_batch(
     SQLite's write lock is held (it may raise to roll the whole batch back, or return False). The
     batch's own time is read once."""
     stamp = now_iso()
-    with write_tx(db) as tx:
-        _require_owner(tx, boot_id, owner)
+    committed = _Commit()
+    if receipt is not None:
+        if receipt._commit is not None:
+            raise ValueError("shadow batch receipt already used")
+        receipt._commit = committed
+    with write_tx(db, after_commit=committed) as tx:
+        _require_owner(tx, boot_id, owner, require_open=require_open)
         mark = stop() if callable(stop) else stop
         for r in results:
             raise_counter(
@@ -226,6 +266,8 @@ def record_batch(
             add_taint(tx, boot_id, feature_id, reason, day, stamp)
         if mark:
             stop_boot(tx, boot_id, owner=owner)
+    if not committed.done:
+        raise RuntimeError("shadow batch did not commit")
 
 
 # ---- the window: when the comparison counts ------------------------------------------------------

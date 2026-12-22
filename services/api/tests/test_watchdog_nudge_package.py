@@ -2220,6 +2220,9 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
         # The oldest due and early tickets come from different projects.
         # Insert each tie in reverse ID order. The second project wins both.
         ages = {"CL-1": 140, "AA-2": 150, "AA-3": 140, "CL-4": 10, "CL-5": 20, "AA-6": 10}
+        # Older tickets from an archived project must never use a slot
+        # or hide overflow in either early scan.
+        ages.update({"BB-7": 28, "BB-8": 27, "BB-9": 26})
         planned_world(db, *((key, to_iso(NOW - timedelta(minutes=m))) for key, m in ages.items()))
         sink: list[Any] = []
         with write_tx(db) as tx:
@@ -2229,13 +2232,67 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
                 (PLANNED_STAMP, PLANNED_STAMP),
             )
             tx.execute("UPDATE tickets SET project_id = 'pr_2' WHERE key LIKE 'AA-%'")
+            tx.execute(
+                "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at,"
+                " archived_at)"
+                " VALUES ('pr_3', 'retired', 'BB', 'Retired', 'lead', ?, ?, ?)",
+                (PLANNED_STAMP, PLANNED_STAMP, PLANNED_STAMP),
+            )
+            tx.execute("UPDATE tickets SET project_id = 'pr_3' WHERE key LIKE 'BB-%'")
             watchdog.planned_pass(
-                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1", "pr_2"}, sink=sink
+                tx,
+                now=NOW,
+                cfg=WatchdogConfig(mode="nudge"),
+                nudging={"pr_1", "pr_2", "pr_3"},
+                sink=sink,
             )
         assert [key for key, _, _ in sink[0].agent] == ["AA-2", "AA-3"]
         assert [key for key, _, _ in sink[0].early_agent] == ["CL-5", "AA-6"]
         assert [key for key, _, _ in sink[0].early_coordinator] == ["CL-5", "AA-6"]
         assert watchdog.ShadowLost("on_planned_scan", "planned_early_overflow") in sink
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
+    monkeypatch: pytest.MonkeyPatch, extra: bool
+) -> None:
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 2)
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        since = to_iso(NOW - timedelta(minutes=10))
+        planned_world(db, *((f"CL-{i}", since) for i in range(1, 10 if extra else 9)))
+        sink: list[Any] = []
+        with write_tx(db) as tx:
+            # The first full page is parked. After it, each level has a
+            # different set of prior notices, all at the same timestamp.
+            tx.execute(
+                "UPDATE tickets SET parked_until = ?, parked_by = 'other',"
+                " parked_reason = 'waiting', parked_at = ? WHERE key IN ('CL-1','CL-2','CL-3')",
+                (to_iso(NOW + timedelta(minutes=5)), since),
+            )
+            tx.execute(
+                "INSERT INTO planned_notice (ticket_id, since, level, recipient_id,"
+                " notification_id, created_at) VALUES ('t_CL-8', ?, 'agent', 'other', 'n', ?)",
+                (since, since),
+            )
+            for level, recipient, keep in (("agent", "lead", 4), ("coordinator", "coord", 6)):
+                for i in (4, 5, 6, 7):
+                    if i != keep:
+                        tx.execute(
+                            "INSERT INTO planned_notice (ticket_id, since, level, recipient_id,"
+                            " notification_id, created_at) VALUES (?, ?, ?, ?, 'n', ?)",
+                            (f"t_CL-{i}", since, level, recipient, since),
+                        )
+            assert watchdog.planned_pass(
+                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+            ) == (0, 0)
+        assert [r[0] for r in sink[0].early_agent] == ["CL-4", "CL-8"]
+        assert [r[0] for r in sink[0].early_coordinator] == ["CL-6", "CL-8"]
+        lost = watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")
+        assert (lost in sink) is extra
     finally:
         db.close()
 
