@@ -186,10 +186,10 @@ When the new version, or a plugin with tables, has to change the database, CrewH
 database first and checks the copy. That happens at the first start, before the server listens. For
 1 GB it takes about ten seconds, for 5 GB more than a minute, on a fast disk.
 
-- **Where:** `data/state/backup/before-migration-<from>-to-<to>-<time>.db`, or
-  `before-plugins-at-<version>-<plugin>-<time>.db`. It holds the database, not the uploaded files.
-  When the new version has started, it gets the name `kept-before-...`; those of the last two
-  updates stay. Until then it never goes, however often a start fails.
+- **Where:** `data/state/backup/before-<n>-migration-<from>-to-<to>-<time>.db`, or
+  `before-<n>-plugins-at-<version>-<time>.db`. It holds the database, not the uploaded
+  files. The copies of an update that has not ended are one set. When the new version has started, they get the name `kept-...`; the last two sets stay. Until
+  then the first copy never goes, however often a start fails.
 - **The installer asks before it changes anything** whether there is room (twice the database, plus
   700 MB for itself and the migration) and whether the database is whole. If not, it stops. The
   installed program and your data are as they were; go back or go on as described above.
@@ -212,10 +212,14 @@ bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
 
 `git -C ~/.local/share/crewhub-source/source reflog` lists the commits you had.
 
-**When the message says that a part of the update is in your database already,** the older version
-refuses that database. That happens when a plugin fails after the program itself has migrated. Then
-also put the copy from before the update back, between these two commands. The message names the copy
-and gives the command. What you did after the copy is then gone.
+**When the version you had refuses the database** ("made by a newer version"), the program had
+migrated already and something after it failed, for example a plugin. Then put a copy back, while
+CrewHub is stopped and before you run the installer of the older version:
+
+1. Copy the folder `data/uploads/` to a safe place: with the older database the older version removes
+   the uploaded files that this database does not know.
+2. The message lists the copies with their times and gives the command. Take the **oldest copy that
+   was made after you last used CrewHub**. What you did after that time is then gone.
 
 ## When an update stops halfway
 

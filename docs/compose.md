@@ -119,12 +119,12 @@ database first and checks the copy. Nothing changes before the copy is good.
 - **Where:** `/state/backup` in the container, which is `state/backup` in your `CHL_STATE_HOME`. So it
   stays when the container goes. With `compose.yaml` alone that is the volume `chl-state`: `down`
   keeps it, **`down -v` deletes the database and its copies**.
-- **What:** `before-migration-<from>-to-<to>-<time>.db`, or `before-plugins-at-<version>-<plugin>-<time>.db`.
-  It holds the database, not the uploaded files. When the new version has started, it gets the name
-  `kept-before-...`; those of the last two updates stay. Until then it never goes, however often a
-  start fails.
-- **Room:** twice the database plus 200 MB. With less, the API stops and says how much is needed. An
-  update that keeps failing leaves two copies, and one more for every other plugin that failed.
+- **What:** `before-<n>-migration-<from>-to-<to>-<time>.db`, or `before-<n>-plugins-at-<version>-<time>.db`.
+  It holds the database, not the uploaded files. The copies of an update that has not ended are one
+  set. When the new version has started, they get the name `kept-...`; the last two sets stay. Until
+  then the first copy never goes, however often a start fails.
+- **Room:** twice the database plus 200 MB. With less, the API stops and says how much is needed. Most
+  updates leave one copy, one that failed first usually two.
 - **Time:** for 1 GB about ten seconds, for 5 GB more than a minute, on a fast disk. The container
   may use 1 GB of memory, so a larger database takes longer: 3 GB took one to two minutes.
 
@@ -175,16 +175,23 @@ API then makes no copy, and its log says so at every start.
    git checkout <the commit you had>
    ```
 
-3. **Only when the log says that a part of the update is in your database already,** or when the new
-   version has already run: put the copy from before the update back. The log names it; after a good
-   start it is the newest `kept-before-...`. What you did
-   after the copy is then gone.
+3. **Only when the version you had refuses the database** ("made by a newer version"), or when the new
+   version has already run: put a copy back. The log lists them with their times; after a good start
+   they are called `kept-...`. Take the **oldest copy that was made after you last used CrewHub**,
+   before this update. Is there none of this update, then it changed nothing and there is nothing to
+   put back. What you did after the time of the copy is then gone.
+
+   First copy the folder `uploads` in your `CHL_STATE_HOME` to a safe place: with the older database
+   the older version removes the uploaded files that this database does not know.
 
    ```sh
    cd <your CHL_STATE_HOME>/state
    rm -f crewhub.db-wal crewhub.db-shm
    cp backup/<the copy> crewhub.db
    ```
+
+   Is your user id (`id -u`) not 1000, then use `sudo` for both, and after it
+   `sudo chown 1000:1000 crewhub.db`.
 
 4. In the folder of the source again, build that version and start it:
 

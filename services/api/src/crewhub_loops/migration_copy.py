@@ -4,10 +4,10 @@ Something will migrate (the program, or a plugin that already has tables here), 
 is made inside the write lock of the migration (`db/migrate.py`, `before`), so nobody writes between
 the two. The signed service, the desktop app and a deploy that makes its own backup do without it.
 
-An update has ended when the server has started, plugins included. Until then its first copy never
-goes, however often a start fails; a start that fails again replaces only its own later copy. So a
-series of failures takes the room of two copies, and one more for every other plugin that failed.
-At the end the one from before the update becomes `kept-before-...`; the newest two of those stay.
+The copies of an update that has not ended, `before-<n>-<step>-<UTC>.db`, are one set. It is closed
+when the server has really started, plugins included; the last two sets stay. The program never says
+which copy is the one from before the update: versions without this work can have run in between. It
+names them all, and the person knows when they last used CrewHub. Numbers: a clock can go back.
 """
 
 import logging
@@ -17,7 +17,6 @@ import shutil
 import sqlite3
 import sys
 import time
-from collections.abc import Iterable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,17 +32,14 @@ log = logging.getLogger(__name__)
 
 MARGIN = 200 << 20
 BUILD = 500 << 20  # what the installer itself may use between its check and the first start
-KEEP = 2
-OURS = re.compile(
-    r"before-(?:migration-(\d+)-to-\d+|plugins-at-(\d+)-(.+))-(\d{8}T\d{6}Z)\.db", re.ASCII
+OUTSIDE = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR)
+NAME = re.compile(
+    r"(?:kept-(\d+)-)?(damaged-)?before-(\d+)-[a-z0-9-]+-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d\dZ\.db",
+    re.ASCII,
 )
 WAY_BACK = (
     "The way back: check out the version you had and run the installer again (with Docker:"
     ' "Go back to the version you had" in docs/compose.md).'
-)
-HOW_DAMAGED = (
-    "`crewhub start --migrate-damaged` (the macOS service: `crewhub service restart"
-    " --migrate-damaged`; with Docker: the command in docs/compose.md)"
 )
 RISK = (
     "what is damaged can get lost for good, or the migration can fail; a copy of the damaged"
@@ -51,7 +47,9 @@ RISK = (
 )
 DAMAGED = (
     "migrations: REFUSED: your database was damaged already, before this update. Nothing was"
-    f" changed. {WAY_BACK} To migrate it all the same, once: {HOW_DAMAGED}. The risk: {RISK}."
+    f" changed. {WAY_BACK} To migrate it all the same, once: `crewhub start --migrate-damaged`, or"
+    " for the macOS service `crewhub service restart --migrate-damaged` (`crewhub` is the file in"
+    f" your installation folder; with Docker: docs/compose.md). The risk: {RISK}."
 )
 
 
@@ -63,30 +61,29 @@ def wanted(settings: Settings) -> bool:
     return settings.migration_copy == "on" and not settings.service_profile
 
 
-def plugins_to_migrate(conn: sqlite3.Connection, directory: Path) -> list[tuple[str, Path]]:
-    """The plugins with tables here whose folder brings more migrations than were applied. A
-    folder the start refuses is the start's to name: nothing of it migrates."""
+def plugins_wait(conn: sqlite3.Connection, directory: Path) -> bool:
+    """Whether a plugin with tables here brings more migrations than were applied. The loader runs
+    them, after its checks, as ever. A folder that it refuses is the loader's to name."""
     from crewhub_loops.plugins import loader  # noqa: PLC0415 - only when there is a database
     from crewhub_loops.plugins.check import read_kept  # noqa: PLC0415
 
     removed, kept = read_kept(conn)
     if not kept:
-        return []
+        return False
     try:
         found, _left_out = loader.judge(directory, removed, kept)
         applied = dict(conn.execute("SELECT plugin_id, version FROM plugin_schema").fetchall())
-        return [
-            (m.id, folder)
+        return any(
+            len(discover(folder / "migrations")) > applied.get(m.id, sys.maxsize)
             for folder, m in found
-            if len(discover(folder / "migrations")) > applied.get(m.id, sys.maxsize)
-        ]
+        )
     except (PluginError, ValueError):
-        return []
+        return False
 
 
 def is_pending(conn: sqlite3.Connection, plugins: Path) -> bool:
     have = current_version(conn)
-    return 0 < have and (have < len(discover()) or bool(plugins_to_migrate(conn, plugins)))
+    return 0 < have and (have < len(discover()) or plugins_wait(conn, plugins))
 
 
 def refuse_without_room(database: Path, folder: Path, *, extra: int = 0) -> int:
@@ -103,15 +100,16 @@ def refuse_without_room(database: Path, folder: Path, *, extra: int = 0) -> int:
     return data
 
 
-def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> Path:
-    """The checked copy `before-<what>-<UTC>.db`. The caller holds the write lock of `database`."""
+def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> None:
+    """The checked copy `before-<n>-<what>-<UTC>.db`. The caller holds the write lock."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     (folder / checked_copy.TMP).unlink(missing_ok=True)  # half a copy would take the room it needs
     size = refuse_without_room(database, folder)
     shown = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.1f} MB"
     log.info("migrations: copying the database first, %s; this can take minutes", shown)
-    began = time.monotonic()
-    name = f"before-{what}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.db"
+    began, made = time.monotonic(), _open_set(folder)
+    number = max((int(name[3]) for name in made.values()), default=0) + 1
+    name = f"before-{number}-{what}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.db"
     try:
         final = checked_copy.copy(
             database, folder / name, if_damaged=folder / f"damaged-{name}" if damaged_ok else None
@@ -127,83 +125,109 @@ def make(database: Path, folder: Path, what: str, damaged_ok: bool = False) -> P
         log.warning("migrations: the database was damaged already. The risk: %s", RISK)
     seconds = time.monotonic() - began
     log.info("migrations: the database is copied and checked in %.0f s: %s", seconds, final)
-    made = _unfinished(folder)
-    if mine := made.pop(final, None):  # (a damaged one replaces nothing)
-        first = min(made, key=made.__getitem__, default=None)
-        _remove(p for p, step in made.items() if step[::2] == mine[::2] and p != first)
-    return final
+    state = (_state(final) or ())[:2]
+    # The first copy of a state always stays, the new one replaces only a later one of that state.
+    _remove([p for p in made if state and (_state(p) or ())[:2] == state][1:])
 
 
-Step = tuple[int, str, str]  # the schema it was made of, the time, the plugin ("": the program)
+State = tuple[int, list[tuple[str, int]], list[tuple[str, int]]]
 
 
-def _unfinished(folder: Path) -> dict[Path, Step]:
-    """The copies of an update that has not ended. The smallest is the first one made."""
-    found = {p: OURS.fullmatch(p.name) for p in folder.glob("before-*.db")}
-    return {p: (int(m[1] or m[2]), m[4], m[3] or "") for p, m in found.items() if m}
-
-
-def _from_before(folder: Path) -> Path | None:
-    """The copy from before the update that has not ended: of the first step, the newest. (Somebody
-    can have put the first one back, worked on, and tried the update again.)"""
-    made = _unfinished(folder)
-    if not made:
+def _state(copy: Path) -> State | None:
+    """The program's version, each plugin's, and the counters. None: it cannot be read."""
+    try:
+        with closing(sqlite3.connect(f"{copy.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+            return _state_of(conn)
+    except sqlite3.Error:
         return None
-    first = min(made.values())
-    return max((p for p in made if made[p][::2] == first[::2]), key=made.__getitem__)
 
 
-def _remove(copies: Iterable[Path]) -> None:
+def _state_of(conn: sqlite3.Connection) -> State:
+    tables = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    plugins = "SELECT plugin_id, version FROM plugin_schema ORDER BY 1"
+    counters = "SELECT name, seq FROM sqlite_sequence ORDER BY 1"
+    return (
+        current_version(conn),
+        conn.execute(plugins).fetchall() if "plugin_schema" in tables else [],
+        conn.execute(counters).fetchall() if "sqlite_sequence" in tables else [],
+    )
+
+
+def _named(folder: Path) -> dict[Path, re.Match[str]]:
+    found = {p: NAME.fullmatch(p.name) for p in folder.glob("*before-*.db")}
+    return {p: name for p, name in found.items() if name}
+
+
+def _open_set(folder: Path) -> dict[Path, re.Match[str]]:
+    """The copies of the update that has not ended, in the order in which they were made."""
+    made = {p: name for p, name in _named(folder).items() if not name[1]}
+    return dict(sorted(made.items(), key=lambda item: int(item[1][3])))
+
+
+def _remove(copies: list[Path]) -> None:
     for old in copies:
         try:
-            old.unlink()
+            if "damaged-" not in old.name:  # those are for a person to remove
+                old.unlink()
         except OSError as exc:  # the next time tries again
             log.warning("migrations: %s could not be removed (%s)", old, type(exc).__name__)
 
 
-def settle(folder: Path) -> None:
-    """The server has started, plugins included: only now the update has ended. Keep the copy from
-    before it, and the one before that."""
-    first = _from_before(folder)
-    if first is None:
+def close_set(folder: Path) -> None:
+    """The server has started, plugins included: the update has ended. Nothing of its set goes, only
+    what is older than the set before it."""
+    made = _open_set(folder)
+    kept = {p: int(name[1]) for p, name in _named(folder).items() if name[1]}
+    if not made:
         return
-    _remove(p for p in _unfinished(folder) if p != first)
+    last = max(kept.values(), default=0)
     try:
-        first.rename(folder / f"kept-{first.name}")
+        for copy in made:
+            copy.rename(folder / f"kept-{last + 1}-{copy.name}")
     except OSError as exc:
-        log.warning("migrations: %s could not be renamed (%s)", first, type(exc).__name__)
-    kept = sorted(folder.glob("kept-before-*.db"), key=lambda p: p.name.rsplit("-", 1)[1])
-    _remove(kept[:-KEEP])
+        log.warning("migrations: the copies could not be renamed (%s)", type(exc).__name__)
+    _remove([p for p, number in kept.items() if number < last])
 
 
-def say_way_back(settings: Settings) -> None:
-    """The migrations went well and then the server did not start, for example over a plugin."""
-    folder = settings.state_dir / "backup"
-    if _from_before(folder):
-        log.error("the update has not ended. %s", _put_back(folder, settings.db_path))
-
-
-def _put_back(folder: Path, database: Path) -> str:
-    """The way back once a part of the update is in the database: the older version refuses it."""
-    copy, live = _from_before(folder) or folder / "<the copy>", shlex.quote(str(database))
-    return (
-        "The way back: a part of the update is in your database already, so the version you had"
-        " refuses it. Stop crewhub, check out that version, put the copy from before the update"
-        f" back with `rm -f {live}-wal {live}-shm && cp {shlex.quote(str(copy))} {live}`, and run"
-        ' the installer again (with Docker: "Go back to the version you had" in docs/compose.md).'
-        " What you did after the copy is then gone."
+def say_copies(settings: Settings) -> None:
+    """No server came up: which copies there are, and which one a person puts back."""
+    folder, old = settings.state_dir / "backup", shlex.quote(str(settings.db_path))
+    lines = []
+    for copy, name in _open_set(folder).items():
+        state = _state(copy)
+        version = f"database version {state[0]}" if state else "cannot be read"
+        when = "{3}-{4}-{5} {6}:{7} UTC".format(*name.groups())
+        lines.append(f"\n  {copy.name}: {when}, {version}")
+    if not lines:
+        return
+    how = f"`rm -f {old}-wal {old}-shm && cp {shlex.quote(str(folder))}/<the copy> {old}`"
+    if settings.state_dir == Path("/state"):  # a path inside the container says nothing to a person
+        how = "docs/compose.md has the steps"
+    log.error(
+        "If the version you had refuses the database, stop crewhub and put a copy back: %s. Put"
+        " back the OLDEST copy that was made AFTER you last used CrewHub. What you did after that"
+        " time is then gone. The copies:%s",
+        how,
+        "".join(lines),
     )
 
 
 def is_due(settings: Settings) -> bool:
-    """Whether a start would migrate an existing database. Read-only."""
+    """Whether something of an existing database waits for this step. Read-only. When only a plugin
+    waits, a copy in the open set is enough if nobody has worked since: the plugins and the counters
+    are as they are now (work in CrewHub writes `events`, which counts). The step before this start
+    made it, or a start that failed; launchd gives a start 60 seconds, so it is not made again."""
     from crewhub_loops.plugins import loader  # noqa: PLC0415
 
     if not settings.db_path.is_file():
         return False
     try:
         with closing(checked_copy.read_only(settings.db_path)) as conn:
-            return is_pending(conn, loader.plugins_dir(settings))
+            if not is_pending(conn, loader.plugins_dir(settings)):
+                return False
+            version, *rest = _state_of(conn)
+            made = [_state(copy) for copy in _open_set(settings.state_dir / "backup")]
+            return version < len(discover()) or not any(s and [*s[1:]] == rest for s in made)
     except sqlite3.Error as exc:
         if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
             sqlite3.SQLITE_NOTADB,
@@ -220,40 +244,34 @@ def is_due(settings: Settings) -> bool:
 
 
 def run(settings: Settings, lock: OwnerLock | None, *, damaged_ok: bool = False) -> None:
-    """The step before a start: copy and migrate, the program and its plugins, before anything
-    listens. It wants the owner lock itself: between the copy and a plugin's own transactions
-    nothing else keeps another server or start out. (Windows has no such lock.)"""
+    """The step before a start, before anything listens: copy, and migrate the program. When only a
+    plugin waits: just the copy. It wants the owner lock itself: until the loader has migrated the
+    plugins nothing else keeps another server or start out. (Windows has no such lock.)"""
     from crewhub_loops import backup_gate  # noqa: PLC0415 - it imports this module
-    from crewhub_loops.plugins import loader, migrations  # noqa: PLC0415
 
     if lock is None and sys.platform != "win32":
         raise ValueError("the owner lock is held through this step")
-    folder, way = settings.state_dir / "backup", WAY_BACK
     if not is_due(settings):
         return
     db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
     try:
         with db.exclusive("the migration step before a start: no other thread") as conn:
-            plugins = plugins_to_migrate(conn, loader.plugins_dir(settings))
-            if current_version(conn) < len(discover()):
+            version = current_version(conn)
+            if version < len(discover()):
                 backup_gate.migrate(conn, settings, damaged_ok=damaged_ok)
-                way = _put_back(folder, settings.db_path)
-            else:
-                if _from_before(folder):  # an earlier start of this update did a part of it
-                    way = _put_back(folder, settings.db_path)
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    what = f"plugins-at-{current_version(conn)}-{plugins[0][0]}"
-                    make(settings.db_path, folder, what, damaged_ok)
-                finally:
-                    conn.execute("ROLLBACK")
-        for plugin_id, source in plugins:
-            migrations.apply(db, plugin_id, source)
-            way = _put_back(folder, settings.db_path)
-    except BackupGateRefused as exc:
-        raise BackupGateRefused(str(exc).replace(WAY_BACK, way)) from None
-    except (PluginError, sqlite3.Error, OSError, ValueError) as exc:
-        log.error("migrations: FAILED (%s)", type(exc).__name__)
-        raise BackupGateRefused(f"migrations: FAILED, the server does not start. {way}") from exc
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                folder = settings.state_dir / "backup"
+                make(settings.db_path, folder, f"plugins-at-{version}", damaged_ok)
+            finally:
+                conn.execute("ROLLBACK")
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        outside = isinstance(exc, OSError) or code in OUTSIDE
+        what = "Nothing was changed. Solve that and start again." if outside else WAY_BACK
+        raise BackupGateRefused(
+            f"migrations: FAILED, the server does not start ({type(exc).__name__}: {exc}). {what}"
+        ) from exc
     finally:
         db.close()

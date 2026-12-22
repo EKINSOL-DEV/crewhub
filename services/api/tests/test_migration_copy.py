@@ -5,12 +5,12 @@ The databases are tiny files: the copy and its lock are about files."""
 import asyncio
 import logging
 import os
+import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -86,7 +86,7 @@ def test_the_copy_is_whole_and_nobody_writes_between_it_and_the_migration(
     monkeypatch.setattr(backup_gate, "make", and_then_somebody_writes)
     assert upgrade(settings, steps) == 2
     (name,) = copies(settings)
-    assert name.startswith("before-migration-1-to-2-")
+    assert name.startswith("before-1-migration-1-to-2-")
     assert "copying the database first, 0.0 MB; this can take minutes" in caplog.text
     assert "the database is copied and checked in 0 s: " in caplog.text
     copy = settings.state_dir / "backup" / name
@@ -106,18 +106,16 @@ def test_an_install_that_makes_its_own_backup_gets_no_second_one(
     assert copies(settings) == []
 
 
-def test_half_a_copy_never_stays_and_a_step_replaces_only_its_own_later_copy(
+def test_half_a_copy_never_stays_and_takes_no_older_one_along(
     old: tuple[Settings, Path], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     settings, steps = old
     folder = settings.state_dir / "backup"
     folder.mkdir()
-    again = "before-migration-1-to-2-20250101T000000Z.db"
-    second = "before-migration-1-to-2-20250102T000000Z.db"
-    for name in (again, second, "crewhub-20250101T000000Z.db"):
-        (folder / name).touch()
-    (folder / "kept-before-migration-0-to-1-20240101T000000Z.db").touch()
-    (folder / "damaged-before-migration-7-to-8-20240101T000000Z.db").touch()
+    for name in ("before-1-migration-1-to-2-20250101T000000Z.db", "crewhub-20250101T000000Z.db"):
+        (folder / name).touch()  # (an empty file: its state cannot be known, so it always stays)
+    (folder / "kept-1-before-1-migration-0-to-1-20240101T000000Z.db").touch()
+    (folder / "damaged-before-7-migration-7-to-8-20240101T000000Z.db").touch()
     half = folder / checked_copy.TMP
     half.write_text("a stop left this")
 
@@ -130,27 +128,8 @@ def test_half_a_copy_never_stays_and_a_step_replaces_only_its_own_later_copy(
         upgrade(settings, steps)
     before.remove(half.name)
     assert copies(settings) == before  # nothing of it left, nothing old removed
-    # an old one that cannot be removed does not stop the migration
-    unlink = Path.unlink
-
-    def stuck(path: Path, missing_ok: bool = False) -> None:
-        if path.name.startswith("before-"):
-            raise PermissionError
-        unlink(path, missing_ok=missing_ok)
-
-    with monkeypatch.context() as broken:
-        broken.setattr(Path, "unlink", stuck)
-        assert upgrade(settings, steps) == 2
-    assert "could not be removed" in caplog.text and len(copies(settings)) == 6
-    conn = sqlite3.connect(settings.db_path)
-    conn.executescript("DROP TABLE b; PRAGMA user_version = 1")
-    conn.close()
     assert upgrade(settings, steps) == 2
-    left = copies(settings)
-    assert again in left and second not in left  # the first one never goes
-    assert len([n for n in left if n.startswith("before-")]) == 2
-    # the daily backup, the damaged copy and the copy of an earlier update are not ours to remove
-    assert len(left) == 5
+    assert set(before) < set(copies(settings)) and len(copies(settings)) == len(before) + 1
 
 
 def test_without_room_nothing_changes_and_room_is_all_it_takes(
@@ -205,7 +184,7 @@ def test_old_damage_is_said_and_migrated_only_when_somebody_says_so(
     assert "itself is" in str(other.value) and "--migrate-damaged" not in str(other.value)
     assert upgrade(settings, steps, damaged_ok=True) == 2
     (name,) = copies(settings)
-    assert name.startswith("damaged-before-migration-1-to-2-")
+    assert name.startswith("damaged-before-1-migration-1-to-2-")
 
 
 @pytest.fixture
@@ -241,28 +220,43 @@ def version_of(settings: Settings) -> int:
         conn.close()
 
 
-def test_a_plugin_alone_that_migrates_gets_its_copy_too(current: Settings) -> None:
+def test_a_plugin_alone_gets_one_copy_and_a_new_one_when_somebody_worked_since(
+    current: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step before a start makes it and the start does not repeat it: launchd gives a start 60
+    seconds. The plugin itself migrates in the loader, after its checks."""
     add(current.plugins_dir, "fresh")  # no tables here yet: nothing to lose
     assert not migration_copy.is_due(current)
-    second = current.plugins_dir / "notes/migrations/002_more.sql"
-    second.write_text("ALTER TABLE p_notes_notes ADD COLUMN more;")
-    assert migration_copy.is_due(current)
+    more = current.plugins_dir / "notes/migrations/002_more.sql"
+    more.write_text("ALTER TABLE p_notes_notes ADD COLUMN more;")
     with pytest.raises(ValueError, match="owner lock"):
         migration_copy.run(current, None)
     step(current)
+    step(current)
     (name,) = copies(current)
-    assert name.startswith("before-plugins-at-") and version_of(current) == 2
+    assert name.startswith("before-1-plugins-at-") and version_of(current) == 1
+    # back to the older version, some work there, and the update again: a new copy
+    with closing(sqlite3.connect(current.db_path)) as conn:
+        conn.execute("INSERT INTO sqlite_sequence VALUES ('ten_minutes_of_work', 1)")
+        conn.commit()
+    assert migration_copy.is_due(current)
+    step(current)
+    assert len(copies(current)) == 2 and name in copies(current)
+    assert not migration_copy.is_due(current)
 
 
 STARTS = 3  # at the third one the copy from before the update was gone
 
 
 def test_the_copy_from_before_the_update_outlives_every_failed_start(
-    current: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    current: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The program migrates and then a plugin fails, at every start. Docker and launchd start again
-    by themselves: the only copy that the older version can use goes when the server has started."""
-    known = version_of_program(current.db_path)
+    by themselves, so this must not depend on how often."""
+    known = len(runner.discover())
     steps = tmp_path / "steps"
     steps.mkdir()
     for _number, path in runner.discover():
@@ -271,63 +265,108 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     monkeypatch.setattr(runner.discover, "__defaults__", (steps,))
     monkeypatch.setattr(backup_gate, "migrate", partial(backup_gate.migrate, directory=steps))
     days = (datetime(2026, 1, day, tzinfo=UTC) for day in range(1, 31))
-    clock = type("Clock", (), {"now": lambda _zone: next(days)})
-    monkeypatch.setattr(migration_copy, "datetime", clock)
+    monkeypatch.setattr(
+        migration_copy, "datetime", type("Clock", (), {"now": lambda _z: next(days)})
+    )
     bad = current.plugins_dir / "notes/migrations/002_more.sql"
     bad.write_text("DROP TABLE p_notes_none;")
-    folder = current.state_dir / "backup"
-    before = folder / f"before-migration-{known}-to-{known + 1}-20260101T000000Z.db"
-    said = []
     for _ in range(STARTS):
-        with pytest.raises(BackupGateRefused, match="FAILED") as refused:
+        with suppress(BackupGateRefused):
             step(current)
-        said.append(str(refused.value))
-    assert before.name in copies(current) and len(copies(current)) == 2
+    (before,) = (current.state_dir / "backup").glob(f"*before-*migration-{known}-to-{known + 1}-*")
     assert version_of_program(before) == known  # whole, and what the older version can open
-    assert version_of_program(current.db_path) == known + 1  # so this alone is not enough:
-    assert not any("check out the version you had and run" in one for one in said)
-    assert all(f"&& cp {before} {current.db_path}`" in one for one in said)
+    assert len(copies(current)) == 1  # it is enough for the plugin too
+    migration_copy.say_copies(current)
+    assert f"{before.name}: 2026-01-01 00:00 UTC, database version {known}\n" in caplog.text
+    assert f"&& cp {before.parent}/<the copy> {current.db_path}`" in caplog.text
+    assert "the OLDEST copy that was made AFTER you last used CrewHub" in caplog.text
 
 
-def test_the_copy_goes_only_when_the_server_has_really_started(
-    current: Settings, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("made", "said"),
+    [  # <day>:<version of the program><version of a plugin>
+        ("01:5a 02:5a 03:5a 04:5a", "01:5 04:5"),  # the same step fails: the first and the newest
+        ("01:5a 02:6a 03:6a 04:6a", "01:5 02:6 04:6"),  # the program is good, a plugin fails
+        ("01:5a 02:5b 03:5c", "01:5 02:5 03:5"),  # a plugin has its second update already
+        ("01:5a 20:5a", "01:5 20:5"),  # given up on the 1st, tried again on the 20th
+        ("01:3a 20:5a 21:6a", "01:3 20:5 21:6"),  # and a version without this work in between
+        ("01:3a 02:5a 03:6a 04:5a", "01:3 02:5 03:6 04:5"),  # another database was put back
+        ("01:5a 02:?? 03:5a 04:5a", "01:5 02:? 04:5"),  # one that cannot be read never goes
+        ("20:5a 02:5a 01:5a", "20:5 01:5"),  # the clock went back
+    ],
+)
+def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    made: str,
+    said: str,
 ) -> None:
-    folder = current.state_dir / "backup"
-    folder.mkdir()
-    before = folder / "before-migration-1-to-2-20260101T000000Z.db"
-    before.touch()
-    more = current.plugins_dir / "notes/migrations/002_more.sql"
-    more.write_text("ALTER TABLE p_notes_notes ADD COLUMN more;")
-    with monkeypatch.context() as full, pytest.raises(BackupGateRefused, match="MB needed") as said:
-        full.setattr(migration_copy.shutil, "disk_usage", lambda _p: SimpleNamespace(free=0))
-        step(current)
-    assert str(before) in str(said.value)  # a restart without room names the same way back
-    step(current)
+    folder, settings = tmp_path / "backup", Settings(state_dir=tmp_path)
+    for number, (day, state) in enumerate((one.split(":") for one in made.split()), 1):
+        if state == "??":
+            (folder / f"damaged-before-{number}-x-202601{day}T000000Z.db").write_text("no database")
+            continue
+        clock = type(
+            "Clock", (), {"now": lambda _z, day=day: datetime(2026, 1, int(day), tzinfo=UTC)}
+        )
+        monkeypatch.setattr(migration_copy, "datetime", clock)
+        database = tmp_path / f"{number}.db"
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE TABLE plugin_schema (plugin_id, version)")
+            conn.execute("INSERT INTO plugin_schema VALUES ('a', ?)", (state[1],))
+            conn.execute(f"PRAGMA user_version = {state[0]}")
+            conn.commit()
+        migration_copy.make(database, folder, "x")
+    migration_copy.say_copies(settings)
+    lines = re.findall(
+        r"\n  (\S+): 2026-01-(\d\d) 00:00 UTC, (?:database version (\d)|cannot be read)",
+        caplog.text,
+    )
+    assert " ".join(f"{day}:{version or '?'}" for _, day, version in lines) == said
+    named = {name: (folder / name).read_bytes() for name, _, _ in lines}
+    assert set(named) == {p.name for p in folder.iterdir()}
+    # the update ends: of the older ones only the last set stays, of its own set nothing goes
+    for old in (1, 2):
+        (folder / f"kept-{old}-before-1-x-20270101T000000Z.db").touch()
+    migration_copy.close_set(folder)
+    kept = {p.name: p.read_bytes() for p in folder.iterdir()}
+    assert kept.pop("kept-2-before-1-x-20270101T000000Z.db") == b""
+    assert kept == {f"kept-3-{name}": whole for name, whole in named.items()}
+
+
+def test_an_update_ends_only_when_the_server_has_really_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "before-1-migration-1-to-2-20260101T000000Z.db").touch()
     server = serve.Server(serve.uvicorn.Config(app=lambda: None))
-    server.copies = folder
+    server.copies = tmp_path
     for started in (False, True):
-        assert before.exists() and len(copies(current)) == 2
 
         async def startup(self: serve.Server, _sockets: object, ok: bool = started) -> None:
             self.started = ok
 
         monkeypatch.setattr(serve.uvicorn.Server, "startup", startup)
         asyncio.run(server.startup())
-    assert copies(current) == [f"kept-{before.name}"]
+        assert [p.name.startswith("kept-1-before-1-") for p in tmp_path.iterdir()] == [started]
+
+
+def test_a_failure_says_its_cause_and_the_way_back_only_where_that_helps(
+    current: Settings,
+) -> None:
+    (current.plugins_dir / "notes/migrations/002_more.sql").write_text(
+        "CREATE TABLE p_notes_b (x);"
+    )
+    (current.state_dir / "backup").write_text("a file where the folder belongs")
+    with pytest.raises(BackupGateRefused, match="File exists.*Solve that and start again") as said:
+        step(current)
+    assert "The way back" not in str(said.value)
 
 
 def version_of_program(database: Path) -> int:
     with closing(sqlite3.connect(database)) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         return int(conn.execute("PRAGMA user_version").fetchone()[0])
-
-
-def test_the_copies_of_two_updates_stay(tmp_path: Path) -> None:
-    for n in (1, 2, 3):
-        (tmp_path / f"before-migration-{n}-to-{n + 1}-2026010{n}T000000Z.db").touch()
-        migration_copy.settle(tmp_path)
-    left = sorted(p.name[:26] for p in tmp_path.iterdir())
-    assert left == ["kept-before-migration-2-to", "kept-before-migration-3-to"]
 
 
 def test_the_step_is_done_before_anything_binds_and_only_when_there_is_one(
@@ -350,13 +389,12 @@ def test_the_step_is_done_before_anything_binds_and_only_when_there_is_one(
     assert stopped.value.code == serve.EXIT_REFUSED and copies(current) == []
     running.release()
     serve.main()
-    assert version_of(current) == 2 and len(copies(current)) == 1
-    # a refusal: before the port, one sentence, exit 6
-    (current.plugins_dir / "notes/migrations/003_bad.sql").write_text("DROP TABLE p_notes_none;")
+    (name,) = copies(current)  # the copy; the plugin itself migrates in the loader
+    # the start that follows makes no second one; and it says which copies there are when it fails
     monkeypatch.setattr("sys.argv", ["serve"])
-    with pytest.raises(SystemExit) as stopped, caplog.at_level(logging.ERROR):
+    with pytest.raises(AssertionError, match="listener"), caplog.at_level(logging.ERROR):
         serve.main()
-    assert stopped.value.code == serve.EXIT_REFUSED and "The way back" in caplog.text
+    assert copies(current) == [name] and f"\n  {name}: " in caplog.text
 
 
 @pytest.mark.parametrize("argv", [["serve"], ["serve", "--migrate-only"]])

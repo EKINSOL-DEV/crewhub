@@ -130,8 +130,8 @@ def migrate(
     database = conn.execute("PRAGMA database_list").fetchone()[2]  # empty: in memory
 
     def copy(start: int, end: int) -> None:
-        folder = settings.state_dir / "backup"
-        make(Path(database), folder, f"migration-{start}-to-{end}", damaged_ok)
+        what = f"migration-{start}-to-{end}"
+        make(Path(database), settings.state_dir / "backup", what, damaged_ok)
 
     before = copy if have and database and wanted(settings) else None
     version = migrate_fresh_aware(conn, directory, before)

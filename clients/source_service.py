@@ -436,11 +436,6 @@ class Service:
         finally:
             os.close(fd)
 
-    def migrate_first(self) -> None:
-        migrate_first(
-            environment(self.root, self.owner, self.port), damaged=self.migrate_damaged
-        )
-
     def install(self, *, exclusive: bool = False) -> None:
         """Install and start; exclusive (a smoke check) only ever creates.
 
@@ -583,7 +578,8 @@ class Service:
                     raise Refused(
                         f"cannot listen on port {self.port}; stop the other server first"
                     ) from exc
-            self.migrate_first()
+            env = environment(self.root, self.owner, self.port)
+            migrate_first(env, damaged=self.migrate_damaged)
             self.prepare_logs()
             self.require_success("enable", self.target)
             try:

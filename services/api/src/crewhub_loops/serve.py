@@ -269,7 +269,7 @@ class Server(uvicorn.Server):
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets)
         if self.started and self.copies:
-            migration_copy.settle(self.copies)
+            migration_copy.close_set(self.copies)
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         # CL-321: the engine stops signing the moment it is told to stop
@@ -402,6 +402,7 @@ def main() -> None:
     except owner_lock.OwnerLockError as exc:
         log.error("%s", exc)
         sys.exit(EXIT_REFUSED)
+    started = False
     try:
         have = refuse_newer_database(settings)
         try:
@@ -422,6 +423,7 @@ def main() -> None:
                         )
                         sys.exit(EXIT_REFUSED)
                 migrate_only(settings)
+                started = True
                 return
         except backup_gate.BackupGateRefused as exc:
             log.error("%s", exc)
@@ -444,13 +446,12 @@ def main() -> None:
             source,
         )
         server = Server(make_config(settings))
-        server.copies = settings.state_dir / "backup" if copies else None
-        try:
-            serve(server, unix, tcp_sock)
-        finally:
-            if copies and not server.started:
-                migration_copy.say_way_back(settings)
+        server.copies = settings.state_dir / "backup"  # also when this start makes none
+        serve(server, unix, tcp_sock)
+        started = server.started
     finally:
+        if copies and not started:
+            migration_copy.say_copies(settings)
         if lock is not None:
             lock.release()
 
