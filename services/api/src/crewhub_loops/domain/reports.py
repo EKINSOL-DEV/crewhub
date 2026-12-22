@@ -700,20 +700,26 @@ def facts_body(lines: list[str], bullets: list[str] | None = None) -> tuple[dict
     return envelope, "\n".join([*lines, *(bullets or [])])
 
 
+class _ReportWriteError(Exception):
+    """Distinguish a writer failure from an error in the savepoint itself."""
+
+
 def release_report_after_publish(tx: Tx, release_id: str) -> None:
     """CL-498 (the owner, Q2): a report for a PUBLISHED release when the project's `release_report`
     flag is on (written ON for every new project; an admin switches it off) and its `releases`
     feature is on. Actor `system`, `source = 'release'`, `source_ref` = the release id (a unique
-    index: one report per release). Never blocks the publish: it runs in a savepoint, and any
-    failure is logged and leaves the publish as it is. A release made only of smoke tickets gets
+    index: one report per release). A failed report write leaves publication intact only after
+    its savepoint rolls back successfully. A release made only of smoke tickets gets
     none (smoke data is not announced). The text is facts: the version or title, the date, the
     count and the tickets as `KEY title` text lines."""
     from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
     from crewhub_loops.domain.releases import all_smoke
 
+    # Match the unique index even for archived and soft-deleted reports. A repeat is a no-op.
     release = tx.query_one(
         "SELECT r.*, p.slug AS project_slug FROM releases r JOIN projects p ON p.id = r.project_id"
-        " WHERE r.id = ?",
+        " WHERE r.id = ? AND NOT EXISTS"
+        " (SELECT 1 FROM reports WHERE source = 'release' AND source_ref = r.id)",
         (release_id,),
     )
     if release is None or not (
@@ -735,29 +741,35 @@ def release_report_after_publish(tx: Tx, release_id: str) -> None:
     shown = [f"{plain(m['key'], 40)} {copied(m['title'], 120)}" for m in members[:FACTS_SHOWN]]
     if count > FACTS_SHOWN:
         lines.append(f"And {count - FACTS_SHOWN} more.")
-    tx.execute("SAVEPOINT release_report")
-    try:
-        for bullets in (shown, [plain(m["key"], 40) for m in members[:FACTS_SHOWN]]):
-            body, text = facts_body(lines, bullets)
-            try:
-                create_report_in_tx(
-                    tx,
-                    str(release["project_slug"]),
-                    actor_id=SYSTEM,
-                    title=f"Release {label}",
-                    summary=f"Release {label} published: {tickets}",
-                    body=body,
-                    body_text=text,
-                    source="release",
-                    source_ref=release_id,
-                )
-                break
-            except ApiError as refused:
-                detail = refused.detail if isinstance(refused.detail, dict) else {}
-                if detail.get("reason") != "key_like":  # a ticket title that looks like a key:
-                    raise  # try again with the keys only; anything else ends here
-        tx.execute("RELEASE SAVEPOINT release_report")
-    except Exception:
-        logger.warning("reports: no report for release %s", release_id, exc_info=True)
-        tx.execute("ROLLBACK TO SAVEPOINT release_report")
-        tx.execute("RELEASE SAVEPOINT release_report")
+    keys_only = [plain(m["key"], 40) for m in members[:FACTS_SHOWN]]
+    for attempt, bullets in enumerate((shown, keys_only)):
+        body, text = facts_body(lines, bullets)
+        try:
+            with tx.savepoint():
+                try:
+                    create_report_in_tx(
+                        tx,
+                        str(release["project_slug"]),
+                        actor_id=SYSTEM,
+                        title=f"Release {label}",
+                        summary=f"Release {label} published: {tickets}",
+                        body=body,
+                        body_text=text,
+                        source="release",
+                        source_ref=release_id,
+                    )
+                except Exception as exc:
+                    raise _ReportWriteError from exc
+        except _ReportWriteError as failed:
+            # Only the writer's exception survives a successful rollback. A broken savepoint
+            # must abort the publisher's transaction before it can commit or notify the bus.
+            cause = failed.__cause__
+            if (
+                attempt == 0
+                and isinstance(cause, ApiError)
+                and isinstance(cause.detail, dict)
+                and cause.detail.get("reason") == "key_like"
+            ):
+                continue
+            logger.warning("reports: no report for release %s", release_id, exc_info=cause)
+        return
