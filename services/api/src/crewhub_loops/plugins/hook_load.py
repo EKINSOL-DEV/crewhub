@@ -23,7 +23,7 @@ from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import feature_graph
+from crewhub_loops.domain import feature_graph, lifecycle
 from crewhub_loops.domain.feature_enablement import Graph, effective_ids
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -587,15 +587,28 @@ def install_automations(
     automation_host.install(db, services.get(HOOKS_SERVICE_KEY), states, mode)
 
 
+def hand_over_lifecycles(
+    services: Mapping[str, object],
+    db: Database,
+    settings: Settings,
+    since: str | None,
+    unavailable: Collection[str],
+) -> lifecycle_setup.HandOver | None:
+    """The one act for the three at a start (`CHL_LIFECYCLE_DECIDER`), before they are installed."""
+    return lifecycle_setup.hand_over(
+        db, services.get(HOOKS_SERVICE_KEY), settings, since, unavailable
+    )
+
+
 def install_lifecycles(
     services: Mapping[str, object],
     db: Database,
     states: FeatureStateStore,
-    settings: Settings,
+    modes: Mapping[lifecycle.Feature, str],
     unavailable: Collection[str],
 ) -> None:
     """Who decides Deploy, Releases and Milestones from here on (CL-862)."""
-    lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, settings, unavailable)
+    lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, modes, unavailable)
 
 
 def load(

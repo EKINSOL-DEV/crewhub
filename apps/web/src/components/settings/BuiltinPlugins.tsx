@@ -52,6 +52,44 @@ function Row({ plugin }: { plugin: Builtin }) {
   );
 }
 
+/** What the last start made of handing Deploy, Releases and Milestones to their packages: since when, in red why not, or which of them cannot be asked now. Nothing while the server decides itself. */
+export function HandOver() {
+  const { t } = useT();
+  const done = usePlugins().data?.handOver;
+  if (!done) return null;
+  const names = (ids: string[]) => ids.map((id) => t(`settings.handOver.${id}`)).join(", ");
+  const byServer = done.notReady.filter((id) => !done.paused.includes(id));
+  return (
+    <Card as="section" aria-labelledby="settings-hand-over-title" data-testid="settings-hand-over">
+      <Card.Header title={t("settings.handOver.title")} titleId="settings-hand-over-title" />
+      <Card.Body className="stack">
+        {!done.since ? <p role="alert" className="hint-error">{t("settings.handOver.failed", { names: names(done.notReady) })}</p>
+          : done.notReady.length === 0 ? <p>{t("settings.handOver.since", { date: formatDay(done.since) })}</p>
+          : <>
+              {done.paused.length > 0 ? <p role="alert" className="hint-error">{t("settings.handOver.paused", { names: names(done.paused) })}</p> : null}
+              {byServer.length > 0 ? <p>{t("settings.handOver.byServer", { names: names(byServer) })}</p> : null}
+            </>}
+      </Card.Body>
+    </Card>
+  );
+}
+
+/** Who really decides for each built-in feature now, as the server says it and not as the setting was written: a setting that did not arrive shows here. */
+export function WhoDecides() {
+  const { t } = useT();
+  const list = usePlugins().data?.decides;
+  if (!list) return null;
+  return (
+    <Card as="section" aria-labelledby="settings-who-decides-title" data-testid="settings-who-decides">
+      <Card.Header title={t("settings.decides.title")} titleId="settings-who-decides-title" />
+      <Card.Body className="stack">
+        <p className="subtle">{t("settings.decides.intro")}</p>
+        {list.map((one) => <p key={one.id}>{t(`settings.decides.${one.id}`)}: {t(`settings.decides.by.${one.by}`)}</p>)}
+      </Card.Body>
+    </Card>
+  );
+}
+
 export function BuiltinPlugins() {
   const { t } = useT();
   const list = (usePlugins().data?.builtins ?? []).filter((b) => b.removable);

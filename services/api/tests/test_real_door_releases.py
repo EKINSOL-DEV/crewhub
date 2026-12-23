@@ -600,7 +600,7 @@ def test_a_stale_revision_deletes_nothing(real_door) -> None:  # type: ignore[no
 
 
 @pytest.mark.parametrize("gone", [False, True], ids=["package", "package gone"])
-@pytest.mark.parametrize("real_door", [{"releases_decider": "plugin"}], ids=[""], indirect=True)
+@pytest.mark.parametrize("real_door", [{"lifecycle_decider": "plugin"}], ids=[""], indirect=True)
 def test_a_whole_release_where_the_package_decides(real_door, monkeypatch, gone) -> None:  # type: ignore[no-untyped-def]
     """CL-862: the package judges the request and the publication. When it is gone after the request, the release that was asked for is still published, and
     only new work waits, for whoever may ask for it."""

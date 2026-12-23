@@ -3,7 +3,7 @@ start in which one package fails or is missing. In memory."""
 
 import importlib.util
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -74,10 +74,8 @@ def decide_with(db: Database, feature: str, mode: str = "plugin", ask: Any = Non
         judge = lifecycle.Decider(feature, ask, decides=mode == "plugin")  # type: ignore[arg-type]
         lifecycle.use(db, {feature: judge})  # type: ignore[dict-item]
         return judge
-    settings = SimpleNamespace(
-        **{f"{f}_decider": mode if f == feature else "core" for f in bundled.LIFECYCLES}
-    )
-    lifecycle_setup.install(db, dispatcher_of(feature), FeatureStateStore(), settings, ())  # type: ignore[arg-type]
+    modes = {feature: mode}
+    lifecycle_setup.install(db, dispatcher_of(feature), FeatureStateStore(), modes, ())  # type: ignore[arg-type]
     return lifecycle._deciders[db][feature]  # type: ignore[index]
 
 
@@ -111,10 +109,37 @@ def check_failure_is_local(feature: str) -> None:
 def start_without(
     feature: str, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[loader.PluginRegistry, list[Any]]:
-    """The real start on the program's own folder from which one lifecycle package is gone."""
+    """The real start on the program's own folder from which one lifecycle package is gone, on a server where the
+    three decide already."""
+    hand_over_row(db)
+    packages = (bundled.LIFECYCLES - {feature}) | {"release-report"}
+    monkeypatch.setattr(loader, "_load_module", lambda *_: module_calling(lambda ctx: None))
+    registry = start(packages, "plugin", db, monkeypatch)
+    assert registry.missing_lifecycles == {feature}
+    assert {row.id for row in registry.builtins} == packages
+    assert lifecycle.unavailable({"plugins": registry}, feature)  # type: ignore[arg-type]
+    return registry, feature_catalogue.project_catalogue(db, registry, "pr_1")
+
+
+def hand_over_row(db: Database) -> None:
+    """An earlier start handed the three over."""
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO meta (key, value, updated_at) VALUES (?, '2026-12-01T00:00:00.000Z', '')",
+            (lifecycle_setup.SINCE,),
+        )
+
+
+def start(
+    packages: Collection[str],
+    decider: str,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    own_folder: Path | None = None,
+) -> loader.PluginRegistry:
+    """The real start on the program's own folder, with only these packages in it, or on `own_folder` as it is."""
     shipped = bundled.program_plugins_dir()
     assert not bundled.missing_lifecycles(shipped / "override", set())  # an operator's own folder
-    packages = (bundled.LIFECYCLES - {feature}) | {"release-report"}
     iterdir = Path.iterdir
     monkeypatch.setattr(
         Path,
@@ -123,23 +148,19 @@ def start_without(
     )
     monkeypatch.setattr(sys, "meta_path", sys.meta_path.copy())
     monkeypatch.setattr(loader, "_FINDER", loader._PackageSourceOnly())
-    monkeypatch.setattr(loader, "_load_module", lambda *_: module_calling(lambda ctx: None))
     store = SimpleNamespace(reader_for=lambda *_: lambda _: pytest.fail("a secret was read"))
     monkeypatch.setattr(loader, "SecretStore", lambda *_: store)
     settings = SimpleNamespace(
-        plugins_dir=shipped,
+        plugins_dir=own_folder or shipped,
         plugin_secrets_key_file=None,
         automations_plugin="off",
         builtin_nudges_decide="off",
         builtin_report_decides="off",
-        **{f"{f}_decider": "plugin" if f == feature else "core" for f in bundled.LIFECYCLES},
+        lifecycle_decider=decider,
+        **{f"{f}_decider": "core" for f in bundled.LIFECYCLES},
     )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    registry = loader.setup_plugins(app, AppState(settings, db, Bus()))  # type: ignore[arg-type]
-    assert registry.missing_lifecycles == {feature}
-    assert {row.id for row in registry.builtins} == packages
-    assert lifecycle.unavailable({"plugins": registry}, feature)  # type: ignore[arg-type]
-    return registry, feature_catalogue.project_catalogue(db, registry, "pr_1")
+    return loader.setup_plugins(app, AppState(settings, db, Bus()))  # type: ignore[arg-type]
 
 
 def watch_answers(state: AppState, feature: str, monkeypatch: pytest.MonkeyPatch) -> list[object]:

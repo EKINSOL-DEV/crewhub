@@ -16,9 +16,11 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictInt,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
@@ -215,6 +217,32 @@ class LeftOutOut(Response):
     strange: list[str] = Field(default_factory=list)
 
 
+class HandOverOut(Response):
+    """What the last start made of `CHL_LIFECYCLE_DECIDER=plugin`. `since` null: one of the packages
+    of Deploy, Releases and Milestones could not be asked (`not_ready`), so the server decides all
+    three. With `since` the packages decide, except those in `not_ready`: for `paused` new work
+    waits, for the others the server decides."""
+
+    since: str | None
+    not_ready: list[Literal["deploy", "releases", "milestones"]]
+    paused: list[Literal["deploy", "releases", "milestones"]]
+
+
+class DecidesOut(Response):
+    """Who really decides for one built-in feature now (`plugins/who_decides.py`)."""
+
+    id: Literal[
+        "automations",
+        "scheduled-tasks",
+        "deploy",
+        "releases",
+        "milestones",
+        "watchdog-nudge",
+        "release-report",
+    ]
+    by: Literal["server", "compare", "not_compared", "plugin", "paused", "removed"]
+
+
 class PluginsResponse(Response):
     plugins: list[PluginOut]
     left_out: list[LeftOutOut] = Field(default_factory=list)  # CL-915: installed, not running
@@ -223,6 +251,21 @@ class PluginsResponse(Response):
     secrets_key: SecretsKeyState = "missing"
     # Settings only. No project names or decisions are exposed in this response.
     has_plugin_reviews: bool = False
+    # Settings only, and only for an admin. Left out of the answer for anybody else, and while the
+    # server decides these three itself as its setting says
+    hand_over: HandOverOut | None = None
+    # Settings only, and only for an admin; left out of the answer for anybody else
+    decides: list[DecidesOut] | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_what_is_not_told(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]  # noqa: ANN202 - a return type would replace the schema
+        out = handler(self)
+        if self.hand_over is None:
+            out.pop("handOver", None)
+            out.pop("hand_over", None)
+        if self.decides is None:
+            out.pop("decides", None)
+        return out
 
 
 class PluginSwitchRequest(Request):

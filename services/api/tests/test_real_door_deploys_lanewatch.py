@@ -586,7 +586,7 @@ def test_only_the_owner_reads_what_would_go_live(real_door) -> None:  # type: ig
 
 
 @pytest.mark.parametrize("gone", [False, True], ids=["package", "package gone"])
-@pytest.mark.parametrize("real_door", [{"deploy_decider": "plugin"}], ids=[""], indirect=True)
+@pytest.mark.parametrize("real_door", [{"lifecycle_decider": "plugin"}], ids=[""], indirect=True)
 def test_a_whole_deploy_where_the_package_decides(real_door, monkeypatch, gone) -> None:  # type: ignore[no-untyped-def]
     """CL-862: the package judges the claim and the reports. When it is gone after the press, the deploy that was asked for still runs to its end, and only
     a new one waits, for whoever may ask for it."""

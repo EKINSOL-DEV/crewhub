@@ -1,12 +1,13 @@
 """CL-862: who decides the steps of Deploy, Releases and Milestones, and whether new work can start.
 
-Each of the three has one setting, `CHL_<FEATURE>_DECIDER`, read ONCE at the start:
-- `core` (the default): the rules in the feature's own module; its built-in package is not asked;
-- `compare`: core decides, the package is asked the same question and a difference is logged;
-- `plugin`: the package decides. Core still owns the clock, the rights, the revisions, the limits
-  and every write, and it refuses an answer that the facts do not support.
+`CHL_LIFECYCLE_DECIDER`, read ONCE at the start, is for all three together:
+- `core` (the default): the rules in the feature's own module. `CHL_<FEATURE>_DECIDER=compare` then
+  asks that one package the same question and logs a difference;
+- `plugin`: the packages decide, all three or none (`plugins/lifecycle_setup.py`). Core still owns
+  the clock, the rights, the revisions, the limits and every write, and it refuses an answer that
+  the facts do not support.
 
-With `plugin` and a package that is missing, removed or did not start, NEW work of that feature
+Once they decide, and a package that is missing, removed or did not start, NEW work of that feature
 alone is refused with a 503. Work under way, the ways back (cancel, withdraw, detach, delete),
 clearing up (archive, order, the text of what is published) and history go on, with core's own
 rules. With `core` and `compare` nothing is refused."""
@@ -108,6 +109,11 @@ def use(db: Database, deciders: Mapping[Feature, Decider]) -> None:
     """The loader's, once at every start. Kept by database, not passed along: every argument of a
     delegated write is part of what a person confirms."""
     _deciders[db] = dict(deciders)
+
+
+def of(db: Database, feature: Feature) -> Decider | None:
+    """Who is asked about this feature now. None: core alone decides."""
+    return _deciders.get(db, {}).get(feature)
 
 
 def require_started(db: Database, feature: Feature) -> None:

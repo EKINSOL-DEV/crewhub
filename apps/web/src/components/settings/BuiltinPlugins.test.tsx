@@ -9,10 +9,12 @@ const builtins = [
   { ...base, id: "watchdog-nudge", state: "removed", revision: 1, reason: "too loud", removedBy: "u1", removedAt: "2026-12-01T10:00:00Z", pending: "removal" },
   { ...base, id: "automations", state: "ok", revision: 0, removable: false },
 ];
-vi.mock("../../api/plugins", () => ({ usePlugins: () => ({ data: { builtins } }), useSetBuiltinRemoved: () => ({ mutate: send, reset: () => undefined, isPending: false, error: null }) }));
+let handOver: { since: string | null; notReady: string[]; paused: string[] } | null = null;
+const decides = [{ id: "deploy", by: "server" }, { id: "automations", by: "paused" }];
+vi.mock("../../api/plugins", () => ({ usePlugins: () => ({ data: { builtins, handOver, decides } }), useSetBuiltinRemoved: () => ({ mutate: send, reset: () => undefined, isPending: false, error: null }) }));
 vi.mock("../../api/principals", () => ({ usePrincipals: () => ({ data: { principals: [{ id: "u1", displayName: "Ada" }] } }) }));
 
-import { BuiltinPlugins } from "./BuiltinPlugins";
+import { BuiltinPlugins, HandOver, WhoDecides } from "./BuiltinPlugins";
 
 it("removes with a reason and restores", () => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
@@ -30,4 +32,25 @@ it("removes with a reason and restores", () => {
   fireEvent.change(report.getByLabelText("Why"), { target: { value: " not used " } });
   fireEvent.click(confirm());
   expect(send.mock.calls[1]?.[0]).toEqual({ id: "release-report", removed: true, reason: "not used", revision: 2 });
+});
+
+it("says in red that the three were not handed over, and what to do", () => {
+  handOver = { since: null, notReady: ["releases"], paused: [] };
+  const { rerender } = render(<HandOver />);
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not be asked: Releases\. crewhub decides all three itself.*back to core now/);
+  handOver = { since: "2026-12-01T10:00:00Z", notReady: ["deploy", "releases"], paused: ["deploy"] };
+  rerender(<HandOver />);
+  expect(screen.getByRole("alert")).toHaveTextContent(/^Deploy did not start\. New work there is paused/);
+  expect(screen.getByText(/without these packages: Releases\. crewhub decides those itself/)).toBeInTheDocument();
+  expect(screen.queryByText(/decide all three/)).toBeNull();
+  handOver = { since: "2026-12-01T10:00:00Z", notReady: [], paused: [] };
+  rerender(<HandOver />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText(/decide all three since 1 Dec/)).toBeInTheDocument();
+});
+
+it("says for each built-in feature who really decides", () => {
+  render(<WhoDecides />);
+  expect(screen.getByText("Deploy: crewhub")).toBeInTheDocument();
+  expect(screen.getByText("Automations: paused, the plugin did not start")).toBeInTheDocument();
 });

@@ -33,6 +33,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.settings import Settings
+from lifecycle_world import hand_over_row
 from world_db import migrated
 
 
@@ -457,6 +458,8 @@ def test_a_folder_in_our_name_is_told_with_what_does_not_run(
     setting, value, stops = loader._NEEDED_BY[name]
     if needed:
         setattr(state.settings, setting, value)
+        if name in bundled.LIFECYCLES:  # these decide only once an earlier start handed them over
+            hand_over_row(db)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     setup_plugins(app, state)
     (said,) = [r.getMessage() for r in caplog.records if str(tmp_path / name) in r.getMessage()]

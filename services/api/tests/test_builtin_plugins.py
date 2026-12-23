@@ -24,6 +24,7 @@ from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.watchdog import scheduled_setup
 from crewhub_loops.watchdog.shadow_setup import wire_builtins
+from lifecycle_world import hand_over_row
 from test_plugin_left_out import add, state_for
 from test_release_report_recovery import _at, _draft, _publish
 from test_release_report_shadow import state as state  # noqa: PLC0414 - the fixture
@@ -175,9 +176,9 @@ def test_with_the_reports_removed_the_server_starts_and_a_report_stays_due(
 SETTING = DECIDES | {
     "automations": "automations_plugin",
     "scheduled-tasks": "scheduled_decider",
-    "deploy": "deploy_decider",
-    "milestones": "milestones_decider",
-    "releases": "releases_decider",
+    "deploy": "lifecycle_decider",
+    "milestones": "lifecycle_decider",
+    "releases": "lifecycle_decider",
 }
 
 
@@ -214,6 +215,8 @@ def test_a_left_out_package_that_would_decide_is_never_silently_gone(
     app.settings.watchdog_mode = "nudge"
     lets_decide = "plugin" if SETTING[name].endswith("_decider") else "on"
     setattr(app.settings, SETTING[name], lets_decide)
+    if name in bundled.LIFECYCLES:
+        hand_over_row(project_db)
     setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), app)
     app.services["scheduled_decider"] = scheduled_setup.make_decider(app, app.settings)
     made = wire_builtins(app, app.settings)
@@ -230,7 +233,9 @@ def test_a_left_out_package_that_would_decide_is_never_silently_gone(
         assert waits == (ours or name in {"automations", "release-report", "watchdog-nudge"})
         assert (on.value, on.left_out) == (True, "reserved_id")
         assert on.reason == ("package_unavailable" if waits else None)
-        assert [n for n in SETTING if n != name and new_work_waits(app, n)] == []
+        # Deploy, Releases and Milestones decide together, and the other two are not in this folder
+        with_it = bundled.LIFECYCLES - {name} if ours and name in bundled.LIFECYCLES else set()
+        assert {n for n in SETTING if n != name and new_work_waits(app, n)} == with_it
         (told,) = list_plugins(app, ADA).left_out  # Settings > Plugins: and what helps
         assert told.id == name and "put back the folder of this version" in told.message
         off = put(False, on.revision or 0)  # a person can always switch it off

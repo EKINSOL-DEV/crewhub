@@ -3417,6 +3417,19 @@ interface LeftOutOut {
   strange: string[]
 }
 
+/** What the last start made of `CHL_LIFECYCLE_DECIDER=plugin`. `since` null: one of the packages of Deploy, Releases and Milestones could not be asked (`not_ready`), so the server decides all three. With `since` the packages decide, except those in `not_ready`: for `paused` new work waits, for the others the server decides. */
+interface HandOverOut {
+  since: string | null
+  notReady: ('deploy' | 'releases' | 'milestones')[]
+  paused: ('deploy' | 'releases' | 'milestones')[]
+}
+
+/** Who really decides for one built-in feature now (`plugins/who_decides.py`). */
+interface DecidesOut {
+  id: 'automations' | 'scheduled-tasks' | 'deploy' | 'releases' | 'milestones' | 'watchdog-nudge' | 'release-report'
+  by: 'server' | 'compare' | 'not_compared' | 'plugin' | 'paused' | 'removed'
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
   /** CL-915: installed, not running */
@@ -3427,6 +3440,10 @@ export interface PluginsResponse {
   secretsKey: SecretsKeyState
   /** Settings only. No project names or decisions are exposed in this response. */
   hasPluginReviews: boolean
+  /** Settings only, and only for an admin. Left out of the answer for anybody else, and while the server decides these three itself as its setting says */
+  handOver: HandOverOut | null
+  /** Settings only, and only for an admin; left out of the answer for anybody else */
+  decides: DecidesOut[] | null
 }
 
 export interface PluginSwitchRequest {

@@ -417,9 +417,11 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 | --- | --- | --- | --- |
 | `CHL_AUTOMATIONS_PLUGIN` | `off` | `on` | `compare` |
 | `CHL_SCHEDULED_DECIDER` | `core` | `plugin` | `compare` |
-| `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER`, `CHL_MILESTONES_DECIDER` | `core` | `plugin` | `compare` |
+| `CHL_LIFECYCLE_DECIDER` (Deploy, Releases and Milestones together) | `core` | `plugin` | `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` or `CHL_MILESTONES_DECIDER` on `compare` |
 | `CHL_BUILTIN_NUDGES_DECIDE` | `off` | `on` | `CHL_WATCHDOG_SHADOW=on` |
 | `CHL_BUILTIN_REPORT_DECIDES` | `off` | `on` | `CHL_BUILTIN_REPORT_SHADOW=on` |
+
+With Docker Compose, put a setting in `.env` and run `docker compose up -d api`: `docker compose restart` does not read `.env` again. Then look at **Settings, Features, Who decides now**: an admin sees there what the server really uses. It says who is asked, not whether every answer is usable. The desktop app cannot change these settings yet.
 
 A package only answers. The server still does every write and every delivery, and it checks each answer. When a package that decides gives no usable answer, the server does not fall back to its own rules for new work: no nudge goes out, a release report stays due, and an event waits for its automation rules while the ticket change itself goes on. The paragraphs below say it for the others.
 
@@ -435,13 +437,18 @@ With `plugin`, a package that fails, is missing or was removed starts no new run
 
 The automation package plans one event or quiet check at a time. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
 
-**Deploy, Releases and Milestones** each ship as a package of their own, and each has a setting that says who decides: `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` and `CHL_MILESTONES_DECIDER`.
+**Deploy, Releases and Milestones** each ship as a package of their own. One setting, `CHL_LIFECYCLE_DECIDER`, says who decides all three:
 
-- `core` (the default): the server itself. The package is not asked, and nothing stops when it is missing.
-- `compare`: the server decides, asks the package the same question and logs a warning where the two differ.
-- `plugin`: the package decides. The server keeps the clock, the rights, the revisions, the limits and every write, and refuses an answer that the facts do not support.
+- `core` (the default): the server itself. Nothing stops when a package is missing. With `compare` in `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` or `CHL_MILESTONES_DECIDER` the server also asks that one package the same question and logs a warning where the two differ.
+- `plugin`: the packages decide, all three or none. The server keeps the clock, the rights, the revisions, the limits and every write, and refuses an answer that the facts do not support.
 
-What follows is about `plugin`. A server with a plugins folder of its own that never had these packages goes on with the server's own rules.
+**Handing them over.** Set `CHL_LIFECYCLE_DECIDER=plugin`, restart the server and stay with it. Settings > Features then says to an admin that the three packages decide, and since when.
+
+If one of the three could not be asked at that first start, none of them decides. The server goes on by itself, and the log and Settings > Features say in red which one it was. **Then set `CHL_LIFECYCLE_DECIDER` back to `core` at once.** Otherwise a later restart can hand the three over when nobody is there.
+
+**Going back.** Set it to `core` and restart: the server decides all three again, and what was under way goes on. An older version of crewhub does not know this setting and decides by itself. When you update again with the setting still on `plugin`, the packages decide at once.
+
+What follows is about `plugin`, once the packages decide. A server with a plugins folder of its own that never had these packages goes on with the server's own rules.
 
 A person who starts something new then reads that it could not start and whom to ask. The pages and what is on them stay.
 

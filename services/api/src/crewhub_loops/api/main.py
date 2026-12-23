@@ -72,6 +72,7 @@ from crewhub_loops.domain.agent_validation import check_agent_home
 from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
+from crewhub_loops.plugins.who_decides import log_switches
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
@@ -317,6 +318,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         clock = shutdown or ShutdownClock()
+        log_switches(settings)  # CL-862: before anything a switch could stop
         state = build_state(settings)
         # CL-691: the three lists of owner-request operations are equal, or the start stops with
         # one sentence. HERE: the first point after the migrations (`build_state`), and before the

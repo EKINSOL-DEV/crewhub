@@ -3,9 +3,9 @@
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from crewhub_loops.ids import OWNER_UNSET, PRINCIPAL_ID_RE
@@ -25,6 +25,24 @@ NAMES_NOTHING_ORIGIN = "http://127.0.0.1:0"
 LEAD_NAME_PATTERN = PRINCIPAL_ID_RE.pattern  # CL-646: an agent's name is written once, in `ids`
 LEAD_SESSION_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
+
+# CL-862: who decides for a built-in plugin, one setting each. compose.yaml passes them on and
+# docs/plugins.md explains them; a test keeps the three the same.
+PLUGIN_SWITCHES = (
+    "automations_plugin",
+    "scheduled_decider",
+    "lifecycle_decider",
+    "deploy_decider",
+    "releases_decider",
+    "milestones_decider",
+    "builtin_nudges_decide",
+    "watchdog_shadow",
+    "builtin_report_decides",
+    "builtin_report_shadow",
+)
+
+
+THE_THREE = ("deploy_decider", "releases_decider", "milestones_decider")
 
 WORLD_ORIGIN_RE = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}")
 
@@ -200,11 +218,13 @@ class Settings(BaseSettings):
     # bundled plugin is asked after the commit. `on`: the bundled plugin, checked by core. Read ONCE
     # at start.
     automations_plugin: Literal["off", "compare", "on"] = "off"
-    # CL-862: who decides the steps of each of these three (`domain/lifecycle.py`), read ONCE at
-    # start. `compare` logs where the built-in package differs from core.
-    deploy_decider: Literal["core", "compare", "plugin"] = "core"
-    releases_decider: Literal["core", "compare", "plugin"] = "core"
-    milestones_decider: Literal["core", "compare", "plugin"] = "core"
+    # CL-862: `plugin` hands the steps of Deploy, Releases and Milestones to their built-in
+    # packages, all three or none (`plugins/lifecycle_setup.py`). Read ONCE at start.
+    lifecycle_decider: Literal["core", "plugin"] = "core"
+    # While core decides: `compare` logs where the built-in package of this one differs from core.
+    deploy_decider: Literal["core", "compare"] = "core"
+    releases_decider: Literal["core", "compare"] = "core"
+    milestones_decider: Literal["core", "compare"] = "core"
     # CL-859: the same for the `release-report` built-in: each saved report is compared with what
     # the plugin would have written. It never writes a report. Read once at start.
     builtin_report_shadow: Literal["off", "on"] = "off"
@@ -299,6 +319,24 @@ class Settings(BaseSettings):
                 )
             kept.append(entry)
         return kept
+
+    @field_validator(*PLUGIN_SWITCHES, mode="before")
+    @classmethod
+    def _a_refused_switch_says_what_to_do(cls, value: object, info: ValidationInfo) -> object:
+        field = cls.model_fields[str(info.field_name)]
+        choices = get_args(field.annotation)
+        if value == "plugin" and info.field_name in THE_THREE:
+            raise ValueError(
+                f"CHL_{str(info.field_name).upper()}: one of Deploy, Releases and Milestones alone"
+                " cannot be handed to its package. CHL_LIFECYCLE_DECIDER=plugin hands over all"
+                " three; take this one out where it was set"
+            )
+        if value not in choices:  # the value itself is not repeated
+            raise ValueError(
+                f"CHL_{str(info.field_name).upper()} can only be {' or '.join(choices)}."
+                f" Correct it where it was set, or take it out there for {field.default}"
+            )
+        return value
 
     @field_validator("world_origin")
     @classmethod

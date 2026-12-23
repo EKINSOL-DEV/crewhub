@@ -23,6 +23,8 @@ from crewhub_loops.auth.deps import Principal, require_admin, require_human
 from crewhub_loops.contracts.plugins import (
     BuiltinOut,
     Channel,
+    DecidesOut,
+    HandOverOut,
     Id,
     LeftOutOut,
     PluginDecisionOut,
@@ -41,6 +43,7 @@ from crewhub_loops.domain.projects import get_project
 from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from crewhub_loops.plugins.secrets import SecretStore
+from crewhub_loops.plugins.who_decides import who_decides
 
 MOUNT_ORDER = 660  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -123,6 +126,21 @@ def _left_out(registry: PluginRegistry) -> list[LeftOutOut]:
     ]
 
 
+def _hand_over(registry: PluginRegistry) -> HandOverOut | None:
+    done = registry.hand_over
+    if done is None:
+        return None
+    return HandOverOut(since=done.since, not_ready=list(done.not_ready), paused=list(done.paused))
+
+
+def _decides(state: StateDep, registry: PluginRegistry) -> list[DecidesOut]:
+    found = builtin_plugins.builtins(state.db, registry)
+    return [
+        DecidesOut(id=feature, by=by)  # type: ignore[arg-type]
+        for feature, by in who_decides(state.services, state.db, found).items()
+    ]
+
+
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
@@ -137,6 +155,8 @@ def list_plugins(
             builtins=_builtins(state, registry),
             secrets_key=_store(state).key_state(),
             has_plugin_reviews=plugin_reviews.has_plugin_reviews(state, principal, registry),
+            hand_over=_hand_over(registry) if principal.is_admin else None,
+            decides=_decides(state, registry) if principal.is_admin else None,
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []

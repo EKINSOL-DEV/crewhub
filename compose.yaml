@@ -26,6 +26,17 @@ services:
       CHL_SCHEDULED_TASKS_FORCE_OFF: ${CHL_SCHEDULED_TASKS_FORCE_OFF:-}
       CHL_MIGRATION_COPY: ${CHL_MIGRATION_COPY:-on}   # the copy in /state/backup before a migration (docs/compose.md); off only when you make your own backup
       CHL_WRITE_JOURNAL: ${CHL_WRITE_JOURNAL:-on}   # off skips the write journal (docs/permissions-observer.md); read at the next start
+      # Who decides for the built-in plugins (docs/plugins.md, "Who decides"). Each default is written out: the server refuses an empty value.
+      CHL_AUTOMATIONS_PLUGIN: ${CHL_AUTOMATIONS_PLUGIN:-off}
+      CHL_SCHEDULED_DECIDER: ${CHL_SCHEDULED_DECIDER:-core}
+      CHL_LIFECYCLE_DECIDER: ${CHL_LIFECYCLE_DECIDER:-core}
+      CHL_DEPLOY_DECIDER: ${CHL_DEPLOY_DECIDER:-core}
+      CHL_RELEASES_DECIDER: ${CHL_RELEASES_DECIDER:-core}
+      CHL_MILESTONES_DECIDER: ${CHL_MILESTONES_DECIDER:-core}
+      CHL_BUILTIN_NUDGES_DECIDE: ${CHL_BUILTIN_NUDGES_DECIDE:-off}
+      CHL_WATCHDOG_SHADOW: ${CHL_WATCHDOG_SHADOW:-off}
+      CHL_BUILTIN_REPORT_DECIDES: ${CHL_BUILTIN_REPORT_DECIDES:-off}
+      CHL_BUILTIN_REPORT_SHADOW: ${CHL_BUILTIN_REPORT_SHADOW:-off}
       CHL_ALLOWED_HOSTS: ${CHL_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
       CHL_ALLOWED_ORIGINS: ${CHL_ALLOWED_ORIGINS:-http://127.0.0.1:8091,http://localhost:8091}
       CHL_PUBLIC_URL: ${CHL_PUBLIC_URL:-http://127.0.0.1:8091}

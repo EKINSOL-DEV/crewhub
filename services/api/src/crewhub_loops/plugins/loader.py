@@ -140,6 +140,7 @@ class PluginRegistry:
     # not in the program's own folder
     deciding_lifecycles: frozenset[str] = frozenset()
     missing_lifecycles: frozenset[str] = frozenset()
+    hand_over: lifecycle_setup.HandOver | None = None  # what became of `CHL_LIFECYCLE_DECIDER`
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -420,15 +421,15 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
 # the value for that, and the words for the log. With every other value the server does the work.
 _NEEDED_BY = {
     "automations": ("automations_plugin", "on", "no automation rule runs"),
-    "deploy": ("deploy_decider", "plugin", "no new deploy starts, one under way goes on"),
+    "deploy": ("lifecycle_decider", "plugin", "no new deploy starts, one under way goes on"),
     "milestones": (
-        "milestones_decider",
+        "lifecycle_decider",
         "plugin",
         "no milestone is made, filled, edited or handed off;"
         " taking tickets out and cancelling go on",
     ),
     "release-report": ("builtin_report_decides", "on", "release reports wait"),
-    "releases": ("releases_decider", "plugin", "no new release starts, one under way goes on"),
+    "releases": ("lifecycle_decider", "plugin", "no new release starts, one under way goes on"),
     "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
     "watchdog-nudge": ("builtin_nudges_decide", "on", "no nudge goes out"),
 }
@@ -437,13 +438,18 @@ _NEEDED_BY = {
 _OPTIONAL_ELSEWHERE = bundled.LIFECYCLES | {"scheduled-tasks"}
 
 
-def _tell_not_ours(found: Found, directory: Path, settings: Settings) -> None:
+def _tell_not_ours(
+    found: Found, directory: Path, settings: Settings, deciding: Collection[str]
+) -> None:
     """One line more for a folder in our name that is not our package: which folder, what is wrong
-    with it, and what does not run now."""
+    with it, and what does not run now. `deciding`: the lifecycle packages that decide already; the
+    setting alone does not say so (`lifecycle_setup.hand_over`)."""
     elsewhere = not bundled.same_folder(directory, bundled.program_plugins_dir())
     for plugin_id in sorted(found.foreign):
         setting, value, stops = _NEEDED_BY[plugin_id]
         needed = getattr(settings, setting) == value
+        if plugin_id in bundled.LIFECYCLES and plugin_id not in deciding:
+            needed = False
         if elsewhere and plugin_id in _OPTIONAL_ELSEWHERE:
             needed = False
         names = found.strange.get(plugin_id, ())
@@ -819,14 +825,16 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             removed.keys(),
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
         )
-        registry.deciding_lifecycles = lifecycle_setup.deciding(state.settings)
+        # only a package that decides already is missed when it is gone
+        since = lifecycle_setup.handed_over_since(state.db, state.settings)
+        registry.deciding_lifecycles = bundled.LIFECYCLES if since else frozenset()
         registry.missing_lifecycles = registry.deciding_lifecycles & bundled.missing_lifecycles(
             directory, found.genuine
         )
         _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
-        _tell_not_ours(found, directory, state.settings)
+        _tell_not_ours(found, directory, state.settings, registry.deciding_lifecycles)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
         prepared = hook_load.prepare(
             # Intake is ours and stands in core: it has a rank like every plugin
@@ -881,23 +889,43 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
         if mode == "on" and AUTOMATIONS_ID not in known:
             raise PluginError(
-                "the automations plugin is not in this program", reason="bundled_missing"
+                "the automations plugin is not in this program:"
+                " set CHL_AUTOMATIONS_PLUGIN back to off",
+                reason="bundled_missing",
             )
         # CL-859: the same for these two; one an admin removed is in `builtins`: it starts
-        for decides, plugin_id in (
-            (state.settings.builtin_nudges_decide, plugin_answers.NUDGES),
-            (state.settings.builtin_report_decides, plugin_answers.REPORTS),
+        for decides, plugin_id, switch in (
+            (
+                state.settings.builtin_nudges_decide,
+                plugin_answers.NUDGES,
+                "CHL_BUILTIN_NUDGES_DECIDE",
+            ),
+            (
+                state.settings.builtin_report_decides,
+                plugin_answers.REPORTS,
+                "CHL_BUILTIN_REPORT_DECIDES",
+            ),
         ):
             if decides == "on" and plugin_id not in known:
                 raise PluginError(
-                    f"the {plugin_id} plugin is not in this program", reason="bundled_missing"
+                    f"the {plugin_id} plugin is not in this program: set {switch} back to off",
+                    reason="bundled_missing",
                 )
         hook_load.install_automations(state.services, state.db, state.feature_states, mode)
+        registry.hand_over = hook_load.hand_over_lifecycles(
+            state.services,
+            state.db,
+            state.settings,
+            since,
+            lifecycle.unavailable_features({"plugins": registry}),
+        )
+        if registry.hand_over is not None and registry.hand_over.since is not None:
+            registry.deciding_lifecycles = bundled.LIFECYCLES
         hook_load.install_lifecycles(
             state.services,
             state.db,
             state.feature_states,
-            state.settings,
+            lifecycle_setup.modes(state.settings, handed_over=bool(registry.deciding_lifecycles)),
             lifecycle.unavailable_features({"plugins": registry}),
         )
     except PluginError as exc:
