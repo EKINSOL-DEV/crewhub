@@ -205,7 +205,7 @@ trap cleanup EXIT
 # CL-926. The lock is flock(2) on the installation folder (clients/source_files.py): no installer
 # runs beside another one, or beside a CrewHub that runs or starts. The kernel lets go of it when
 # this script and every program that it started have ended, so a kill leaves nothing behind.
-exec 9<"$install_dir"
+exec 9<"$install_dir" || fail "cannot open the folder $install_dir; $retry"
 # So Git may not leave a watcher or a cleanup running: that one would hold it for ever.
 export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
   GIT_CONFIG_KEY_1=gc.autoDetach GIT_CONFIG_VALUE_1=false \

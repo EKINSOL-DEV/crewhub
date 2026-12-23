@@ -990,6 +990,16 @@ else:
                 self.assertIn("refusing symbolic link", result.stderr)
                 self.assertEqual(list(target.iterdir()), [])
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_folder_that_cannot_be_opened_is_named(self):
+        self.install.mkdir()
+        (self.install / ".crewhub-source-install").touch()
+        self.install.chmod(0o300)
+        self.addCleanup(self.install.chmod, 0o700)
+        result = self.run_install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"crewhub: cannot open the folder {self.install}; solve what", result.stderr)
+
     def test_existing_unowned_directory_is_untouched(self):
         self.install.mkdir()
         sentinel = self.install / "keep"
@@ -1691,7 +1701,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "9f8b0706d615dc69716d1b08ae35cc4cba55adeb5207ca262ba8f100415d5970",
+            "0c068075a2662219432fbe9ae5fef7398cd34cfcb156c1ffb95023d143d7a755",
         )
 
 
