@@ -118,7 +118,9 @@ def list_deliveries(
     reason: str | None = None,
     skip_lane: bool = False,
 ) -> list[sqlite3.Row]:
-    """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started).
+    """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started), and then
+    in turn: the first of every recipient before the second of anybody, and among those who was
+    tried longest ago (CL-925: hundreds for one never keep another one's waiting).
     `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
     clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
     params: dict[str, object] = {
@@ -141,6 +143,21 @@ def list_deliveries(
     if due:
         clauses.append(_due_sql())
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    if due:
+        return reader.query(
+            "WITH due AS MATERIALIZED (SELECT rowid AS rid, recipient_id AS who,"  # noqa: S608
+            f" row_number() OVER (PARTITION BY recipient_id ORDER BY rowid) AS nth"
+            f" FROM deliveries{where}),"
+            # any change of a row after it was made is a try, also one that was not typed: an agent
+            # whose input field is full gives up its turn like everybody else
+            " tried AS (SELECT recipient_id AS who, max(updated_at) AS at FROM deliveries"
+            " WHERE recipient_id IN (SELECT who FROM due) AND updated_at > created_at"
+            " AND updated_at <= :now GROUP BY recipient_id)"
+            " SELECT d.* FROM due JOIN deliveries d ON d.rowid = due.rid"
+            " LEFT JOIN tried ON tried.who = due.who"
+            " ORDER BY due.nth, tried.at, due.rid LIMIT :limit",
+            params,
+        )
     return reader.query(
         f"SELECT * FROM deliveries{where} ORDER BY rowid LIMIT :limit",  # noqa: S608
         params,
@@ -1795,13 +1812,16 @@ def list_notifications(
             where.append("n.to_coordinator = 0")
             _note_pending_without_coordinator(reader)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
+    order = "n.rowid"
+    if due:  # CL-925: in turn, as the deliveries: many for one hide no other
+        order = "row_number() OVER (PARTITION BY n.recipient_id ORDER BY n.rowid), n.rowid"
     rows = reader.query(
         "SELECT n.*, t.key AS ticket_key, d.state AS state, d.last_error AS last_error,"  # noqa: S608
         " d.recipient_id AS delivery_recipient_id, d.reason AS delivery_reason, d.dm_message_id,"
         " d.lane_alert_id"
         " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id"
         f" LEFT JOIN tickets t ON t.id = COALESCE(d.ticket_id, n.ticket_id){clause}"
-        " ORDER BY n.rowid LIMIT ?",
+        f" ORDER BY {order} LIMIT ?",
         (limit,),
     )
     out: list[dict[str, Any]] = []

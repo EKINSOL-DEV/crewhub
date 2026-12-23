@@ -529,6 +529,7 @@ that is for the operator, not for you to answer.
 herdr sometimes types a line into a box and does not submit it. Postman looks at your box before it prompts you: if it holds text
 (`typed`), something it cannot read (`unknown`) or a question of the tool instead of a box (`dialog`), the delivery waits (`input_obstructed`) and is tried again later, never appended to
 your draft; after three tries the coordinator is told. A ghost suggestion or an empty box does not stop a delivery.
+Everybody is served in turn: hundreds of waiting lines for one agent never keep the lines of another one waiting.
 
 - `crewhub lane event N` prints the alert behind a wake line `[lv N]` (`lane: [lv 7] dev-1 blocked …`): its kind and category, the lead, the ticket and how it was found (`validated`, or `none`; `inferred` only on alerts from before CL-173), the evidence (state, sequence number, job count, rule id, times) and the delivery. It never prints a line of the worker's screen. A lead sees its own alerts, an operator all.
 - `crewhub lane show-input NAME` is read-only: the state, the length, a keyed hash and the lane status. The text is printed only on a terminal.
