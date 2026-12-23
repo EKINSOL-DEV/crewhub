@@ -520,6 +520,7 @@ postman: [ev 1044] ticket AP-12 "Fix the login redirect" moved to Planned by own
      to: `crewhub ticket comment AP-12 --body "On it." --parent cm_abc123`.
   3. Move the card to where the work now is: `crewhub ticket move AP-12 in_progress` (later `review`; see "Finishing a ticket").
 - `crewhub queue` lists what is still pending if you lost a line.
+- `POST /api/deliveries/<id>/seen`, with your own key, says that you have read one: a waiting comment or mention is then not typed any more. Only its recipient can say so, one by one; opening the queue or the ticket does not.
 
 If a delivery could not reach you, the ticket gets a system comment (`retrying`, `unroutable`, `uncertain`);
 that is for the operator, not for you to answer.

@@ -1476,6 +1476,7 @@ def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[st
     with write_tx(db, bus) as tx:
         settle_dead_lane_wakes(tx, moment)
         settle_unpicked_external(tx, moment)
+        settle_seen(tx)  # marked before this version knew what it means
         rows = tx.query(
             "SELECT * FROM deliveries WHERE state = 'claimed' AND lease_until < ?"
             " AND attempt_started_at IS NOT NULL ORDER BY rowid",
@@ -2025,6 +2026,26 @@ def mark_seen(db: Database, delivery_id: str, agent_id: str, bus: Bus | None = N
                     system_code=None,
                     notify=False,
                 )
+            settle_seen(tx)
+
+
+SEEN = "seen_by_recipient"
+_CLOSED_BY_SEEN = "('comment', 'mention')"  # something to read; every other kind asks for more
+
+
+def settle_seen(tx: Tx) -> int:
+    """CL-925: a comment or mention that still waits, and that its recipient marked as seen, is not
+    typed any more: it ends as `obsolete` in the name of the recipient, one event each. Only the
+    recipient can set the mark, one by one (`mark_seen`); reading a list or a ticket sets none. What
+    is in somebody's hands (`claimed`) is left alone, and an external agent keeps its own way. The
+    ticket itself does not change."""
+    rows = tx.query(
+        "SELECT * FROM deliveries WHERE state = 'pending' AND seen_at IS NOT NULL"  # noqa: S608
+        f" AND reason IN {_CLOSED_BY_SEEN} AND {NOT_EXTERNAL} ORDER BY rowid"
+    )
+    for row in rows:
+        _settle_withdrawn(tx, row, str(row["recipient_id"]), SEEN)
+    return len(rows)
 
 
 AGENT_DISABLED = "agent_disabled"
