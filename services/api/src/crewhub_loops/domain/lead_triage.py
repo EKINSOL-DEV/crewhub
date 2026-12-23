@@ -41,7 +41,7 @@ def intake_is_on(reader: Reader, project_id: str) -> bool:
 
 def _plan(reader: Reader, project_id: str) -> LeadTriagePlan | None:
     """What must change; None for a project that has no first version of its roles yet."""
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     row = reader.query_one(
         "SELECT lead_id, archived_at IS NOT NULL AS archived,"
         " (SELECT max(revision) FROM project_access_revisions WHERE project_id = p.id) AS latest"

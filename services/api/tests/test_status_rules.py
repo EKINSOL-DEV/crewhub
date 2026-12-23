@@ -175,7 +175,7 @@ def test_an_answer_to_a_wait_of_ones_own_asks_the_rule_and_is_kept(db: Database)
             changes={"waiting_on_id": "sam"},
         )  # fmt: skip
 
-    moved, stayed = ("in_progress", None, 1), ("review", None, 1)
+    moved, stayed = ("in_progress", None, 1), ("review", "leader", 1)  # nobody asked
     save(db, rules={"move:review>in_progress:open": "none"})
     assert answer(waits_for_sam("sam")) == moved  # stored, not in force
     _in_force(db)
@@ -214,17 +214,17 @@ def test_rules_that_cannot_be_read_save_nothing_and_say_so(
         fault.setattr(role_contents, "status_rules", broken)
         with pytest.raises(ApiError, match="nothing was saved") as refused:
             answer(ticket)
-        assert (refused.value.code, refused.value.status) == ("rules_unreadable", 503)
+        assert (refused.value.code, refused.value.status) == ("roles_unreadable", 503)
         assert stands() == before
-        with pytest.raises(sqlite3.OperationalError), write_tx(db, None) as tx:
-            create_comment_in_tx(  # a card keeps its general sentence: its answers stood before
+        with pytest.raises(ApiError, match="nothing was saved"), write_tx(db, None) as tx:
+            create_comment_in_tx(  # a card too
                 tx, str(ticket["id"]), timestamp_action="card.answer", actor_id="sam", body={},
                 body_text="Yes",
             )  # fmt: skip
         assert stands() == before
         answer(asked)  # a question of somebody else asks no rule
     answer(ticket)
-    assert stands()[:2] == ("review", None)
+    assert stands()[:2] == ("review", "leader")
 
 
 def test_the_answer_says_that_the_ticket_stays_in_review(db: Database) -> None:

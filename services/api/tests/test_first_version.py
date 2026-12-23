@@ -152,6 +152,20 @@ def test_the_project_gets_the_same_roles_as_in_the_first_filling(
     assert _reason(again) == "has_first_version"
 
 
+def test_a_right_that_only_depends_on_the_situation_is_told_as_that(
+    app: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with write_tx(app.db) as tx:
+        write_event(tx, "pat", "set", "op1", "ada")
+        write_event(tx, "pat", "cleared", "op2", "ada")
+    _beta(app, monkeypatch)
+    right = {"id": "x", "name": "X", "summary": "X", "more": False, "now": "allow"}
+    rows = [right | {"after": "conditional"}, right | {"id": "y", "after": "allow"}]
+    monkeypatch.setattr(first_version.role_changes, "_compare", lambda *_: (rows, []))
+    (pat,) = _show(app)["leftOut"]
+    assert [(a["id"], a["after"]) for a in pat["cannot"]] == [("x", "conditional")]
+
+
 def test_what_a_person_decided_is_not_undone_and_the_way_back_is_true(
     app: AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -168,7 +182,7 @@ def test_what_a_person_decided_is_not_undone_and_the_way_back_is_true(
     pat, mate = sorted(shown["leftOut"], key=lambda p: p["id"], reverse=True)
     assert (pat["id"], pat["reason"]) == ("pat", "was_restricted")
     assert pat["roles"] == ["contributor", "planner", "reviewer"]
-    assert "ticket.create" in {a["id"] for a in pat["cannot"]}
+    assert {a["id"]: a["after"] for a in pat["cannot"]}["ticket.create"] == "deny"
     assert (mate["id"], mate["reason"], mate["roles"]) == ("mate", "role_taken", ["planner"])
     _give(app, shown)
     held = {(r.principal_id, r.role) for r in access.live_roles(app.db, pid)}

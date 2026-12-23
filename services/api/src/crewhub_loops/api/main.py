@@ -62,6 +62,7 @@ from crewhub_loops.domain import (
     desktop_assistant,
     desktop_sharing,
     desktop_trust,
+    held_roles,
     journal_days,
     owner_requests,
     pane_service,
@@ -106,6 +107,7 @@ def build_state(settings: Settings) -> AppState:
         found = journal_days.look_back(db.path, conn)
         backup_gate.migrate(conn, settings)
     state = AppState(settings=settings, db=db, bus=Bus())
+    state.services["role_watch"] = held_roles.RoleWatch(db)
     days = journal_days.Watch(db, found)
     days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
     state.services["journal_days"] = days
@@ -228,6 +230,9 @@ async def _pane_sweeper(state: AppState) -> None:
                 await state.db.workers.run_sync(auth.remove_ended_sessions)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the clean-up of ended sessions failed", exc_info=True)
+        roles: held_roles.RoleWatch | None = state.services.get("role_watch")
+        if roles is not None:
+            await state.db.workers.run_sync(roles.tick)  # CL-853; a fault stays inside
         days: journal_days.Watch | None = state.services.get("journal_days")
         if days is not None:
             await state.db.workers.run_sync(days.tick)  # CL-853; a fault stays inside

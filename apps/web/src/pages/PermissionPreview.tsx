@@ -4,6 +4,7 @@ import { InconsistentPreviewError, readPermissionPreview, type PermissionReport 
 import type { PermissionChange } from "../api/types";
 import { Button, Card, Field } from "../components/primitives";
 import { FirstVersionDialog } from "../components/settings/FirstVersionDialog";
+import { detailOf, useRoleWords } from "../components/settings/projects/roleWords";
 import { useT } from "../i18n";
 
 const outcomes = {
@@ -13,8 +14,28 @@ const modes = {
   off: "agents.features.boundary.off", log: "agents.features.boundary.log", on: "agents.features.boundary.on",
 };
 
+const MOVE = /^move:(\w+)>(\w+):(\w+)$/;
+const CREATE = /^create:(\w+)$/;
+
+/** The words of a row: the name of the right, or what the move does. What has no words of its own is named after the right it needs. */
+function useWords(rows: PermissionChange[]) {
+  const { t } = useT();
+  const words = useRoleWords({ actions: [], transitions: rows.flatMap(({ rule }) => {
+    const move = MOVE.exec(rule ?? "");
+    return rule && move ? [{ id: rule, from: move[1], to: move[2], effect: move[3] }] : [];
+  }) });
+  return ({ kind, rule, name }: PermissionChange) => {
+    if (kind === "action" || !rule) return name;
+    const made = CREATE.exec(rule);
+    if (made) return t("permissionPreview.create", { status: t(`status.${made[1]}`) });
+    const said = words(rule);
+    return said === rule ? name : said;
+  };
+}
+
 function Changes({ title, rows, compare }: { title: string; rows: PermissionChange[]; compare: boolean }) {
   const { t } = useT();
+  const words = useWords(rows);
   if (!rows.length) return null;
   return (
     <div className="table-wrap">
@@ -29,7 +50,9 @@ function Changes({ title, rows, compare }: { title: string; rows: PermissionChan
         <tbody>
           {rows.map((row) => (
             <tr key={row.kind + ":" + row.id}>
-              <th scope="row"><bdi>{row.id}</bdi><div className="hint">{t(row.kind === "action" ? "permissionPreview.action" : "permissionPreview.move")}</div></th>
+              <th scope="row">{words(row)}{row.kind === "action"
+                ? detailOf(row) ? <div className="hint">{detailOf(row)}</div> : null
+                : <div className="hint">{t("permissionPreview.move")} <bdi>{row.id}</bdi></div>}</th>
               <td>{t(outcomes[row.current])}</td>
               <td>{t(outcomes[row.proposed])}</td>
               {compare && row.retained !== null && <td>{t(outcomes[row.retained])}</td>}
@@ -102,7 +125,7 @@ function Comparison({ report }: { report: PermissionReport }) {
             </table>
           </div>
           <p className="hint">{t("permissionPreview.counts")}</p>
-          {newActions.length > 0 && <p>{t("permissionPreview.newNames", { names: newActions.join(", ") })}</p>}
+          {newActions.length > 0 && <p>{t("permissionPreview.newNames", { names: newActions.map((a) => a.name).join(", ") })}</p>}
           {retainAgentWork && <p className="hint">{t("permissionPreview.retention")}</p>}
           <Field control="select" label={t("permissionPreview.pair")} value={selected} onChange={(e) => select(Number(e.currentTarget.value))}>
             {items.map((pair, index) => (

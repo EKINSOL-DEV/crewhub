@@ -21,6 +21,7 @@ from crewhub_loops.contracts.auth import (
     HealthResponse,
     LaneWakesHealth,
     LaneWatchHealth,
+    RolesUnreadable,
     WatchdogHealth,
     WriteJournalDays,
     WriteJournalHealth,
@@ -35,6 +36,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.deliveries import LEAD_AGENT_SQL
+from crewhub_loops.domain.held_roles import RoleWatch
 from crewhub_loops.domain.lanes import nudge_lanes, nudge_leads
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.domain.watchdog import health as watchdog_health
@@ -129,6 +131,16 @@ def _lane_wakes(state: AppState, principal: object) -> LaneWakesHealth | None:
         return None
 
 
+def _roles_unreadable(state: AppState) -> RolesUnreadable | None:
+    """Informational: whatever goes wrong here must not fail the healthcheck."""
+    watch: RoleWatch | None = state.services.get("role_watch")
+    try:
+        found = None if watch is None else watch.unreadable()
+        return None if found is None else RolesUnreadable.model_validate(found)
+    except Exception:
+        return None
+
+
 def identity_body(settings: Settings) -> dict[str, str]:
     """The two keys the service's host side reads (`health_view` in clients/service_cmd.py): which
     release and which install answer. Empty on the container road. One function, so that a test can
@@ -189,12 +201,17 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
                 "unknown": write_journal.unknown_words(),
             }
         )
-        if project_access.access_state(state.db) != "active":  # they are there for that switch
+        if not project_access.surely_on(state.db):  # they are there for that switch
             judged = journal_days.judged(state.db)
             journal.days = WriteJournalDays.model_validate(asdict(judged))
         body["writeJournal"] = journal.dump()
+        roles = _roles_unreadable(state)
     else:
         body.pop("writeJournal", None)
+        roles = None
+    body.pop("rolesUnreadable", None)
+    if roles is not None:
+        body["rolesUnreadable"] = roles.dump()
     if wakes is None:  # not given: the key is left out, so everybody else's body is unchanged
         body.pop("laneWakes", None)
     # CL-536 slice 1: which release and install answer. ADDED only when the service profile sets

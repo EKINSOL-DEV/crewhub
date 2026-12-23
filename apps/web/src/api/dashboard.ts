@@ -33,6 +33,16 @@ export const useWriteJournal = (enabled: boolean) =>
     retry: false,
   });
 
+/* The project roles cannot be read, given to a human admin only. Asked again, so the notice goes by itself. */
+export const useRolesUnreadable = (enabled: boolean) =>
+  useQuery({
+    queryKey: healthKeys.rolesUnreadable,
+    queryFn: async () => (await api.get<HealthResponse>("/api/health")).rolesUnreadable ?? null,
+    enabled: useAuthed() && enabled,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
 /* Last comment and who has been waiting since when, for the tickets shown: one batched call. */
 export function useTicketContext(ids: string[]) {
   const key = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

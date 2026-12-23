@@ -8,7 +8,7 @@ const plan: FirstVersionPreviewResponse = {
   projectId: "pr_1", slug: "old-one", name: "Old one", archived: false, createdAt: "2026-12-20T10:00:00.000Z",
   olderVersion: "An older version made this project", state: "active", inForce: true,
   accounts: [{ id: "pat", displayName: "Pat", disabled: false, kinds: ["member"], roles: ["contributor", "planner"] }],
-  leftOut: [{ id: "sam", displayName: "Sam", disabled: false, reason: "was_restricted", roles: ["contributor"], cannot: [{ id: "ticket.create", name: "Make a ticket", summary: "Create a ticket (all of it)", more: true }, { id: "ticket.close", name: "Close a ticket", summary: "Move to Done", more: false }], giveBack: "An admin can give it by hand" }],
+  leftOut: [{ id: "sam", displayName: "Sam", disabled: false, reason: "was_restricted", roles: ["contributor"], cannot: [{ id: "ticket.create", name: "Make a ticket", summary: "Create a ticket (all of it)", more: true, after: "deny" }, { id: "ticket.close", name: "Close a ticket", summary: "Move to Done", more: false, after: "conditional" }], giveBack: "An admin can give it by hand" }],
   restricted: [], hash: "a".repeat(64),
 };
 const preview = vi.fn<(body: undefined, callbacks: { onSuccess: (plan: FirstVersionPreviewResponse) => void }) => void>();
@@ -29,7 +29,7 @@ it("names why, who is left out with what and the way back, and confirms only wit
   expect(screen.getByTestId("first-version-dialog")).toHaveTextContent("An older version made this project");
   expect(screen.getByTestId("first-version-dialog")).toHaveTextContent(/The project was made 20 Dec( 2026)? at \d\d:\d\d\./);
   const out = screen.getByTestId("first-version-left-out");
-  for (const text of ["Sam was restricted before", "Make a ticket", "Create a ticket (all of it)", "Close a ticket", "An admin can give it by hand"]) expect(out).toHaveTextContent(text);
+  for (const text of ["Sam was restricted before", "Make a ticket", "Create a ticket (all of it)", "Once the roles are on, Sam may not, or only in some situations:", "Close a ticket (depends on the situation)", "An admin can give it by hand"]) expect(out).toHaveTextContent(text);
   expect(out).not.toHaveTextContent("Move to Done"); /* says no more than the name */
   const go = screen.getByRole("button", { name: "Give the first version", hidden: true });
   expect(go).toBeDisabled();
@@ -47,4 +47,11 @@ it("says of an archived project that it is, inside the sentence", () => {
   preview.mockImplementationOnce((_, on) => on.onSuccess({ ...plan, archived: true }));
   render(<FirstVersionDialog slug="old-one" onClose={vi.fn()} onGiven={vi.fn()} />);
   expect(screen.getByTestId("first-version-dialog")).toHaveTextContent(/at \d\d:\d\d and is archived\./);
+});
+
+it("says only may not when no right in the list depends on the situation", () => {
+  const [sam] = plan.leftOut;
+  preview.mockImplementationOnce((_, on) => on.onSuccess({ ...plan, leftOut: [{ ...sam, cannot: sam.cannot.filter((x) => x.after === "deny") }] }));
+  render(<FirstVersionDialog slug="old-one" onClose={vi.fn()} onGiven={vi.fn()} />);
+  expect(screen.getByText("Once the roles are on, Sam may not:")).toBeInTheDocument();
 });

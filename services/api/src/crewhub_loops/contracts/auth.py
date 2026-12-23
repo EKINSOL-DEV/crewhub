@@ -266,6 +266,7 @@ class FirstVersionCannot(Response):
     name: str
     summary: str
     more: bool  # the summary says more than the name
+    after: Literal["conditional", "deny"]  # conditional: it depends on the situation
 
 
 class FirstVersionLeftOut(FirstVersionAccount):
@@ -287,7 +288,7 @@ class FirstVersionPreviewResponse(Response):
     created_at: str
     older_version: str  # why the project has no roles: a step back that whoever deploys must know
     state: Literal["seeded", "active"]
-    in_force: bool
+    in_force: bool | None
     accounts: list[FirstVersionGetting]
     left_out: list[FirstVersionLeftOut]
     restricted: list[FirstVersionAccount]  # restricted now: they get nothing here
@@ -306,7 +307,7 @@ class FirstVersionResponse(Response):
     revision: int
     granted: int
     left_out: list[str]
-    in_force: bool
+    in_force: bool | None
 
 
 class ProjectRolesResponse(Response):
@@ -315,7 +316,7 @@ class ProjectRolesResponse(Response):
     project_id: str
     slug: str
     state: Literal["unseeded", "seeded", "active"]
-    in_force: bool  # false: the roles allow and refuse nothing yet
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
     first_version: bool  # false: no role can be given in this project yet
     closed: str | None  # why nobody can be given a role here now
     lead_triage_missing: str | None  # Intake is on and the lead lacks its role: what to do
@@ -349,7 +350,7 @@ class RoleChangePreviewResponse(Response):
     yourself: bool
     disabled: bool
     state: Literal["unseeded", "seeded", "active"]
-    in_force: bool  # false: the roles allow and refuse nothing yet
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
     roles: list[HeldRole]
     stays: bool  # taken away here, the account still has it: it also follows from what it is
     actions: list[RoleActionChange] | None  # null: unavailable, only when taking away
@@ -365,7 +366,7 @@ class RoleChangeResponse(Response):
     change: Literal["give", "take"]
     operation_id: str
     revision: int
-    in_force: bool
+    in_force: bool | None
 
 
 _ActionId = Annotated[str, Field(min_length=1, max_length=64)]
@@ -431,7 +432,7 @@ class RoleContentsResponse(Response):
     project_id: str
     slug: str
     state: Literal["unseeded", "seeded", "active"]
-    in_force: bool  # false: the roles allow and refuse nothing yet
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
     closed: str | None  # why nothing can be changed here now, except back to the standard
     contents_revision: int  # goes along with a change that is made on this answer
     actions: list[PermissionAction]
@@ -467,7 +468,7 @@ class RoleContentsPreviewResponse(Response):
     project_id: str
     slug: str
     state: Literal["unseeded", "seeded", "active"]
-    in_force: bool  # false: the roles allow and refuse nothing yet
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
     roles: dict[str, list[str] | None]
     rules: dict[str, str] | None
     # only who gains or loses; null: unavailable, only when all goes back to the standard
@@ -482,7 +483,7 @@ class RoleContentsPreviewResponse(Response):
 class RoleContentsSaved(Response):
     operation_id: str
     revision: int
-    in_force: bool
+    in_force: bool | None
 
 
 class AgentKeyOut(Response):
@@ -629,6 +630,15 @@ class WriteJournalHealth(Response):
     days: WriteJournalDays | None = None  # until the roles are switched on
 
 
+class RolesUnreadable(Response):
+    """The project roles cannot be read (CL-853): `on` refuses everybody but an admin meanwhile,
+    `log` nobody. `unreadable`: it cannot even be read whether they are on, and that refuses as `on`
+    does. Never a reason for `ok` to be false; no path, table or error text."""
+
+    since: str
+    position: Literal["log", "on", "unreadable"]
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -645,3 +655,4 @@ class HealthResponse(Response):
         None  # only for an operator (an admin, or an agent with the operator flag)
     )
     write_journal: WriteJournalHealth | None = None  # only for a human admin
+    roles_unreadable: RolesUnreadable | None = None  # only for a human admin, while it is so

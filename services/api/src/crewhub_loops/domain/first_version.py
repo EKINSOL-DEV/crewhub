@@ -109,7 +109,7 @@ def _cannot(
     )
     rank = role_changes._RANK
     return [
-        {key: action[key] for key in ("id", "name", "summary", "more")}
+        {key: action[key] for key in ("id", "name", "summary", "more", "after")}
         for action in compared
         if rank[action["after"]] < rank[action["now"]]
     ]
@@ -257,7 +257,7 @@ def preview(reader: Reader, slug: str, *, caller: Principal, owner_user_id: str)
         "createdAt": str(row["created_at"]),
         "olderVersion": _FROM_AN_OLDER_VERSION,
         "state": snapshot.state,
-        "inForce": snapshot.state == "active",
+        "inForce": project_access.in_force(reader),
         "accounts": getting,
         "leftOut": left_out,
         "restricted": nothing,

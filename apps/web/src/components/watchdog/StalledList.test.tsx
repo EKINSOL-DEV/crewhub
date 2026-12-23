@@ -22,6 +22,19 @@ it("says that the record of changes stopped after a fault", async () => {
   expect(screen.queryByText("Nothing needs attention.")).toBeNull();
 });
 
+it("says that the project roles cannot be read, and what that does", async () => {
+  for (const [position, words] of [["on", "Admins can still work; others are refused."], ["log", "Nothing is refused for that now."], ["unreadable", " crewhub cannot read whether the project roles are on. Admins can still work; others are refused."]]) {
+    get.mockImplementation((url: string) =>
+      Promise.resolve(url === "/api/health" ? { rolesUnreadable: { since: new Date().toISOString(), position } } : { mode: "observe", stopped: false, monitoring: "ok", lastError: null, open: [] }));
+    render(<QueryClientProvider client={new QueryClient()}><StalledList enabled /></QueryClientProvider>);
+    const line = (await screen.findByTestId("roles-unreadable")).textContent;
+    expect(line).toMatch(position === "unreadable" ? /^Since today at .* crewhub cannot/ : /^The project roles cannot be read since today at .*\. /);
+    expect(line).toContain(words);
+    expect(screen.queryByText("Nothing needs attention.")).toBeNull();
+    cleanup();
+  }
+});
+
 it.each([
   [{ state: "failed", table: "agent_keys", shape: false }, "journal-failed", "Restart crewhub to start it again."],
   [{ state: "failed", table: null, shape: false }, "journal-failed", "Restart crewhub to start it again."],

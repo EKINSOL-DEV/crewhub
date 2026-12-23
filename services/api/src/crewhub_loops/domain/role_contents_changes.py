@@ -112,6 +112,7 @@ class _Facts:
     closed: str | None
     closed_reason: str | None
     state: str
+    in_force: bool | None
     revision: int
     contents_revision: int
     restriction_seq: int
@@ -143,7 +144,8 @@ def _facts(reader: Reader, slug: str, actor: Principal) -> _Facts:
         str(row["slug"]),
         None if closed is None else closed.message,
         None if closed is None else str((closed.detail or {})["reason"]),
-        project_access.access_state(reader),
+        project_access.stored_state(reader),
+        project_access.in_force(reader),
         revisions[-1].revision if revisions else 0,
         _contents_revision(revisions),
         project_access.last_restriction_seq(reader),
@@ -330,7 +332,7 @@ def _show(
         "projectId": facts.project_id,
         "slug": facts.slug,
         "state": facts.state,
-        "inForce": facts.state == "active",
+        "inForce": facts.in_force,
         "roles": {role: None if a is None else sorted(set(a)) for role, a in wanted.roles.items()},
         "rules": None if wanted.rules is None else dict(sorted(wanted.rules.items())),
         "warning": UNCERTAIN if accounts is None else None,
@@ -544,12 +546,12 @@ def overview(reader: Reader, slug: str, *, actor: Principal) -> dict[str, Any]:
     closed = role_changes._not_here(row, role_changes._first_version(reader, project_id))
     stored = role_contents.stored(reader, project_id)
     now = role_contents.read(reader, project_id)
-    rules, state = dict(now.rules), project_access.access_state(reader)
+    rules, state = dict(now.rules), project_access.stored_state(reader)
     return {
         "projectId": project_id,
         "slug": slug,
         "state": state,
-        "inForce": state == "active",
+        "inForce": project_access.in_force(reader),
         "closed": None if closed is None else closed.message,
         "contentsRevision": _contents_revision(project_access.revisions(reader, project_id)),
         "actions": [

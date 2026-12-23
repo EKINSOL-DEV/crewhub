@@ -216,7 +216,7 @@ def _first_version(reader: Reader, project_id: str) -> bool:
         (project_id,),
     )
     return (
-        project_access.access_state(reader) != "unseeded"
+        project_access.is_seeded(reader)
         and row is not None
         and row["plan_kind"] in ("seed", "new_project")
     )
@@ -308,7 +308,7 @@ def overview(
     agent_access.require_human_admin(reader, actor.id)
     project = get_project(reader, slug)
     project_id = str(project["id"])
-    first, state = _first_version(reader, project_id), project_access.access_state(reader)
+    first, state = _first_version(reader, project_id), project_access.stored_state(reader)
     closed = _not_here(project, first)
     rows = _stored(reader, project_id)
     accounts = []
@@ -356,7 +356,7 @@ def overview(
         "projectId": project_id,
         "slug": slug,
         "state": state,
-        "inForce": state == "active",
+        "inForce": project_access.in_force(reader),
         "firstVersion": first,
         "closed": None if closed is None else closed.message,
         "leadTriageMissing": lead_triage.missing(reader, project_id),
@@ -488,7 +488,7 @@ def preview(
             log.exception("What %s loses in project %s is unavailable", principal_id, project_id)
     both: list[dict[str, Any]] = [*(actions or ()), *transitions]
     name = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (principal_id,))
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     body: dict[str, Any] = {
         "change": change,
         "role": role,
@@ -499,7 +499,7 @@ def preview(
         "yourself": principal_id == actor.id,
         "disabled": standing is None or not standing.enabled,
         "state": state,
-        "inForce": state == "active",
+        "inForce": project_access.in_force(reader),
         "roles": _roles(live, now, owners=principal_id == owner_user_id != actor.id),
         # taken away here, the account still has the role, because it also follows from what it is
         "stays": change == "take" and any(g.role == role for g in after),

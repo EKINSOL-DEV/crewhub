@@ -251,8 +251,11 @@ def test_every_key_refuses_a_rewrite_and_the_state_is_the_seed_fact(project_db: 
                 " VALUES ('roles_enforced', ?, 't', 'ada')",
                 (value,),
             )
-            states[value] = project_access.access_state(reader)
-        assert states == {"1": "seeded", "true": "active"}
+            try:
+                states[value] = project_access.access_state(reader)
+            except project_access.SwitchUnreadableError:
+                states[value] = None
+        assert states == {"1": None, "true": "active"}
         assert project_access.require_seeded(reader) == "active"
         assert project_access.writes_access_rows(reader)
         assert project_access.is_restricted(reader, "u-r")

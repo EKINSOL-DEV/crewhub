@@ -1,12 +1,10 @@
 """CL-853: what the page says a rule changes for an account is what the real routes then do.
 
-A rule says which right a move asks for, IN PLACE OF the ordinary one. Today only the rules are
-asked. Whoever makes the routes ask the ordinary right by the roles too (`ENFORCING`) finds here
-whether that place takes the rule: this test then also asks the moves before there is a rule."""
+A rule says which right a move asks for, IN PLACE OF the ordinary one. Whoever asks both turns the
+first case red: there the rule opens the move for somebody whose roles do not plan."""
 
 import pytest
 
-from crewhub_loops.auth import permission_check
 from crewhub_loops.auth.service import SESSION_COOKIE
 from test_permission_parity import PROJECT, WHO, World, alive_session, first_version
 from test_permission_parity import world as world
@@ -61,8 +59,7 @@ def test_the_page_and_the_routes_say_the_same_about_planning(
             row = [c for c in (mine[0] if mine else []) if c["id"] == PLAN]
             said = [(c["now"] != "deny", c["after"] != "deny") for c in row]
             assert said == ([] if standard is ruled else [(standard, ruled)])
-            if permission_check.ENFORCING:
-                assert tries() == [standard, standard]
+            assert tries() == [standard, standard]
             yes = {**page, "hash": shown["hash"], "reason": "A test", "acceptNobody": True}
             assert world.admin("POST", URL, json=yes, headers=cookie).status_code == 200
             assert tries() == [ruled, ruled]

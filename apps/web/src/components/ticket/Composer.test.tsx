@@ -7,7 +7,7 @@ import type { RichDoc } from "../richtext/RichTextEditor";
 import { ToastProvider } from "../Toast";
 import { Composer } from "./Composer";
 
-type On = { onSuccess: (answer: { staysInReview: boolean }) => void; onError: (error: unknown) => void };
+type On = { onSuccess: (answer: { staysInReview: boolean; askerGoesOn: boolean }) => void; onError: (error: unknown) => void };
 const post = vi.fn<(body: unknown, on: On) => void>();
 vi.mock("../../state/session", () => ({ useSession: () => ({ principal: null }) }));
 vi.mock("../../api/tickets", () => ({ usePostComment: () => ({ mutate: post, isPending: false }) }));
@@ -25,8 +25,20 @@ it("says that nothing was saved and keeps the text when the rules of the project
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
   expect(screen.getByRole("status")).toHaveTextContent("Nothing was saved: the rules of this project cannot be read now. Your text is still in the field.");
   expect(screen.getByTestId("field")).toHaveTextContent("My answer");
-  post.mockImplementationOnce((_, on) => on.onSuccess({ staysInReview: true }));
+  const said = "The roles of this project cannot be read, so nothing was saved. Tell an admin of crewhub.";
+  post.mockImplementationOnce((_, on) => on.onError(new ApiError(503, "roles_unreadable", said)));
   fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-  expect(screen.getByRole("status")).toHaveTextContent("Comment postedThe ticket no longer waits for you, but it stays in Review: a rule of this project keeps you from moving it.");
+  expect(screen.getByRole("status")).toHaveTextContent(said);
+  expect(screen.getByTestId("field")).toHaveTextContent("My answer");
+  post.mockImplementationOnce((_, on) => on.onSuccess({ staysInReview: true, askerGoesOn: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  expect(screen.getByRole("status")).toHaveTextContent("Comment postedYour answer is saved. You cannot change the status of this ticket, so it stays in Review. Whoever asked you can go on with it now.");
   expect(screen.getByTestId("field")).not.toHaveTextContent("My answer");
+});
+
+it("says nothing of who asked when that one is gone", () => {
+  post.mockImplementationOnce((_, on) => on.onSuccess({ staysInReview: true, askerGoesOn: false }));
+  render(<ToastProvider><Composer ticketRef="AL-1" ticket={{ assignee: null } as Ticket} draft={{ doc: { v: 1, profile: "ticket", doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "My answer" }] }] } }, setDoc: () => {} }} /></ToastProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  expect(screen.getByRole("status")).toHaveTextContent(/^Comment postedYour answer is saved\. You cannot change the status of this ticket, so it stays in Review\.$/);
 });

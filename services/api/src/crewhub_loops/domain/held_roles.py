@@ -20,17 +20,22 @@ refuses every other place that reads the roles.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from crewhub_loops.auth import caller
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_check import caller_kinds
 from crewhub_loops.auth.permission_roles import INTAKE, LEAD_TRIAGE, ROLES, Role
+from crewhub_loops.db.connection import Database
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import project_access, role_contents
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access_preview import Standing, mapped_grants
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.timeutil import to_iso, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -85,13 +90,10 @@ def _standing(reader: Reader, principal_id: str, project_id: str) -> tuple[Stand
         "SELECT p.kind, u.role AS person_role, u.disabled AS person_disabled,"
         " a.role AS agent_role, a.disabled AS agent_disabled, a.successor_id, a.is_operator,"
         " a.is_builder_reader, a.reader, a.viewer, a.external, a.is_crewhub_lead,"
-        " (SELECT lead_id FROM projects WHERE id = ?) AS lead_id,"
-        " EXISTS (SELECT 1 FROM agent_projects WHERE agent_id = p.id AND project_id = ?) AS member,"
-        " EXISTS (SELECT 1 FROM agent_rights WHERE agent_id = p.id AND \"right\" = 'project_admin'"
-        " AND revoked_at IS NULL AND (project_id = ? OR project_id IS NULL)) AS admin_right"
+        " (SELECT lead_id FROM projects WHERE id = ?) AS lead_id"
         " FROM principals p LEFT JOIN users u ON u.principal_id = p.id"
         " LEFT JOIN agents a ON a.principal_id = p.id WHERE p.id = ?",
-        (project_id, project_id, project_id, principal_id),
+        (project_id, principal_id),
     )
     if row is None or row["lead_id"] is None:
         return None
@@ -108,6 +110,14 @@ def _standing(reader: Reader, principal_id: str, project_id: str) -> tuple[Stand
             restricted=project_access.is_restricted(reader, principal_id),
         )
         return Standing(who, row["person_disabled"] == 0, False, False), False
+    # only for an agent: a fault in these two keeps no person from working
+    more = reader.query(
+        "SELECT EXISTS (SELECT 1 FROM agent_projects WHERE agent_id = ? AND project_id = ?)"
+        " AS member,"
+        " EXISTS (SELECT 1 FROM agent_rights WHERE agent_id = ? AND \"right\" = 'project_admin'"
+        " AND revoked_at IS NULL AND (project_id = ? OR project_id IS NULL)) AS admin_right",
+        (principal_id, project_id, principal_id, project_id),
+    )[0]
     who = Principal(
         principal_id,
         "agent",
@@ -122,8 +132,8 @@ def _standing(reader: Reader, principal_id: str, project_id: str) -> tuple[Stand
     standing = Standing(
         who,
         row["agent_disabled"] == 0 and row["successor_id"] is None,
-        bool(row["member"]),
-        bool(row["admin_right"]),
+        bool(more["member"]),
+        bool(more["admin_right"]),
         external=bool(row["external"]),
         installation_lead=bool(row["is_crewhub_lead"]),
     )
@@ -183,7 +193,15 @@ def kinds(tx: Tx, principal_id: str, project_id: str) -> tuple[str, ...]:
     """What the account is in this project. Nothing at all for an account that is none, or that is
     off: an admin needs no role, so no roles alone would not stop one. An agent that came in with
     its admin key is that key."""
-    found = _standing(tx, principal_id, project_id)
+    try:
+        return _kinds(tx, principal_id, project_id)
+    except Exception:
+        _note(principal_id, project_id)
+        raise
+
+
+def _kinds(reader: Reader, principal_id: str, project_id: str) -> tuple[str, ...]:
+    found = _standing(reader, principal_id, project_id)
     if found is None or not found[0].enabled:
         return ()
     if caller.by_admin_key(principal_id):
@@ -194,7 +212,11 @@ def kinds(tx: Tx, principal_id: str, project_id: str) -> tuple[str, ...]:
 def roles_or_fault(tx: Tx, principal_id: str, project_id: str) -> tuple[Role, ...]:
     """`held_roles`, for whoever may not take roles that cannot be read for a no: the fault is
     raised. Ask it only when the answer needs a role."""
-    return _held(tx, principal_id, project_id)
+    try:
+        return _held(tx, principal_id, project_id)
+    except Exception:
+        _note(principal_id, project_id)
+        raise
 
 
 def kinds_and_roles(
@@ -224,5 +246,108 @@ def held_roles(reader: Tx | ReadTx, principal_id: str, project_id: str) -> tuple
     except Exception:
         if isinstance(reader, Tx) and _ended(reader):
             raise
+        _note(principal_id, project_id)
         log.exception("The roles of %s in project %s could not be read", principal_id, project_id)
         return ()
+
+
+# -- does the reading work at all (what an admin is told) ------------------------------------------
+
+TRY_S = 60.0
+# (account, project) whose roles could not be read when somebody needed them, and since when. The
+# server tries exactly these again, so one odd row is not forgotten because the others are fine.
+_failed: dict[tuple[str, str], datetime] = {}
+
+
+def _note(principal_id: str, project_id: str) -> None:
+    if len(_failed) < 100:
+        _failed.setdefault((principal_id, project_id), utcnow())
+
+
+class RoleWatch:
+    """The server reads the roles itself, once a minute, so a fault is known also when nobody
+    writes, and is over by itself when the reading works again. It allows and refuses nothing."""
+
+    def __init__(self, db: Database, *, running: Callable[[], float] = time.monotonic) -> None:
+        self._db, self._running = db, running
+        self._next = running()
+        self._since: datetime | None = None
+        self._blind: datetime | None = None  # since when the switch itself cannot be read
+
+    def tick(self) -> None:
+        if self._running() >= self._next:
+            self._next = self._running() + TRY_S
+            self.look()
+
+    def look(self) -> None:
+        failed = dict(_failed)
+        try:
+            places = self._places()
+        except project_access.SwitchUnreadableError as exc:
+            self._lost(exc)
+            return
+        except Exception as exc:  # noqa: BLE001 - says nothing about the roles: what was known stays
+            log.warning("the reading of the roles could not be tried (%s)", type(exc).__name__)
+            return
+        if self._blind is not None:
+            log.error("It can be read again whether the project roles are on")
+        self._blind = None
+        works = self._all_read(places)
+        still = {} if not places else {p: at for p, at in failed.items() if not self._reads(*p)}
+        for pair in failed.keys() - still.keys():
+            _failed.pop(pair, None)
+        if works and not still:
+            self._since = None
+        elif self._since is None:
+            self._since = min(still.values(), default=utcnow())
+
+    def _lost(self, exc: project_access.SwitchUnreadableError) -> datetime:
+        if self._blind is None:  # said once, not every minute
+            self._blind = utcnow()
+            why = "an unknown value" if exc.__cause__ is None else type(exc.__cause__).__name__
+            log.error("It cannot be read whether the project roles are on (%s)", why)
+        return self._blind
+
+    def _places(self) -> list[tuple[str, set[str]]]:
+        """Every project with whom to try it for; nothing while the roles are off."""
+        with self._db.reading() as window:
+            if project_access.position(window) == "off":
+                return []
+            # any person that is active: the rows of the project are read before its own are
+            person = window.query("SELECT principal_id FROM users WHERE disabled = 0 LIMIT 1")
+            projects = window.query("SELECT id, lead_id FROM projects WHERE archived_at IS NULL")
+        people = {str(r["principal_id"]) for r in person}
+        return [(str(p["id"]), {str(p["lead_id"])} | people) for p in projects]
+
+    def _all_read(self, places: list[tuple[str, set[str]]]) -> bool:
+        try:
+            for project_id, people in places:
+                with self._db.reading() as window:  # one each: nobody waits for all of them
+                    for principal_id in people:
+                        _held(window, principal_id, project_id)
+                    role_contents.in_project(window, project_id)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the roles cannot be read
+            if self._since is None:
+                log.exception("The project roles cannot be read (%s)", type(exc).__name__)
+            return False
+        return True
+
+    def _reads(self, principal_id: str, project_id: str) -> bool:
+        try:
+            with self._db.reading() as window:
+                _kinds(window, principal_id, project_id)
+                _held(window, principal_id, project_id)
+        except Exception:  # noqa: BLE001 - it was logged when it was needed
+            return False
+        return True
+
+    def unreadable(self) -> dict[str, str] | None:
+        """For an admin: since when, and what that does where the switch stands now."""
+        try:
+            with self._db.reading() as window:
+                position = project_access.position(window)
+        except project_access.SwitchUnreadableError as exc:
+            return {"since": to_iso(self._lost(exc)), "position": "unreadable"}
+        if self._since is None or position == "off":
+            return None
+        return {"since": to_iso(self._since), "position": position}

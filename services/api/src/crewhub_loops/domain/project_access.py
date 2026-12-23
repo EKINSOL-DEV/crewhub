@@ -9,6 +9,10 @@ The installation is in one of three states (§2.9), derived from a stored FACT, 
   on an empty installation); revisions are written, enforcement is off.
 * `active`: seeded, and the `roles_enforced` installation switch (S6's migration) is on.
 
+The switch can also be UNREADABLE (`SwitchUnreadableError`), which is never off. A write that asks
+the roles is then refused, except for an admin in their own web session; Intake is closed; taking
+access away goes on.
+
 Nothing in this module writes. A later writer asks ONE of two questions first, so the choice is
 made here and not by each writer:
 * `require_seeded`: a writer that must REFUSE while unseeded (an admin save, a restore);
@@ -21,11 +25,14 @@ are those of migrations 115 and 116; their triggers keep them append-only by eve
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import caller
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.tx import Tx
 
 State = Literal["unseeded", "seeded", "active"]
 STATES: tuple[State, ...] = ("unseeded", "seeded", "active")
@@ -51,33 +58,108 @@ class RoleRow:
     from_rev: int
 
 
-def access_state(reader: Reader) -> State:
-    """The installation's state. Without the seed's row it is `unseeded`, whatever the switch says
-    (enforcement without rows would refuse everything: S6's press refuses that itself). A switch
-    value that is not exactly JSON `true` is off."""
-    if reader.query_one("SELECT 1 FROM project_access_seed") is None:
-        return "unseeded"
-    row = reader.query_one("SELECT value FROM global_features WHERE key = ?", (ENFORCED_KEY,))
+class SwitchUnreadableError(ApiError):
+    """Whether the roles are on cannot be read, and that is never "off"."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "roles_switch_unreadable",
+            "crewhub cannot read whether the project roles are on, so nothing was saved."
+            " Tell an admin of crewhub.",
+        )
+
+
+def _switch(reader: Reader) -> tuple[bool, Position]:
+    """THE one reading of the switch: are the roles filled in, and where does it stand. No row, or
+    exactly `false`, is off. Any other value than `true` and `"log"` is unreadable, and so are
+    those two without the filled-in roles."""
     try:
-        on = row is not None and json.loads(str(row["value"])) is True
-    except ValueError:
-        on = False
-    return "active" if on else "seeded"
+        row = reader.query_one(
+            "SELECT (SELECT 1 FROM project_access_seed) AS filled,"
+            " (SELECT value FROM global_features WHERE key = ?) AS value",
+            (ENFORCED_KEY,),
+        )
+        assert row is not None
+        filled = row["filled"] is not None
+        value = False if row["value"] is None else json.loads(str(row["value"]))
+    except (sqlite3.Error, ValueError) as exc:
+        raise SwitchUnreadableError from exc
+    if value is False:
+        return filled, "off"
+    if filled and value is True:
+        return filled, "on"
+    if filled and value == "log":
+        return filled, "log"
+    raise SwitchUnreadableError
+
+
+def access_state(reader: Reader) -> State:
+    """The installation's state. `log` is `seeded`: it judges and refuses nothing. Raises
+    `SwitchUnreadableError`."""
+    filled, position = _switch(reader)
+    return "unseeded" if not filled else "active" if position == "on" else "seeded"
 
 
 def position(reader: Reader) -> Position:
-    """Where the switch of the roles stands. `log` judges and refuses nothing: for `access_state`,
-    and for an older version, it is the same as off. So is every value that is not known here."""
-    row = reader.query_one(
-        "SELECT value FROM global_features WHERE key = ?"
-        " AND EXISTS (SELECT 1 FROM project_access_seed)",
-        (ENFORCED_KEY,),
-    )
+    """Where the switch of the roles stands. Raises `SwitchUnreadableError`."""
+    return _switch(reader)[1]
+
+
+def position_for(tx: Tx, actor_id: str) -> Position:
+    """`position` for a write that asks the roles. Unreadable refuses it, except for an admin in
+    their own web session: today's checks alone decide then, so that they can put it right."""
     try:
-        value = None if row is None else json.loads(str(row["value"]))
-    except ValueError:
-        value = None
-    return "on" if value is True else "log" if value == "log" else "off"
+        return position(tx)
+    except SwitchUnreadableError:
+        # a transaction that SQLite ended is no place to go on in
+        if tx.conn.in_transaction and _admin_in_session(tx, actor_id):
+            return "off"
+        raise
+
+
+def _admin_in_session(tx: Tx, actor_id: str) -> bool:
+    from crewhub_loops.domain import agent_access  # noqa: PLC0415 - import cycle
+
+    who = caller.current.get()
+    return (
+        who is not None
+        and who.id == actor_id
+        and who.kind == "user"
+        and who.via == "session"
+        and who.bound_user is None
+        and agent_access.is_human_admin(tx, actor_id)
+    )
+
+
+def surely_on(reader: Reader) -> bool:
+    """For what is closed unless the roles are on (Intake): unreadable is closed."""
+    try:
+        return access_state(reader) == "active"
+    except SwitchUnreadableError:
+        return False
+
+
+def is_seeded(reader: Reader) -> bool:
+    """Were the roles filled in? That is not the switch: taking access away asks only this, so it
+    works also while the switch cannot be read."""
+    return reader.query_one("SELECT 1 FROM project_access_seed") is not None
+
+
+def in_force(reader: Reader) -> bool | None:
+    """For a page of an admin: are the roles on? None: that cannot be read, and the page says so."""
+    try:
+        return access_state(reader) == "active"
+    except SwitchUnreadableError:
+        return None
+
+
+def stored_state(reader: Reader) -> State:
+    """`access_state` for a page of an admin, and for what works out the rows: it decides about no
+    write, so an unreadable switch leaves what is stored. The Dashboard tells the admin."""
+    try:
+        return access_state(reader)
+    except SwitchUnreadableError:
+        return "seeded" if is_seeded(reader) else "unseeded"
 
 
 def no_first_version(slug: str) -> ApiError:
@@ -123,19 +205,20 @@ def require_first_versions(reader: Reader) -> None:
 def require_seeded(reader: Reader) -> State:
     """The first check of a writer that must REFUSE while unseeded (an admin save, a restore; none
     before S5): refused while the installation is unseeded."""
-    state = access_state(reader)
-    if state == "unseeded":
+    if not is_seeded(reader):
         raise ApiError(
-            "conflict", "Project access is not seeded yet: nothing is written", {"state": state}
+            "conflict",
+            "Project access is not seeded yet: nothing is written",
+            {"state": "unseeded"},
         )
-    return state
+    return stored_state(reader)
 
 
 def writes_access_rows(reader: Reader) -> bool:
     """The first check of a writer that SILENTLY WRITES NOTHING while unseeded (a membership
     change, a conversion, a new project or person, a demotion): False while unseeded, and the
     writer then writes no revision and no role row (the database would refuse them anyway)."""
-    return access_state(reader) != "unseeded"
+    return is_seeded(reader)
 
 
 def is_restricted(reader: Reader, principal_id: str) -> bool:

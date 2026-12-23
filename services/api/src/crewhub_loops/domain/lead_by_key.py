@@ -51,7 +51,7 @@ def whose(tx: Tx, actor_id: str, agent_id: str) -> role_asks.Bond:
 
 def choose(tx: Tx, actor_id: str, agent_id: str, project_id: str) -> None:
     """Before the project gets this lead, in the same write."""
-    position = project_access.position(tx)
+    position = project_access.position_for(tx, actor_id)
     if position == "off":
         return
     found: role_asks.Bond

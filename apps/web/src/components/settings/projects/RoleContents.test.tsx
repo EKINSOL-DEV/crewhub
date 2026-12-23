@@ -135,3 +135,9 @@ it("a choice is gone after it was saved: back to the standard does not bring the
   expect(note().checked).toBe(false);
   expect(screen.queryByText("Undo my choices")).toBeNull();
 });
+
+it("does not say that the roles do nothing when it cannot be read whether they are on", async () => {
+  show({ inForce: null });
+  expect(await screen.findByText("crewhub cannot read whether the project roles are on.")).toBeInTheDocument();
+  expect(screen.queryByText(/do nothing yet/)).toBeNull();
+});

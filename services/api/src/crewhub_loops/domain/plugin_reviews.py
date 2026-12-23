@@ -122,7 +122,7 @@ def _review(
         return row, None
     policy = item.permission_policy
     guards = request.guard_names
-    if project_access.access_state(reader) != "active":
+    if not project_access.surely_on(reader):
         row.state = "inactive"
     elif (
         policy is None

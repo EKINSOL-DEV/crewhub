@@ -35,7 +35,7 @@ def app(project_db: Database) -> AppState:
 
 
 def _unchanged(db: Database) -> None:
-    assert access.access_state(db) == "unseeded"
+    assert not access.is_seeded(db)
     assert not db.query("SELECT 1 FROM project_access_revisions")
     assert not db.query("SELECT 1 FROM project_roles")
     assert not db.query("SELECT 1 FROM events")
@@ -620,20 +620,24 @@ def test_other_principals_never_block_a_new_project_or_the_preview_after_a_seed(
         preview_page(app, OWNER, PermissionPreviewRequest())
 
 
-@pytest.mark.parametrize("switch", [False, True])
-def test_unseeded_creation_writes_only_the_normal_project_event(
-    app: AppState, switch: bool
-) -> None:
-    if switch:  # without a seed the switch alone means nothing
-        with app.db.write() as conn:
-            conn.execute(
-                "INSERT INTO global_features(key,value,updated_at,updated_by)"
-                " VALUES ('roles_enforced','true','t','ada')"
-            )
+def test_unseeded_creation_writes_only_the_normal_project_event(app: AppState) -> None:
     pid = _create(app)
     assert not access.revisions(app.db, pid) and not access.live_roles(app.db, pid)
     (event,) = app.db.query("SELECT type FROM events")
     assert event["type"] == "project.created"
+
+
+def test_on_without_a_seed_is_unreadable_so_no_project_is_made(app: AppState) -> None:
+    with app.db.write() as conn:
+        conn.execute(
+            "INSERT INTO global_features(key,value,updated_at,updated_by)"
+            " VALUES ('roles_enforced','true','t','ada')"
+        )
+    before = len(app.db.query("SELECT 1 FROM projects"))
+    with pytest.raises(access.SwitchUnreadableError):
+        _create(app)
+    assert len(app.db.query("SELECT 1 FROM projects")) == before
+    _unchanged(app.db)
 
 
 def _config() -> config_loader.SeedConfig:

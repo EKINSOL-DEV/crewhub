@@ -626,6 +626,41 @@ def latest_questions(
     return found
 
 
+def who_asked_meanwhile(reader: Reader, ticket: sqlite3.Row, person_id: str) -> str | None:
+    """Who asked `person_id` something while the ticket waited on them by their own hand, so that
+    the wait names no asker. A card is not looked at (`card_is_open`)."""
+    ticket_id = str(ticket["id"])
+    known = reader.query_one(
+        "SELECT 1 FROM ticket_history WHERE ticket_id = ? AND field = 'waiting_on'", (ticket_id,)
+    )
+    asked = (
+        latest_questions(reader, person_id, [ticket_id]).get(ticket_id)
+        if known is not None
+        else _latest_question_of(  # it waited on them from the start
+            reader, ticket_id, person_id, str(ticket["created_at"]), inclusive=True
+        )
+    )
+    return None if asked is None else asked.author_id
+
+
+def card_is_open(reader: Reader, ticket_id: str) -> bool:
+    """A question on a card of this ticket still waits for its answer."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
+            " AND withdrawn_at IS NULL LIMIT 1",
+            (ticket_id,),
+        )
+        is not None
+    )
+
+
+def works_on(reader: Reader, agent_id: str, ticket: sqlite3.Row) -> bool:
+    """The assignee, or a member agent or the lead of the project, now. An operator is none of
+    these by its flag alone."""
+    return agent_id == ticket["assignee_id"] or _is_member_agent(reader, agent_id, ticket)
+
+
 def set_wait(
     tx: Tx,
     ticket: sqlite3.Row,

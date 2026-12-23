@@ -35,10 +35,10 @@ export function Composer({ ticketRef, ticket, replyTo = null, onDone, autoFocus,
   const send = useCommentSend<CommentResponse>({
     doc, setDoc, pending: post.isPending,
     post: (body, handlers) => post.mutate({ body, parentId: replyTo?.id ?? null }, handlers),
-    posted: ({ staysInReview }) => {
+    posted: ({ staysInReview, askerGoesOn }) => {
       /* postman only forwards to an agent assignee; otherwise there is nothing to promise. */
       const agent = ticket.assignee?.kind === "agent" ? ticket.assignee.displayName : null;
-      const said = [staysInReview ? t("ticket.composer.staysInReview") : null, agent ? t("ticket.composer.postedText", { lead: agent }) : null].filter(Boolean);
+      const said = [staysInReview ? t("ticket.composer.staysInReview") : null, askerGoesOn ? t("ticket.composer.askerGoesOn") : null, agent ? t("ticket.composer.postedText", { lead: agent }) : null].filter(Boolean);
       toast(t("ticket.composer.posted"), said.join(" ") || undefined);
       onDone?.();
     },

@@ -33,7 +33,7 @@ it("gives a role only on the preview that was shown", async () => {
   expect(await screen.findByText("Ask the requester")).toBeInTheDocument();
   expect(screen.getByText("Ask the requester, once")).toBeInTheDocument();
   expect(screen.getByText(/This is your own account/)).toBeInTheDocument();
-  expect(screen.getByText(/counts only once they are active/)).toBeInTheDocument();
+  expect(screen.getByText(/counts only once they are on/)).toBeInTheDocument();
   fireEvent.click(screen.getByText("Give the role"));
   expect(await screen.findByText("Ask and decline")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("Something changed since this was checked");
@@ -106,4 +106,15 @@ it("a role that only opens a move says which one, never that nothing changes", a
   await waitFor(() => expect(dialog).toHaveTextContent("Planned to Review"));
   expect(dialog).toHaveTextContent("Accept a request into Planned");
   expect(dialog).not.toHaveTextContent(/nothing changes|changes nothing/i);
+});
+
+it("does not say that the roles do nothing when it cannot be read whether they are on", async () => {
+  post.mockResolvedValueOnce({ displayName: "Mira", yourself: false, inForce: null, stays: false, actions: [], gains: [], loses: [], hash: "h1" });
+  show({ inForce: null, accounts: [{ ...mira, roles: [], notGiven: [] }] });
+  expect(await screen.findByText("crewhub cannot read whether the project roles are on.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Change the roles of Mira" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Triager/ }));
+  await waitFor(() => expect(screen.getAllByText("crewhub cannot read whether the project roles are on.")).toHaveLength(2));
+  expect(screen.getByTestId("project-roles")).not.toHaveTextContent(/do nothing yet|Notices nothing yet/);
+  expect(screen.getByTestId("role-dialog")).not.toHaveTextContent(/do nothing yet/);
 });

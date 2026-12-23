@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue
+from crewhub_loops.contracts.auth import PermissionAction
 from crewhub_loops.contracts.permission_preview import (
     PermissionChange,
     PermissionPreviewItem,
@@ -110,10 +111,15 @@ def _item(
                 group = item.planned_changes
             elif row.new:
                 group = item.new_changes
+            right = permission_catalogue.action(row.actions[0])
             group.append(
                 PermissionChange(
                     kind="transition" if transition else "action",
                     id=row.id,
+                    name=right.name,
+                    summary=right.summary,
+                    more=right.more,
+                    rule=row.rule_key,
                     current=row.current,
                     proposed=row.proposed,
                     delta=row.delta,
@@ -208,6 +214,9 @@ def _page(
         total=total,
         next_offset=end if end < total else None,
         items=items,
-        new_actions=[a.id for a in permission_catalogue.actions(status="by_roles")],
+        new_actions=[
+            PermissionAction(id=a.id, name=a.name, summary=a.summary, more=a.more)
+            for a in permission_catalogue.actions(status="by_roles")
+        ],
         without_first_version=list(ordinary.missing),
     )

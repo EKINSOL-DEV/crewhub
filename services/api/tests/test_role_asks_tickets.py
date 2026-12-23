@@ -272,6 +272,31 @@ def test_the_ready_label_by_an_ordinary_edit_is_counted_apart_and_never_refused(
     assert seen == []
 
 
+def test_an_ordinary_agent_makes_a_ticket_that_waits_on_a_person_and_is_ready_with_the_roles_on(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner: agents keep both, as before the roles. With the roles that the first filling gives an
+    agent, and not one more."""
+    who, person = WHO["agent"], WHO["member"]
+    body = {"project": PROJECT, "waitingOnId": person.id, "labels": [AWAITING_DEPLOY_ID]}
+    rows: list[project_access.RoleRow] = []
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    monkeypatch.setattr(project_access, "live_roles", lambda *_: rows)
+    refused = world.send(who, "POST", T, json=body | {"title": "Without a role"})
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"]["detail"] == {"reason": "no_role", "action": "ticket.create"}
+
+    db = world.client.app.state.chl.db  # type: ignore[attr-defined]
+    project = db.query_one("SELECT id FROM projects WHERE slug = ?", (PROJECT,))["id"]
+    today = held_roles.here(db, who.id, project)
+    assert today is not None and today.mapped == {"contributor", "kept_agent_work"}
+    rows += [project_access.RoleRow(who.id, role, today.source, 1) for role in today.mapped]
+    ticket = made(world.send(who, "POST", T, json=body | {"title": "With its roles"}))["ticket"]
+    assert ticket["waitingOn"]["id"] == person.id
+    assert [label["id"] for label in ticket["labels"]] == [AWAITING_DEPLOY_ID]
+
+
 def test_a_blocker_from_another_project_asks_in_both(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

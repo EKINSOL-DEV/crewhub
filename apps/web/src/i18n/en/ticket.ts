@@ -252,7 +252,8 @@ const ticket = {
   "ticket.composer.send": "Comment",
   "ticket.composer.reply": "Reply",
   "ticket.composer.posted": "Comment posted",
-  "ticket.composer.staysInReview": "The ticket no longer waits for you, but it stays in Review: a rule of this project keeps you from moving it.",
+  "ticket.composer.staysInReview": "Your answer is saved. You cannot change the status of this ticket, so it stays in Review.",
+  "ticket.composer.askerGoesOn": "Whoever asked you can go on with it now.",
   "ticket.composer.postedText": "The message is delivered to {lead}.",
 
   "ticket.progress.empty": "No progress updates yet. An agent's status line shows here while it works on this ticket.",

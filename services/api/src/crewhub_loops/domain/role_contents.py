@@ -20,7 +20,7 @@ wide again. The caller (`held_roles`) then gives no role at all.
 THE CEILINGS WIN. A role is cut to the ceiling of the kind of account as ever
 (`permission_check.decide_by_roles`). A status rule comes ON TOP of the ceiling of the change's
 standard action (`decide_change`), never in its place: closing stays with people whatever a rule
-asks. The fixed guards of a move run as before. Nothing enforces any of this yet.
+asks. The fixed guards of a move run as before. `status_rules` asks it, while the roles are on.
 """
 
 from __future__ import annotations
@@ -64,10 +64,14 @@ STATUS_ACTIONS: frozenset[str] = frozenset(
 )
 # The status changes a rule may name, each with its standard action. Locked: a rejection, given,
 # changed or taken back. Creations, Ready for Deploy and Intake are no moves and are locked too.
-CHANGES: Mapping[str, str] = {
+_EVERY_CHANGE: Mapping[str, str] = {
     f"move:{before}>{after}:{effect}": action
     for (before, after, effect), action in transitions.MOVES.items()
-    if action != "ticket.reject" and effect != transitions.TO_PLAIN
+}
+CHANGES: Mapping[str, str] = {
+    change: action
+    for change, action in _EVERY_CHANGE.items()
+    if action != "ticket.reject" and not change.endswith(f":{transitions.TO_PLAIN}")
 }
 
 
@@ -238,9 +242,10 @@ def decide_change(
     kinds: tuple[str, ...],
     roles_of: Callable[[str], tuple[Role, ...]],
 ) -> check.Decision:
-    """Who may make a change of `CHANGES` in a project with these rules. Per kind both must pass:
-    the action of the rule by the roles, and the ceiling of the change's standard action."""
-    standard = CHANGES[change]
+    """Who may make a change of status in a project with these rules (`status_rules`: they never
+    name a locked change). Per kind both must pass: the action of the rule by the roles, and the
+    ceiling of the change's standard action."""
+    standard = _EVERY_CHANGE[change]
     needs = rules.get(change, standard)
     refused = check.Decision("deny", "-", kinds[0] if kinds else "?")
     if needs == NOBODY:

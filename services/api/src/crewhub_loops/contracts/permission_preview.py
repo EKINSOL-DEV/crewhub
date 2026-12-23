@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, model_validator
 
+from crewhub_loops.contracts.auth import PermissionAction
 from crewhub_loops.contracts.common import Request, Response
 
 Outcome = Literal["allow", "conditional", "deny"]
@@ -27,6 +28,10 @@ class PermissionPreviewRequest(Request):
 class PermissionChange(Response):
     kind: Literal["action", "transition"]
     id: str
+    name: str  # of the right; of a move: the right that it needs
+    summary: str
+    more: bool  # the summary says more than the name
+    rule: str | None  # a move: what it does, whatever the exact request was
     current: Outcome
     proposed: Outcome
     delta: Delta
@@ -60,7 +65,7 @@ class PermissionPreviewResponse(Response):
     items: list[PermissionPreviewItem]
     # The project roles decide these from their first day. There is no old rule to compare
     # with, so "nothing changes" says nothing about them
-    new_actions: list[str]
+    new_actions: list[PermissionAction]
     # The slugs of the projects that have no roles at all: an older version made them. They are not
-    # in `items`, and the roles cannot be put in force while there is one.
+    # in `items`, and the roles cannot be turned on while there is one.
     without_first_version: list[str]

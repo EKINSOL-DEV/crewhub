@@ -4,13 +4,14 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import role_asks, status_rules, waits
+from crewhub_loops.domain import role_asks, status_rules, takes_over, waits
 from crewhub_loops.domain.common import (
     CheckTyped,
     Reader,
@@ -25,6 +26,7 @@ from crewhub_loops.domain.common import (
 )
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import (
+    Route,
     comment_mention_handles,
     extract_mention_handles,
     mark_copied_handles,
@@ -43,6 +45,16 @@ log = logging.getLogger(__name__)
 
 CommentHook = Callable[[Tx, sqlite3.Row], None]
 CommentAction = Literal["comment.create", "card.ask", "card.answer", "card.withdraw"]
+
+
+@dataclass(frozen=True)
+class Stayed:
+    """A ticket that an answer left in Review: who it waits on now, whether that one had asked, and
+    which admins hear it because it waits on nobody."""
+
+    waits_on: str | None = None
+    asked: bool = False
+    tells: tuple[str, ...] = ()
 
 
 def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
@@ -133,7 +145,7 @@ def create_comment(
     extra: CommentHook | None = None,
     route: bool = True,
     check_typed: CheckTyped | None = None,
-    when_it_stays: Callable[[], None] | None = None,
+    when_it_stays: Callable[[bool], None] | None = None,
 ) -> sqlite3.Row:
     """Add a normal comment and route it: the assignee, and every `@agent` mention.
 
@@ -145,7 +157,8 @@ def create_comment(
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
     first, and a refusal rolls the whole transaction back.
 
-    `when_it_stays`: called when the ticket stays in Review after this answer (`_review_reply`).
+    `when_it_stays`: called when the ticket stays in Review after this answer (`_review_reply`),
+    with whether the wait went back to who asked.
     """
     with write_tx(db, bus) as tx, judged_last(check_typed):
         row = create_comment_in_tx(
@@ -198,7 +211,7 @@ def create_comment_in_tx(
     held: bool = False,
     mentions: bool = True,
     infer_wait: bool = True,
-    when_it_stays: Callable[[], None] | None = None,
+    when_it_stays: Callable[[bool], None] | None = None,
 ) -> sqlite3.Row:
     """`create_comment` inside the caller's transaction (a grill posts its questions in one).
     `mentions=False`: the text is routed to the ticket's assignee as always but its `@handles` wake
@@ -244,6 +257,7 @@ def create_comment_in_tx(
     )
     mentioned = mentioned_parties(tx, body_text, body) if mentions else []
     actor = require_party(tx, actor_id)
+    stayed: Stayed | None = None
     if actor.kind == "agent":
         assignment = (
             Assignment(
@@ -271,8 +285,9 @@ def create_comment_in_tx(
         actor.kind == "user" and route and not held
     ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
         # stays on the person until the round is told (the comment `grill._send` posts is the reply)
-        if _review_reply(tx, ticket, actor_id, timestamp_action) and when_it_stays:
-            when_it_stays()
+        stayed = _review_reply(tx, ticket, actor_id, timestamp_action)
+        if stayed is not None and when_it_stays:
+            when_it_stays(stayed.asked)
         _in_progress_reply(tx, ticket, actor_id, timestamp_action)
     ticket = get_ticket(tx, str(ticket["id"]))
     if (
@@ -284,6 +299,13 @@ def create_comment_in_tx(
             mentioned=mentioned,
             lead=load_party(tx, _project_lead_id(tx, ticket)),
         )
+        next_one = None if stayed is None else load_party(tx, stayed.waits_on)
+        if (
+            next_one is not None
+            and next_one.receives_deliveries
+            and all(r.recipient_id != next_one.id for r in routes)
+        ):
+            routes.append(Route(next_one.id, "comment"))  # it waits on them now: they hear it
         create_deliveries(tx, seq, str(ticket["id"]), routes, comment_id)
     row = get_comment(tx, comment_id)
     if extra is not None:
@@ -300,19 +322,23 @@ def _project_lead_id(tx: Tx, ticket: sqlite3.Row) -> str | None:
     return None if row is None else str(row["lead_id"])
 
 
-def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> bool:
+def _review_reply(
+    tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction
+) -> Stayed | None:
     """The person a Review ticket waits on answers: back to In progress (top), wait cleared.
 
-    When they put that wait on themselves and a rule of the project keeps them from that move, the
-    answer stays, the wait goes and the ticket stays in Review. A wait that somebody else put on
-    them, also an agent of their own, is a question: its answer moves the ticket. True when it
-    stayed for that rule."""
+    When they put that wait on themselves and may not make that move, by their roles or by a rule
+    of the project, the answer stays and the ticket stays in Review. Then it waits on whoever asked
+    them something meanwhile, or else on the lead (`_who_goes_on`). With a card that is still open
+    it goes on waiting on them: what they say beside it does not answer the card. A wait that
+    somebody else put on them, also an agent of their own, is a question: its answer moves the
+    ticket. None unless the ticket stayed for that reason."""
     if (
         ticket["status"] != "review"
         or ticket["waiting_on_id"] != actor_id
         or ticket["archived_at"] is not None
     ):
-        return False
+        return None
     if write_boundary._did_it_itself(tx, actor_id, ticket, "waiting_on"):
         try:
             may = status_rules.answer_may_move(tx, actor_id, str(ticket["project_id"]))
@@ -328,8 +354,13 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAct
                 " moment.",
             ) from fault
         if not may:
-            _wait_answered(tx, ticket, actor_id, action)
-            return True
+            stayed = Stayed()  # a card hands the wait to its asker itself (`grill._send`)
+            if action == "comment.create":
+                if waits.card_is_open(tx, str(ticket["id"])):
+                    return Stayed(actor_id)
+                stayed = _who_goes_on(tx, ticket, actor_id)
+            _wait_answered(tx, ticket, actor_id, action, stayed)
+            return stayed
     ticket_id = str(ticket["id"])
     now = now_iso()
     position = top_position(tx, str(ticket["project_id"]), "in_progress", ticket["parent_id"])
@@ -368,7 +399,25 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAct
             "review",
             "in_progress",
         )
-    return False
+    return None
+
+
+def _who_goes_on(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> Stayed:
+    """Who the ticket waits on after an answer that may not move it: the agent or person that asked
+    while it waited on this person, when that one still works here; else the lead, so that somebody
+    sees that the ticket lies there; and when the lead hears nothing, the human admins are told."""
+    project_id = str(ticket["project_id"])
+    asker = load_party(tx, waits.who_asked_meanwhile(tx, ticket, actor_id))
+    if asker is not None and (
+        asker.receives_deliveries and waits.works_on(tx, asker.id, ticket)
+        if asker.kind == "agent"
+        else takes_over.person_works_here(tx, asker.id, project_id)
+    ):
+        return Stayed(asker.id, asked=True)
+    lead = takes_over.lead(tx, project_id, besides=actor_id)
+    if lead is not None:
+        return Stayed(lead.id)
+    return Stayed(tells=tuple(a for a in takes_over.admins(tx, project_id) if a != actor_id))
 
 
 def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> None:
@@ -386,18 +435,35 @@ def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: Comme
     _wait_answered(tx, ticket, actor_id, action)
 
 
-def _wait_answered(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> None:
-    """The wait is cleared by its answer and the ticket stays where it is."""
+def _wait_answered(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    action: CommentAction,
+    stayed: Stayed = Stayed(),  # noqa: B008 - frozen
+) -> None:
+    """The wait is cleared by its answer, or goes to who goes on, and the ticket stays where it is.
+    Unless that one had asked, nobody put the wait there but crewhub, and the history says so: such
+    a wait lets nobody in."""
+    now_on = stayed.waits_on
     ticket_id = str(ticket["id"])
-    fields: dict[str, object] = {"waiting_on_id": None}
+    fields: dict[str, object] = {"waiting_on_id": now_on}
     intent = _reply_intent(tx, ticket_id, action, {"wait", "bookkeeping"}, fields)
     change_ticket(tx, ticket_id, fields, intent=intent)
-    tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+    if now_on is None or stayed.asked:
+        tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, now_on)
+    else:
+        tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+        tx.add_history(ticket_id, role_asks.SYSTEM, "waiting_on", None, now_on)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,
         ticket_id=ticket_id,
-        payload={"changed": ["waiting_on"], "reason": "wait_reply"},
+        payload={
+            "changed": ["waiting_on"],
+            "reason": "wait_reply",
+            **({"tells": list(stayed.tells)} if stayed.tells else {}),
+        },
     )
 
 

@@ -121,9 +121,13 @@ def create_comment(
         check_typed=typed_text.check_typed(
             typed_text.rich("comment", sanitized.doc, sanitized.body_text)
         ),
-        when_it_stays=lambda: stays.append(True),
+        when_it_stays=stays.append,
     )
-    return CommentResponse(comment=comments_out(state.db, [row])[0], stays_in_review=bool(stays))
+    return CommentResponse(
+        comment=comments_out(state.db, [row])[0],
+        stays_in_review=bool(stays),
+        asker_goes_on=any(stays),
+    )
 
 
 @router.patch("/comments/{comment_id}")

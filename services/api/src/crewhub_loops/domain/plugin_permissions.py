@@ -439,7 +439,7 @@ def check_switch(
         current is None
         or current.id != plugin
         or (policy is not None and current != policy.plugin)
-        or project_access.access_state(tx) != "active"
+        or not project_access.surely_on(tx)
     ):
         log.warning("Plugin %s inactive check skipped during switch-off", plugin)
         return

@@ -12,6 +12,7 @@ from crewhub_loops.api.errors import install_error_handlers
 from crewhub_loops.api.routers import permissions
 from crewhub_loops.api.security import HostOriginGuard
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import boundary_list, features
@@ -84,10 +85,10 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
     assert admin["principalId"] == "ada" and admin["project"] == "alpha"
     assert admin["changes"] == []
     assert any(r["id"] == "intake.submit" for r in admin["newChanges"])
-    assert "intake.submit" in page["newActions"] and "ticket.create" not in page["newActions"]
-    assert {r["id"] for r in admin["newChanges"] if r["kind"] == "action"} <= set(
-        page["newActions"]
-    )
+    new = {a["id"]: a["name"] for a in page["newActions"]}
+    assert new["intake.submit"] == catalogue.action("intake.submit").name
+    assert "ticket.create" not in new
+    assert {r["id"] for r in admin["newChanges"] if r["kind"] == "action"} <= set(new)
     request.update({"version": page["version"], "offset": page["nextOffset"]})
     second = own.post(URL, json=request, headers=ORIGIN).json()
     (lead,) = second["items"]
@@ -103,6 +104,10 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
     assert changes["move:done>review:plain:omitted:same"] == {
         "id": "move:done>review:plain:omitted:same",
         "kind": "transition",
+        "name": catalogue.action("ticket.reopen").name,
+        "summary": catalogue.action("ticket.reopen").summary,
+        "more": catalogue.action("ticket.reopen").more,
+        "rule": "move:done>review:open",
         "current": "conditional",
         "proposed": "deny",
         "delta": "loss",

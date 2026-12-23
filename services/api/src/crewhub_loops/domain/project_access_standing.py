@@ -202,7 +202,7 @@ def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ..
 
 def one_project(reader: Reader, project_id: str) -> model.Project:
     """The same facts for one project, so another one that is broken does not count here."""
-    projects, _, missing = _projects(reader, access.access_state(reader), only=project_id)
+    projects, _, missing = _projects(reader, access.stored_state(reader), only=project_id)
     if missing:  # nothing to compare with: said like any other history that is not in order
         raise ValueError("The project has no first version of its roles")
     return projects[0]
@@ -292,7 +292,7 @@ def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> Snapshot:
     agent_access.require_owner(reader, caller.id, owner)
     if access.is_restricted(reader, caller.id):
         raise ApiError("owner_only", "A restricted account cannot preview project access")
-    state = access.access_state(reader)
+    state = access.stored_state(reader)
     seq = access.last_restriction_seq(reader)
     # Use the same effective setting as the write boundary. A change back to the
     # original mode still advances the revision and invalidates earlier pages.

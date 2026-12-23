@@ -63,8 +63,9 @@ function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionP
     check(Array.isArray(rows) && (enabled === true || rows.length === 0));
     return rows.map((row) => {
       check(row !== null && typeof row === "object");
-      const { id, kind, current, proposed, delta, conditional, retained, remainingDelta } = row;
+      const { id, kind, name, summary, more, rule, current, proposed, delta, conditional, retained, remainingDelta } = row;
       check((kind === "action" || kind === "transition") && typeof id === "string" && id.length > 0);
+      check(typeof name === "string" && name.length > 0 && typeof summary === "string" && typeof more === "boolean" && (rule === null || typeof rule === "string"));
       const key = kind + ":" + id;
       check(!seen.has(key));
       seen.add(key);
@@ -76,7 +77,7 @@ function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionP
       }
       check(delta !== "same" || (remainingDelta ?? delta) !== "same");
       check(conditional === [current, proposed, retained].includes("conditional"));
-      return { id, kind, current, proposed, delta, conditional, retained, remainingDelta };
+      return { id, kind, name, summary, more, rule, current, proposed, delta, conditional, retained, remainingDelta };
     });
   }
   return { project, archived, principalId, enabled, changes: changes(item.changes), plannedChanges: changes(item.plannedChanges), newChanges: changes(item.newChanges) };
@@ -111,7 +112,7 @@ export async function readPermissionPreview(
     const { state, basis, agentWriteBoundary, agentWriteBoundaryRevision, version, total, nextOffset } = page;
     check(page.verified === false && page.catalogueCeilingsOnly === true && page.retainAgentWork === retainAgentWork);
     check(state === "unseeded" ? basis === "mapping" : (state === "seeded" || state === "active") && basis === "stored" && !retainAgentWork);
-    check(Array.isArray(page.newActions) && page.newActions.every((id) => typeof id === "string" && id.length > 0));
+    check(Array.isArray(page.newActions) && page.newActions.every((a) => typeof a?.name === "string" && a.name.length > 0));
     const without = page.withoutFirstVersion;
     check(Array.isArray(without) && without.every((slug) => typeof slug === "string" && slug.length > 0) && (state !== "unseeded" || without.length === 0));
     check(["off", "log", "on"].includes(agentWriteBoundary) && Number.isSafeInteger(agentWriteBoundaryRevision) && agentWriteBoundaryRevision >= 0);

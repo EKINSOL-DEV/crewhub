@@ -68,7 +68,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
           {preview.isPending ? <p className="muted" role="status">{t("projectRoles.checking")}</p> : null}
           {plan ? (
             <>
-              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t("projectRoles.inactive.change")}</Chip></p> : null}
+              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : "projectRoles.inactive.change")}</Chip></p> : null}
               {plan.yourself ? <p><Chip tone="warn" className="chip-wrap">{t("projectRoles.self")}</Chip></p> : null}
               {plan.stays ? <p>{t(account.kind === "agent" ? "projectRoles.stays.agent" : "projectRoles.stays.user", names)}</p> : null}
               {effect.length > 0 ? (
@@ -89,7 +89,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
   );
 }
 
-function AccountRow({ account, inForce, firstVersion, closed, onChange }: { account: RoleAccount; inForce: boolean; firstVersion: boolean; closed: boolean; onChange: (change: RoleChange) => void }) {
+function AccountRow({ account, inForce, firstVersion, closed, onChange }: { account: RoleAccount; inForce: boolean | null; firstVersion: boolean; closed: boolean; onChange: (change: RoleChange) => void }) {
   const { t } = useT();
   const label = (role: string) => t(`accessRole.${role}`);
   const byHand = account.roles.filter((r) => r.byHand);
@@ -97,7 +97,7 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
   const standing = account.roles.filter((r) => !r.byHand && r.source !== "auto");
   const names = (rows: HeldRole[]) => rows.map((r) => label(r.role)).join(", ");
   /* Without a role: what that means for this kind of account. An account that is off can do nothing at all, and the first version still gives people and agents their roles. */
-  const without = account.kind === null || account.disabled ? null : account.kind === "admin" || account.kind === "requester" ? account.kind : !firstVersion ? null : inForce ? "now" : "later";
+  const without = account.kind === null || account.disabled ? null : account.kind === "admin" || account.kind === "requester" ? account.kind : !firstVersion || inForce === null ? null : inForce ? "now" : "later";
   const pick = (change: "give" | "take", role: string) => () => onChange({ principalId: account.id, role, change });
   /* Giving is closed in an archived project and in one without a first version; taking away always stays possible. */
   const give = closed ? [] : account.mayBeGiven;
@@ -190,7 +190,7 @@ export function Roles({ slug, readOnly }: { slug: string; readOnly: boolean }) {
         {data ? (
           <>
             <Card.Body className="stack">
-              <p>{t(data.inForce ? "projectRoles.intro" : "projectRoles.inactive")}</p>
+              <p>{t(data.inForce === null ? "projectRoles.cannotRead" : data.inForce ? "projectRoles.intro" : "projectRoles.inactive")}</p>
               {data.closed ? <p>{data.closed}</p> : null}
               {data.leadTriageMissing ? <p><Chip tone="warn" className="chip-wrap">{data.leadTriageMissing}</Chip></p> : null}
               <p className="muted">{t("projectRoles.elsewhere")}</p>

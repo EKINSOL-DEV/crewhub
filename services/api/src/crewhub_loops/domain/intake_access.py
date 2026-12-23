@@ -107,7 +107,7 @@ class Session:
             self.host is None
             or intake_guard.ID not in tx.verified_plugin_storage
             or not plugins.state_of(tx, project, intake_guard.ID)[0]
-            or project_access.access_state(tx) != "active"
+            or not project_access.surely_on(tx)
             or intake_guard.removed(tx)
             or not intake_guard.intact(tx)
         ):
@@ -150,7 +150,7 @@ class Session:
             self.host is not None
             and not self.actor.restricted
             and intake_guard.ID in tx.verified_plugin_storage
-            and project_access.access_state(tx) == "active"
+            and project_access.surely_on(tx)
             and not intake_guard.removed(tx)
             and intake_guard.intact(tx)
             and plugins.state_of(tx, self.project_id, intake_guard.ID)[1] > 0

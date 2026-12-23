@@ -303,8 +303,8 @@ def _matches(
             found.add("mention")
         if "assignee" in changed and ticket["assignee_id"] == viewer:
             found.add("new_ticket")
-        if "waiting_on" in changed and waiting:
-            found.add("waiting_on_me")
+        if "waiting_on" in changed and (waiting or viewer in (payload.get("tells") or [])):
+            found.add("waiting_on_me")  # or nobody else can take it over (`takes_over`)
     elif kind == "ticket.moved":
         # a Done ticket rejected (or taken back) keeps its column but is a status change (CL-89)
         if (

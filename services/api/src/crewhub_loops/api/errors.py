@@ -211,6 +211,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "too_many_streams": 429,
     "unavailable": 503,
     "roles_unreadable": 503,  # CL-853: the roles are on and cannot be read; nothing was saved
+    "roles_switch_unreadable": 503,  # CL-853: whether the project roles are on cannot be read
     "use_trust": 409,
     "view_closed": 410,
 }

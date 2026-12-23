@@ -299,24 +299,36 @@ def test_an_admin_key_holds_no_role_of_its_agent_for_the_status_rules_either(db:
         ("true", "on"),
         ('"log"', "log"),
         ("false", "off"),
-        ("1", "off"),
-        ('"on"', "off"),
-        ("null", "off"),
+        ("1", None),
+        ('"on"', None),
+        ("null", None),
     ],
 )
 def test_only_two_values_do_something_and_log_is_off_for_everybody_else(
-    db: Database, stored: str, position: str
+    db: Database, stored: str, position: str | None
 ) -> None:
-    with db.write() as conn:  # before the first filling the switch says nothing
+    """Any other value, or one of the two before the roles are filled in, is unreadable: that is
+    never off."""
+
+    def said(read: Callable[[Database], str]) -> str | None:
+        try:
+            return read(db)
+        except project_access.SwitchUnreadableError:
+            return None
+
+    assert (said(project_access.position), said(project_access.access_state)) == ("off", "unseeded")
+    with db.write() as conn:  # before the first filling
         conn.execute(
             "INSERT INTO global_features (key,value,updated_at,updated_by)"
             " VALUES ('roles_enforced',?,'t',?)",
             (stored, asked.OWNER),
         )
-    assert project_access.position(db) == "off"
+    assert said(project_access.position) == ("off" if stored == "false" else None)
+    assert said(project_access.access_state) == ("unseeded" if stored == "false" else None)
     switch(db, stored)
-    assert project_access.position(db) == position
-    assert project_access.access_state(db) == ("active" if position == "on" else "seeded")
+    assert said(project_access.position) == position
+    state = None if position is None else "active" if position == "on" else "seeded"
+    assert said(project_access.access_state) == state
 
 
 def test_off_reads_nothing_log_refuses_nothing_and_on_refuses(db: Database) -> None:

@@ -90,7 +90,7 @@ def access_state(_: _AdminSession, state: StateDep) -> dict[str, object]:
     """The installation's access state, the restricted people and the newest restriction event."""
     with state.db.reading() as reader:
         return {
-            "state": project_access.access_state(reader),
+            "state": project_access.stored_state(reader),
             "restricted": project_access.restricted_ids(reader),
             "lastRestrictionSeq": project_access.last_restriction_seq(reader),
         }
@@ -101,7 +101,7 @@ def project_access_read(slug: str, _: _AdminSession, state: StateDep) -> dict[st
     """A project's access revisions (oldest first) and its live role rows."""
     with state.db.reading() as reader:
         project_id = str(get_project(reader, slug)["id"])
-        current = project_access.access_state(reader)
+        current = project_access.stored_state(reader)
         revisions = project_access.revisions(reader, project_id)
         roles = project_access.live_roles(reader, project_id)
     return {

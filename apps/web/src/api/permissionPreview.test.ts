@@ -5,10 +5,10 @@ import type { PermissionChange, PermissionPreviewItem, PermissionPreviewResponse
 afterEach(() => vi.unstubAllGlobals());
 
 const loss: PermissionChange = {
-  id: "ticket.reopen", kind: "action", current: "conditional", proposed: "deny", delta: "loss",
+  id: "ticket.reopen", kind: "action", name: "Reopen a ticket", summary: "Reopen a ticket", more: false, rule: null, current: "conditional", proposed: "deny", delta: "loss",
   conditional: true, retained: "conditional", remainingDelta: "same",
 };
-const move: PermissionChange = { ...loss, id: "move:done>review:plain:omitted:same", kind: "transition" };
+const move: PermissionChange = { ...loss, id: "move:done>review:plain:omitted:same", kind: "transition", rule: "move:done>review:open" };
 const planned: PermissionChange = {
   ...loss, id: "intake.admit", retained: "deny", remainingDelta: "loss",
 };
@@ -19,7 +19,7 @@ const item: PermissionPreviewItem = {
 const first: PermissionPreviewResponse = {
   state: "unseeded", basis: "mapping", retainAgentWork: true, verified: false, catalogueCeilingsOnly: true,
   agentWriteBoundary: "on", agentWriteBoundaryRevision: 4, version: "a".repeat(64),
-  total: 2, nextOffset: 1, items: [item], newActions: ["intake.submit"], withoutFirstVersion: [],
+  total: 2, nextOffset: 1, items: [item], newActions: [{ id: "intake.submit", name: "Ask for something", summary: "Ask for something", more: false }], withoutFirstVersion: [],
 };
 const last: PermissionPreviewResponse = {
   ...first, nextOffset: null,

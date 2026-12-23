@@ -194,7 +194,7 @@ def preview_marking(
     person = _target(reader, principal_id, actor_id, owner_user_id)
     if is_restricted(reader, principal_id):
         raise ApiError("conflict", "This person is restricted already", status=409)
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     live = _live_rows(reader, principal_id)
     all_projects = _projects(reader)
     projects = [
@@ -234,7 +234,7 @@ def preview_conversion(
     person = _target(reader, principal_id, actor_id, owner_user_id)
     if not is_restricted(reader, principal_id):
         raise ApiError("conflict", "This person is not restricted", status=409)
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     projects = _projects(reader)
     # A conversion makes every project visible, even those without a grant. Only the seed
     # or the project's creation can supply its first revision (migration 115). An older version

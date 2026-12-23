@@ -212,7 +212,7 @@ class Lead:
         if (
             intake_guard.ID not in tx.verified_plugin_storage
             or not plugins.state_of(tx, project, intake_guard.ID)[0]
-            or project_access.access_state(tx) != "active"
+            or not project_access.surely_on(tx)
             or intake_guard.removed(tx)
             or not intake_guard.intact(tx)
         ):

@@ -49,9 +49,12 @@ class CommentsResponse(Page):
 
 class CommentResponse(Response):
     comment: CommentOut
-    # this answer took the person's own wait away, and a rule of the project keeps the ticket in
-    # Review (a new comment only)
+    # the person answered on a ticket that waited on them by their own hand and may not move it, so
+    # it stays in Review (a new comment only)
     stays_in_review: bool = False
+    # then: it waits on whoever had asked them something. False: nobody had, or that one is gone, or
+    # a card is still open, and then it goes on waiting on them
+    asker_goes_on: bool = False
 
 
 class CreateCommentRequest(BodyInput):

@@ -123,7 +123,7 @@ function ContentsDialog({ slug, asked, unheld, words, details, onClose, onDone }
           {compare.isPending ? <p className="muted" role="status">{t("projectRoles.checking")}</p> : null}
           {plan ? (
             <>
-              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t("roleContents.inactive.change")}</Chip></p> : null}
+              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : "roleContents.inactive.change")}</Chip></p> : null}
               {nobody.length > 0 ? (
                 <div className="stack">
                   <ActionNames title={t("roleContents.nobodyAny")} ids={nobody} words={words} details={details} />
@@ -282,7 +282,7 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
         {data ? (
           <Card.Body className="stack">
             <p>{t("roleContents.intro")}</p>
-            {!data.inForce ? <p>{t("roleContents.inactive")}</p> : null}
+            {!data.inForce ? <p>{t(data.inForce === null ? "projectRoles.cannotRead" : "roleContents.inactive")}</p> : null}
             {data.closed ? <p>{data.closed}</p> : null}
             {data.unknown.length > 0 ? (
               <div className="stack">
@@ -304,6 +304,7 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
           <Card.Header title={t("roleContents.status")} titleId="moves-title" />
           <Card.Body className="stack">
             <p>{t("roleContents.status.about")}</p>
+            <p>{t("roleContents.status.done")}</p>
             <StatusRules data={data} words={words} onAsk={ask} />
           </Card.Body>
         </Card>

@@ -1,5 +1,5 @@
 /* The words for an action and for a move of a ticket on the roles page. What the answer does not name shows its id. */
-import type { PermissionAction, RoleContentsResponse } from "../../../api/types";
+import type { PermissionAction } from "../../../api/types";
 import { useT } from "../../../i18n";
 
 export const NOBODY = "none";
@@ -10,7 +10,9 @@ const OWN_WORDS = new Set(["to_rejected", "to_plain", "new_reason"]);
 /** The longer text of an action, for under its name: only when it says more. */
 export const detailOf = (action: Pick<PermissionAction, "more" | "summary"> | undefined) => (action?.more ? action.summary : undefined);
 
-export function useRoleWords(data: Pick<RoleContentsResponse, "actions" | "transitions"> | undefined) {
+type Named = { actions: Pick<PermissionAction, "id" | "name">[]; transitions: { id: string; from: string; to: string; effect: string }[] };
+
+export function useRoleWords(data: Named | undefined) {
   const { t } = useT();
   const actions = new Map(data?.actions.map((a) => [a.id, a.name]));
   const moves = new Map(data?.transitions.map((m) => [m.id, m]));

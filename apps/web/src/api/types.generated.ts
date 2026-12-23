@@ -285,6 +285,7 @@ export type ApiErrorCode =
   | 'too_many_streams'
   | 'unavailable'
   | 'roles_unreadable'
+  | 'roles_switch_unreadable'
   | 'use_trust'
   | 'view_closed'
 
@@ -1062,6 +1063,8 @@ export interface FirstVersionCannot {
   summary: string
   /** the summary says more than the name */
   more: boolean
+  /** conditional: it depends on the situation */
+  after: 'conditional' | 'deny'
 }
 
 /** An account that does not get all that it would get by what it is. */
@@ -1087,7 +1090,7 @@ export interface FirstVersionPreviewResponse {
   /** why the project has no roles: a step back that whoever deploys must know */
   olderVersion: string
   state: 'seeded' | 'active'
-  inForce: boolean
+  inForce: boolean | null
   accounts: FirstVersionGetting[]
   leftOut: FirstVersionLeftOut[]
   /** restricted now: they get nothing here */
@@ -1107,7 +1110,7 @@ export interface FirstVersionResponse {
   revision: number
   granted: number
   leftOut: string[]
-  inForce: boolean
+  inForce: boolean | null
 }
 
 /** Every account with its roles in one project, and the newest changes (at most 50). */
@@ -1115,8 +1118,8 @@ export interface ProjectRolesResponse {
   projectId: string
   slug: string
   state: 'unseeded' | 'seeded' | 'active'
-  /** false: the roles allow and refuse nothing yet */
-  inForce: boolean
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
   /** false: no role can be given in this project yet */
   firstVersion: boolean
   /** why nobody can be given a role here now */
@@ -1154,8 +1157,8 @@ export interface RoleChangePreviewResponse {
   yourself: boolean
   disabled: boolean
   state: 'unseeded' | 'seeded' | 'active'
-  /** false: the roles allow and refuse nothing yet */
-  inForce: boolean
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
   roles: HeldRole[]
   /** taken away here, the account still has it: it also follows from what it is */
   stays: boolean
@@ -1174,7 +1177,7 @@ export interface RoleChangeResponse {
   change: 'give' | 'take'
   operationId: string
   revision: number
-  inForce: boolean
+  inForce: boolean | null
 }
 
 /** New contents for one or more roles, and for the status rules. Null is the standard for a role. The rules are left alone when null, and `{}` puts all of them back to the standard. */
@@ -1237,8 +1240,8 @@ export interface RoleContentsResponse {
   projectId: string
   slug: string
   state: 'unseeded' | 'seeded' | 'active'
-  /** false: the roles allow and refuse nothing yet */
-  inForce: boolean
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
   /** why nothing can be changed here now, except back to the standard */
   closed: string | null
   /** goes along with a change that is made on this answer */
@@ -1277,8 +1280,8 @@ export interface RoleContentsPreviewResponse {
   projectId: string
   slug: string
   state: 'unseeded' | 'seeded' | 'active'
-  /** false: the roles allow and refuse nothing yet */
-  inForce: boolean
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
   roles: Record<string, string[] | null>
   rules: Record<string, string> | null
   /** only who gains or loses; null: unavailable, only when all goes back to the standard */
@@ -1296,7 +1299,7 @@ export interface RoleContentsPreviewResponse {
 export interface RoleContentsSaved {
   operationId: string
   revision: number
-  inForce: boolean
+  inForce: boolean | null
 }
 
 export interface AgentKeyOut {
@@ -1420,6 +1423,12 @@ interface WriteJournalHealth {
   days: WriteJournalDays | null
 }
 
+/** The project roles cannot be read (CL-853): `on` refuses everybody but an admin meanwhile, `log` nobody. `unreadable`: it cannot even be read whether they are on, and that refuses as `on` does. Never a reason for `ok` to be false; no path, table or error text. */
+interface RolesUnreadable {
+  since: string
+  position: 'log' | 'on' | 'unreadable'
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -1434,6 +1443,8 @@ export interface HealthResponse {
   laneWakes?: LaneWakesHealth | null
   /** only for a human admin */
   writeJournal?: WriteJournalHealth | null
+  /** only for a human admin, while it is so */
+  rolesUnreadable: RolesUnreadable | null
 }
 
 /** CL-952: a rule that is not on names an agent that was removed after it was chosen. */
@@ -1637,8 +1648,10 @@ export interface CommentsResponse {
 
 export interface CommentResponse {
   comment: CommentOut
-  /** this answer took the person's own wait away, and a rule of the project keeps the ticket in Review (a new comment only) */
+  /** the person answered on a ticket that waited on them by their own hand and may not move it, so it stays in Review (a new comment only) */
   staysInReview: boolean
+  /** then: it waits on whoever had asked them something. False: nobody had, or that one is gone, or a card is still open, and then it goes on waiting on them */
+  askerGoesOn: boolean
 }
 
 export interface CreateCommentRequest {
@@ -3496,6 +3509,13 @@ export interface PermissionPreviewRequest {
 export interface PermissionChange {
   kind: 'action' | 'transition'
   id: string
+  /** of the right; of a move: the right that it needs */
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+  /** a move: what it does, whatever the exact request was */
+  rule: string | null
   current: Outcome
   proposed: Outcome
   delta: Delta
@@ -3528,8 +3548,8 @@ export interface PermissionPreviewResponse {
   nextOffset: number | null
   items: PermissionPreviewItem[]
   /** The project roles decide these from their first day. There is no old rule to compare with, so "nothing changes" says nothing about them */
-  newActions: string[]
-  /** The slugs of the projects that have no roles at all: an older version made them. They are not in `items`, and the roles cannot be put in force while there is one. */
+  newActions: PermissionAction[]
+  /** The slugs of the projects that have no roles at all: an older version made them. They are not in `items`, and the roles cannot be turned on while there is one. */
   withoutFirstVersion: string[]
 }
 

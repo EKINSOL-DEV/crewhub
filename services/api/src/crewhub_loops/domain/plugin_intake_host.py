@@ -68,7 +68,7 @@ class IntakeHost:
             or not item.may_veto
             or item.context is not self.context
             or item.manifest.access is None
-            or project_access.access_state(tx) != "active"
+            or not project_access.surely_on(tx)
             or intake_guard.removed(tx)
             or not intake_guard.intact(tx)
         ):

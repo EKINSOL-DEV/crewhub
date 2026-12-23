@@ -1,5 +1,6 @@
 """CL-853: the lead's triage role follows Intake, the lead and the agent, and nobody gives it."""
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,12 +14,15 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     agent_admin,
     first_version,
+    plugin_receipts,
     project_access_seed,
     projects,
     role_changes,
+    tutorial,
 )
 from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.permission_preview import preview_page
+from crewhub_loops.domain.plugin_permissions import AccessRequest
 from test_intake_service import ADMIN
 
 app = host.app
@@ -117,6 +121,46 @@ def test_an_archived_project_has_no_triage_lead_until_it_is_restored(on: AppStat
     assert _holders(on.db) == set()
     projects.restore_project(on.db, None, "alpha", revision=revision(), **more)
     assert _holders(on.db) == {"leader"}
+
+
+def test_a_removed_tutorial_has_no_triage_lead(
+    on: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tutorial.SampleTicket(title="Example", seedId="demo")
+    monkeypatch.setattr(tutorial, "load_sample", lambda path: [sample])
+    monkeypatch.setattr(tutorial, "_lead_id", lambda tx: "leader")
+    tutorial.start(on.db, None, actor_id=ADMIN.id, config_dir=Path("unused"))
+    row = on.db.query_one("SELECT id FROM projects WHERE slug='tutorial'")
+    assert row is not None
+    reviewed = on.services["plugins"].get("intake").current_review()
+    asked = AccessRequest.declared(str(row["id"]), reviewed)
+    for revision, decision in enumerate(("approve", "opt_in")):
+        plugin_receipts.record(
+            on,
+            ADMIN,
+            asked,
+            decision=decision,
+            expected_revision=revision,
+        )
+    host._switch(on, "plugins", True, 0, ADMIN, slug="tutorial", plugin="intake")
+
+    def holders() -> list[str]:
+        rows = on.db.query(
+            "SELECT r.principal_id FROM project_roles r JOIN projects p ON p.id = r.project_id"
+            " WHERE p.slug='tutorial' AND r.role=? AND r.to_rev IS NULL",
+            (ROLE,),
+        )
+        return [str(row["principal_id"]) for row in rows]
+
+    assert holders() == ["leader"]
+    tutorial.remove(on.db, None, actor_id=ADMIN.id)
+    assert holders() == []
+    assert _holders(on.db) == {"leader"}  # the other project keeps its own
+    told = on.db.query(
+        "SELECT json_extract(payload,'$.change') || ' ' || json_extract(payload,'$.trigger') AS t"
+        " FROM events WHERE type='project-access.lead_triage' ORDER BY seq"
+    )
+    assert [row["t"] for row in told][-2:] == ["granted intake", "ended archive"]
 
 
 @pytest.mark.parametrize("fault", ["INSERT", "UPDATE"])

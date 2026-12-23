@@ -93,6 +93,7 @@ export const USES_SERVER_SENTENCE = [
   "too_many_streams",
   "unavailable",
   "roles_unreadable", // CL-853: the roles are on and cannot be read
+  "roles_switch_unreadable", // CL-853: whether the project roles are on cannot be read
   "use_trust",
   "view_closed",
 ] as const satisfies readonly ApiErrorCode[];

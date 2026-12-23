@@ -7,8 +7,14 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import (
+    held_roles,
+    projects,
+    role_contents_changes,
+    tickets,
+    write_journal,
+)
 from crewhub_loops.domain import intake_store as store
-from crewhub_loops.domain import projects, role_contents_changes, tickets, write_journal
 from crewhub_loops.domain.intake_history import InvalidDecisionError, Scope
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
@@ -447,6 +453,14 @@ def test_accepting_into_planned_is_compared_as_the_server_decides_it(world, extr
     else:
         with pytest.raises(ApiError, match="needs the right to close tickets"):
             use(world).accept(scope, "planned")
+
+
+def test_a_triager_who_does_not_plan_accepts_into_planned_while_there_is_no_rule(world):
+    """With one that does not name them they do not: the test above."""
+    scope = assess(world, submit(world), "copy")
+    _, roles = held_roles.kinds_and_roles(world[0], use(world).actor.id, PROJECT)
+    assert roles and not any("ticket.move_plan" in role.actions for role in roles)
+    assert use(world).accept(scope, "planned") == "AL-1"
 
 
 def test_disabled_previous_reviewer_invalidates_the_decision_but_not_the_inbox(world):

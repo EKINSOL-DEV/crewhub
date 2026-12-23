@@ -4,6 +4,7 @@ A writing function calls `ask` inside its own transaction, beside today's checks
 The position of the switch decides what an answer does:
 
 * off: nothing is read or judged;
+* unreadable: refused, except for an admin in their own web session (`project_access`);
 * `log`: the answer is remembered with the transaction (`answers`) and refuses nothing;
 * on: a no is refused, and so is every fault, with a sentence of its own. Nothing is saved then.
 
@@ -14,7 +15,7 @@ asked, on the same thing, in the project where that thing stands now."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 from weakref import WeakKeyDictionary
@@ -79,6 +80,7 @@ Apart = Literal[
     "ready set", "ready taken", "lead: itself", "lead: its own", "lead: another", "lead: unreadable"
 ]
 Bond = Literal["itself", "its own", "another", "unreadable"]  # of a new lead with who chose it
+Door = Literal["move", "create", "accept"]
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,9 @@ class Answer:
     why: Why
     actor_id: str = ""
     apart: Apart | None = None  # no question of this write: counted apart, never a refusal
+    change: str | None = None  # the status change it is about; `action` is what that needs here
+    door: Door | None = None  # how somebody makes that change
+    own_rule: bool = False  # what it needs is a rule of the project
 
 
 _answers: WeakKeyDictionary[Tx, list[Answer]] = WeakKeyDictionary()
@@ -184,7 +189,7 @@ def note_ready_label(tx: Tx, actor_id: str, project_id: str, *, on: bool) -> Non
     """The Ready for Deploy label was set (`on`) or taken away by an ordinary edit of the labels or
     with a new ticket. That asks for the labels, like any other label. On `log` it is remembered
     apart, with who did it and whether the button would have let them; it never refuses."""
-    if actor_id == SYSTEM or project_access.position(tx) != "log":
+    if actor_id == SYSTEM or project_access.position_for(tx, actor_id) != "log":
         return
     _apart(tx, actor_id, "ticket.mark_ready", project_id, "ready set" if on else "ready taken")
 
@@ -232,12 +237,15 @@ def _enforced(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str
             answer = _answer(tx, actor_id, action_id, project_id)
         except Exception as fault:
             log.exception("The roles could not be asked about %s", action_id)
-            raise ApiError(
-                "roles_unreadable",
-                "The roles of this project cannot be read, so nothing was saved."
-                " Tell an admin of crewhub.",
-            ) from fault
+            raise _unreadable() from fault
     return replace(answer, actor_id=actor_id)
+
+
+def _unreadable() -> ApiError:
+    return ApiError(
+        "roles_unreadable",
+        "The roles of this project cannot be read, so nothing was saved. Tell an admin of crewhub.",
+    )
 
 
 def _of_a_project(action_id: str) -> None:
@@ -253,6 +261,15 @@ def _judged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str |
     return replace(answer, actor_id=actor_id)
 
 
+def _takes_out(tx: Tx, actor_id: str, action_id: str, project_id: str) -> bool:
+    """The lead of a project takes somebody out of it. That only takes access away, so it goes on
+    while nobody can read whether they are on. Today's checks (the owner's click) came first."""
+    if action_id != "project.members_remove":
+        return False
+    row = tx.query_one("SELECT lead_id FROM projects WHERE id = ?", (project_id,))
+    return row is not None and row["lead_id"] == actor_id
+
+
 def ask(
     tx: Tx, actor_id: str, action_id: str, project_id: str, *, thing: str | None = None
 ) -> None:
@@ -261,17 +278,57 @@ def ask(
     BEFORE the change, while the rows still say where the thing stands."""
     if actor_id == SYSTEM:
         return
-    position = project_access.position(tx)
+    try:
+        position = project_access.position_for(tx, actor_id)
+    except project_access.SwitchUnreadableError:
+        if tx.conn.in_transaction and _takes_out(tx, actor_id, action_id, project_id):
+            return
+        raise
     if position == "off":
         return
     judge = _enforced if position == "on" else _logged
     answer = judge(tx, actor_id, action_id, project_id, thing)
     _answers.setdefault(tx, []).append(answer)
     if position == "on" and not answer.allowed:
-        words = catalogue.action(action_id).name
-        raise ApiError(
-            "forbidden",
-            f"Your roles in this project do not allow this: {words[:1].lower()}{words[1:]}."
-            " An admin of the project can change your roles.",
-            {"reason": "no_role", "action": action_id},
-        )
+        raise no_role(action_id)
+
+
+def no_role(action_id: str) -> ApiError:
+    words = catalogue.action(action_id).name
+    return ApiError(
+        "forbidden",
+        f"Your roles in this project do not allow this: {words[:1].lower()}{words[1:]}."
+        " An admin of the project can change your roles.",
+        {"reason": "no_role", "action": action_id},
+    )
+
+
+def ask_change(
+    tx: Tx,
+    actor_id: str,
+    project_id: str,
+    judge: Callable[[], Answer | None],
+    refused: Callable[[Answer], ApiError],
+) -> None:
+    """The same question for a change of status, which the rules of the project may answer
+    (`status_rules`). `judge` reads the rules and the roles; None: nothing to ask. A fault in it
+    is treated as in `ask`."""
+    if actor_id == SYSTEM:
+        return
+    position = project_access.position_for(tx, actor_id)
+    if position == "off":
+        return
+    try:
+        answer = judge()
+    except Exception as fault:
+        log.exception("The roles could not be asked about a change of status")
+        if position == "on":
+            raise _unreadable() from fault
+        if not tx.conn.in_transaction:
+            raise
+        answer = Answer("?", project_id, "?", False, "fault")
+    if answer is None:
+        return
+    _answers.setdefault(tx, []).append(replace(answer, actor_id=actor_id))
+    if position == "on" and not answer.allowed:
+        raise refused(answer)

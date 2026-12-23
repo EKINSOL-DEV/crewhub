@@ -58,7 +58,7 @@ export function FirstVersionDialog({ slug, onClose, onGiven }: { slug: string; o
             <>
               <p><Chip tone="warn" className="chip-wrap">{plan.olderVersion}</Chip></p>
               <p>{t(plan.archived ? "firstVersion.madeArchived" : "firstVersion.made", { at: formatMomentSentence(t, plan.createdAt, { lang }) })}</p>
-              <p>{t(plan.inForce ? "firstVersion.inForce" : "firstVersion.notYet")}</p>
+              <p>{t(plan.inForce === null ? "projectRoles.cannotRead" : plan.inForce ? "firstVersion.inForce" : "firstVersion.notYet")}</p>
               <section>
                 <h3 className="help-group-title">{t("firstVersion.gets")}</h3>
                 {plan.accounts.length > 0 ? <ul>{plan.accounts.map((a) => <li key={a.id}>{a.displayName}: {label(a.roles)}{off(a.disabled)}</li>)}</ul> : <p>{t("firstVersion.nobody")}</p>}
@@ -70,7 +70,7 @@ export function FirstVersionDialog({ slug, onClose, onGiven }: { slug: string; o
                     {plan.leftOut.map((a) => (
                       <li key={a.id}>
                         <p>{t(`firstVersion.${a.reason}`, { name: a.displayName, roles: label(a.roles) })}{off(a.disabled)}</p>
-                        {a.cannot.length > 0 ? <><p>{t("firstVersion.cannot", { name: a.displayName })}</p><ul>{a.cannot.map((x) => <li key={x.id}>{x.name}{x.more ? <div className="hint">{x.summary}</div> : null}</li>)}</ul></> : null}
+                        {a.cannot.length > 0 ? <><p>{t(a.cannot.some((x) => x.after === "conditional") ? "firstVersion.cannotSometimes" : "firstVersion.cannot", { name: a.displayName })}</p><ul>{a.cannot.map((x) => <li key={x.id}>{x.after === "conditional" ? t("projectRoles.sometimes", { what: x.name }) : x.name}{x.more ? <div className="hint">{x.summary}</div> : null}</li>)}</ul></> : null}
                         <p>{a.giveBack}</p>
                       </li>
                     ))}
