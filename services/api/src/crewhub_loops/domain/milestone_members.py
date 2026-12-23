@@ -19,7 +19,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle
+from crewhub_loops.domain import lifecycle, role_asks
 from crewhub_loops.domain.common import CheckTyped, Reader, get_principal, judged_last
 from crewhub_loops.domain.features import MILESTONES, require_feature
 from crewhub_loops.domain.milestones import (
@@ -291,6 +291,8 @@ def attach_tickets(
                 moved_from[str(row["id"])] = get_milestone(tx, str(row["milestone_id"]))
             write_change(tx, row, ops, actor_id)
             ops_by_ticket[str(row["id"])] = ops
+        if ops_by_ticket:
+            role_asks.ask(tx, actor_id, "milestone.members", str(target["project_id"]))
         emit_changes(tx, actor_id, ops_by_ticket)
         fresh = {i: tx.query_one("SELECT * FROM tickets WHERE id = ?", (i,)) for i in ops_by_ticket}
     attached = [r for i, r in fresh.items() if r is not None and i not in moved_from]
@@ -337,6 +339,7 @@ def detach_tickets(
             ops = plan(tx, row, None, actor_id, detach_reason=reason)
             write_change(tx, row, ops, actor_id)
             ops_by_ticket[str(row["id"])] = ops
+        role_asks.ask(tx, actor_id, "milestone.members", str(target["project_id"]))
         emit_changes(tx, actor_id, ops_by_ticket)
         fresh = [tx.query_one("SELECT * FROM tickets WHERE id = ?", (i,)) for i in ops_by_ticket]
     return [r for r in fresh if r is not None]
@@ -419,7 +422,10 @@ def create_held_ticket(
     `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
     first, and a refusal rolls the whole transaction back."""
-    from crewhub_loops.domain.tickets import create_ticket_in_tx  # noqa: PLC0415 - import cycle
+    from crewhub_loops.domain.tickets import (  # noqa: PLC0415 - import cycle
+        create_ticket_in_tx,
+        note_ready_at_creation,
+    )
 
     with write_tx(db, bus) as tx, judged_last(check_typed):
         milestone = get_active_milestone(tx, milestone_id)
@@ -442,6 +448,8 @@ def create_held_ticket(
             creation_road="milestone.members",
             extra=extra,
         )
+        role_asks.ask(tx, actor_id, "milestone.members", str(milestone["project_id"]))
+        note_ready_at_creation(tx, actor_id, ticket, label_ids)
         lifecycle.require_started(db, "milestones")  # last, and nothing is committed yet
         return ticket
 

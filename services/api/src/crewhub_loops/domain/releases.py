@@ -16,7 +16,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle, table_sort, ticket_kind
+from crewhub_loops.domain import lifecycle, role_asks, table_sort, ticket_kind
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
@@ -208,6 +208,7 @@ def create_release(
             "SELECT 1 FROM releases WHERE project_id = ? AND version = ?", (project_id, version)
         ):
             raise ApiError("exists", "A release with this version already exists")
+        role_asks.ask(tx, actor_id, "release.draft", project_id)
         number = int(project["next_release_number"])
         tx.execute(
             "UPDATE projects SET next_release_number = ? WHERE id = ?", (number + 1, project_id)
@@ -545,6 +546,7 @@ def delete_release(
             raise ApiError("forbidden", "Only an admin can delete a published release")
         if int(release["revision"]) != revision:
             raise revision_conflict("release", int(release["revision"]))
+        role_asks.ask(tx, actor_id, "release.delete", str(release["project_id"]))
         carrier_id = str(release["ticket_id"])
         if published:
             now = now_iso()

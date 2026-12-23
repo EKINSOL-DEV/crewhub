@@ -28,7 +28,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.images import image_url
-from crewhub_loops.domain import audit, delegations
+from crewhub_loops.domain import audit, delegations, role_asks
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -206,6 +206,8 @@ def _swap(
             ident, old_id, archived = _entity(tx, kind, name)
             if archived:
                 raise ApiError("project_archived", "This project is archived")
+            if kind == "project":
+                role_asks.ask(tx, principal.id, "project.image", ident)
             now = now_iso()
             tx.execute(
                 "INSERT INTO attachments (id, uploader_id, filename, mime, size, sha256,"
@@ -273,6 +275,8 @@ def remove_image(
             raise ApiError("project_archived", "This project is archived")
         if old_id is None:
             return False
+        if kind == "project":
+            role_asks.ask(tx, principal.id, "project.image", ident)
         _point_at(tx, kind, ident, None)
         old_key = _retire(tx, old_id, now_iso())
         _record(tx, principal, kind, ident, "remove", str(old_id))

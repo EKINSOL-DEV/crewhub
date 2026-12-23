@@ -291,6 +291,16 @@ def test_what_follows_from_the_account_is_not_taken_away_here(db: Database) -> N
     assert "already" in _refused(db, "give", "planner", "sam")
 
 
+def test_a_triager_keeps_the_roles_that_let_them_correct_an_accepted_ticket(db: Database) -> None:
+    """Triager itself does not contain that right: it leans on what every ordinary person has."""
+    _do(db, "give", "triager", "sam")
+    for role in ("contributor", "planner"):
+        assert "ordinary person" in _refused(db, "take", role, "sam")
+    assert _held(db, "sam") == PERSON | {"triager"}
+    may = {role.id for role in ROLES if "ticket.edit_text" in role.actions}
+    assert may == {"contributor", "planner"}
+
+
 def test_an_admin_may_give_themselves_a_role_and_it_says_so(db: Database) -> None:
     assert _show(db, "give", "triager", "boss", BOSS)["yourself"] is True
     _do(db, "give", "triager", "boss", BOSS)
@@ -405,7 +415,7 @@ def test_a_role_is_what_the_project_made_of_it(db: Database) -> None:
         )
     with db.reading() as window:
         held = {role.id: role.actions for role in held_roles(window, "sam", "pr_1")}
-    assert set(held) == PERSON and held["reviewer"] == {"ticket.close"}
+    assert set(held) == PERSON and held["reviewer"] == {"ticket.close", "ticket.mark_ready"}
     assert held["planner"] == next(r.actions for r in ROLES if r.id == "planner")
     _do(db, "give", "viewer", "mate")
     assert _show(db, "give", "reviewer", "mate")["gains"] == []  # closing stays with people

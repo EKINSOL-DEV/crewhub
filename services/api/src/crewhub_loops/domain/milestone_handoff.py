@@ -29,7 +29,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import STATUSES, PrincipalRef
 from crewhub_loops.contracts.milestones import HandoffOut, HandoffTicket
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle, outside
+from crewhub_loops.domain import lifecycle, outside, role_asks
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import (
     Reader,
@@ -384,6 +384,7 @@ def hand_off(
         recipient = resolve_recipient(tx, milestone, recipient_id)
         lifecycle.require_started(db, "milestones")
         rows = _snapshot(db, tx, milestone, tickets, recipient)
+        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
 
         handoff_id = new_id(PREFIXES["milestone_handoff"])
         now = now_iso()
@@ -638,6 +639,7 @@ def withdraw(
                 "A ticket changed since the hand-off",
                 {"ids": [t["ticket_id"] for t in stale]},
             )
+        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
         withdraw_handoff_deliveries(tx, handoff_id, actor_id)
         for entry in tickets:
             _restore_ticket(

@@ -21,7 +21,7 @@ from typing import Any
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
 from crewhub_loops.auth.deps import key_scope_refusal
-from crewhub_loops.domain import audit, comments, host_tasks, plugin_permissions
+from crewhub_loops.domain import audit, comments, host_tasks, plugin_permissions, role_asks
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx
 
@@ -55,6 +55,7 @@ def comment_create(call: Any, *, ref: str, text: str) -> Any:
     key_scope_refusal(call.actor, "POST", f"/api/tickets/{ticket['key']}/comments")
     write_boundary.enforce_comment_write(call.tx, call.actor, ticket, call.owner_user_id)
     body, body_text = comments.plugin_text_envelope(text)
+    role_asks.ask(call.tx, call.actor.id, "comment.create", call.project_id)
     return comments.create_comment_in_tx(
         call.tx,
         ref,

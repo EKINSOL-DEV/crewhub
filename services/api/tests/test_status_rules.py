@@ -151,7 +151,7 @@ def test_another_action_is_asked_of_people_and_agents_and_what_crewhub_does_itse
     _move(db, "sam", _make(db), "in_progress")  # a reviewer
     with pytest.raises(ApiError, match="needs the right to close tickets"):
         _move(db, "leader", _make(db), "in_progress")
-    asked = _make(db, "leader", "review", waiting_on_id="sam")
+    asked = _make(db, "ada", "review", waiting_on_id="sam")  # the leader has no role to make one
     create_comment(db, None, str(asked["id"]), actor_id="sam", body={}, body_text="Yes")
     row = db.query_one("SELECT status FROM tickets WHERE id = ?", (asked["id"],))
     assert row is not None and row["status"] == "in_progress"
@@ -169,7 +169,7 @@ def test_an_answer_to_a_wait_of_ones_own_asks_the_rule_and_is_kept(db: Database)
         return tuple(row)
 
     def waits_for_sam(who: str) -> sqlite3.Row:
-        ticket = _make(db, "leader", "review")
+        ticket = _make(db, "ada", "review")
         return update_ticket(
             db, None, str(ticket["id"]), actor_id=who, version=ticket["version"],
             changes={"waiting_on_id": "sam"},
@@ -181,7 +181,7 @@ def test_an_answer_to_a_wait_of_ones_own_asks_the_rule_and_is_kept(db: Database)
     _in_force(db)
     assert answer(waits_for_sam("sam")) == stayed
     assert answer(_make(db, "sam", "review", waiting_on_id="sam")) == stayed
-    assert answer(waits_for_sam("leader")) == moved  # a question of somebody else
+    assert answer(waits_for_sam("ada")) == moved  # a question of somebody else
     save(db, rules={"move:review>in_progress:open": "ticket.close"})  # a right that sam has
     assert answer(waits_for_sam("sam")) == moved
 
@@ -192,7 +192,7 @@ def test_rules_that_cannot_be_read_save_nothing_and_say_so(
     save(db, rules={"move:review>in_progress:open": "none"})
     _in_force(db)
     ticket = _make(db, "sam", "review", waiting_on_id="sam")
-    asked = _make(db, "leader", "review", waiting_on_id="sam")
+    asked = _make(db, "ada", "review", waiting_on_id="sam")
 
     def stands() -> tuple[Any, ...]:
         row = db.query_one(
@@ -238,6 +238,20 @@ def test_the_answer_says_that_the_ticket_stays_in_review(db: Database) -> None:
         return comments.create_comment(state, str(ticket["id"]), words, sam).stays_in_review
 
     assert says(_make(db, "sam", "review", waiting_on_id="sam"))
-    assert not says(_make(db, "leader", "review", waiting_on_id="sam"))  # it moves
+    assert not says(_make(db, "ada", "review", waiting_on_id="sam"))  # it moves
     assert not says(_make(db, "sam", "review"))  # it stays, and no answer to a wait
     assert not says(_make(db, "sam", "in_progress", waiting_on_id="sam"))
+
+
+def test_an_account_that_is_off_changes_nothing_where_a_rule_asks_an_admin_included(
+    db: Database,
+) -> None:
+    """It cannot log in; this is for whatever would still act in its name."""
+    save(db, rules={PLAN: "ticket.close"})
+    _in_force(db)
+    _move(db, "ada", _make(db), "planned")
+    ticket = _make(db)
+    with db.write() as conn:
+        conn.execute("UPDATE users SET disabled=1 WHERE principal_id='ada'")
+    with pytest.raises(ApiError, match="needs the right to close tickets"):
+        _move(db, "ada", ticket, "planned")

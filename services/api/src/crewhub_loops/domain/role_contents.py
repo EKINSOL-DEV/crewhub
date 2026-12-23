@@ -50,13 +50,14 @@ EDITABLE: frozenset[str] = frozenset(
     r.id for r in (CONTRIBUTOR, PLANNER, REVIEWER, PROJECT_ADMIN, LEAD_AGENT, KEPT_AGENT_WORK)
 )
 # The actions a role may gain or lose. Never: an action of the installation, one that only an
-# explicit-only role gives, and anything of Intake.
+# explicit-only role gives, anything of Intake, and Ready for Deploy: who has it, keeps it.
 ACTIONS: frozenset[str] = frozenset(
     a.id
     for a in catalogue.ACTIONS
     if a.scope != catalogue.INSTALLATION
     and a.id not in EXPLICIT_ONLY_ACTIONS
     and not a.id.startswith("intake.")
+    and a.id != "ticket.mark_ready"
 )
 STATUS_ACTIONS: frozenset[str] = frozenset(
     {"ticket.move_plan", "ticket.move_work", "ticket.close", "ticket.reopen", "ticket.reorder"}

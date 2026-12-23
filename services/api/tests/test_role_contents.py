@@ -67,7 +67,7 @@ def test_what_is_stored_but_unknown_or_locked_gives_nobody_more(project_db) -> N
             (PLAN, "a.later_action"),
         ],
     )
-    reviewer = replace(REVIEWER, actions=frozenset({"ticket.close"}))
+    reviewer = replace(REVIEWER, actions=frozenset({"ticket.close", "ticket.mark_ready"}))
     admin = replace(
         STANDARD["project_admin"], actions=frozenset({"intake.requester_view", "intake.erase"})
     )
@@ -104,7 +104,7 @@ def test_what_an_earlier_own_content_left_behind_never_counts_again(
         conn.execute("INSERT INTO project_own_roles VALUES ('pr_1', 'reviewer', 3, NULL)")
         conn.execute(add, ("ticket.archive", 3))
     found = contents.in_project(project_db, "pr_1")["reviewer"]
-    assert found.actions == {"ticket.archive"}
+    assert found.actions == {"ticket.archive", "ticket.mark_ready"}
 
 
 def test_a_rule_never_passes_the_ceiling_of_the_change_itself() -> None:
@@ -210,3 +210,19 @@ def test_no_role_or_status_change_that_a_project_can_store_disappears_or_is_rena
         "lead_agent",
         "kept_agent_work",
     }
+
+
+def test_ready_for_deploy_stays_with_the_roles_that_have_it(project_db) -> None:  # noqa: ANN001
+    """An admin can neither take it out of a role nor put it in one, a stored row included."""
+    ready = "ticket.mark_ready"
+    store(
+        project_db,
+        roles=["reviewer", "lead_agent", "contributor"],
+        actions=[("contributor", ready), ("contributor", "comment.create")],
+    )
+    now = contents.in_project(project_db, "pr_1")
+    assert {name for name, role in now.items() if ready in role.actions} == {
+        name for name, role in STANDARD.items() if ready in role.actions
+    }
+    assert now["contributor"].actions == {"comment.create"}
+    assert ready not in contents.ACTIONS

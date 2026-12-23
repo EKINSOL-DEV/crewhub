@@ -29,7 +29,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, plugin_answers, report_input
+from crewhub_loops.domain import audit, plugin_answers, report_input, role_asks, write_journal
 from crewhub_loops.domain.agent_validation import key_like, redact_key_like
 from crewhub_loops.domain.comments import mentioned_parties, thread_root
 from crewhub_loops.domain.common import (
@@ -223,7 +223,7 @@ def create_report(
     extra: Hook | None = None,
 ) -> sqlite3.Row:
     with write_tx(db, bus) as tx:
-        return create_report_in_tx(
+        report = create_report_in_tx(
             tx,
             slug,
             actor_id=actor_id,
@@ -235,6 +235,8 @@ def create_report(
             source_ref=source_ref,
             extra=extra,
         )
+        role_asks.ask(tx, actor_id, "project.reports", str(report["project_id"]))
+        return report
 
 
 def create_report_in_tx(
@@ -413,6 +415,7 @@ def update_report(
             )
             if differs
         ]
+        before = write_journal.net_changes(tx.conn)
         row = report
         if changed:
             keep(tx, report, actor_id)
@@ -443,6 +446,10 @@ def update_report(
             row = get_report(tx, slug, number)
         if extra is not None:
             extra(tx, row)  # the binding of a file that is already in the text is a no-op
+        if (
+            write_journal.net_changes(tx.conn) != before
+        ):  # only now is it known whether a file was new
+            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
         return row
 
 
@@ -454,6 +461,7 @@ def delete_report(
         report = get_report(tx, slug, number)
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
+        role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
         tx.execute("UPDATE reports SET deleted_at = ? WHERE id = ?", (now_iso(), report["id"]))
         tx.emit(
             "report.deleted",
@@ -526,6 +534,7 @@ def create_comment(
             )
             if made is not None and int(made["n"]) >= AGENT_COMMENTS_PER_DAY:
                 raise _too_many("comments from one agent on a report", AGENT_COMMENTS_PER_DAY)
+        role_asks.ask(tx, actor_id, "project.reports", str(report["project_id"]))
         comment_id = new_id(PREFIXES["report_comment"])
         root_id = thread_root(
             tx, "report_comments", "report_id", str(report["id"]), parent_id, comment_id
@@ -583,6 +592,7 @@ def update_comment(
         if row["author_id"] != actor_id or row["deleted_at"]:
             raise ApiError("forbidden", "Only the author can edit a comment")
         refuse_key_like(dumps(body), "comment")
+        before = write_journal.net_changes(tx.conn)
         if dumps(body) != row["body_json"] or body_text != row["body_text"]:
             tx.execute(
                 "UPDATE report_comments SET body_json = ?, body_text = ?, edited_at = ?"
@@ -598,6 +608,10 @@ def update_comment(
         updated = get_comment(tx, str(report["id"]), comment_id)
         if extra is not None:
             extra(tx, updated)
+        if (
+            write_journal.net_changes(tx.conn) != before
+        ):  # only now is it known whether a file was new
+            role_asks.ask(tx, actor_id, "project.report_comment_edit", str(report["project_id"]))
         return updated
 
 
@@ -620,6 +634,7 @@ def delete_comment(
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
+        role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
         tx.execute(
             "UPDATE report_comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id)
         )

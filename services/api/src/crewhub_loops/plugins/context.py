@@ -34,6 +34,7 @@ from crewhub_loops.domain import (
     feature_enablement,
     host_tasks,
     plugin_permissions,
+    role_asks,
     write_journal,
 )
 from crewhub_loops.domain.common import Reader
@@ -522,7 +523,7 @@ class ContextBase:
                 refusal = UnscopedCommentError(self._st.plugin_id)
                 self._st.control.record(refusal)
                 raise refusal
-            return comments.create_comment_in_tx(
+            row = comments.create_comment_in_tx(
                 tx,
                 ref,
                 timestamp_action="comment.create",
@@ -530,6 +531,11 @@ class ContextBase:
                 body=body,
                 body_text=body_text,
             )
+            if self._st.plugin_id == "hello":  # its button has a right of its own
+                role_asks.ask(tx, actor_id, "plugin.hello.say_hello", project)
+            else:
+                role_asks.ask(tx, actor_id, "comment.create", project)
+            return row
 
     def twg_installed(self, host_id: str) -> bool | None:
         """Whether the computer's latest report says `twg` is installed: None when it has no report

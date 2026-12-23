@@ -38,7 +38,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, features, removed_agents, schedule
+from crewhub_loops.domain import audit, features, removed_agents, role_asks, schedule
 from crewhub_loops.domain.automations import Problem, display_name
 from crewhub_loops.domain.automations import _agent_problem as lead_problem
 from crewhub_loops.domain.automations import _is_plain as is_plain_line
@@ -673,6 +673,7 @@ def _create_task(
         checked = validate(tx, project, raw, skills_dir, decider=decider)
         if checked.problems:
             raise refusal(checked.problems)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         body = checked.body
         task_id = new_id(PREFIXES["scheduled_task"])
         now = now_iso()
@@ -742,6 +743,7 @@ def _update_task(
         checked = validate(tx, project, raw, skills_dir, editing=task_id, decider=decider)
         if checked.problems:
             raise refusal(checked.problems)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         body = checked.body
         now = now_iso()
         tx.execute(
@@ -811,6 +813,7 @@ def delete_task(
         old = _live(tx, str(project["id"]), task_id)
         if old["version"] != version:
             raise _stale(old)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         now = now_iso()
         tx.execute(
             "UPDATE scheduled_tasks SET deleted_at = ?, next_run_at = NULL, version = version + 1,"
@@ -885,7 +888,14 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
 
 
 def put_settings(
-    db: Database, bus: Bus | None, *, principal: Principal, slug: str, enabled: bool, version: int
+    db: Database,
+    bus: Bus | None,
+    *,
+    principal: Principal,
+    slug: str,
+    enabled: bool,
+    version: int,
+    switch: bool = False,
 ) -> dict[str, Any]:
     """The per-project switch: CAS on `version` (0 = no row yet). Turning it on runs nothing, and
     never for a slot already past."""
@@ -900,6 +910,10 @@ def put_settings(
                 "The switch changed since it was loaded",
                 {"currentVersion": current["version"]},
             )
+        if switch:  # by the one switch of a feature
+            role_asks.ask(tx, principal.id, "project.feature_switch", str(project["id"]))
+        else:
+            role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         now = now_iso()
         if current["version"] == 0:
             tx.execute(
@@ -1073,6 +1087,7 @@ def propose(
                 ),
             }[cap]
             raise ApiError("too_many_requests", text.format(limit), {"cap": cap, "limit": limit})
+        role_asks.ask(tx, principal.id, "automation.propose", project_id)
         task_id = new_id(PREFIXES["scheduled_task"])
         now = now_iso()
         tx.execute(
@@ -1150,6 +1165,7 @@ def _settle_proposal(
         project = get_project(tx, slug)
         require_active_project(tx, str(project["id"]))
         old = _proposal(tx, str(project["id"]), proposal_id, version)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         before = view(old, slug)
         tx.execute(
             "UPDATE scheduled_tasks SET state = ?, version = version + 1, updated_by = ?,"

@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,7 +14,14 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import INTAKE, actions_for_create
 from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle, status_rules, subtasks, table_sort, ticket_kind
+from crewhub_loops.domain import (
+    lifecycle,
+    role_asks,
+    status_rules,
+    subtasks,
+    table_sort,
+    ticket_kind,
+)
 from crewhub_loops.domain.common import (
     NOT_DELIVERED,
     CheckTyped,
@@ -652,9 +659,64 @@ def create_ticket(
             template=template,
         )
         status_rules.require_create(tx, actor_id, ticket)
+        _ask_create(tx, actor_id, ticket, quick_ask=quick_ask, overrides=bool(rule_overrides))
+        note_ready_at_creation(tx, actor_id, ticket, label_ids)
         if milestone_id is not None:  # last, and nothing is committed yet
             lifecycle.require_started(db, "milestones")
         return ticket
+
+
+def note_ready_at_creation(
+    tx: Tx, actor_id: str, ticket: sqlite3.Row, label_ids: Iterable[str]
+) -> None:
+    """A new ticket that starts with the Ready for Deploy label: counted apart."""
+    if label_ids and any(
+        r["id"] == AWAITING_DEPLOY_ID for r in ticket_label_rows(tx, str(ticket["id"]))
+    ):
+        role_asks.note_ready_label(tx, actor_id, str(ticket["project_id"]), on=True)
+
+
+def _ask_create(
+    tx: Tx, actor_id: str, ticket: sqlite3.Row, *, quick_ask: bool, overrides: bool
+) -> None:
+    """The roles, for a ticket that somebody makes (`_Creation.actions` names the same actions).
+    Making it in another column than Backlog is the project's status rule, not asked here."""
+    project_id = str(ticket["project_id"])
+    if quick_ask:
+        role_asks.ask(tx, actor_id, "ticket.quick_ask", project_id)
+        return
+    if ticket["status"] == "done":
+        role_asks.ask(tx, actor_id, "ticket.create_done", project_id)
+    else:
+        role_asks.ask(tx, actor_id, "ticket.create", project_id)
+    if ticket["parent_id"] is not None:
+        role_asks.ask(tx, actor_id, "ticket.subtask", project_id)
+    if ticket["held_at"] is not None:
+        role_asks.ask(tx, actor_id, "milestone.members", project_id)
+    if overrides:
+        role_asks.ask(tx, actor_id, "ticket.create_override_rules", project_id)
+
+
+def _ask_update(
+    tx: Tx, actor_id: str, ticket: sqlite3.Row, changed: Set[str], *, claimed: bool
+) -> None:
+    """The roles, for the fields that really change (`_patch_effects` names the same actions). The
+    lead that takes an unassigned ticket by setting a wait assigns nothing."""
+    project_id = str(ticket["project_id"])
+    if changed & {"title", "body"}:
+        role_asks.ask(tx, actor_id, "ticket.edit_text", project_id)
+    if changed & {"kind", "priority", "labels"}:
+        role_asks.ask(tx, actor_id, "ticket.set_fields", project_id)
+    if "assignee_id" in changed and not claimed:
+        role_asks.ask(tx, actor_id, "ticket.assign", project_id)
+        if subtasks.is_subtask(ticket):
+            role_asks.ask(tx, actor_id, "ticket.subtask", project_id)
+    if "waiting_on_id" in changed:
+        role_asks.ask(tx, actor_id, "ticket.set_wait", project_id)
+    if "milestone_id" in changed:
+        role_asks.ask(tx, actor_id, "ticket.milestone", project_id)
+    if "held_at" in changed:
+        role_asks.ask(tx, actor_id, "ticket.release_held", project_id)
 
 
 def require_may_edit_text(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
@@ -997,6 +1059,14 @@ def update_ticket(
         if releasing:
             sets["held_at"] = None
             history.append(("held", True, False))
+        changed = {"body" if f == "body_json" else f for f in sets}
+        if label_change is not None:
+            changed.add("labels")
+        _ask_update(tx, actor_id, ticket, changed, claimed=claimed)
+        if label_change is not None and AWAITING_DEPLOY_ID in changed_ids:
+            role_asks.note_ready_label(
+                tx, actor_id, str(ticket["project_id"]), on=AWAITING_DEPLOY_ID in wanted_ids
+            )
         patch = _patch_effects(tx, ticket, actor_id, sets, claimed=claimed)
         if sets:
             assignments = ", ".join(f"{col} = ?" for col in sets)

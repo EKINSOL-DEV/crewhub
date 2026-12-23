@@ -14,6 +14,7 @@ describe("retry through a deploy's API gap (CL-449)", () => {
   it("retries a GET after a 502 (twice, 1 s then 2 s), and never a POST", async () => {
     expect(await retriesAfter("GET", 502)).toBe(true);
     expect(await retriesAfter("POST", 502)).toBe(false);
+    expect(await retriesAfter("PATCH", 503)).toBe(false); // the roles cannot be read: said once
     expect(await retriesAfter("GET", 404)).toBe(false);
     expect(retryDelay(0)).toBe(1000);
     expect(retryDelay(1)).toBe(2000);

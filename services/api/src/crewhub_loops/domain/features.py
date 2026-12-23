@@ -22,7 +22,13 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import boundary_list, delegations, request_ends, settings_store
+from crewhub_loops.domain import (
+    boundary_list,
+    delegations,
+    request_ends,
+    role_asks,
+    settings_store,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -291,6 +297,50 @@ def set_feature(
     admin's open screen refreshes. A delegated write is left as it was: it emits even when the
     value did not change, because `delegations.emit` also holds its frozen-agent refusal and its
     audit row."""
+    return _set_feature(
+        db, bus, slug, key, value, revision=revision, actor_id=actor_id, authorization=authorization
+    )
+
+
+def switch_feature(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    key: str,
+    enabled: bool,
+    *,
+    revision: int,
+    principal: Any,
+) -> None:
+    """`set_feature` for the one switch of a feature, which has a right of its own and is a
+    person's: no agent, a confirmed one included."""
+    if not principal.is_human:
+        raise ApiError("forbidden", "Only a person can do this", status=403)
+    _set_feature(
+        db,
+        bus,
+        slug,
+        key,
+        enabled,
+        revision=revision,
+        actor_id=principal.id,
+        authorization=principal,
+        switch=True,
+    )
+
+
+def _set_feature(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    key: str,
+    value: Any,
+    *,
+    revision: int,
+    actor_id: str,
+    authorization: Any,
+    switch: bool = False,
+) -> list[FeatureState]:
     from crewhub_loops.domain import audit  # as in `set_global_feature`: the import cycle
     from crewhub_loops.domain.agent_access import require_human_admin
 
@@ -332,6 +382,10 @@ def set_feature(
             conflict="The feature was changed by someone else",
             before_write=check_switch,
         )
+        if switch:
+            role_asks.ask(tx, actor_id, "project.feature_switch", project_id)
+        else:
+            role_asks.ask(tx, actor_id, "project.features", project_id)
         request_ends.setting_changed(tx, project_id, feature.key)
         if feature.key == RELEASES:
             # An admin decided: the one-time release seed must not overwrite it later.

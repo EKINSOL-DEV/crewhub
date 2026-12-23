@@ -10,7 +10,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import status_rules, waits
+from crewhub_loops.domain import role_asks, status_rules, waits
 from crewhub_loops.domain.common import (
     CheckTyped,
     Reader,
@@ -148,7 +148,7 @@ def create_comment(
     `when_it_stays`: called when the ticket stays in Review after this answer (`_review_reply`).
     """
     with write_tx(db, bus) as tx, judged_last(check_typed):
-        return create_comment_in_tx(
+        row = create_comment_in_tx(
             tx,
             ref,
             timestamp_action="comment.create",
@@ -160,6 +160,8 @@ def create_comment(
             route=route,
             when_it_stays=when_it_stays,
         )
+        role_asks.ask(tx, actor_id, "comment.create", _comment_project_id(tx, row))
+        return row
 
 
 def _reply_intent(
@@ -458,6 +460,8 @@ def update_comment_in_tx(
             return row
     if body_text == row["body_text"] and dumps(body) == row["body_json"]:
         return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
+    if from_editor:  # an answer to a question asks its own right (`grill.answer`)
+        role_asks.ask(tx, actor_id, "comment.edit_own", _comment_project_id(tx, row))
     new_mentions: list[str] = []
     if announce:
         before = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
@@ -501,6 +505,7 @@ def delete_comment(
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
+        role_asks.ask(tx, actor_id, "comment.delete", _comment_project_id(tx, row))
         tx.execute("UPDATE comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id))
         tx.add_history(
             str(row["ticket_id"]),

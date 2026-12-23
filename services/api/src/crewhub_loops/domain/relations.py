@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import Route
@@ -143,6 +144,8 @@ def _record(
 ) -> None:
     """History rows and events on both tickets; the blocked ticket's version bumps (its detail
     changed), the blocker's too."""
+    for project_id in dict.fromkeys(str(row["project_id"]) for row in (blocked, blocker)):
+        role_asks.ask(tx, actor_id, "ticket.link", project_id)
     now = now_iso()
     op = "added" if added else "removed"
     actions = ("ticket.link",)

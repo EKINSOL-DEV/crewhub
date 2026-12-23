@@ -18,6 +18,8 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import role_asks
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
 from crewhub_loops.uploads import limits, store
@@ -390,7 +392,8 @@ class UploadService:
         row = self.get_visible(attachment_id, principal)
         if row.uploader_id != principal.id and not principal.is_admin:
             raise ApiError("forbidden", "Only the uploader or an admin can delete this")
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             if row.ticket_id is not None:  # a bound attachment is ticket content
                 archived = conn.execute(
                     "SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id"
@@ -407,6 +410,14 @@ class UploadService:
                 ).fetchone()
                 if archived is not None:
                     raise ApiError("project_archived", "This project is archived")
+            home = tx.query_one(  # none: a draft of the caller, or a file of a chat
+                "SELECT COALESCE(t.project_id, r.project_id) AS project_id FROM attachments a"
+                " LEFT JOIN tickets t ON t.id = a.ticket_id LEFT JOIN reports r"
+                " ON r.id = a.report_id WHERE a.id = ? AND a.deleted_at IS NULL",
+                (attachment_id,),
+            )
+            if home is not None and home["project_id"] is not None:
+                role_asks.ask(tx, principal.id, "attachment.delete", str(home["project_id"]))
             conn.execute(
                 "UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
                 (now_iso(), attachment_id),

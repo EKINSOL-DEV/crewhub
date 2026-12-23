@@ -14,7 +14,7 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, plugin_permissions, settings_store
+from crewhub_loops.domain import audit, plugin_permissions, role_asks, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -100,6 +100,7 @@ def set_enabled(
     *,
     revision: int,
     principal: Principal,
+    switch: bool = False,
 ) -> tuple[bool, int]:
     """A human admin switches `plugin_id` on or off for ONE project. Compare-and-swap on
     `revision` (0 for a
@@ -135,6 +136,8 @@ def set_enabled(
             conflict="The plugin was switched by someone else",
             before_write=review,
         )
+        if switch:  # by the one switch of a feature
+            role_asks.ask(tx, actor_id, "project.feature_switch", project_id)
         evidence: dict[str, Any] = {"plugin": plugin_id, "revision": new_revision}
         audit.record(
             tx,

@@ -24,4 +24,5 @@ domain/restriction.py::preview_conversion | _live_rows | shows what a conversion
 domain/restriction.py::preview_marking | _live_rows | shows what a marking ends, allows nothing
 domain/role_contents.py::decide_change | decide_by_roles | cuts a status rule to the ceilings, with the roles its caller hands it
 domain/status_rules.py::_require | decide_change | refuses a status change by the project's own rule, with the kinds and roles of the shared reader
+domain/role_asks.py::_answer | decide_by_roles | allows a write in a project, with the kinds and roles of the shared reader
 domain/project_access_preview.py::_ruled | decide_change | the owner's comparison, allows nothing

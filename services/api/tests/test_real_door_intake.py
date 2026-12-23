@@ -17,7 +17,7 @@ from crewhub_loops.domain import (
     restriction,
     write_journal,
 )
-from crewhub_loops.domain.agents import MEMBERS_REMOVE
+from crewhub_loops.domain.agents import MEMBERS_ADD, MEMBERS_REMOVE
 from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_standstill import Standstill
@@ -48,7 +48,7 @@ def _roads(routes: Any) -> set[tuple[str, str]]:
 ROADS = sorted(_roads(intake.router.routes) - {LIST})
 
 
-def _roles(real_door: Any, revision: int, *holders: str, **others: str) -> None:
+def _roles(real_door: Any, revision: int, *holders: str, **others: str | tuple[str, ...]) -> None:
     kind = "seed" if revision == 1 else "save"
     with write_tx(real_door.db) as tx:
         tx.execute(
@@ -57,11 +57,12 @@ def _roles(real_door: Any, revision: int, *holders: str, **others: str) -> None:
             (PROJECT, revision, "seed" if revision == 1 else f"op-{revision}", kind, OWNER_ID),
         )
         tx.execute("UPDATE project_roles SET to_rev=? WHERE to_rev IS NULL", (revision,))
-        for who, role in (dict.fromkeys(holders, "intake") | others).items():
-            tx.execute(
-                "INSERT INTO project_roles VALUES (?,?,?,'admin',?,NULL)",
-                (PROJECT, who, role, revision),
-            )
+        for who, held in (dict.fromkeys(holders, "intake") | others).items():
+            for role in (held,) if isinstance(held, str) else held:
+                tx.execute(
+                    "INSERT INTO project_roles VALUES (?,?,?,'admin',?,NULL)",
+                    (PROJECT, who, role, revision),
+                )
 
 
 def _project(real_door: Any) -> None:
@@ -323,7 +324,9 @@ def test_the_owner_hears_who_published_and_the_history_says_when(real_door: Any)
 
 @pytest.fixture
 def accepted(real_door: Any, person: Any, tess: Any) -> list[str]:
-    """Every read of an accepted ticket that gives what `rina` wrote or sent."""
+    """Every read of an accepted ticket that gives what `rina` wrote or sent. A triager accepts it;
+    to change the ticket afterwards takes a role that may do that."""
+    _roles(real_door, 4, "rina", tess=("triager", "contributor"))
     _send(person)
     [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
     judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
@@ -384,6 +387,13 @@ def test_what_a_write_answers_leaves_the_text_from_outside_out_for_such_a_progra
 ) -> None:
     """The write is done, so it is never refused: the program would do it again."""
     agent, ref = real_door.key("boss", "lead"), accepted[0]
+    with write_tx(real_door.db) as tx:  # a member that may change tickets here
+        tx.execute(
+            "INSERT INTO agent_projects (agent_id,project_id,added_by,added_at)"
+            " VALUES ('boss',?,?,'t')",
+            (PROJECT, OWNER_ID),
+        )
+        restriction.roles_given(tx, "boss", PROJECT, actor_id=OWNER_ID, action=MEMBERS_ADD)
     marks = {shows_outside.HEADER: "1"}
     made = {"project": "alpha", "title": "Ours", "kind": "task", "bodyMarkdown": "Our own"}
     own = _ok(tess, "POST", "/api/tickets", json=made)["ticket"]
@@ -766,6 +776,7 @@ def test_intake_off_gives_somebody_from_outside_nothing_any_more_also_with_a_bro
     real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Of a ticket that was accepted already: old links, files, the search, notices."""
+    _roles(real_door, 4, "rina", tess=("triager", "contributor"))  # so that tess may comment
     owner = _signed_in(real_door, OWNER_ID, "admin")
     file = _ok(person, "POST", f"{ROOT}/files", files={"file": ("w.txt", b"zebra", "text/plain")})
     ask = {"title": "zebra", "body": "zebra", "attachmentIds": [file["id"]]}
@@ -877,6 +888,7 @@ def _archived(_: Any, owner: Any) -> None:
 @pytest.fixture
 def seen(real_door: Any, person: Any, tess: Any) -> Any:
     """What `rina` reads of her accepted ticket: its words, a file and a comment on it, news."""
+    _roles(real_door, 4, "rina", tess=("triager", "contributor"))  # so that tess may comment
     owner = _signed_in(real_door, OWNER_ID, "admin")
     _send(person)
     [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]

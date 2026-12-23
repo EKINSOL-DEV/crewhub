@@ -116,3 +116,34 @@ def test_the_net_leaves_a_cli_error_as_it_was(
         == crewhub.EXIT_USAGE
     )
     assert capsys.readouterr() == ("", "crewhub: a plain refusal\n")
+
+
+def test_a_write_refused_because_the_roles_cannot_be_read_is_sent_once(
+    crewhub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server answered, so the command line says its sentence and does not try again (CL-853)."""
+    said = (
+        "The roles of this project cannot be read, so nothing was saved. Tell an admin of crewhub."
+    )
+    url, sent = "/api/tickets/X-1/comments", []
+
+    class Answer:
+        status = 503
+
+        def read(self, _: int) -> bytes:
+            return json.dumps({"error": {"code": "roles_unreadable", "message": said}}).encode()
+
+    class Line:
+        def request(self, method: str, path: str, **_: Any) -> None:
+            sent.append((method, path))
+
+        def getresponse(self) -> Answer:
+            return Answer()
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(crewhub, "api_connection", lambda _: Line())
+    monkeypatch.setattr(crewhub, "_sleep", lambda _: pytest.fail("it waits to try again"))
+    with pytest.raises(crewhub.CliError, match="Tell an admin of crewhub") as told:
+        crewhub.Api("worker", bearer=None).request("POST", url, {})
+    assert (told.value.status, sent) == (503, [("POST", url)])

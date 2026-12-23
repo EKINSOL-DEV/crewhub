@@ -151,7 +151,8 @@ ACTIONS: tuple[Action, ...] = (
         "YYYYY----",
         name="Make a ticket",
         more=True,
-        note="the new ticket may already wait on a person or carry the Ready label",
+        note="the new ticket may already have an assignee, stand in a milestone, wait on a person "
+        "or carry the Ready label",
     ),
     _a(
         "ticket.create_done",

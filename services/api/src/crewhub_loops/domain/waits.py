@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.projects import require_active_project
@@ -449,6 +450,7 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
+    role_asks.ask(tx, actor_id, "ticket.withdraw_wait", str(ticket["project_id"]))
     return clear_withdrawn(tx, ticket, actor_id, action="ticket.withdraw_wait")
 
 

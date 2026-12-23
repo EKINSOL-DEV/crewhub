@@ -897,6 +897,7 @@ def authorize_mutation(tx: Tx, authorization: Any, actor_id: str) -> dict[str, s
         raise ApiError("rate_limited", "Delegated write rate exceeded", status=429)
     consume(tx, grant)
     _attributions[tx] = grant
+    _confirmed[tx] = authorization
     from crewhub_loops.domain import audit
 
     audit.record(
@@ -937,6 +938,18 @@ def authorize_grant(
 
 # Transaction identity scopes attribution; weak keys disappear with the transaction.
 _attributions: WeakKeyDictionary[Tx, VerifiedDelegation] = WeakKeyDictionary()
+_confirmed: WeakKeyDictionary[Tx, PreparedWrite] = WeakKeyDictionary()
+
+
+def confirmed(tx: Tx, actor_id: str) -> PreparedWrite | None:
+    """The confirmed request that THIS transaction used up for this caller: its action, target and
+    content, each compared with the stored request right before (`authorize_mutation`). Still used
+    up now: a part of the transaction that was rolled back gave the request back."""
+    found = _confirmed.get(tx)
+    if found is None or found.principal.id != actor_id:
+        return None
+    used = "SELECT 1 FROM delegations WHERE id = ? AND consumed_at IS NOT NULL"
+    return found if tx.query_one(used, (found.delegation_id,)) else None
 
 
 def attribution(tx: Tx, actor_id: str) -> VerifiedDelegation | None:

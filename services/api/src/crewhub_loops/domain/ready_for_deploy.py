@@ -13,7 +13,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle
+from crewhub_loops.domain import lifecycle, role_asks
 from crewhub_loops.domain.common import Reader, is_project_lead, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
@@ -115,6 +115,7 @@ def set_ready(
             changed = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
         if not changed:
             return ticket
+        role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
         bookkeeping = Entry(
             "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )

@@ -25,7 +25,7 @@ from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
-from crewhub_loops.domain import audit, delegations, inventory, request_ends, restriction
+from crewhub_loops.domain import audit, delegations, inventory, request_ends, restriction, role_asks
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import (
     is_human_admin,
@@ -310,6 +310,7 @@ def set_membership(
         if (found is not None) == member:
             return False
         if member:
+            role_asks.ask(tx, actor_id, "project.members_add", project_id, thing=name)
             restriction.roles_settled(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
             tx.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
@@ -318,6 +319,7 @@ def set_membership(
             )
             restriction.roles_given(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
         else:
+            role_asks.ask(tx, actor_id, "project.members_remove", project_id, thing=name)
             tx.execute(
                 "DELETE FROM agent_projects WHERE agent_id = ? AND project_id = ?",
                 (name, project_id),

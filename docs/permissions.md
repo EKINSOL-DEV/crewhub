@@ -53,6 +53,13 @@ installation lead, a right to administer a project, and an admin role that is gi
 fault while access was taken away, an account can be left without roles it should still have: give it
 the membership, the lead or the admin role again.
 
+Once the project roles are on, being the lead of a project gives rights. The installation lead may
+then choose a lead only with the owner's click. crewhub names it apart when the new lead is itself,
+or an agent that it made, gave a key or asked crewhub to start; a renamed agent counts as one agent
+under all its names. An agent that the installation lead started by hand in a terminal, crewhub does
+not see. Nor one whose start somebody else had already asked for: crewhub then keeps that first
+request and notes nothing new. So this stops a mistake, not intent (`domain/lead_by_key.py`).
+
 ### Giving a role and taking it away
 
 A human admin does this in their own browser session. A key, a terminal login and an agent are
@@ -110,6 +117,9 @@ While the state is not `active`, roles allow and refuse nothing. The answers say
 
 A human admin decides this per project, in their own browser session. It hangs on being an admin of
 the installation, never on a role in the project, so nobody can shut themselves out.
+
+Marking a ticket as Ready for Deploy is locked: the roles that have it keep it, and no other role
+can get it.
 
 - `GET /api/projects/{slug}/access/contents` shows what every role contains here, what every status
   change needs, what is locked, and what is stored but unknown to this version. Its
@@ -231,7 +241,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 
 | Action | member | admin | agent | router | designated lead | operator | builder | reader | admin_key | service | intake_person | Scope | Status | Name | What |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Make a ticket | Create a ticket (any status but Done) (the new ticket may already wait on a person or carry the Ready label) |
+| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Make a ticket | Create a ticket (any status but Done) (the new ticket may already have an assignee, stand in a milestone, wait on a person or carry the Ready label) |
 | `ticket.create_done` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Make a ticket that is already done | Create a ticket already in Done (people only) |
 | `ticket.create_override_rules` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Set other rules on a new ticket | Override the project rules while creating a ticket (any person at creation; rides POST /api/tickets) |
 | `ticket.quick_ask` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Ask the project lead a quick question | Quick Ask: a Backlog question for the project lead (human-only route) |

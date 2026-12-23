@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import body_revisions, lifecycle, report_input, ticket_kind
+from crewhub_loops.domain import body_revisions, lifecycle, report_input, role_asks, ticket_kind
 from crewhub_loops.domain.archive import archive_ticket_tx, new_batch_id
 from crewhub_loops.domain.common import (
     Reader,
@@ -342,6 +342,7 @@ def patch_release(
             changed.append("requestedLeadId")
         if not changed:
             return release
+        role_asks.ask(tx, actor_id, "release.edit", str(release["project_id"]))
         new_revision = int(release["revision"]) + 1
         _bump(tx, release_id, new_revision, sets)
         fresh = get_release(tx, release_id)
@@ -472,6 +473,7 @@ def request_publish(
         carrier_id = str(release["ticket_id"])
         lead = load_party(tx, str(release["requested_lead_id"]))
         action = _decide(db, tx, release, release_facts(tx, release, "request"), new_work=True)
+        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,
@@ -500,6 +502,7 @@ def withdraw_publish_request(
             return release
         _cas(release, revision)
         _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
+        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
         withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)
 
@@ -638,6 +641,7 @@ def publish_release(
         facts = release_facts(tx, release, "publish", admin_force=party.kind == "user")
         # what a person asked for is work under way; a forced publication is new
         _decide(db, tx, release, facts, new_work=not _request_open(release))
+        role_asks.ask(tx, actor_id, "release.publish", str(release["project_id"]))
         now = now_iso()
         new_revision = int(release["revision"]) + 1
         sets: dict[str, object] = {
@@ -751,6 +755,7 @@ def record_tag(
             raise ApiError("conflict", "This release is already tagged with other values")
         _require_package(db, release)
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.tag", str(release["project_id"]))
         new_revision = int(release["revision"]) + 1
         now = now_iso()
         _bump(
@@ -822,6 +827,7 @@ def record_app_note(
             return release
         _require_package(db, release)
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.app_note", str(release["project_id"]))
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,

@@ -1,0 +1,277 @@
+"""CL-853: the one place where a write asks whether the project roles allow it.
+
+A writing function calls `ask` inside its own transaction, beside today's checks, which all stay.
+The position of the switch decides what an answer does:
+
+* off: nothing is read or judged;
+* `log`: the answer is remembered with the transaction (`answers`) and refuses nothing;
+* on: a no is refused, and so is every fault, with a sentence of its own. Nothing is saved then.
+
+A change that the owner confirmed (`delegations`) needs no role: the agent that carries it holds
+none and gets none. That covers exactly what was confirmed: the action of the fields that were
+asked, on the same thing, in the project where that thing stands now."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any, Literal
+from weakref import WeakKeyDictionary
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import permission_catalogue as catalogue
+from crewhub_loops.auth import permission_check
+from crewhub_loops.domain import delegations, held_roles, project_access
+from crewhub_loops.domain.tx import Tx
+
+log = logging.getLogger(__name__)
+
+SYSTEM = "system"  # what the server does itself asks nothing here: the act behind it was asked
+
+# A confirmed request (`delegated_write`) and the actions of a PROJECT that it does. Empty: no
+# project role decides about it, so there is nothing to skip.
+CONFIRMED: Mapping[str, tuple[str, ...]] = {
+    "projects.create": ("project.lead",),
+    "projects.patch": ("project.configure", "project.admin_fields", "project.lead"),
+    "projects.archive": (),
+    "projects.restore": (),
+    "features.set": ("project.features",),
+    "repos.create": ("project.repos",),
+    "repos.patch": ("project.repos",),
+    "repos.target": ("project.repo_admin",),
+    "repos.retire": ("project.repo_admin",),
+    "repos.unretire": ("project.repo_admin",),
+    "labels.create": ("project.labels",),
+    "labels.patch": ("project.labels",),
+    "labels.delete": ("project.labels",),
+    "milestones.create": ("milestone.admin",),
+    "milestones.patch": ("milestone.admin",),
+    "milestones.move": ("milestone.admin",),
+    "milestones.archive": ("milestone.admin",),
+    "milestones.restore": ("milestone.admin",),
+    "membership.set": ("project.members_add", "project.members_remove"),
+    "agents.create": (),
+    "agents.patch": (),
+    "rights.list": (),
+    "rights.grant": (),
+    "rights.revoke": (),
+}
+# The fields of a confirmed `projects.patch`: who confirmed a colour did not confirm a lead.
+PATCH_FIELDS: Mapping[str, str] = {
+    "name": "project.configure",
+    "description": "project.configure",
+    "color": "project.configure",
+    "icon": "project.configure",
+    "lead_id": "project.lead",
+    "key": "project.admin_fields",
+    "herdr_session": "project.admin_fields",
+    "root_folder": "project.admin_fields",
+    "extra_folders": "project.admin_fields",
+    "type": "project.admin_fields",
+    "release": "project.admin_fields",
+}
+_EMPTY_CLEARS = frozenset({"color", "icon", "herdr_session", "root_folder", "type"})
+_ABSENT = {"absent": True}  # how `delegated_write` stores a field that was not sent
+
+Why = Literal["role", "confirmed", "no role", "fault"]  # a fault is no answer, only its trace
+Apart = Literal[
+    "ready set", "ready taken", "lead: itself", "lead: its own", "lead: another", "lead: unreadable"
+]
+Bond = Literal["itself", "its own", "another", "unreadable"]  # of a new lead with who chose it
+
+
+@dataclass(frozen=True)
+class Answer:
+    action: str
+    project_id: str
+    kind: str
+    allowed: bool
+    why: Why
+    actor_id: str = ""
+    apart: Apart | None = None  # no question of this write: counted apart, never a refusal
+
+
+_answers: WeakKeyDictionary[Tx, list[Answer]] = WeakKeyDictionary()
+
+
+def answers(tx: Tx) -> tuple[Answer, ...]:
+    """What was asked in this transaction."""
+    return tuple(_answers.get(tx, ()))
+
+
+def _fields(payload: Mapping[str, Any]) -> frozenset[str]:
+    """The fields that a confirmed `projects.patch` changes: a new field that stands in no list
+    counts for nothing here."""
+    return frozenset(
+        f
+        for f in PATCH_FIELDS
+        if f in payload
+        and payload[f] != _ABSENT
+        and (payload[f] is not None or f in _EMPTY_CLEARS)
+        and not (f == "release" and not payload[f])
+    )
+
+
+def _asked(action: str, payload: Mapping[str, Any]) -> frozenset[str]:
+    """The actions of the content that the owner saw."""
+    if action == "projects.patch":
+        return frozenset(PATCH_FIELDS[f] for f in _fields(payload))
+    if action == "membership.set":
+        member = payload.get("member")
+        return frozenset({"project.members_add" if member is True else "project.members_remove"})
+    if action == "projects.create" and not payload.get("lead_id"):
+        return frozenset()
+    return frozenset(CONFIRMED.get(action, ()))
+
+
+def _place(
+    tx: Tx, action: str, target: str, payload: Mapping[str, Any]
+) -> tuple[str | None, str | None]:
+    """(project id, the thing in it) of a confirmed request, from the rows as they stand now. The
+    thing is None when the request is about the project itself or makes something new."""
+    family = action.partition(".")[0]
+    slug: object = target
+    thing = None
+    if action in ("repos.patch", "repos.retire", "repos.unretire"):
+        row = tx.query_one("SELECT id, project_id FROM project_repos WHERE id = ?", (target,))
+        return (None, None) if row is None else (row["project_id"], row["id"])
+    if action in ("labels.patch", "labels.delete"):
+        row = tx.query_one("SELECT id, project_id FROM labels WHERE id = ?", (target,))
+        return (None, None) if row is None else (row["project_id"], row["id"])
+    if family == "milestones" and action != "milestones.create":
+        from crewhub_loops.domain.milestones import get_milestone  # noqa: PLC0415 - import cycle
+
+        row = get_milestone(tx, target)
+        return row["project_id"], row["id"]
+    if family == "labels":
+        slug = payload.get("project_slug")  # none: a label for all projects
+    elif family == "membership":
+        slug, thing = payload.get("slug"), target
+    row = tx.query_one("SELECT id FROM projects WHERE slug = ?", (slug,))
+    return (None, None) if row is None else (row["id"], thing)
+
+
+def _confirmed(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> bool:
+    found = delegations.confirmed(tx, actor_id)
+    if found is None or action_id not in CONFIRMED.get(found.action, ()):
+        return False
+    if action_id not in _asked(found.action, found.payload):
+        return False
+    return _place(tx, found.action, found.target_id, found.payload) == (project_id, thing)
+
+
+def _by_the_owner(
+    tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None
+) -> Answer | None:
+    if not _confirmed(tx, actor_id, action_id, project_id, thing):
+        return None
+    return Answer(action_id, project_id, "admin_key", True, "confirmed")
+
+
+def _answer(tx: Tx, actor_id: str, action_id: str, project_id: str) -> Answer:
+    """From the account's standing and its roles, and nothing else."""
+    kinds = held_roles.kinds(tx, actor_id, project_id)
+    said = permission_check.decide_by_roles(  # it reads the roles only when the answer needs one
+        action_id, kinds, lambda _: held_roles.roles_or_fault(tx, actor_id, project_id)
+    )
+    # an admin key may do these things for one reason only: the owner confirmed them
+    allowed = said.outcome != "deny" and kinds != ("admin_key",)
+    return Answer(action_id, project_id, said.kind, allowed, "role" if allowed else "no role")
+
+
+def note_ready_label(tx: Tx, actor_id: str, project_id: str, *, on: bool) -> None:
+    """The Ready for Deploy label was set (`on`) or taken away by an ordinary edit of the labels or
+    with a new ticket. That asks for the labels, like any other label. On `log` it is remembered
+    apart, with who did it and whether the button would have let them; it never refuses."""
+    if actor_id == SYSTEM or project_access.position(tx) != "log":
+        return
+    _apart(tx, actor_id, "ticket.mark_ready", project_id, "ready set" if on else "ready taken")
+
+
+def note_lead(tx: Tx, actor_id: str, project_id: str, whose: Bond) -> None:
+    """The installation lead chose a project's lead without a click (`lead_by_key`). On `log` it is
+    remembered apart, with who did it and what the new lead is to them; it never refuses."""
+    if project_access.position(tx) != "log":
+        return
+    apart: dict[str, Apart] = {
+        "itself": "lead: itself",
+        "its own": "lead: its own",
+        "another": "lead: another",
+        "unreadable": "lead: unreadable",
+    }
+    _apart(tx, actor_id, "project.lead", project_id, apart[whose])
+
+
+def _apart(tx: Tx, actor_id: str, action_id: str, project_id: str, apart: Apart) -> None:
+    answer = _logged(tx, actor_id, action_id, project_id, None)
+    _answers.setdefault(tx, []).append(replace(answer, apart=apart))
+
+
+def _logged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+    """The answer on `log`: a fault is noted. Only when SQLite ended the transaction is it raised:
+    a caller that went on would write outside it."""
+    try:
+        return _judged(tx, actor_id, action_id, project_id, thing)
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("The roles could not be asked about %s", action_id)
+        return Answer(action_id, project_id, "?", False, "fault", actor_id)
+
+
+def _enforced(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+    """The answer when the roles are on. A fault while the standing or the roles are read refuses
+    the write with a sentence of its own, also when SQLite ended the transaction: this raises, so
+    nobody goes on outside it. The log keeps the cause and the answer does not. Any other fault is
+    not about the roles and is not called so."""
+    _of_a_project(action_id)
+    answer = _by_the_owner(tx, actor_id, action_id, project_id, thing)
+    if answer is None:
+        try:
+            answer = _answer(tx, actor_id, action_id, project_id)
+        except Exception as fault:
+            log.exception("The roles could not be asked about %s", action_id)
+            raise ApiError(
+                "roles_unreadable",
+                "The roles of this project cannot be read, so nothing was saved."
+                " Tell an admin of crewhub.",
+            ) from fault
+    return replace(answer, actor_id=actor_id)
+
+
+def _of_a_project(action_id: str) -> None:
+    if catalogue.action(action_id).scope != "project":
+        raise ValueError(f"{action_id} is no action of a project")
+
+
+def _judged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+    _of_a_project(action_id)
+    answer = _by_the_owner(tx, actor_id, action_id, project_id, thing) or _answer(
+        tx, actor_id, action_id, project_id
+    )
+    return replace(answer, actor_id=actor_id)
+
+
+def ask(
+    tx: Tx, actor_id: str, action_id: str, project_id: str, *, thing: str | None = None
+) -> None:
+    """May this account do this in this project? `thing` is the id of the label, repository,
+    milestone or member that it is about; none for the project itself or for something new. Ask
+    BEFORE the change, while the rows still say where the thing stands."""
+    if actor_id == SYSTEM:
+        return
+    position = project_access.position(tx)
+    if position == "off":
+        return
+    judge = _enforced if position == "on" else _logged
+    answer = judge(tx, actor_id, action_id, project_id, thing)
+    _answers.setdefault(tx, []).append(answer)
+    if position == "on" and not answer.allowed:
+        words = catalogue.action(action_id).name
+        raise ApiError(
+            "forbidden",
+            f"Your roles in this project do not allow this: {words[:1].lower()}{words[1:]}."
+            " An admin of the project can change your roles.",
+            {"reason": "no_role", "action": action_id},
+        )

@@ -28,26 +28,28 @@ def system_of(feature_id: str, installed: Container[str]) -> str | None:
 
 
 def _features(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-    feature_service.set_feature(
-        app.db,
-        app.bus,
-        slug,
-        key,
-        enabled,
-        revision=revision,
-        actor_id=w["principal"].id,
-        authorization=w["principal"],
-        owner_user_id=app.settings.owner_user_id,
+    feature_service.switch_feature(
+        app.db, app.bus, slug, key, enabled, revision=revision, principal=w["principal"]
     )
 
 
 def _plugins(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-    plugin_service.set_enabled(app, slug, key, enabled, revision=revision, principal=w["principal"])
+    plugin_service.set_enabled(
+        app, slug, key, enabled, revision=revision, principal=w["principal"], switch=True
+    )
 
 
 def _settings_of(put: Callable[..., Any]) -> Callable[..., None]:
     def adapter(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-        put(app.db, app.bus, principal=w["principal"], slug=slug, enabled=enabled, version=revision)
+        put(
+            app.db,
+            app.bus,
+            principal=w["principal"],
+            slug=slug,
+            enabled=enabled,
+            version=revision,
+            switch=True,
+        )
 
     return adapter
 

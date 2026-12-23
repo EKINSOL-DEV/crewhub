@@ -29,6 +29,7 @@ from crewhub_loops.domain.common import Reader
 
 State = Literal["unseeded", "seeded", "active"]
 STATES: tuple[State, ...] = ("unseeded", "seeded", "active")
+Position = Literal["off", "log", "on"]
 ENFORCED_KEY = "roles_enforced"  # the installation switch S6 adds (a `global_features` row)
 
 
@@ -62,6 +63,21 @@ def access_state(reader: Reader) -> State:
     except ValueError:
         on = False
     return "active" if on else "seeded"
+
+
+def position(reader: Reader) -> Position:
+    """Where the switch of the roles stands. `log` judges and refuses nothing: for `access_state`,
+    and for an older version, it is the same as off. So is every value that is not known here."""
+    row = reader.query_one(
+        "SELECT value FROM global_features WHERE key = ?"
+        " AND EXISTS (SELECT 1 FROM project_access_seed)",
+        (ENFORCED_KEY,),
+    )
+    try:
+        value = None if row is None else json.loads(str(row["value"]))
+    except ValueError:
+        value = None
+    return "on" if value is True else "log" if value == "log" else "off"
 
 
 def no_first_version(slug: str) -> ApiError:

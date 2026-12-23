@@ -210,6 +210,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "ticket_required": 403,
     "too_many_streams": 429,
     "unavailable": 503,
+    "roles_unreadable": 503,  # CL-853: the roles are on and cannot be read; nothing was saved
     "use_trust": 409,
     "view_closed": 410,
 }

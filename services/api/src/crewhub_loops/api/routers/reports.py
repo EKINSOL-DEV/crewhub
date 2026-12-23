@@ -50,11 +50,13 @@ from crewhub_loops.domain import (
     audit,
     report_archive,
     report_export,
+    role_asks,
     scheduled_tasks,
 )
 from crewhub_loops.domain import reports as report_service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.features import REPORT_RETENTION_DEFAULT
+from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
 from crewhub_loops.richtext.profiles import REPORT, REPORT_COMMENT
@@ -270,6 +272,8 @@ def export_reports(
         )
         try:
             with write_tx(state.db, state.bus) as tx:
+                project_id = str(get_project(tx, slug)["id"])
+                role_asks.ask(tx, principal.id, "project.reports_export", project_id)
                 audit.record(
                     tx,
                     actor_id=principal.id,

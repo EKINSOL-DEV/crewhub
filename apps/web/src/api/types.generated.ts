@@ -284,6 +284,7 @@ export type ApiErrorCode =
   | 'ticket_required'
   | 'too_many_streams'
   | 'unavailable'
+  | 'roles_unreadable'
   | 'use_trust'
   | 'view_closed'
 

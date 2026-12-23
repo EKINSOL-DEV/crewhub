@@ -18,6 +18,7 @@ from crewhub_loops.domain import (
     automation_decider,
     automation_run,
     automations,
+    role_asks,
 )
 from crewhub_loops.domain import automation_recovery_store as store
 from crewhub_loops.domain import automation_replay as replay
@@ -155,6 +156,7 @@ def dismiss(
         found = store.records(tx, str(project["id"]), missed_by=store.cutoff(), sequence=sequence)
         if not found:
             raise ApiError("not_found", "Missed event not found")
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         store.dismiss(tx, found[0], principal.id)
         audit.record(
             tx,

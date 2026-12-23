@@ -33,7 +33,7 @@ from crewhub_loops.contracts.deploys import (
     PressRequest,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, lifecycle, outside
+from crewhub_loops.domain import audit, lifecycle, outside, role_asks
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import Reader, principal_ref
@@ -249,6 +249,7 @@ def request_deploy(
                 "Other tickets are ready for deploy now: look at them, then press again",
                 status=409,
             )
+        role_asks.ask(tx, actor_id, "deploy.manage", str(project["id"]))
         ident = new_id(PREFIXES["deploy"])
         now = now_iso()
         try:
@@ -565,6 +566,7 @@ def cancel_deploy(
                 "deploy_cancelling": "Already cancelling: waiting for the operator to stop",
             },
         )
+        role_asks.ask(tx, actor_id, "deploy.manage", str(row["project_id"]))
         if code == "cancelled":  # nobody has taken it
             tx.execute(
                 "UPDATE deploys SET state = 'cancelled', outcome = 'cancelled', finished_at = ?,"
@@ -620,6 +622,7 @@ def force_release_deploy(
                 "The operator reported within its lease: ask it to stop (cancel) instead",
                 status=409,
             )
+        role_asks.ask(tx, actor_id, "deploy.manage", str(row["project_id"]))
         tx.execute(
             "UPDATE deploys SET state = 'cancelled', outcome = 'released', report = ?,"
             " finished_at = ?, lease_expires_at = NULL, revision = revision + 1 WHERE id = ?",

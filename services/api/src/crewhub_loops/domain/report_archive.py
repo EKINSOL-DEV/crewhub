@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, role_asks
 from crewhub_loops.domain.archive import new_batch_id
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.features import REPORT_RETENTION_DAYS, feature_value
@@ -94,6 +94,7 @@ def archive_report(
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
         if _archive_tx(tx, report, actor_id, None):
+            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
             audit.record(
                 tx,
                 actor_id=actor_id,
@@ -113,6 +114,7 @@ def restore_report(
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
         if _restore_tx(tx, report, actor_id):
+            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
             audit.record(
                 tx,
                 actor_id=actor_id,
@@ -193,6 +195,7 @@ def archive_older(
         project = get_project(tx, slug)
         require_active_project(tx, str(project["id"]))
         rows = _matching(tx, str(project["id"]), _older_than(older_than_days), source, BATCH_MAX)
+        role_asks.ask(tx, actor_id, "project.reports_bulk", str(project["id"]))
         batch = new_batch_id()
         count, changed, added = 0, [], []
         for r in rows:
@@ -237,6 +240,7 @@ def restore_batch(
         count = sum(1 for r in rows if _restore_tx(tx, r, actor_id))
         if not rows:
             raise ApiError("not_found", "No archived reports in that batch")
+        role_asks.ask(tx, actor_id, "project.reports_bulk", str(project["id"]))
         audit.record(
             tx,
             actor_id=actor_id,

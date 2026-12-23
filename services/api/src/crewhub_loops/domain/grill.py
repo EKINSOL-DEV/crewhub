@@ -19,7 +19,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comments, waits
+from crewhub_loops.domain import comments, role_asks, waits
 from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import (
     CheckTyped,
@@ -167,6 +167,7 @@ def post_questions(
             )
         _require_open(ticket)
         person = waits.card_addressee(tx, ticket, addressee)
+        role_asks.ask(tx, actor_id, "card.ask", str(ticket["project_id"]))
         last = tx.query_one(
             "SELECT COALESCE(MAX(position), 0) AS n, COALESCE(MAX(round), 0) AS r"
             " FROM ticket_grill WHERE ticket_id = ?",
@@ -302,6 +303,7 @@ def answer(
             raise ApiError(
                 "validation_error", "The answer is too long", {"field": "body", "max": ANSWER_MAX}
             )
+        role_asks.ask(tx, actor_id, "card.answer", str(ticket["project_id"]))
         if row["answer_comment_id"] is None or tx.query_one(
             "SELECT 1 FROM comments WHERE id = ? AND deleted_at IS NOT NULL",
             (row["answer_comment_id"],),
@@ -351,6 +353,7 @@ def send(db: Database, bus: Bus | None, ref: str, *, actor_id: str) -> dict[str,
         _require_open(ticket)
         if not read(tx, ref)["unsent"]:
             raise ApiError("conflict", "There is no answer to send", status=409)
+        role_asks.ask(tx, actor_id, "card.answer", str(ticket["project_id"]))
         _send(tx, ticket, actor_id)
         return read(tx, ref)
 
@@ -406,6 +409,7 @@ def withdraw_round(
         open_rows = [r for r in rows if r["sent_at"] is None and r["withdrawn_at"] is None]
         if not open_rows:
             raise ApiError("conflict", f"Nothing of round {round_no} is open any more", status=409)
+        role_asks.ask(tx, actor_id, "card.withdraw", str(ticket["project_id"]))
         now = now_iso()
         for r in open_rows:
             tx.execute(

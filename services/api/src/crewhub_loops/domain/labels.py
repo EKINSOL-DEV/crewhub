@@ -9,7 +9,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.auth.permission_transitions import EDGE_TABLE, READY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, request_ends
+from crewhub_loops.domain import delegations, request_ends, role_asks
 from crewhub_loops.domain.common import Reader, strip_control
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -279,6 +279,8 @@ def create_label_admin(
             )
         except sqlite3.IntegrityError:
             raise ApiError("exists", "A label with this name already exists") from None
+        if project_id is not None:  # a label for all projects belongs to none
+            role_asks.ask(tx, actor_id, "project.labels", project_id)
         delegations.emit(
             tx,
             "label.created",
@@ -341,6 +343,8 @@ def update_label(
             )
         except sqlite3.IntegrityError:
             raise ApiError("exists", "A label with this name already exists") from None
+        if project_id is not None:
+            role_asks.ask(tx, actor_id, "project.labels", project_id, thing=label_id)
         delegations.emit(
             tx,
             "label.updated",
@@ -384,6 +388,8 @@ def delete_label(
         used = label_usage(tx, [label_id]).get(label_id, 0)
         if used:
             raise ApiError("label_in_use", "This label is on tickets", {"count": used})
+        if project_id is not None:
+            role_asks.ask(tx, actor_id, "project.labels", project_id, thing=label_id)
         tx.execute("DELETE FROM labels WHERE id = ?", (label_id,))
         request_ends.name_removed(tx, "label", project_id, str(label["name"]))
         delegations.emit(

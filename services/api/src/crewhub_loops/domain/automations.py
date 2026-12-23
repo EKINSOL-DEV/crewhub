@@ -28,7 +28,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, removed_agents, waits
+from crewhub_loops.domain import audit, removed_agents, role_asks, waits
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.labels import RESERVED_LABELS as LABELS_RESERVED
 from crewhub_loops.domain.projects import require_active_project
@@ -1148,6 +1148,7 @@ def create_automation(
         checked = validate(tx, project, raw, skills_dir)
         if checked.problems:
             raise refusal(checked.problems)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         return insert_checked(tx, principal, project, slug, checked.body)
 
 
@@ -1219,6 +1220,7 @@ def update_automation(
             raise _stale(old)
         before = _body_of(old)
         if _only_off(before, raw):  # it stops something, so it is never refused
+            role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
             tx.execute(
                 "UPDATE automations SET state = 'off', version = version + 1, updated_by = ?,"
                 " updated_at = ? WHERE id = ?",
@@ -1228,6 +1230,7 @@ def update_automation(
             checked = validate(tx, project, raw, skills_dir, editing=automation_id)
             if checked.problems:
                 raise refusal(checked.problems)
+            role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
             body = checked.body
             tx.execute(
                 "UPDATE automations SET name = ?, position = ?, state = ?, when_type = ?,"
@@ -1290,6 +1293,7 @@ def delete_automation(
         old = _live(tx, str(project["id"]), automation_id)
         if old["version"] != version:
             raise _stale(old)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         now = now_iso()
         tx.execute(
             "UPDATE automations SET deleted_at = ?, version = version + 1, updated_by = ?,"
@@ -1364,7 +1368,14 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
 
 
 def put_settings(
-    db: Database, bus: Bus | None, *, principal: Principal, slug: str, enabled: bool, version: int
+    db: Database,
+    bus: Bus | None,
+    *,
+    principal: Principal,
+    slug: str,
+    enabled: bool,
+    version: int,
+    switch: bool = False,
 ) -> dict[str, Any]:
     """The per-project switch: CAS on `version` (0 = no row yet). Turning it on runs nothing."""
     _require_admin(principal)
@@ -1378,6 +1389,10 @@ def put_settings(
                 "The switch changed since it was loaded",
                 {"currentVersion": current["version"]},
             )
+        if switch:  # by the one switch of a feature
+            role_asks.ask(tx, principal.id, "project.feature_switch", str(project["id"]))
+        else:
+            role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         now = now_iso()
         if current["version"] == 0:
             tx.execute(
@@ -2248,6 +2263,7 @@ def propose(
                 )
         if problems:
             raise refusal(problems)
+        role_asks.ask(tx, principal.id, "automation.propose", project_id)
         automation_id = new_id(PREFIXES["automation"])
         now = now_iso()
         tx.execute(
@@ -2318,6 +2334,7 @@ def open_proposal(
         project = get_project(tx, slug)
         require_active_project(tx, str(project["id"]))
         old = _proposal(tx, str(project["id"]), proposal_id, version)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         before = view(old, slug)
         position = _next_position(tx, str(project["id"]), moment_of(_body_of(old)["when"]))
         tx.execute(
@@ -2358,6 +2375,7 @@ def decline_proposal(
         project = get_project(tx, slug)
         require_active_project(tx, str(project["id"]))
         old = _proposal(tx, str(project["id"]), proposal_id, version)
+        role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
         before = view(old, slug)
         tx.execute(
             "UPDATE automations SET state = 'declined', version = version + 1, updated_by = ?,"

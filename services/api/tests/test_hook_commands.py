@@ -10,7 +10,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
-from crewhub_loops.domain import boundary_list
+from crewhub_loops.domain import boundary_list, held_roles, project_access
 from crewhub_loops.domain.features import get_global_feature, set_global_feature
 from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
@@ -219,6 +219,22 @@ def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
         )
     texts = [r["body_text"] for r in project_db.query("SELECT body_text FROM comments")]
     assert sorted(texts) == ["a lead", "a person", "hello"]  # every refusal left nothing behind
+
+
+def test_a_comment_of_a_plugin_asks_the_roles_of_who_acts(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853: through the command of a feature."""
+    d = dispatcher(Registration("aa", commands=("comment.create",)))
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ())
+    with write_tx(project_db, None) as tx:
+        key = create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")["key"]
+        monkeypatch.setattr(project_access, "position", lambda _: "on")
+        with pytest.raises(ApiError) as refused:
+            unit(d, tx, "aa").commands("aa", LEADER, PROJECT).execute(
+                "comment.create", ref=key, text="hello"
+            )
+        assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
 
 
 def test_host_task_ask_keeps_its_own_refusals_and_a_refusal_leaves_nothing(

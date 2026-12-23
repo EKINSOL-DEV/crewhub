@@ -92,6 +92,7 @@ export const USES_SERVER_SENTENCE = [
   "ticket_required",
   "too_many_streams",
   "unavailable",
+  "roles_unreadable", // CL-853: the roles are on and cannot be read
   "use_trust",
   "view_closed",
 ] as const satisfies readonly ApiErrorCode[];

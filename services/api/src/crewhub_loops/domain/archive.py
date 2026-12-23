@@ -16,7 +16,7 @@ from typing import Literal, get_args
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import table_sort
+from crewhub_loops.domain import role_asks, table_sort
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.board import DONE_WINDOW_DAYS
 from crewhub_loops.domain.common import (
@@ -315,6 +315,7 @@ def archive_done(
                 "The done tickets changed since you looked",
                 {"changed": changed, "count": current.count, "olderCount": current.older_count},
             )
+        role_asks.ask(tx, actor_id, "ticket.archive", str(project["id"]))
         batch_id = new_batch_id()
         for tid, _ in snapshot:
             archive_ticket_tx(
@@ -344,6 +345,7 @@ def archive_one(
         )
         if eligible is None:
             raise ApiError("conflict", "Only a Done ticket that is not archived can be archived")
+        role_asks.ask(tx, actor_id, "ticket.archive", str(ticket["project_id"]))
         archive_ticket_tx(tx, ticket, actor_id, reason="single")
         return get_ticket(tx, str(ticket["id"]))
 
@@ -373,6 +375,7 @@ def unarchive(
                     f"{parent['key']} is archived: unarchive it first",
                     {"parentKey": parent["key"]},
                 )
+        role_asks.ask(tx, actor_id, "ticket.unarchive", str(ticket["project_id"]))
         ticket_id = str(ticket["id"])
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()

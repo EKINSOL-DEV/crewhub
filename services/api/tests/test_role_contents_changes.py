@@ -80,7 +80,7 @@ def test_a_save_does_what_was_shown_and_the_history_says_who_why_and_what(db: Da
     with db.reading() as window:
         held = {r.id: r.actions for r in held_roles(window, "sam", "pr_1")}
         page = role_changes.overview(window, "alpha", actor=ADA, owner_user_id="ada")
-    assert held["reviewer"] == {"ticket.close"}
+    assert held["reviewer"] == {"ticket.close", "ticket.mark_ready"}
     entry = page["history"][0]
     assert (entry["kind"], entry["savedBy"], entry["note"]) == (
         "definition", "boss", "Less for reviewers",
@@ -185,9 +185,9 @@ def test_own_then_standard_then_own_again_with_the_same_action(db: Database) -> 
     save(db, SMALL)
     save(db, {"reviewer": ["ticket.close", "ticket.reopen"]})
     save(db, {"reviewer": []})
-    assert reviewer(db) == frozenset()
+    assert reviewer(db) == {"ticket.mark_ready"}
     save(db, SMALL)
-    assert reviewer(db) == {"ticket.close"}
+    assert reviewer(db) == {"ticket.close", "ticket.mark_ready"}
 
 
 def test_actions_that_a_fault_left_behind_never_stop_a_save_with_a_database_error(
@@ -213,7 +213,7 @@ def test_actions_that_a_fault_left_behind_never_stop_a_save_with_a_database_erro
     with db.write() as conn:
         conn.execute("DROP TRIGGER no")
     save(db, SMALL)
-    assert reviewer(db) == {"ticket.close"}
+    assert reviewer(db) == {"ticket.close", "ticket.mark_ready"}
 
 
 def test_no_contents_shut_out_an_admin_or_the_owner(db: Database) -> None:  # noqa: F811

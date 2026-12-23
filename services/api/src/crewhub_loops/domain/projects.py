@@ -10,7 +10,7 @@ from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, delivery_wait, request_ends
+from crewhub_loops.domain import delegations, delivery_wait, request_ends, role_asks
 from crewhub_loops.domain.common import (
     Reader,
     get_principal,
@@ -311,7 +311,7 @@ def create_project(
     checked like the PATCH checks it and stored in the same transaction as the project."""
     validate_slug(slug)
     with write_tx(db, bus, after_commit=after_commit) as tx:
-        create_project_tx(
+        project_id = create_project_tx(
             tx,
             slug=slug,
             key=key,
@@ -332,6 +332,8 @@ def create_project(
             start_from=start_from,
             action=CREATE_ARCHIVE,
         )
+        if actor_id is not None:  # now that the project is there: a new one always has a lead
+            role_asks.ask(tx, actor_id, "project.lead", project_id)
     return get_project(db, slug)
 
 
@@ -500,6 +502,24 @@ def update_project(
     return get_project(db, slug)
 
 
+def _ask_update(
+    tx: Tx, actor_id: str, project_id: str, sets: dict[str, Any], *, release: bool, door: bool
+) -> None:
+    """The roles, for the fields that really change."""
+    fields = {f for f in sets if f not in RELEASE_COLUMNS} | ({"release"} if release else set())
+    actions = {role_asks.PATCH_FIELDS[f] for f in fields}
+    if "project.configure" in actions:
+        role_asks.ask(tx, actor_id, "project.configure", project_id)
+    if "project.admin_fields" in actions:
+        role_asks.ask(tx, actor_id, "project.admin_fields", project_id)
+    if "project.lead" in actions:
+        if door:
+            from crewhub_loops.domain import lead_by_key
+
+            lead_by_key.choose(tx, actor_id, str(sets["lead_id"]), project_id)
+        role_asks.ask(tx, actor_id, "project.lead", project_id)
+
+
 def apply_project_update(
     tx: Tx,
     slug: str,
@@ -582,6 +602,8 @@ def apply_project_update(
     marks_seed = bool(release)
     if not sets and not marks_seed:
         return False
+    if actor_id is not None:
+        _ask_update(tx, actor_id, str(row["id"]), sets, release=marks_seed, door=door)
     from crewhub_loops.domain import restriction  # it reaches this module again
 
     now = now_iso()

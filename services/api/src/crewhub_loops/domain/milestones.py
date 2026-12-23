@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, lifecycle, request_ends, schedule
+from crewhub_loops.domain import delegations, lifecycle, request_ends, role_asks, schedule
 from crewhub_loops.domain.common import (
     Reader,
     decode_cursor,
@@ -247,6 +247,7 @@ def create_milestone(
         require_active_project(tx, project_id)
         _require_owner(tx, owner_id)
         lifecycle.require_started(db, "milestones")
+        role_asks.ask(tx, actor_id, "milestone.admin", project_id)
         number = int(project["next_milestone_number"])
         tx.execute(
             "UPDATE projects SET next_milestone_number = ? WHERE id = ?", (number + 1, project_id)
@@ -283,6 +284,10 @@ def create_milestone(
         row = get_milestone(tx, milestone_id)
         _emit(tx, "milestone.created", row, actor_id, milestone_key(str(project["key"]), number))
     return row
+
+
+def _ask_admin(tx: Tx, actor_id: str, row: sqlite3.Row) -> None:
+    role_asks.ask(tx, actor_id, "milestone.admin", str(row["project_id"]), thing=str(row["id"]))
 
 
 def change_choices(current: str, wanted: str | None, *, edits: bool) -> lifecycle.Choices:
@@ -386,6 +391,7 @@ def patch_milestone(
                 sets["completed_at"] = None
         if not sets:
             return row
+        _ask_admin(tx, actor_id, row)
         sets["revision"] = int(row["revision"]) + 1
         sets["updated_at"] = moment
         assignments = ", ".join(f"{column} = ?" for column in sets)
@@ -451,6 +457,7 @@ def move_milestone(
         ids = [str(r["id"]) for r in others]
         if after_id is not None and after_id not in ids:
             raise ApiError("bad_anchor", "afterId is not another milestone of this project")
+        _ask_admin(tx, actor_id, row)
         if after_id is None:
             position = float(others[0]["position"]) - POSITION_GAP if others else POSITION_GAP
         else:
@@ -528,6 +535,7 @@ def archive_milestone(
         _open_for_write(tx, row, revision)
         if row["state"] not in _CLOSED:
             raise ApiError("milestone_open", "Only a done or cancelled milestone can be archived")
+        _ask_admin(tx, actor_id, row)
         now = now_iso()
         tx.execute(
             "UPDATE milestones SET archived_at = ?, archived_by = ?, revision = revision + 1,"
@@ -567,6 +575,7 @@ def restore_milestone(
             raise revision_conflict("milestone", int(row["revision"]))
         if row["archived_at"] is None:
             raise ApiError("conflict", "This milestone is not archived")
+        _ask_admin(tx, actor_id, row)
         tx.execute(
             "UPDATE milestones SET archived_at = NULL, archived_by = NULL, revision = revision + 1,"
             " updated_at = ? WHERE id = ?",
@@ -607,6 +616,7 @@ def delete_milestone(
                 "milestone_has_history",
                 "This milestone has history: cancel it and archive it instead",
             )
+        role_asks.ask(tx, actor_id, "milestone.delete", str(row["project_id"]))
         key = _key_of(tx, row)
         tx.execute("DELETE FROM milestone_progress_days WHERE milestone_id = ?", (mid,))
         tx.execute("DELETE FROM milestones WHERE id = ?", (mid,))

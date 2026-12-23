@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from crewhub_loops.auth import caller
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_check import caller_kinds
 from crewhub_loops.auth.permission_roles import INTAKE, LEAD_TRIAGE, ROLES, Role
@@ -178,17 +179,33 @@ def _held(reader: Reader, principal_id: str, project_id: str) -> tuple[Role, ...
     return tuple(r for r in role_contents.in_project(reader, project_id).values() if r.id in held)
 
 
+def kinds(tx: Tx, principal_id: str, project_id: str) -> tuple[str, ...]:
+    """What the account is in this project. Nothing at all for an account that is none, or that is
+    off: an admin needs no role, so no roles alone would not stop one. An agent that came in with
+    its admin key is that key."""
+    found = _standing(tx, principal_id, project_id)
+    if found is None or not found[0].enabled:
+        return ()
+    if caller.by_admin_key(principal_id):
+        return ("admin_key",)
+    return caller_kinds(found[0].principal, designated_lead=found[1])
+
+
+def roles_or_fault(tx: Tx, principal_id: str, project_id: str) -> tuple[Role, ...]:
+    """`held_roles`, for whoever may not take roles that cannot be read for a no: the fault is
+    raised. Ask it only when the answer needs a role."""
+    return _held(tx, principal_id, project_id)
+
+
 def kinds_and_roles(
     tx: Tx, principal_id: str, project_id: str
 ) -> tuple[tuple[str, ...], tuple[Role, ...]]:
     """What the account is here and the roles it may use, from the same transaction, for a check
-    that is about agents too: is it the lead HERE? Nothing at all for an account that is none."""
-    found = _standing(tx, principal_id, project_id)
-    if found is None:
-        return (), ()
-    standing, leads = found
-    kinds = caller_kinds(standing.principal, designated_lead=leads)
-    return kinds, held_roles(tx, principal_id, project_id)
+    that is about agents too: is it the lead HERE? A key holds no role."""
+    what = kinds(tx, principal_id, project_id)
+    if what in ((), ("admin_key",)):
+        return what, ()
+    return what, held_roles(tx, principal_id, project_id)
 
 
 def _ended(tx: Tx) -> bool:
