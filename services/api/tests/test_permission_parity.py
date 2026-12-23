@@ -4622,6 +4622,7 @@ BY_ROLES = frozenset(
         "intake.classify",
         "intake.ask",
         "intake.escalate",
+        "intake.erase",
     }
 )
 

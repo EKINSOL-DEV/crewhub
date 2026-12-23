@@ -6,6 +6,7 @@ import { ConfirmRow, useConfirm } from "../components/settings/confirm";
 import { Time } from "../components/Time";
 import { useT } from "../i18n";
 import { IntakeAccess } from "./Directory";
+import { Erase, ErasedText, Gone } from "./Erase";
 import { FileLinks, useAttach } from "./Files";
 import type { Work } from "./Intake";
 import { Text, Unseen, WholeText } from "./Whole";
@@ -13,7 +14,7 @@ import { Text, Unseen, WholeText } from "./Whole";
 export function Messages({ rows }: { rows: IntakeMessageOut[] }) {
   return rows.map((row) => (
     <div key={row.revision} className="intake-line">
-      <strong>{row.author}</strong><p className="intake-message"><Text>{row.body}</Text></p>
+      <strong>{row.author}</strong>{row.body ? <p className="intake-message"><Text>{row.body}</Text></p> : <ErasedText />}
       <FileLinks files={row.files} />
     </div>
   ));
@@ -28,7 +29,8 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
   const followups = ticket?.followups.filter((message) => !row.messages.some((said) => said.revision === message.revision)) ?? [];
   return (
     <>
-      <p className="intake-message"><Text>{row.body}</Text></p>
+      <Gone gone={row.gone} />
+      {row.body && <p className="intake-message"><Text>{row.body}</Text></p>}
       <FileLinks files={row.files} />
       {row.reason && <div className="intake-line"><strong>{t("intake.declineReason")}</strong><p className="intake-message">{row.reason}</p></div>}
       {row.messages.length > 0 && <div className="intake-section">
@@ -61,6 +63,20 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
       </div>}
     </>
   );
+}
+
+/** The number and the title, or that the title was erased. */
+function Title({ row }: { row: IntakeRequestOut }) {
+  const { t } = useT();
+  return <span>{row.view.key} · {row.view.title ? <Text>{row.view.title}</Text> : <span className="muted">{t("intake.gone.title")}</span>}</span>;
+}
+
+function EraseItem({ item }: { item: IntakeTriageOut }) {
+  const { request, notes } = item;
+  const said = [request, ...request.messages, ...(request.ticket?.followups ?? []), ...notes];
+  const files = said.flatMap((one) => one.files);
+  return <Erase key={item.scope.revision} at={item.erase} files={files.filter((file, i) => files.findIndex((one) => one.id === file.id) === i)}
+    ticket={request.view.outcome.status === "accepted" ? request.view.key : null} erased={said.every((one) => !one.body)} />;
 }
 
 function Status({ row, own = false }: { row: IntakeRequestOut; own?: boolean }) {
@@ -169,7 +185,7 @@ export function Requests({ rows, unreadable = [], work }: { rows: IntakeRequestO
     <Unreadable keys={unreadable} own />
     {!rows.length && !unreadable.length && <p className="muted">{t("intake.empty")}</p>}
     {rows.map((row) => <Card key={row.requestId} id={row.view.key}>
-      <Card.Header title={<span>{row.view.key} · <Text>{row.view.title}</Text></span>} action={<Status row={row} own />} />
+      <Card.Header title={<Title row={row} />} action={<Status row={row} own />} />
       <Card.Body className="stack">
         <Conversation row={row} />
         {access?.canReply && (row.view.outcome.status === "intake" || row.view.outcome.status === "accepted") && <Reply row={row} work={work} />}
@@ -181,6 +197,7 @@ export function Requests({ rows, unreadable = [], work }: { rows: IntakeRequestO
 /** What an open request waits for, in the closed line. */
 function waitsFor(item: IntakeTriageOut): string {
   if (item.request.view.outcome.status !== "intake") return "intake.waits.moderation";
+  if (!item.request.view.title) return "intake.waits.close";
   if (item.pending) return "intake.waits.second";
   if (item.answered) return "intake.waits.look";
   if (item.leadState === "asked") return "intake.waits.answer";
@@ -236,14 +253,15 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
   const version = JSON.stringify(scope);
   // Until there is a valid assessment, a triager names the classes. The server decides whether a second person must confirm them.
   const clarify = item.leadState !== "review";
+  const erased = !item.request.view.title; // nobody can judge it any more: it can only be closed
   /* The form that was sent goes away: the focus goes to the line of this request, which stays. */
   const box = useRef<HTMLDivElement>(null);
   const done = () => { setOpen(null); box.current?.closest("details")?.querySelector("summary")?.focus(); };
-  const forms: { name: FormName; label: string; body: ReactNode }[] = [
+  const forms: { name: FormName; label: string; body: ReactNode }[] = erased ? [] : [
     { name: "ask", label: "intake.open.ask", body: <MessageForm target={{ kind: "ask", scope }} work={work} onSent={done} /> },
     { name: "note", label: "intake.open.note", body: <MessageForm target={{ kind: "note", scope }} work={work} onSent={done} /> },
   ];
-  if (access.canClassify && !item.pending && !item.own) forms.push({
+  if (access.canClassify && !erased && !item.pending && !item.own) forms.push({
     name: "classes", label: clarify ? "intake.open.classes" : "intake.change",
     body: <ClassesForm key={version} item={item} known={access.classes} clarify={clarify} work={work} onDone={done} />,
   });
@@ -261,8 +279,9 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
   });
   const decide = !clarify && !item.pending && item.refused.length === 0 && item.needsSensitive.length === 0;
   return <div ref={box} className="intake-section">
-    {access.canClassify && item.own && <p>{t("intake.own")}</p>}
-    {decide && access.destinations.length > 0 && <p className="muted">{t("intake.willRead")}</p>}
+    {erased && <p role="status">{t("intake.erased.close")}</p>}
+    {access.canClassify && !erased && item.own && <p>{t("intake.own")}</p>}
+    {decide && access.destinations.length > 0 && <p className="muted">{t("intake.willRead")} {t("intake.staysInTicket")}</p>}
     {decide && access.destinations.length > 0 && <div className="cluster">
       {access.destinations.map((destination) => (
         <Button key={destination} variant="primary" disabled={work.busy} wrap onClick={() => work.run((api) => api.accept({ scope, destination }))}>
@@ -332,7 +351,7 @@ export function Inbox({ rows, unreadable = [], work }: { rows: IntakeTriageOut[]
   // One name for all of them: the browser closes the open request when another one opens.
   return <WholeText.Provider value>{off && <p role="status">{t("intake.off")}</p>}<Unreadable keys={unreadable} />{rows.map((item) => <Card key={item.request.requestId} as="details" variant="accordion" name="intake-inbox">
     <Card.Summary className="intake-row">
-      <Card.Title><span>{item.request.view.key} · <Text>{item.request.view.title}</Text></span></Card.Title>
+      <Card.Title><Title row={item.request} /></Card.Title>
       <span className="intake-meta">
         <span className="muted">{item.requester}</span>
         <Status row={item.request} />
@@ -346,9 +365,10 @@ export function Inbox({ rows, unreadable = [], work }: { rows: IntakeTriageOut[]
       <Conversation row={item.request} triage={off ? undefined : { item, work }} />
       {item.request.view.outcome.status === "intake" && <>
         {item.notes.length > 0 && <div className="intake-section"><h3>{t("intake.notes")}</h3><Messages rows={item.notes} /></div>}
-        <Assessment item={item} work={off ? undefined : work} />
+        {item.request.view.title && <Assessment item={item} work={off ? undefined : work} />}
         {!off && <Triage item={item} work={work} />}
       </>}
+      <EraseItem item={item} />
     </Card.Body>
   </Card>)}</WholeText.Provider>;
 }
@@ -358,13 +378,14 @@ export function ClosedRequest({ item }: { item: IntakeTriageOut }) {
   const { t } = useT();
   return <WholeText.Provider value><Card as="details" variant="accordion" name="intake-closed">
     <Card.Summary className="intake-row">
-      <Card.Title><span>{item.request.view.key} · <Text>{item.request.view.title}</Text></span></Card.Title>
+      <Card.Title><Title row={item.request} /></Card.Title>
       <span className="intake-meta"><span className="muted">{item.accepted?.own ? t("intake.acceptedOwn", { name: item.accepted.author }) : item.requester}</span><Status row={item.request} /></span>
     </Card.Summary>
     <Card.Body className="stack">
       <Accepted item={item} />
       <Conversation row={item.request} />
       {item.notes.length > 0 && <div className="intake-section"><h3>{t("intake.notes")}</h3><Messages rows={item.notes} /></div>}
+      <EraseItem item={item} />
     </Card.Body>
   </Card></WholeText.Provider>;
 }

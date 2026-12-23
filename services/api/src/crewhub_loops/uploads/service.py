@@ -152,10 +152,16 @@ class UploadService:
         return store.intake_root(self.root) if row.intake else self.root
 
     async def store_intake(
-        self, received: Received, add: Callable[[AttachmentRow, str], None], uploader: str
+        self,
+        received: Received,
+        add: Callable[[AttachmentRow], None],
+        uploader: str,
+        known: Callable[[], dict[str, int] | None],
     ) -> AttachmentRow:
         """CL-856: the same bytes on the same disk, for a file of an Intake request. `add` writes
-        its row (`domain/intake_files.py`) or refuses; then no file is left."""
+        its row (`domain/intake_files.py`) or refuses; then no file is left. Only the first
+        file ever (`known` is None) makes the folder and its mark: never a new one in the place of
+        a disk that is not connected."""
         try:
             filename, mime, width, height = await self._inspect(received)
             if mime not in INTAKE_MIMES:
@@ -178,10 +184,17 @@ class UploadService:
         )
 
         def write() -> AttachmentRow:
-            store.ensure_root(self._root(row))
-            final = store.commit(self._root(row), received.tmp, row.storage_key)
+            root = self._root(row)
+            if (kept := known()) is None:
+                store.ensure_root(root)
+            elif not store.is_intake_root(root, kept):
+                raise ApiError("unavailable", "The folder of the files is not there")
+            if why := store.mark_intake(root):
+                log.warning("Intake takes no file: its folder cannot be written (%s)", why)
+                raise ApiError("unavailable", "The folder of the files cannot be written")
+            final = store.commit(root, received.tmp, row.storage_key)
             try:
-                add(row, received.sha256)
+                add(row)
             except BaseException:
                 store.discard(final)
                 raise

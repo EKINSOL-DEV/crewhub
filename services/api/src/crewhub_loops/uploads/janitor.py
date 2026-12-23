@@ -25,6 +25,7 @@ from crewhub_loops.uploads import limits, store
 log = logging.getLogger(__name__)
 
 LET_GO = "LET-GO"  # an empty file with this name in `.aside`: a person lets a stopped sweep go on
+LET_GO_AT = "LET-GO-INTAKE"  # beside it: its time is when that was last done, for Intake's files
 
 
 @dataclass
@@ -43,6 +44,9 @@ class Swept:
     held: int = 0  # files without a row, when `doubt` stopped it: nothing was moved or removed
     held_bytes: int = 0
     doubt: str = ""
+    # The answer for the clean-up of Intake: from this day at the earliest its days in `.aside`
+    # count. None: this round was stopped or did not get here: nothing goes, files only come back.
+    since: date | None = None
 
 
 def _size(path: Path) -> int:
@@ -71,6 +75,20 @@ def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool | None
         swept.why = getattr(exc, "strerror", None) or str(exc)
         return False
     return True
+
+
+def _let_go_day(swept: Swept, path: Path, *, now: bool) -> date | None:
+    """When a person last let a stopped clean-up go on. None: that cannot be told, and why."""
+    try:
+        if now:
+            path.touch()
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
+    except (OSError, ValueError, OverflowError) as exc:
+        if isinstance(exc, FileNotFoundError) and not now:
+            return date.min
+        swept.failed += 1
+        swept.why = f"{path.name}: {getattr(exc, 'strerror', None) or exc}"
+        return None
 
 
 def _born(db: Database) -> datetime:
@@ -126,7 +144,9 @@ def sweep(
             _done(swept, store.discard, path)
 
     let_go = store.aside_dir(root) / LET_GO
-    going_on = let_go.is_file()
+    asked = let_go.is_file()
+    since = _let_go_day(swept, let_go.with_name(LET_GO_AT), now=asked)
+    going_on = asked and since is not None  # first its day is written, or nobody goes on
     unknown = [path for key, path in stored if key not in live]
     born = _born(db)
     # What LET-GO allowed for files older than the database stays, for this one database only.
@@ -154,7 +174,8 @@ def sweep(
             if False not in anew:  # only then: without this name they stay
                 _done(swept, let_older_go.touch)
         _tidy(db, root, swept, stored, waiting, live, due, going_on=going_on)
-        if going_on and sum(path.exists() for path in unknown) <= limits.MAX_UNKNOWN_FILES:
+        swept.since = since
+        if asked and sum(path.exists() for path in unknown) <= limits.MAX_UNKNOWN_FILES:
             _done(swept, store.discard, let_go)  # it counts once, never for a later restore
     if swept.returned or swept.expired:
         store.prune_aside(root)
@@ -221,6 +242,7 @@ class Janitor:
         self._told: dict[str, int] = {}  # what the log said last: no repeating every hour
         self._held_told = 0.0  # when it last said that it is stopped
         self._due: set[Path] = set()
+        self._since: date | None = None  # the last round's answer for Intake
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="uploads-janitor", daemon=True)
 
@@ -243,9 +265,11 @@ class Janitor:
         return not self.is_alive()
 
     def _run_once(self, *, startup: bool = False) -> None:
+        self._since = None
         try:
             swept = sweep(self._db, self._root, startup=startup, due=self._due)
             self._due = swept.due
+            self._since = swept.since
             self._tell(swept)
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
@@ -312,9 +336,12 @@ class Janitor:
             )
 
     def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            self._round()
+
+    def _round(self) -> None:
+        """Every hour. Not at the start: the storage of Intake is verified after that."""
         from crewhub_loops.uploads import intake_janitor
 
-        while not self._stop.wait(self._interval):
-            self._run_once()
-            # Not in the round at the start: the storage of Intake is verified after that
-            intake_janitor.clean(self._db, self._root)
+        self._run_once()
+        intake_janitor.clean(self._db, self._root, self._since)

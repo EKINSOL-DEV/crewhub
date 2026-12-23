@@ -15,8 +15,8 @@ vi.mock("./Directory", async (original) => ({
 function closed(n: number): IntakeTriageOut {
   const requestId = "R" + n;
   return {
-    request: { requestId, body: "Text " + n, files: [], reason: "Not now", messages: [], ticket: null, view: { version: 1, key: "DE-" + n, title: "Title " + n, revision: 2, outcome: { status: n === 21 ? "withdrawn" : "declined" } } },
-    requester: "Morgan", leadState: "closed", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null, pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
+    request: { requestId, body: "Text " + n, files: [], reason: "Not now", messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null }, view: { version: 1, key: "DE-" + n, title: "Title " + n, revision: 2, outcome: { status: n === 21 ? "withdrawn" : "declined" } } },
+    requester: "Morgan", leadState: "closed", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null, pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: "design", requestId, revision: 2, promptRevision: 0, policyRevision: 0 },
   };
 }

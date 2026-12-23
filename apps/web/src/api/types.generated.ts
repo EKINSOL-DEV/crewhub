@@ -2393,6 +2393,7 @@ interface IntakeViewV1 {
   version: 1
   key: string
   revision: number
+  /** empty once it was erased */
   title: string
   outcome: Waiting | Declined | Withdrawn | Accepted
 }
@@ -2513,11 +2514,46 @@ export interface TicketSaidOut {
   at: string
 }
 
+/** Who and when, and never what. `by` is null for an agent, and for a requester who never read a message of that person. */
+interface IntakeRemovalOut {
+  by: string | null
+  at: string
+}
+
+/** What was taken out of a request. `erased`: its words. `traces`: a copy can still stand in the files of the server, so it is not gone yet. `failed`: what the server could not finish, so that somebody has to do something about it. */
+interface IntakeRemovalsOut {
+  erased: IntakeRemovalOut | null
+  files: IntakeRemovalOut[]
+  traces: boolean
+  failed: 'files' | 'words' | null
+}
+
+/** For somebody who may erase it here: which request, in the version they read. */
+interface IntakeEraseAtOut {
+  projectId: string
+  requestId: string
+  revision: number
+  /** that would go along, also those of internal notes */
+  files: number
+}
+
+/** `files`: also every file that was sent with it. */
+export interface IntakeEraseRequest {
+  revision: number
+  files?: boolean
+}
+
+export interface IntakeFileRemoveRequest {
+  revision: number
+}
+
 /** The request behind a ticket; the first message is the request itself, and an ordinary ticket has none. `title`: how it was asked, when the ticket has another title now. `unchanged`: the ticket's description is still that text. */
 export interface TicketRequestOut {
   title: string | null
   unchanged: boolean
   messages: TicketSaidOut[]
+  gone: IntakeRemovalsOut
+  erase: IntakeEraseAtOut | null
 }
 
 export interface IntakeTicketOut {
@@ -2541,6 +2577,7 @@ export interface IntakeRequestOut {
   messages: IntakeMessageOut[]
   reason: string | null
   ticket: IntakeTicketOut | null
+  gone: IntakeRemovalsOut
 }
 
 export interface IntakeEvidenceOut {
@@ -2599,6 +2636,7 @@ export interface IntakeTriageOut {
   leadState: 'waiting' | 'no_lead' | 'unanswered' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
   answered: boolean
   evidence: IntakeEvidenceOut[]
+  erase: IntakeEraseAtOut | null
 }
 
 /** `unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `next`: of the closed ones, the value of `before` for the page after this one. */

@@ -90,7 +90,7 @@ def test_the_first_install_only_adds_and_leaves_every_existing_table_as_it_was(p
     assert new and all(made_after[name][1].startswith("p_intake_") for name in new)
     # one line in the list of what is installed, and nothing else
     [line] = rows_after["plugin_schema"][len(rows["plugin_schema"]) :]
-    assert line[:2] == ("intake", 1)
+    assert line[:2] == ("intake", 2)
     rows_after["plugin_schema"].remove(line)
     assert {name: rows_after[name] for name in rows} == rows
 
@@ -111,10 +111,12 @@ def test_existing_journal_covers_only_ids_and_kind_on_first_install(project_db):
         assert [row[0] for row in rows] == [
             "p_intake_requests",
             "p_intake_history",
+            "p_intake_texts",
             "p_intake_history",
         ]
-        assert all(r[1:3] == ("insert", PROJECT) and r[4] == "*" and r[6] for r in rows)
-        assert [r[5] for r in rows] == [None, "submit", "reply"]
+        assert [r[2] for r in rows] == [PROJECT, PROJECT, "r1", PROJECT]
+        assert all(r[1] == "insert" and r[4] == "*" and r[6] for r in rows)
+        assert [r[5] for r in rows] == [None, "submit", None, "reply"]
         assert rows[0][3] == "r1"
         assert not any(word in repr(rows) for word in ("message", "private", "comment", "sample"))
 
@@ -176,7 +178,7 @@ def test_new_conflict_key_pauses_writes_instead_of_changing_the_storage_schema(d
 def test_failed_first_installation_leaves_neither_a_schema_record_nor_a_table(
     project_db, monkeypatch
 ):
-    def fail(conn):
+    def fail(conn, applied):
         raise sqlite3.DatabaseError("install failed")
 
     monkeypatch.setattr(intake_guard, "install", fail)

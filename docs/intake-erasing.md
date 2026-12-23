@@ -1,0 +1,41 @@
+# Intake: erasing a request and removing a file
+
+A request can hold something that should never have been sent: a password, or details of a person. An admin of the project, or a human admin of the installation, can then erase the text or remove a file. The button **Erase or remove…** stands with the request on the Intake page, and on the ticket when the request was accepted. It works in your own web session only: never for an agent, a key or a plugin. It also works after Intake was switched off in the project. In an archived project nobody can erase: take the project out of the archive first.
+
+**Erase before you take Intake itself out of the installation.** Without the package of Intake nobody can erase any more, while the texts stay in the database and the files on the disk. Is it out already? Put the same version of the package back, restart crewhub, and erase then. To stop using Intake, switch it off in the project: then you can still erase.
+
+**Erasing cannot be undone.**
+
+## What goes
+
+- The title, the text, every message and internal note, the reasons, and what the lead quoted. All of it at once, up to the message you read.
+- A file: its name and its content. Another file with the same content stays.
+
+Nobody can open it from that moment, also not with an old link.
+
+## What stays
+
+- Who did what and when, the classes, and the decision. The checks of a second person work out exactly as before.
+- One line: who erased the text or removed a file, and when. It never says what it was. The requester reads "a person" instead of a name, unless that person wrote to them before.
+- **How long each text was.** A text is overwritten with as many blanks, so its length can still be seen in the database.
+- **The copy on the ticket.** An accepted request became a ticket with its own title and text. You can change those on the ticket, but the old ones stay in its history and nobody can take them out. Comments, reports and releases that repeat them stay too.
+- **Every older copy of the database**: your backups, the copy that an update makes, and the copy of a trial start. If an older backup is put back, the text is back too: erase it again. The steps after a backup are in the guide of your installation: [from source](install-source.md#putting-a-backup-back) or [with Docker](compose.md#back-up-and-put-a-backup-back).
+- The kind and the size of a removed file can still be found in the database file. Its name and its content cannot.
+- A file that somebody chose but never sent is not part of a request, so there is no button for it. crewhub sets it aside after a day and deletes it about a month later.
+- What somebody downloaded, and what a lead has already read.
+
+## When it is really gone
+
+crewhub overwrites the text in the database file, and then empties the log file beside it (`crewhub.db-wal`). Usually that takes a few seconds. While another program reads the database, such as a backup, it has to wait. Until it is done the page says **that is not finished yet**. If it takes longer than a day, the admins get a notice: close that program, or restart the server. If the server stops halfway, it goes on at the next start.
+
+A file counts as removed only after crewhub looked at the disk and it is not there. If the folder of the files is not there, for example because its disk is not connected, or if a file cannot be deleted, the page keeps saying that it is not finished, and what has to be done: connect the disk, check that crewhub may write there, and restart crewhub or wait for the next try. It tries again every hour. The log says what went wrong, without the name of the file. Keep the folder on a disk of the server itself: while crewhub looks at a network disk that does not answer, everything else that has to be saved waits. While that folder is missing crewhub takes no new files for Intake.
+
+crewhub knows the folder by an empty file in it, `intake/.crewhub-files`, or, when that is missing, by all other files of Intake: each must be there with its own size. A backup of the uploads takes that file along, and a restore puts it back. If you put the files back in another way and leave it out, while another file is missing too or none is left, crewhub cannot tell whether it is the right folder. It then keeps saying that it is not finished. Put the whole folder back. Only if you are sure that it is the right folder, make that empty file yourself.
+
+crewhub cannot promise anything about the disk itself. An SSD, a file system with snapshots or a synchronised folder can keep an older version of a block. If that matters to you, encrypt the disk, and count snapshots as backups.
+
+If a password was in the text, change the password as well.
+
+## An open request
+
+Without its text nobody can accept a request any more. It can still be declined, and the requester can withdraw it. After an accepted request the requester can write again, and that can be erased again.

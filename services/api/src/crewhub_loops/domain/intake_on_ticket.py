@@ -11,6 +11,7 @@ from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain import intake_views as views
 from crewhub_loops.domain import outside
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.intake_erase import Removals, of_request
 from crewhub_loops.domain.intake_files import File
 from crewhub_loops.domain.intake_notices import DAMAGED
 
@@ -29,6 +30,8 @@ class OnTicket:
     title: str | None  # of the request, when the ticket has another one now
     unchanged: bool  # the description of the ticket is still the text of the request
     messages: tuple[Said, ...]  # the first one is the request itself; none: no request
+    gone: Removals = Removals(None, ())
+    source: tuple[str, int] | None = None  # the request and its version, for who may erase it
 
 
 def of_ticket(reader: Reader, ticket: sqlite3.Row, *, names: bool) -> OnTicket:
@@ -49,10 +52,11 @@ def of_ticket(reader: Reader, ticket: sqlite3.Row, *, names: bool) -> OnTicket:
         if decision is None or decision.payload.get("ticket_id") != ident:
             raise LookupError("Another ticket")
         url = f"/api/tickets/{ident}/request/files/"
-        title = str(events[0].payload["title"])
+        title, erased = str(events[0].payload["title"]), events[0].erased
         return OnTicket(
-            None if title.split() == str(ticket["title"]).split() else title,
-            str(ticket["body_text"]).split() == str(events[0].payload["body"]).split(),
+            None if erased or title.split() == str(ticket["title"]).split() else title,
+            not erased
+            and str(ticket["body_text"]).split() == str(events[0].payload["body"]).split(),
             tuple(
                 Said(
                     None if e.kind != "ask" and not names else said.author,
@@ -64,6 +68,8 @@ def of_ticket(reader: Reader, ticket: sqlite3.Row, *, names: bool) -> OnTicket:
                 for e in (events[0], *views.shared(events))
                 for said in (views.message(reader, project, request, e),)
             ),
+            of_request(reader, project, request, known=None if names else ()),
+            (request, events[-1].revision),
         )
     except (*DAMAGED, sqlite3.DatabaseError):
         raise ApiError("unavailable", "The request of this ticket cannot be read now") from None

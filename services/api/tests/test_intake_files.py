@@ -7,7 +7,7 @@ import sqlite3
 import tarfile
 import time
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -18,7 +18,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import attachments
 from crewhub_loops.api.state import AppState
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import intake_files
+from crewhub_loops.domain import intake_erase, intake_files
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
@@ -26,6 +26,7 @@ from crewhub_loops.domain.tx import mark_storage, write_tx
 from crewhub_loops.plugins import bundled, intake_guard, intake_package
 from crewhub_loops.plugins.context import PluginReader
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.timeutil import utcnow
 from crewhub_loops.uploads import intake_janitor, janitor, limits, store
 from crewhub_loops.uploads.service import AttachmentRow, UploadService
 from test_intake_service import (
@@ -82,7 +83,7 @@ def two(db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     with write_tx(db) as tx:
         kim = Intake(tx, REQUESTER, PROJECT, Host())
         for file_id in (SENT, LOOSE):
-            kim.add_file(keep(tmp_path, file_id), "")
+            kim.add_file(keep(tmp_path, file_id))
         kim.submit("R1", "Totals", "Show them", [SENT])
     return tmp_path
 
@@ -101,7 +102,7 @@ def test_a_file_is_read_by_whoever_is_shown_its_message(db: Database, tmp_path: 
             (jo, "question"),
             (sam, "sams"),
         ):
-            who.add_file(keep(tmp_path, name, who.actor.id), "")
+            who.add_file(keep(tmp_path, name, who.actor.id))
         kim.submit("R1", "Totals", "Show them", ["own"])
         kim.submit("R2", "Another", "Also", ["second"])
         for taken in ("own", "sams", "unknown"):  # sent already, somebody else's, none
@@ -151,7 +152,7 @@ def test_switched_off_a_triager_still_reads_the_files_and_nobody_adds_one(
     host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
     with write_tx(app.db, app.bus) as tx:
         kim = Intake(tx, REQUESTER, PROJECT, host)
-        kim.add_file(keep(tmp_path, SENT), "")
+        kim.add_file(keep(tmp_path, SENT))
         kim.submit("R1", "Totals", "Show them", [SENT])
     _switch(app, "plugins", False, 1, ADMIN, plugin="intake")
     with write_tx(app.db, app.bus) as tx:
@@ -185,11 +186,11 @@ def test_only_who_sends_messages_here_may_upload(db: Database) -> None:
 def test_one_person_holds_a_limited_number_of_bytes(db: Database, tmp_path: Path) -> None:
     with write_tx(db) as tx:
         kim = Intake(tx, REQUESTER, PROJECT, Host())
-        kim.add_file(keep(tmp_path, "a", size=limits.INTAKE_BYTES_PER_PERSON), "")
+        kim.add_file(keep(tmp_path, "a", size=limits.INTAKE_BYTES_PER_PERSON))
         with pytest.raises(ApiError) as full:
-            kim.add_file(keep(tmp_path, "b", size=1), "")
+            kim.add_file(keep(tmp_path, "b", size=1))
         assert full.value.code == "upload_full"
-        Intake(tx, TRIAGER, PROJECT, Host()).add_file(keep(tmp_path, "c", "jo", size=1), "")
+        Intake(tx, TRIAGER, PROJECT, Host()).add_file(keep(tmp_path, "c", "jo", size=1))
 
 
 @pytest.mark.parametrize(
@@ -215,6 +216,19 @@ def test_a_sent_file_is_never_changed_or_deleted(db: Database, two: Path, change
     assert [tuple(r) for r in db.query("SELECT * FROM p_intake_files")] == before
 
 
+@pytest.mark.parametrize("column", ["filename", "sha256"])
+def test_joining_a_message_brings_no_name_or_checksum_along(
+    db: Database, two: Path, column: str
+) -> None:
+    """They would stand in a table where they cannot be erased."""
+    with pytest.raises(sqlite3.IntegrityError, match="only joins"), db.write() as conn:
+        conn.execute(
+            f"UPDATE p_intake_files SET {column}='9', request_id='r1', revision=1, sent_at='t'"  # noqa: S608
+            " WHERE file_id=?",
+            (LOOSE,),
+        )
+
+
 def test_the_ordinary_clean_up_never_touches_the_files_of_intake(db: Database, two: Path) -> None:
     for startup in (True, False, False):
         swept = janitor.sweep(db, two, startup=startup)
@@ -227,6 +241,24 @@ def test_intake_cleans_up_its_own_unsent_files_only(db: Database, two: Path) -> 
     intake_janitor.clean(db, two)
     assert files(two) == {SENT, "at_0000000000N1"}
     assert [r["file_id"] for r in db.query("SELECT file_id FROM p_intake_files")] == [SENT]
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_an_unsent_file_goes_also_when_the_database_knows_no_other(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """In a folder with the mark of Intake; without it nobody can tell, and then nothing goes."""
+    root = store.intake_root(tmp_path)
+    keep(tmp_path, LOOSE)
+    store.set_aside(root, f"2026/12/{LOOSE}", utcnow().date())
+    if marked:
+        assert store.mark_intake(root) is None
+    intake_janitor.clean(db, tmp_path)
+    assert len(list(store.iter_aside(root))) == 1  # set aside today: it stays for a while
+    later = utcnow() + timedelta(days=limits.ASIDE_DAYS + 1)
+    monkeypatch.setattr(intake_janitor, "utcnow", lambda: later)
+    intake_janitor.clean(db, tmp_path)
+    assert len(list(store.iter_aside(root))) == (0 if marked else 1)
 
 
 def test_a_sent_file_that_cannot_be_put_back_is_kept(
@@ -261,10 +293,121 @@ def test_without_its_storage_nothing_of_intake_is_cleaned_up(
     assert "Intake files:" in caplog.text
 
 
+def _strange(root: Path) -> Path:
+    """An ordinary file of 40 days ago that this database does not know: the clean-up stops."""
+    path = root / "2026/11/at_000000000001"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("data")
+    os.utime(path, (time.time() - 40 * 24 * 3600,) * 2)
+    return path
+
+
+def _long_aside(root: Path) -> None:
+    keep(root, "at_0000000000A1")
+    long_ago = utcnow().date() - timedelta(days=limits.ASIDE_DAYS + 1)
+    store.set_aside(store.intake_root(root), "2026/12/at_0000000000A1", long_ago)
+    assert store.mark_intake(store.intake_root(root)) is None
+
+
+def _aside(root: Path) -> set[str]:
+    return {path.name for _, _, path in store.iter_aside(store.intake_root(root))}
+
+
+@pytest.mark.parametrize("why", ["stopped", "failed", "no answer"])
+def test_while_the_clean_up_is_stopped_intake_finishes_only_what_a_person_erased(
+    db: Database, two: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The unsent file can be one that was sent later, in the database that was here before."""
+    _long_aside(two)
+    server = janitor.Janitor(db, two)
+    server._since = date.min  # the round before this one had no doubt
+    if why == "stopped":
+        _strange(two)
+    elif why == "failed":
+        monkeypatch.setattr(janitor, "sweep", Mock(side_effect=OSError))
+    else:
+        monkeypatch.setattr(janitor, "_let_go_day", lambda *_, **__: None)
+    server._round()
+    assert files(two) == {SENT, LOOSE} and _aside(two) == {"at_0000000000A1"}
+    store.set_aside(store.intake_root(two), f"2026/12/{SENT}", utcnow().date())
+    server._round()  # a file the database knows comes back all the same
+    assert files(two) == {SENT, LOOSE}
+    with write_tx(db) as tx:
+        intake_erase.remove_file(tx, PROJECT, "R1", SENT, ADMIN.id)
+    server._round()
+    assert files(two) == {LOOSE} and _aside(two) == {"at_0000000000A1"}
+
+
+def test_without_a_doubt_intake_cleans_up_as_before(db: Database, two: Path) -> None:
+    _long_aside(two)
+    janitor.Janitor(db, two)._round()
+    assert files(two) == {SENT} and _aside(two) == {LOOSE}
+
+
+def test_after_let_go_the_days_of_intake_begin_again_also_after_a_restart(
+    db: Database, two: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _strange(two)
+    _long_aside(two)
+    janitor.Janitor(db, two)._round()
+    let_go = store.aside_dir(two) / janitor.LET_GO
+    let_go.touch()
+    janitor.Janitor(db, two)._run_once(startup=True)  # this start uses it up
+    assert not let_go.exists()
+    janitor.Janitor(db, two)._round()  # another start: the unsent file goes, the old one waits
+    assert files(two) == {SENT} and _aside(two) == {LOOSE, "at_0000000000A1"}
+    for days, left in ((limits.ASIDE_DAYS, {LOOSE, "at_0000000000A1"}), (1, set())):
+        now = intake_janitor.utcnow() + timedelta(days=days)
+        monkeypatch.setattr(intake_janitor, "utcnow", lambda now=now: now)
+        janitor.Janitor(db, two)._round()
+        assert _aside(two) == left
+
+
+def test_let_go_counts_for_nobody_until_its_day_is_written(
+    db: Database, two: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    strange = _strange(two)
+    _long_aside(two)
+    store.ensure_aside(two)
+    let_go = store.aside_dir(two) / janitor.LET_GO
+    let_go.touch()
+    day = let_go.with_name(janitor.LET_GO_AT)
+    day.symlink_to(day.with_name("gone") / "nowhere")
+    server = janitor.Janitor(db, two)
+    server._round()
+    assert let_go.exists() and strange.exists()  # the ordinary clean-up waits as well
+    assert _aside(two) == {"at_0000000000A1"} and LOOSE in files(two)
+    assert "STOPPED" in caplog.text and f"({janitor.LET_GO_AT}: No such file" in caplog.text
+    held = strange.rename(two / "held")  # the right database is back, so nobody needs it now
+    server._round()
+    assert not let_go.exists()
+    held.rename(strange)
+    server._round()  # and it does not count for a later backup
+    assert strange.exists() and LOOSE in files(two)
+    let_go.touch()
+    day.unlink()
+    server._round()
+    assert not let_go.exists() and not strange.exists() and LOOSE not in files(two)
+
+
+def test_no_clean_up_takes_the_mark_of_the_folder(db: Database, two: Path) -> None:
+    mark = store.intake_root(two) / store.INTAKE_MARK
+    store.mark_intake(mark.parent)
+    os.utime(mark, (0, 0))
+    for startup in (True, False):
+        janitor.sweep(db, two, startup=startup)
+        intake_janitor.clean(db, two)
+    assert mark.is_file() and mark.stat().st_size == 0
+    assert store.open_read(mark.parent, store.INTAKE_MARK) is None  # no road reads it
+
+
 def test_a_backup_takes_the_files_of_intake_along(two: Path) -> None:
     import crewhub_host  # noqa: PLC0415
     import service_backup  # noqa: PLC0415
+    import service_fs  # noqa: PLC0415
+    import service_restore  # noqa: PLC0415
 
+    store.mark_intake(store.intake_root(two))
     whole = io.BytesIO()
     assert crewhub_host.make_uploads_tar(two, whole) == []
     whole.seek(0)
@@ -272,6 +415,11 @@ def test_a_backup_takes_the_files_of_intake_along(two: Path) -> None:
     for tar in (tarfile.open(fileobj=whole), tarfile.open(two.parent / "u.tar")):
         with tar:
             assert any(name.endswith(f"intake/2026/12/{SENT}") for name in tar.getnames())
+            [mark] = [n for n in tar.getnames() if n.endswith(f"intake/{store.INTAKE_MARK}")]
+            assert service_backup.member_name_ok(mark)  # what the restore asks of a name
+    back = two.parent / "back"  # and the restore itself
+    service_restore._stage_uploads(service_fs.RealFs(two.parent), two.parent / "u.tar", back)
+    assert store.is_intake_root(store.intake_root(back), {}) and SENT in files(back)
 
 
 def test_no_plugin_and_no_ordinary_road_meets_a_file_of_intake(db: Database, two: Path) -> None:
@@ -344,7 +492,19 @@ def test_uploading_over_http(real_door: Any, monkeypatch: pytest.MonkeyPatch) ->
         small.setattr(limits, "INTAKE_BYTES_PER_PERSON", 5)
         full = send(kim)
     assert (full.status_code, full.json()["error"]["code"]) == (413, "upload_full")
-    uploads.intake_rate.limit = 9  # eight so far, the refused ones included
+    folder = store.intake_root(uploads.root)
+    folder.rename(uploads.root / "elsewhere")  # its disk is not connected
+    assert send(kim).status_code == 503 and not folder.exists()
+    folder.mkdir()  # and an empty place is no folder with files
+    assert send(kim).status_code == 503 and not list(folder.iterdir())
+    folder.rmdir()
+    with monkeypatch.context() as full_disk:  # no mark, then no file either
+        full_disk.setattr(store, "mark_intake", Mock(return_value="ENOSPC"))
+        (uploads.root / "elsewhere").rename(folder)
+        assert send(kim).status_code == 503
+        folder.rename(uploads.root / "elsewhere")
+    (uploads.root / "elsewhere").rename(folder)
+    uploads.intake_rate.limit = 12  # eleven so far, the refused ones included
     try:
         assert [send(kim).status_code for _ in range(2)] == [201, 429]
     finally:

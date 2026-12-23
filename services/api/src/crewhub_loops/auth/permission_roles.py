@@ -165,7 +165,7 @@ KEPT_AGENT_WORK = _role(
 PROJECT_ADMIN = _role(
     "project_admin",
     "Project configuration, repositories, labels, features, rules, automations, milestones, "
-    "membership and lead",
+    "membership and lead, and erasing the text or a file of a request",
     "project.configure",
     "project.admin_fields",
     "project.repos",
@@ -183,6 +183,7 @@ PROJECT_ADMIN = _role(
     "project.reports_bulk",
     "ticket.override_rules",
     "intake.requester_view",
+    "intake.erase",
 )
 
 ORDINARY_ROLES: tuple[Role, ...] = (

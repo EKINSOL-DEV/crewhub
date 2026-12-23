@@ -9,6 +9,8 @@
     GET  /api/intake/{project_id}/requests/{id}/files/{id} S  a file of a message they are shown
     POST /api/intake/{project_id}/lead/next                A  the lead fetches one brief
     POST /api/intake/{project_id}/lead/runs/{run_id}       A  and leaves one answer: advice only
+    POST /api/intake/{project_id}/requests/{id}/erase      S  its words, for good (project admin)
+    POST /api/intake/{project_id}/requests/{id}/files/{id}/remove  S  one file, for good (the same)
     the rest of /api/intake/{project_id}                   S  triage and settings
 
 Always mounted. While Intake is off (the default) the first answers an empty list and every other

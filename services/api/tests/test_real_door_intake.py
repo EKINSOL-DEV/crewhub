@@ -23,6 +23,7 @@ from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.domain.plugin_permissions import AccessRequest
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.intake_package import current_host
+from crewhub_loops.uploads.store import INTAKE_MARK
 from owner_id import OWNER_ID
 from test_intake_service import ADMIN, OTHER
 from test_outside_text import comment
@@ -132,7 +133,9 @@ def test_a_route_gives_a_restricted_person_one_answer_to_every_refusal(
 
     never = answer()
     assert never[0] == 404
-    if path.startswith(OWN):  # and the same on each of them
+    if path.startswith(OWN) and not path.endswith(
+        ("/erase", "/remove")
+    ):  # and the same on each of them
         assert never[1] == person.get("/api/intake/pr_none/requests").text
     seen = {"unknown": answer("pr_none")}
     _on(real_door)
@@ -531,6 +534,7 @@ AUTOMATIONS = "/api/projects/alpha/automations"
 LEFT = (
     "tickets p_intake_requests p_intake_history p_intake_files attachments events comments"
     " automation_runs ticket_labels labels deliveries ticket_history"
+    " p_intake_texts p_intake_file_names p_intake_removals"
 ).split()
 
 
@@ -574,7 +578,9 @@ def _fails(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
 def _kept(real_door: Any) -> dict[str, list[Any]]:
     rows = {t: [tuple(r) for r in real_door.db.query(f"SELECT * FROM {t}")] for t in LEFT}  # noqa: S608
     folder = real_door.state.settings.uploads_dir
-    return rows | {"disk": sorted(p for p in folder.rglob("*") if p.is_file())}
+    # The mark of the folder is no file of anybody: the first upload makes it, and it stays
+    files = (p for p in folder.rglob("*") if p.is_file() and p.name != INTAKE_MARK)
+    return rows | {"disk": sorted(files)}
 
 
 def _to_accept(person: Any, tess: Any) -> dict[str, Any]:
@@ -619,6 +625,36 @@ def test_a_record_that_fails_at_the_very_end_takes_an_acceptance_back_and_no_ord
     assert len(_kept(real_door)["automation_runs"]) == len(after["automation_runs"]) + 1
     shown = _ok(owner, "GET", f"/api/tickets/{made['ticket']['key']}")["ticket"]
     assert [found["name"] for found in shown["labels"]] == ["board"]
+
+
+@pytest.mark.usefixtures("own_record")
+def test_a_record_that_fails_at_the_very_end_takes_an_erase_back_with_every_file(
+    real_door: Any, person: Any, tess: Any, owner: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    week = {"file": ("week.txt", b"mon 3", "text/plain")}
+    file = _ok(person, "POST", f"{ROOT}/files", files=week)["id"]
+    form = {"title": "Totals", "body": "Show them", "attachmentIds": [file]}
+    _ok(person, "POST", f"{ROOT}/requests", json=form)
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+    link = item["request"]["files"][0]["url"]
+    path = f"{ROOT}/requests/{item['scope']['requestId']}/erase"
+    body = {"revision": item["scope"]["revision"], "files": True}
+    before = _kept(real_door)
+    with monkeypatch.context() as broken:
+        _fails(broken, "tally")
+        refused = owner.post(path, json=body)
+        assert (refused.status_code, refused.json()["error"]["detail"]) == (
+            503,
+            {"reason": "standstill"},
+        )
+        assert write_journal.status()["state"] == "failed" and _kept(real_door) == before
+        # Still so for the next one, and what was not erased is still read
+        assert owner.post(path, json=body).status_code == 503 and _kept(real_door) == before
+        assert tess.get(link).content == b"mon 3"
+    # The record is back, as after a start: now it goes, with the file
+    assert owner.post(path, json=body).status_code == 204
+    assert tess.get(link).status_code == 404
+    assert len(_kept(real_door)["disk"]) == len(before["disk"]) - 1
 
 
 @pytest.mark.usefixtures("own_record")

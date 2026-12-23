@@ -149,6 +149,30 @@ GOVERNED_PLUGINS: dict[str, Governed] = {
             ("message", ("request_id", "revision", "sent_at")),
         ),
     ),
+    "p_intake_texts": Governed(
+        "request_id",
+        "id",
+        None,
+        (
+            ("identity", ("id", "project_id", "request_id", "revision", "field")),
+            ("words", ("text",)),
+        ),
+    ),
+    "p_intake_file_names": Governed(
+        "file_id",
+        "id",
+        None,
+        (("identity", ("id", "project_id", "file_id")), ("words", ("filename",))),
+    ),
+    "p_intake_removals": Governed(
+        "project_id",
+        "removal_id",
+        "what",
+        (
+            ("identity", ("project_id", "removal_id", "request_id")),
+            ("what", ("what", "through", "file_id", "storage_key", "actor_id", "created_at")),
+        ),
+    ),
 }
 
 

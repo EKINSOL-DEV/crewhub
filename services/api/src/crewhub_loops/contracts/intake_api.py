@@ -139,6 +139,45 @@ class TicketSaidOut(Response):
     at: str
 
 
+class IntakeRemovalOut(Response):
+    """Who and when, and never what. `by` is null for an agent, and for a requester
+    who never read a message of that person."""
+
+    by: str | None
+    at: str
+
+
+class IntakeRemovalsOut(Response):
+    """What was taken out of a request. `erased`: its words. `traces`: a copy can still stand in the
+    files of the server, so it is not gone yet. `failed`: what the server could not finish,
+    so that somebody has to do something about it."""
+
+    erased: IntakeRemovalOut | None
+    files: list[IntakeRemovalOut]
+    traces: bool
+    failed: Literal["files", "words"] | None
+
+
+class IntakeEraseAtOut(Response):
+    """For somebody who may erase it here: which request, in the version they read."""
+
+    project_id: str
+    request_id: str
+    revision: int
+    files: int  # that would go along, also those of internal notes
+
+
+class IntakeEraseRequest(Request):
+    """`files`: also every file that was sent with it."""
+
+    revision: Sequence
+    files: bool = False
+
+
+class IntakeFileRemoveRequest(Request):
+    revision: Sequence
+
+
 class TicketRequestOut(Response):
     """The request behind a ticket; the first message is the request itself, and an
     ordinary ticket has none. `title`: how it was asked, when the ticket has another title now.
@@ -147,6 +186,8 @@ class TicketRequestOut(Response):
     title: str | None
     unchanged: bool
     messages: list[TicketSaidOut]
+    gone: IntakeRemovalsOut
+    erase: IntakeEraseAtOut | None
 
 
 class IntakeTicketOut(Response):
@@ -170,6 +211,7 @@ class IntakeRequestOut(Response):
     messages: list[IntakeMessageOut]
     reason: str | None
     ticket: IntakeTicketOut | None
+    gone: IntakeRemovalsOut
 
 
 class IntakeEvidenceOut(Response):
@@ -246,6 +288,7 @@ class IntakeTriageOut(Response):
     ]
     answered: bool
     evidence: list[IntakeEvidenceOut]
+    erase: IntakeEraseAtOut | None
 
 
 class IntakeInboxOut(Response):

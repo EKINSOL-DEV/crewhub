@@ -164,6 +164,8 @@ def state(events: tuple[StoredEvent, ...], now: datetime, scope: Scope) -> State
     """No polling or task is needed for the inbox to reflect the exact deadline."""
     if any(e.kind in ENDINGS for e in events):
         return "closed"
+    if events and events[0].erased:
+        return "clarify"  # no lead reads it: a person closes it
     # A requester reply cannot erase an unresolved classification failure.
     for event in reversed(events):
         if event.kind == "correct" and event.payload.get("clarification") is True:

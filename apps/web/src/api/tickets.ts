@@ -222,7 +222,8 @@ export function useGrill(ref: string, enabled: boolean) {
 
 /** What a person from outside asked, for a ticket that began as their request (CL-856). Read again each time: a file can be gone. */
 export function useTicketRequest(ref: string, enabled: boolean) {
-  return useQuery({ queryKey: ticketKeys.request(ref), queryFn: () => api.get<TicketRequestOut>(ticketPartPath(ref, "request")), enabled, staleTime: 0, retry: shouldRetry });
+  return useQuery({ queryKey: ticketKeys.request(ref), queryFn: () => api.get<TicketRequestOut>(ticketPartPath(ref, "request")), enabled, staleTime: 0, retry: shouldRetry,
+    refetchInterval: (query) => query.state.data?.gone.traces ? 10_000 : false });
 }
 
 /** Saving an answer (a new one, or a change before it was sent) and sending the answers so far; both return the grill as it is now. */

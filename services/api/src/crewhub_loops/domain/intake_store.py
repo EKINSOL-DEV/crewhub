@@ -2,10 +2,12 @@
 
 The host checks eligibility, identity and workflow decisions before calling these
 functions in the same transaction. The journal stores project and row IDs and the
-event kind. Request bodies, comments and assessment details stay in plugin storage.
+event kind. Request bodies, comments and assessment details stay in plugin storage, and what
+somebody wrote stands in a table beside the history, where it can be erased (`intake_erase`).
 """
 
 import json
+import sqlite3
 import uuid
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
@@ -39,6 +41,17 @@ _ACTIONS = {
 type Ending = Literal["accept", "decline", "withdraw"]
 ENDINGS: Final = get_args(Ending.__value__)
 ENDINGS_SQL: Final = "(" + ",".join(f"'{kind}'" for kind in ENDINGS) + ")"
+# What somebody wrote, per kind of event: it stands in `p_intake_texts`, never in the history, so it
+# can be erased. `evidence` holds the literal quotes of a lead. Every other string is the server's.
+_TEXTS: Final[dict[str, dict[str, str]]] = {
+    "submit": {"title": "title", "body": "body"},
+    "reply": {"body": "body"},
+    "ask": {"body": "body"},
+    "assess": {"evidence": "quotes"},
+    "correct": {"reason": "reason"},
+    "sensitive_review": {"reason": "reason"},
+    "decline": {"reason": "reason"},
+}
 _PUBLICATIONS = {"publish_policy": "@policy", "publish_prompt": "@prompt"}
 
 
@@ -57,6 +70,7 @@ class StoredEvent:
     actor_id: str
     payload: dict[str, object]
     created_at: str
+    erased: bool = False  # its words are gone: they read as ""
 
 
 def _check(tx: Tx, project_id: str) -> None:
@@ -70,9 +84,9 @@ def _check(tx: Tx, project_id: str) -> None:
         raise UnavailableError("Intake storage is unavailable")
     covered = tx.query_one(
         "SELECT count(*) AS n FROM temp.sqlite_schema WHERE type = 'trigger'"
-        " AND name IN ('wj_p_intake_history_i', 'wj_p_intake_requests_i')"
+        " AND name IN ('wj_p_intake_history_i', 'wj_p_intake_requests_i', 'wj_p_intake_texts_i')"
     )
-    if covered is None or covered["n"] != 2:
+    if covered is None or covered["n"] != 3:
         raise UnavailableError("Intake journal is unavailable")
 
 
@@ -93,12 +107,38 @@ def history(
         " ORDER BY revision",
         (project_id, stream_id, through, through),
     )
-    return tuple(
-        StoredEvent(
-            r["revision"], r["kind"], r["actor_id"], json.loads(r["payload"]), r["created_at"]
-        )
-        for r in rows
+    words: dict[int, dict[str, str]] = {}
+    gone = erased_through(reader, project_id, stream_id)
+    for t in reader.query(
+        "SELECT revision, field, text FROM p_intake_texts WHERE project_id = ? AND request_id = ?",
+        (project_id, stream_id),
+    ):
+        words.setdefault(t["revision"], {})[t["field"]] = t["text"]
+    return tuple(_event(r, words.get(r["revision"], {}), r["revision"] <= gone) for r in rows)
+
+
+def _event(row: sqlite3.Row, words: dict[str, str], erased: bool) -> StoredEvent:
+    """Words that are not there and were not erased are left out: the reader finds the request
+    damaged."""
+    payload = json.loads(row["payload"])
+    for name, field in _TEXTS.get(row["kind"], {}).items():
+        if erased:
+            payload[name] = {} if field == "quotes" else ""
+        elif field in words:
+            payload[name] = json.loads(words[field]) if field == "quotes" else words[field]
+    return StoredEvent(
+        row["revision"], row["kind"], row["actor_id"], payload, row["created_at"], erased
     )
+
+
+def erased_through(reader: Reader, project_id: str, request_id: str) -> int:
+    """The last message whose words were erased, 0 for none."""
+    row = reader.query_one(
+        "SELECT max(through) AS n FROM p_intake_removals"
+        " WHERE project_id = ? AND request_id = ? AND what = 'text'",
+        (project_id, request_id),
+    )
+    return int(row["n"] or 0) if row else 0
 
 
 def _record(
@@ -112,7 +152,18 @@ def _record(
 ) -> None:
     if not actor_id or not isinstance(payload, dict):
         raise ValueError("An Intake event requires an actor and an object")
-    body = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+    kept, words = dict(payload), []
+    for name, field in _TEXTS.get(kind, {}).items():
+        if name in kept:
+            said = kept.pop(name)
+            if field == "quotes":
+                said = json.dumps(said, allow_nan=False, separators=(",", ":"))
+            if not isinstance(said, str):
+                raise ValueError("Invalid Intake text")
+            words.append((field, said))
+    if words and tx.query_one("PRAGMA secure_delete")[0] != 1:  # type: ignore[index]
+        raise UnavailableError("This connection would leave copies of a text behind")
+    body = json.dumps(kept, allow_nan=False, separators=(",", ":"))
     event_id = uuid.uuid4().hex
     action = "intake.requester_view" if stream_id == "@visibility" else _ACTIONS[kind]
     entry = Entry("p_intake_history", "insert", project_id, event_id, value=kind, actions=(action,))
@@ -123,6 +174,14 @@ def _record(
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (project_id, event_id, stream_id, revision, kind, actor_id, body, now_iso()),
         )
+    for field, said in words:
+        entry = Entry("p_intake_texts", "insert", stream_id, actions=(action,))
+        with authorize(tx, (action,), (entry,)):
+            tx.execute(
+                "INSERT INTO p_intake_texts (project_id, request_id, revision, field, text)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (project_id, stream_id, revision, field, said),
+            )
     if stream_id == "@visibility":  # a copy from before this choice is an older one too
         intake_mark.closing(tx)
     # A failed scope may turn off the diagnostic journal during a write. Intake

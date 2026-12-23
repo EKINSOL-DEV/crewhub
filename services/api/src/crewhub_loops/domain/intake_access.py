@@ -101,7 +101,9 @@ class Session:
     def require(self, action: str, *, destination: Destination | None = None) -> None:
         tx, actor, project = self.tx, self.actor, self.project_id
         require_active_project(tx, project)
-        if (
+        # Erasing also works where Intake was switched off. No plugin is asked, so none stops it
+        erasing = action == "intake.erase"
+        if not (erasing and self._frozen()) and (
             self.host is None
             or intake_guard.ID not in tx.verified_plugin_storage
             or not plugins.state_of(tx, project, intake_guard.ID)[0]
@@ -126,32 +128,41 @@ class Session:
                 raise _deny()
         elif action in {"intake.policy_publish", "intake.policy_edit"}:
             agent_access.require_human_admin(tx, actor.id)
-        elif action == "intake.requester_view":
+        elif action in {"intake.requester_view", "intake.erase"}:
             if "project_admin" not in grants and not actor.is_admin:
                 raise _deny()
         elif "triager" not in grants:
             raise _deny()
         if (action == "intake.admit") != (destination is not None):
             raise _deny()
-        if self.host.permits(tx, actor, project, action, destination=destination) is not True:
+        if erasing:
+            return
+        if (
+            self.host is None
+            or self.host.permits(tx, actor, project, action, destination=destination) is not True
+        ):
             raise _deny()
 
-    def require_inbox(self) -> bool:
-        """For reading what a triager reads. True: Intake was switched off here. Then the requests
-        are kept, triagers and project admins read them, and nothing can be done with them until
-        it is on again. Everybody else hears what they hear of a project without Intake."""
-        tx, project = self.tx, self.project_id
-        frozen = (
+    def _frozen(self) -> bool:
+        """Intake was on in this project and was switched off. Its storage is whole."""
+        tx = self.tx
+        return (
             self.host is not None
             and not self.actor.restricted
             and intake_guard.ID in tx.verified_plugin_storage
             and project_access.access_state(tx) == "active"
             and not intake_guard.removed(tx)
             and intake_guard.intact(tx)
-            and plugins.state_of(tx, project, intake_guard.ID)[1] > 0
-            and intake_guard.verified_switch(tx, project, enabled=False)
+            and plugins.state_of(tx, self.project_id, intake_guard.ID)[1] > 0
+            and intake_guard.verified_switch(tx, self.project_id, enabled=False)
         )
-        if not frozen:
+
+    def require_inbox(self) -> bool:
+        """For reading what a triager reads. True: Intake was switched off here. Then the requests
+        are kept, triagers and project admins read them, and nothing can be done with them until
+        it is on again. Everybody else hears what they hear of a project without Intake."""
+        tx, project = self.tx, self.project_id
+        if not self._frozen():
             self.require("intake.ask")
             return False
         require_active_project(tx, project)

@@ -68,7 +68,9 @@ def test_what_is_stored_but_unknown_or_locked_gives_nobody_more(project_db) -> N
         ],
     )
     reviewer = replace(REVIEWER, actions=frozenset({"ticket.close"}))
-    admin = replace(STANDARD["project_admin"], actions=frozenset({"intake.requester_view"}))
+    admin = replace(
+        STANDARD["project_admin"], actions=frozenset({"intake.requester_view", "intake.erase"})
+    )
     found = contents.in_project(project_db, "pr_1")
     assert found == {**STANDARD, "reviewer": reviewer, "project_admin": admin}
     rules = contents.status_rules(project_db, "pr_1")

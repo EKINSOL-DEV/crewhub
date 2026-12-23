@@ -20,11 +20,13 @@ from crewhub_loops.api.routers.attachments import UploadsDep, _boundary, file_re
 from crewhub_loops.api.state import AppState, StateDep
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts import intake_api as dto
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import erase_traces, intake_erase, intake_files, write_journal
 from crewhub_loops.domain import intake_advice as advice
 from crewhub_loops.domain import intake_store as store
-from crewhub_loops.domain import write_journal
 from crewhub_loops.domain.common import judged_last
 from crewhub_loops.domain.intake_access import Host, absent
+from crewhub_loops.domain.intake_erase import Removals
 from crewhub_loops.domain.intake_history import Guardrails, InvalidDecisionError, Scope
 from crewhub_loops.domain.intake_lead import Preview, PreviewAnswers, PreviewPlan, Prompts
 from crewhub_loops.domain.intake_look import looking
@@ -33,6 +35,7 @@ from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.typed_text import Typed, TypedTextRefusedError, check_typed, plain
+from crewhub_loops.uploads import intake_janitor
 from crewhub_loops.uploads.gate import CHARGED_MARK, GATE_MARK
 from crewhub_loops.uploads.service import RateLimiter
 
@@ -159,6 +162,28 @@ class Endpoint:
         )
 
 
+def removals_out(
+    db: Database, gone: Removals | dto.IntakeRemovalsOut, request: erase_traces.Request | None
+) -> dto.IntakeRemovalsOut:
+    """With whether a copy can still stand in the files of this server."""
+    out = dto.IntakeRemovalsOut.model_validate(gone, from_attributes=True)
+    lines = [*out.files, *([out.erased] if out.erased else [])]
+    left = erase_traces.of(db)
+    out.traces = bool(lines) and not (
+        left.whole(max(line.at for line in lines)) and (not out.files or left.files_gone(request))
+    )
+    if out.files and left.failed and not left.files_gone(request):
+        out.failed = "files"
+    elif out.traces and (left.late or (left.failed and left.words_left)):
+        out.failed = "words"
+    return out
+
+
+def _traces(api: Endpoint, rows: list[dto.IntakeRequestOut]) -> None:
+    for row in rows:
+        row.gone = removals_out(api.app.db, row.gone, (api.project_id, row.request_id))
+
+
 def _history(s: Intake) -> list[dto.IntakePolicyOut]:
     first = Guardrails(s.project_id, 0)
     return [
@@ -228,9 +253,11 @@ def human_routes(
 
     @router.get("/requests")
     def own(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeOwnOut:
-        return api.read(
+        page = api.read(
             lambda s: dto.IntakeOwnOut.model_validate(s.own_page(), from_attributes=True)
         )
+        _traces(api, page.requests)
+        return page
 
     @router.post("/requests")
     def submit(body: dto.IntakeSubmitRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
@@ -268,7 +295,10 @@ def human_routes(
             service.charge_attempt(api.actor, intake=True)
         received = await service.receive_intake(request.stream(), _boundary(request))
         row = await service.store_intake(
-            received, lambda row, digest: api.run(lambda s: s.add_file(row, digest)), api.actor.id
+            received,
+            lambda row: api.run(lambda s: s.add_file(row)),
+            api.actor.id,
+            known=lambda: intake_files.known(api.app.db),
         )
         return dto.IntakeUploadOut(id=row.id, filename=row.filename)
 
@@ -284,6 +314,44 @@ def human_routes(
             raise absent()
         return file_response(service, row, download=True)
 
+    def gone(api: Endpoint, call: Callable[[Intake], None]) -> None:
+        left, asked = erase_traces.of(api.app.db), False
+        try:
+            with api.service() as s:
+                left.later()  # before anybody can read the line
+                call(s)
+                left.files_left, asked = None, True  # until somebody looked at the disk
+        finally:
+            # Only now: it goes by the lines that were saved, so an erase that the last look
+            # refused touches no file, and what was gone before is found gone again
+            if asked:
+                intake_janitor.finish(api.app.db, api.app.settings.uploads_dir)
+
+    @router.post("/requests/{request_id}/erase", status_code=204)
+    def erase(
+        request_id: str,
+        body: dto.IntakeEraseRequest,
+        api: Annotated[Endpoint, Depends(endpoint)],
+    ) -> None:
+        """The words of the request, for good, and its files when asked. An admin of the project."""
+        gone(
+            api,
+            lambda s: intake_erase.erase_request(s, request_id, body.revision, files=body.files),
+        )
+
+    @router.post("/requests/{request_id}/files/{attachment_id}/remove", status_code=204)
+    def remove_file(
+        request_id: str,
+        attachment_id: str,
+        body: dto.IntakeFileRemoveRequest,
+        api: Annotated[Endpoint, Depends(endpoint)],
+    ) -> None:
+        """One file of the request, for good. An admin of the project."""
+        gone(
+            api,
+            lambda s: intake_erase.remove_from(s, request_id, attachment_id, body.revision),
+        )
+
     @router.get("/inbox")
     def inbox(
         api: Annotated[Endpoint, Depends(endpoint)],
@@ -296,6 +364,7 @@ def human_routes(
                 s.page(closed=closed, before=before), from_attributes=True
             )
         )
+        _traces(api, [row.request for row in page.requests])
         for row in page.requests:
             row.classes.sort()
             if row.pending:

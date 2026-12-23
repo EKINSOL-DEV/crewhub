@@ -11,6 +11,7 @@ from crewhub_loops.contracts.intake import Destination
 from crewhub_loops.domain import (
     agent_access,
     intake_advice,
+    intake_erase,
     intake_notices,
     intake_reopened,
     intake_rules,
@@ -106,13 +107,22 @@ class Intake(Session):
             len(self._events("@prompt")),
         )
 
-    def _current(self, scope: Scope, *, own: bool = False, accepted: bool = False) -> Events:
+    def kept(self, request_id: str) -> Events:
+        """For erasing: whoever may do that decides nothing else with it."""
+        return self._request(request_id)
+
+    def _current(
+        self, scope: Scope, *, own: bool = False, accepted: bool = False, erased: bool = False
+    ) -> Events:
+        """`erased`: also for an open request without its words. Otherwise it can only be closed."""
         events = self._request(scope.request_id, own=own)
         if self._scope(scope.request_id, events) != scope:
             raise store.ConflictError("Stale Intake request, policy or prompt")
         terminal = views.decision(events)
         if terminal and not (accepted and terminal.kind == "accept"):
             raise store.ConflictError("This request already has a decision")
+        if events[0].erased and terminal is None and not erased:
+            raise store.ConflictError("The text of this request was erased")
         try:  # what the list cannot show, nobody decides on
             self._render(scope.request_id, events) if own else self._triage(scope.request_id)
         except ApiError:
@@ -174,8 +184,11 @@ class Intake(Session):
                 proposal = None  # refused or taken back: nothing goes
         return frozenset(name for name in held if policy.rule(name) != "allow")
 
-    def _review(self, scope: Scope, events: Events) -> Review:
+    def _review(self, scope: Scope, events: Events, *, closing: bool = False) -> Review:
         """Replay the contiguous assessment chain, using current grants at each step."""
+        # Nobody can judge it any more, and an open proposal lapses
+        if events[0].erased and not closing:
+            raise InvalidDecisionError("The text of this request was erased")
         policy = self._policy(events)
         assessment = None
         pending = None
@@ -272,10 +285,10 @@ class Intake(Session):
             return action
         raise ApiError("forbidden", "This Intake action is unavailable")
 
-    def add_file(self, row: AttachmentRow, sha256: str) -> None:
+    def add_file(self, row: AttachmentRow) -> None:
         """A loose file of this person for this project, once its bytes are there."""
         action = self.may_send_files()
-        files_of.add(self.tx, self.project_id, self.actor.id, action, row, sha256)
+        files_of.add(self.tx, self.project_id, self.actor.id, action, row)
 
     def _attach(self, request_id: str, revision: int, files: Sequence[str], action: str) -> int:
         """The caller's loose files join the message this transaction has just written."""
@@ -370,6 +383,13 @@ class Intake(Session):
             # Lost reviewer rights invalidate the whole decision. A fresh human
             # clarification still requires a separate sensitive reviewer.
             return "clarify", None
+
+    def _closing(self, scope: Scope, events: Events) -> Review | None:
+        """The classes that an erased request had: they stay, also in the decision."""
+        try:
+            return self._review(scope, events, closing=True)
+        except InvalidDecisionError:
+            return None
 
     def _not_their_own(self, events: Events) -> None:
         """The account that asked never says what kind of request it is, admin and owner included:
@@ -599,7 +619,9 @@ class Intake(Session):
     def decline(self, scope: Scope, reason: str) -> int:
         self.require("intake.decline")
         # Declining puts nothing on the board, so it needs no classes and no second person
-        review = self._handoff(scope, self._current(scope))[1]
+        events = self._current(scope, erased=True)
+        erased = events[0].erased
+        review = self._closing(scope, events) if erased else self._handoff(scope, events)[1]
         classes = sorted(review.assessment.classes) if review else []
         revision = self._append(scope, "decline", reason=_text(reason, 500), classes=classes)
         self._tell(scope, "declined")
@@ -706,7 +728,7 @@ class Intake(Session):
         """Whether a requester reads the ticket now."""
         return intake_reopened.shows_ticket(self.tx, self.project_id)
 
-    def _render(self, request_id: str, events: Events) -> views.Request:
+    def _render(self, request_id: str, events: Events, *, team: bool = False) -> views.Request:
         visible = self.shows_ticket()
         number = store.reserved_number(self.tx, self.project_id, request_id)
         if number is None:
@@ -714,7 +736,7 @@ class Intake(Session):
         project = require_active_project(self.tx, self.project_id)
         key = f"{project['key']}-{number}"
         return views.render(
-            self.tx, self.project_id, request_id, events, key, ticket_visible=visible
+            self.tx, self.project_id, request_id, events, key, ticket_visible=visible, team=team
         )
 
     def requester(self, request_id: str) -> views.Request:
@@ -835,7 +857,7 @@ class Intake(Session):
                     change.author.person_id == self.actor.id,
                 )
         return views.Triage(
-            self._render(request_id, events),
+            self._render(request_id, events, team=True),
             scope,
             views.person(self.tx, events[0].actor_id),
             classes,
@@ -861,6 +883,7 @@ class Intake(Session):
             "no_lead" if state == "unanswered" and not self._lead_takes_part() else state,
             views.answered(events),
             intake_advice.evidence(events, scope),
+            intake_erase.here(self, request_id, scope.revision),
         )
 
     def waiting_for_me(self) -> int:

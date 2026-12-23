@@ -17,7 +17,7 @@ const project: IntakeProjectOut = {
 
 function request(requestId: string, revision: number, accepted = false): IntakeRequestOut {
   return {
-    requestId, body: "Which label?", files: [], reason: null, messages: [], ticket: null,
+    requestId, body: "Which label?", files: [], reason: null, messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null },
     view: {
       version: 1, key: requestId, title: "Labels", revision,
       outcome: accepted ? { status: "accepted", destination: "planned" } : { status: "intake" },
@@ -90,7 +90,7 @@ function requesterRefresh() {
 test("one form is open at a time, and what was typed is still there after closing it", () => {
   const { calls, work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "asked", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "asked", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -115,7 +115,7 @@ test("one form is open at a time, and what was typed is still there after closin
 test("a class the project refuses: the page says so, and there is no Accept", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["copy", "database"], refused: ["database"], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "review", erase: null, notes: [], classes: ["copy", "database"], refused: ["database"], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -135,7 +135,7 @@ test.each([
 ] as const)("%s: the page says whether a lead failed or nobody answered", (leadState, says) => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState, notes: [], classes: [], refused: [], needsSensitive: [], own: false, needsOther: false, answer: null, proposal: null, answered: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null,
+    request: request("R1", 1), requester: "Morgan", leadState, erase: null, notes: [], classes: [], refused: [], needsSensitive: [], own: false, needsOther: false, answer: null, proposal: null, answered: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null,
     pending: null, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -146,7 +146,7 @@ test.each([
 test("a class only a sensitive reviewer may accept: the page names the role, and there is no Accept", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["money"], refused: [], needsSensitive: ["money"], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "review", erase: null, notes: [], classes: ["money"], refused: [], needsSensitive: ["money"], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -165,7 +165,7 @@ test("a class only a sensitive reviewer may accept: the page names the role, and
 test("whoever asked for it does not name its classes: the page says who does, and the other forms stay", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -186,7 +186,7 @@ test("whoever asked for it does not decide on their own later reply: the page sa
   const row = request("R1", 2);
   row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [] }];
   const item: IntakeTriageOut = {
-    request: row, requester: "Morgan", leadState: "review", notes: [], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
+    request: row, requester: "Morgan", leadState: "review", erase: null, notes: [], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [2],
     scope: { projectId: project.projectId, requestId: "R1", revision: 2, promptRevision: 1, policyRevision: 1 },
   };
@@ -200,7 +200,7 @@ test("whoever asked for it does not decide on their own later reply: the page sa
 test("the classes of the project are ticks, and a name with a capital is said before anything is sent", () => {
   const { calls, work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -239,7 +239,7 @@ test("what the ticket copies from the request is read once, and an approved repl
 test("while a proposal waits a triager reads who proposed it and why, and is not told to check the classes", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "review", erase: null, notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: ["copy"], proposal: { classes: ["copy"], reason: "Only the heading changes", author: "Tess", mine: true }, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -278,7 +278,7 @@ test("who sets a class to Refuse reads before publishing that open requests keep
 test("before a class is named: what this request keeps, and that nobody would be left; after accepting: that it was their own", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: { database: "refuse" }, nobody: false, nobodyAfter: true, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: { database: "refuse" }, nobody: false, nobodyAfter: true, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -312,7 +312,7 @@ test("withdraw, and taking a proposal back, are asked once more before anything 
   const { calls: triage, work } = transport();
   const scope = { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 };
   const page = (mine: boolean) => <Inbox work={work} rows={[{
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "review", erase: null, notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: ["copy"], proposal: { classes: ["copy"], reason: "Only the heading changes", author: "Tess", mine }, answered: false, evidence: [], waitingModeration: [], scope,
   }]} />;
   const inbox = render(page(false));
@@ -325,10 +325,11 @@ test("withdraw, and taking a proposal back, are asked once more before anything 
 });
 
 test.each([
-  ["unsupported_media_type", "no", "Attach a picture"],
-  ["unavailable", "Nothing can be changed: try later.", "Nothing can be changed: try later."],
-] as const)("a refused file is named, and the page says that it is not sent (%s)", async (code, message, said) => {
-  const work: Work = { busy: false, upload: () => Promise.reject(new ApiError(415, code, message)), run() {} };
+  ["unsupported_media_type", "no", null, "Attach a picture"],
+  ["unavailable", "Nothing can be changed: try later.", { reason: "standstill" }, "Nothing can be changed: try later."],
+  ["unavailable", "The folder of the files is not there", null, "crewhub cannot store files now"],
+] as const)("a refused file is named, and the page says that it is not sent (%s)", async (code, message, detail, said) => {
+  const work: Work = { busy: false, upload: () => Promise.reject(new ApiError(415, code, message, detail)), run() {} };
   const view = render(<MemoryRouter><IntakeAccess.Provider value={project}><Requests rows={[]} work={work} /></IntakeAccess.Provider></MemoryRouter>);
   fireEvent.change(view.getByTestId("intake-files"), { target: { files: [new File(["x"], "house.exe")] } });
   expect(await view.findByRole("alert")).toHaveTextContent("house.exe is not attached and will not be sent. " + said);
@@ -338,7 +339,7 @@ test("with Intake off a triager reads everything and finds no button or field", 
   const { work } = transport();
   const file = { id: "at_1", filename: "week.csv", mime: "text/csv", size: 3, url: "/api/intake/design/requests/R1/files/at_1" };
   const item: IntakeTriageOut = {
-    request: { ...request("R1", 1), files: [file] }, requester: "Morgan", leadState: "waiting",
+    request: { ...request("R1", 1), files: [file] }, requester: "Morgan", leadState: "waiting", erase: null,
     notes: [{ revision: 2, author: "Mira", body: "Ask finance", files: [] }], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
@@ -355,7 +356,7 @@ test("with Intake off a triager reads everything and finds no button or field", 
 function triageRefresh() {
   const { calls, work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };

@@ -244,6 +244,7 @@ class Lead:
         if (
             not events
             or events[0].kind != "submit"
+            or events[0].erased  # its answer would bring the words back
             or events[-1].revision != scope.revision
             or _rules_for(tx, project).revision != scope.policy_revision
             or len(store.history(tx, project, "@prompt")) != scope.prompt_revision

@@ -1,6 +1,6 @@
 /** Everything the Intake screens ask the server. Each call names its project. */
 import type {
-  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeInboxOut, IntakeMessageRequest,
+  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeEraseRequest, IntakeFileRemoveRequest, IntakeInboxOut, IntakeMessageRequest,
   IntakeModerateRequest, IntakeOwnerNoticesOut, IntakeOwnOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest,
   IntakePreviewOut, IntakePreviewRequest, IntakePromptRequest, IntakePromptsOut, IntakeRestoreRequest,
   IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityOut, IntakeVisibilityRequest,
@@ -26,6 +26,10 @@ export function intakeClient(projectId: string, send: Transport) {
     own: () => send<IntakeOwnOut>("GET", root + "/requests"),
     submit: (body: IntakeSubmitRequest) => post("/requests", body),
     reply: (id: string, body: IntakeReplyRequest) => post("/requests/" + encodeURIComponent(id) + "/reply", body),
+    /** The words of a request, for good, and with `files` every file of it. */
+    erase: (id: string, body: IntakeEraseRequest) => send<void>("POST", root + "/requests/" + encodeURIComponent(id) + "/erase", body),
+    removeFile: (id: string, fileId: string, body: IntakeFileRemoveRequest) =>
+      send<void>("POST", root + "/requests/" + encodeURIComponent(id) + "/files/" + encodeURIComponent(fileId) + "/remove", body),
     withdraw: (id: string) => post("/requests/" + encodeURIComponent(id) + "/withdraw", undefined),
     inbox: () => send<IntakeInboxOut>("GET", root + "/inbox"),
     /** A page of the requests that ended, newest first; `before`: the ones older than this request. */

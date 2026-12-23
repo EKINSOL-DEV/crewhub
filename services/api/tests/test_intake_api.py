@@ -81,6 +81,7 @@ def test_human_requests_have_separate_messages_and_notes_in_the_same_project(api
         "messages",
         "reason",
         "ticket",
+        "gone",
     }
     with pytest.raises(ApiError) as stale:
         routes.reply(own.request_id, dto.IntakeReplyRequest(revision=1, body="Home"), api)

@@ -215,6 +215,8 @@ class Database:
         self._shared_conn.row_factory = sqlite3.Row
         self._shared_conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         self._shared_conn.execute("PRAGMA foreign_keys = ON")
+        # What is deleted or overwritten is wiped in the file, so an erased text is really gone
+        self._shared_conn.execute("PRAGMA secure_delete = ON")
         if self.path != ":memory:":
             try:
                 # CL-292: a database made by a newer version is refused BEFORE the first statement

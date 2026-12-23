@@ -56,6 +56,11 @@ ROADS = {
     ("POST", "/acceptances"): ({"scope": SCOPE, "destination": "planned"}, TRIAGE),
     ("POST", "/declines"): ({"scope": SCOPE, "reason": "No"}, TRIAGE),
     ("PUT", "/visibility"): ({"revision": 0, "visibility": "outcome"}, PROJECT_ADMIN),
+    ("POST", "/requests/{request_id}/erase"): ({"revision": 1}, PROJECT_ADMIN),
+    ("POST", "/requests/{request_id}/files/{attachment_id}/remove"): (
+        {"revision": 1},
+        PROJECT_ADMIN,
+    ),
     ("POST", "/policies"): ({"revision": 0, "rules": {"copy": "allow"}}, ()),
     ("POST", "/prompts"): ({"revision": 0, "text": "Rules"}, ()),
     ("POST", "/prompts/restore"): ({"revision": 1, "sourceRevision": 1}, ()),
@@ -85,7 +90,7 @@ def test_a_road_refuses_everybody_without_its_role(app: AppState, road: tuple[st
     web.state.chl = app
     install_error_handlers(web)
     web.include_router(application_routes(host))
-    path = (ROOT + road[1]).format(project_id=PROJECT, request_id="r1")
+    path = (ROOT + road[1]).format(project_id=PROJECT, request_id="r1", attachment_id="f1")
 
     def status(actor: Principal, *roles: str) -> int:
         with write_tx(app.db) as tx:
@@ -104,8 +109,8 @@ def test_a_road_refuses_everybody_without_its_role(app: AppState, road: tuple[st
     assert app.db.query_one("SELECT count(*) AS n FROM p_intake_history") == before
     # Past the door for who has it. Of a reply: somebody else's request, so there is none for them
     # Of a yes or a no: there is no open proposal, so there is none for them either
-    own = road[1].endswith(("/reply", "/withdraw", "/confirmations", "/refusals"))
-    assert status(TRIAGER if needs else ADMIN, *needs) in ((404,) if own else (200, 409))
+    own = road[1].endswith(("/reply", "/withdraw", "/confirmations", "/refusals", "/remove"))
+    assert status(TRIAGER if needs else ADMIN, *needs) in ((404,) if own else (200, 204, 409))
 
 
 def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
@@ -133,11 +138,17 @@ def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
         change_roles(tx, SECOND.id, "project_admin")
     before = app.db.query_one("SELECT count(*) AS n FROM p_intake_history")
     for (method, path), (body, _needs) in ROADS.items():
+        if path.endswith(("/erase", "/remove")):
+            continue  # what is kept can still be erased: at the end
         where = (ROOT + path).format(project_id=PROJECT, request_id="r1")
         assert client.request(method, where, json=body).status_code == 404, path
     assert app.db.query_one("SELECT count(*) AS n FROM p_intake_history") == before
     web.dependency_overrides[require_human] = lambda: SECOND
-    assert client.get("/api/intake/pr_1/inbox").json()["requests"] == [kept]
+    [read] = client.get("/api/intake/pr_1/inbox").json()["requests"]
+    assert kept.pop("erase") is None and read.pop("erase")["revision"] == 1
+    assert read == kept
+    gone = client.post("/api/intake/pr_1/requests/r1/erase", json={"revision": 1})
+    assert gone.status_code == 204, gone.text
     for other in (REQUESTER, replace(TRIAGER, restricted=True), OTHER, ADMIN):
         web.dependency_overrides[require_human] = lambda who=other: who
         assert client.get("/api/intake/pr_1/inbox").status_code == 404

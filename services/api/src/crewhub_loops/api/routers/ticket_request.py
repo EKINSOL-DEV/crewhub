@@ -10,14 +10,18 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import StreamingResponse
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.intake import removals_out
 from crewhub_loops.api.routers.attachments import UploadsDep, file_response
 from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import PrincipalDep, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
-from crewhub_loops.contracts.intake_api import TicketRequestOut
-from crewhub_loops.domain import intake_files, intake_on_ticket
+from crewhub_loops.contracts.intake_api import IntakeEraseAtOut, TicketRequestOut, TicketSaidOut
+from crewhub_loops.domain import intake_erase, intake_files, intake_on_ticket
 from crewhub_loops.domain import tickets as ticket_service
+from crewhub_loops.domain.intake_look import looking
+from crewhub_loops.domain.intake_service import Intake
+from crewhub_loops.plugins.intake_package import current_host
 
 MOUNT_ORDER = 305  # right after the tickets router
 router = APIRouter(
@@ -34,7 +38,19 @@ def ticket_request(
     found = intake_on_ticket.of_ticket(state.db, ticket, names=principal.is_human)
     refuse_unmarked(shows, bool(found.messages))
     response.headers["Cache-Control"] = "private, no-store"
-    return TicketRequestOut.model_validate(found, from_attributes=True)
+    erase = None
+    if found.source and principal.is_human and (host := current_host(state)):
+        with looking(state.db) as look:
+            service = Intake(look, principal, str(ticket["project_id"]), host)
+            erase = intake_erase.here(service, *found.source)
+    request = (str(ticket["project_id"]), found.source[0]) if found.source else None
+    return TicketRequestOut(
+        title=found.title,
+        unchanged=found.unchanged,
+        messages=[TicketSaidOut.model_validate(m, from_attributes=True) for m in found.messages],
+        gone=removals_out(state.db, found.gone, request),
+        erase=IntakeEraseAtOut.model_validate(erase, from_attributes=True) if erase else None,
+    )
 
 
 @router.get("/files/{file_id}")

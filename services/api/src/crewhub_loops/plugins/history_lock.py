@@ -13,26 +13,30 @@ from crewhub_loops.domain.common import Reader
 
 @dataclass(frozen=True)
 class HistoryLock:
-    """`pin`: `migrations.checksum` of the ONE numbered file, which holds nothing but the CREATE
-    TABLE statements of `tables`, in that order, without a comment or an index of its own.
+    """`pin`: `migrations.checksum` of the numbered files. Each holds nothing but CREATE TABLE
+    statements, without a comment or an index of its own: the first one those of `tables`, in that
+    order, every next one those of its entry in `later`.
     `protections`: the full text of every trigger on those tables."""
 
     plugin_id: str
     pin: str
     tables: tuple[str, ...]
     protections: frozenset[str]
+    later: tuple[tuple[str, ...], ...] = ()
 
 
 def intact(reader: Reader, lock: HistoryLock) -> bool:
     """Check the persisted definitions, including each trigger body, not just its name."""
+    files = (lock.tables, *lock.later)
+    known = [table for file in files for table in file]
     schema = reader.query_one(
         "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?", (lock.plugin_id,)
     )
-    if schema is None or schema["version"] != 1 or schema["checksum"] != lock.pin:
+    if schema is None or schema["version"] != len(files) or schema["checksum"] != lock.pin:
         return False
     rows = [
         r
-        for table in lock.tables
+        for table in known
         for r in reader.query(
             "SELECT type, name, sql FROM main.sqlite_schema WHERE tbl_name = ? AND sql IS NOT NULL",
             (table,),
@@ -45,8 +49,11 @@ def intact(reader: Reader, lock: HistoryLock) -> bool:
     if {r["sql"] for r in rows if r["type"] == "trigger"} != lock.protections:
         return False
     tables = {r["name"]: r["sql"] for r in rows if r["type"] == "table"}
-    if set(tables) != set(lock.tables):
+    if set(tables) != set(known):
         return False
     # SQLite stores each CREATE TABLE statement without its final separator.
-    ddl = "1:" + ";\n\n".join(tables[name] for name in lock.tables) + ";\n"
+    ddl = "".join(
+        f"{number}:" + ";\n\n".join(tables[name] for name in file) + ";\n"
+        for number, file in enumerate(files, 1)
+    )
     return hashlib.sha256(ddl.encode()).hexdigest() == lock.pin

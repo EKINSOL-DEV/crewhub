@@ -96,7 +96,8 @@ def bind(
     module = ModuleType("crewhub_intake")
     module.__dict__["register"] = lambda ctx: ctx.hooks.guard(CHECK, validate)
     context = load(MANIFEST, module)
-    item = Installed(MANIFEST, bundled.program_plugins_dir() / intake_guard.ID, version_applied=1)
+    folder = bundled.program_plugins_dir() / intake_guard.ID
+    item = Installed(MANIFEST, folder, version_applied=len(intake_guard.FILES))
     registry.installed[MANIFEST.id] = item
     mount(context)
     # The one context core lets veto, and its check runs in the bounded worker of CL-921

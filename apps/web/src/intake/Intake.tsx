@@ -66,8 +66,9 @@ function ActiveView({ api, page, identity, onAnswered }: { api: IntakeClient; pa
       const current = query.state.data;
       // Only a visible queue awaiting lead advice needs a refresh. The
       // server decides when a deadline expires, using its own clock.
-      return !pending && query.state.status === "success" && current?.name === "inbox" &&
-        current.rows.some((row) => row.leadState === "waiting") ? 30_000 : false;
+      if (pending || query.state.status !== "success" || current?.name !== "inbox") return false;
+      if (current.rows.some((row) => row.request.gone.traces)) return 10_000;
+      return current.rows.some((row) => row.leadState === "waiting") ? 30_000 : false;
     },
   });
   const busy = pending || result.isFetching;

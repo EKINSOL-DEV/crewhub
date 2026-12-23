@@ -1,5 +1,5 @@
 import { useContext, useRef, useState, type ReactNode } from "react";
-import { ApiError } from "../api/client";
+import { ApiError, intakeRefusal } from "../api/client";
 import type { IntakeClient } from "../api/intake";
 import type { IntakeFileOut } from "../api/types";
 import { Button, Chip } from "../components/primitives";
@@ -17,6 +17,7 @@ const PROBLEMS: Record<string, string> = {
   upload_full: "intake.files.full",
   upload_rate: "intake.files.rate",
   upload_busy: "intake.files.wait",
+  unavailable: "intake.files.away",
 };
 
 /** The files of one message. The server decides who gets the message, and with it the files. */
@@ -50,7 +51,7 @@ export function useAttach(upload: IntakeClient["upload"], disabled: boolean): { 
         const sent = await upload(file);
         setFiles((held) => [...held, sent]);
       } catch (problem) {
-        left.push({ name: file.name, why: problem instanceof ApiError && problem.code === "unavailable" ? problem.message : t((problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed") });
+        left.push({ name: file.name, why: intakeRefusal(problem) ?? t((problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed") });
       }
     }
     setRefused(left);

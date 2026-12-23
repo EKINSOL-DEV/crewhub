@@ -24,7 +24,7 @@ def asked(world: Any, tmp_path: Any) -> Any:
     """Kim asks with a file, Jo asks back with one and writes an internal note with one."""
     kim, jo = use(world, REQUESTER), use(world, TRIAGER)
     for who, name in ((kim, "own"), (jo, "question"), (jo, "note"), (kim, "late")):
-        who.add_file(keep(tmp_path, name, who.actor.id), "")
+        who.add_file(keep(tmp_path, name, who.actor.id))
     kim.submit("R1", "Totals", "Show them", ["own"])
     jo.ask(jo.triage("R1").scope, "Private", ["note"], internal=True)
     jo.ask(jo.triage("R1").scope, "Which week?", ["question"])

@@ -97,7 +97,7 @@ An update of crewhub does not stop the server over a plugin of your own that was
 
 ### Intake ships its storage only
 
-The folder `plugins/intake` brings the tables of Intake and nothing else. Its switch, its routes and its screens are part of crewhub itself. Intake is off in every project until an admin approves it there and switches it on. The names `intake` and `intake-...` belong to crewhub: a plugin of yours with such a name is left out, and what it kept stays as it is. Intake does not touch an older switch, migration record or table under `p_intake_`: when it finds one, or a plugin with such a name, it stays unavailable, everything else starts, and the log says why. Back up the database and the plugin folders before you move such a plugin to another name.
+The folder `plugins/intake` brings the tables of Intake and nothing else. Its switch, its routes and its screens are part of crewhub itself. Intake is off in every project until an admin approves it there and switches it on. The names `intake` and `intake-...` belong to crewhub: a plugin of yours with such a name is left out, and what it kept stays as it is. Intake does not touch an older switch, migration record or table under `p_intake_`: when it finds one, or a plugin with such a name, it stays unavailable, everything else starts, and the log says why. Back up the database and the plugin folders before you move such a plugin to another name. What an admin can erase of a request, and what stays, is in [Intake: erasing a request](intake-erasing.md).
 
 ## 3. `plugin.py` and what `ctx` gives
 

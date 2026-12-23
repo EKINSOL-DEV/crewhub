@@ -486,7 +486,11 @@ POST	/api/intake/{project_id}/refusals	write-boundary	person-only	all
 GET	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/requests	write-boundary	person-only	all
+POST	/api/intake/{project_id}/requests/{request_id}/erase	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/erase	write-boundary	person-only	all
 GET	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}/remove	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}/remove	write-boundary	person-only	all
 POST	/api/intake/{project_id}/requests/{request_id}/reply	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/requests/{request_id}/reply	write-boundary	person-only	all
 POST	/api/intake/{project_id}/requests/{request_id}/withdraw	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all

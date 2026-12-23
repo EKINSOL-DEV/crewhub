@@ -7,6 +7,7 @@ from typing import Final, Literal
 from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Waiting, Withdrawn
 from crewhub_loops.domain import comments, intake_advice
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.intake_erase import EraseAt, Removals, of_request
 from crewhub_loops.domain.intake_files import File, of_comment, of_message
 from crewhub_loops.domain.intake_history import Rule, Scope
 from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent
@@ -43,6 +44,7 @@ class Request:
     messages: tuple[Message, ...]
     reason: str | None
     ticket: Ticket | None
+    gone: Removals
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,7 @@ class Triage:
     lead_state: intake_advice.State | Literal["no_lead"]
     answered: bool  # the requester wrote again, and nobody did anything with it yet
     evidence: tuple[intake_advice.Evidence, ...]
+    erase: EraseAt | None
 
 
 @dataclass(frozen=True)
@@ -284,7 +287,8 @@ def shown_comments(reader: Reader, ticket_id: str) -> list[sqlite3.Row]:
     return [
         c
         for c in reader.query(
-            "SELECT c.id, p.display_name AS author, c.body_text, c.created_at FROM comments c"
+            "SELECT c.id, c.author_id, p.display_name AS author, c.body_text, c.created_at"
+            " FROM comments c"
             " JOIN principals p ON p.id = c.author_id WHERE c.ticket_id = ?"
             " AND c.kind = 'normal' AND c.deleted_at IS NULL AND p.kind IN ('user','agent')"
             " ORDER BY c.rowid",
@@ -347,7 +351,9 @@ def render(
     key: str,
     *,
     ticket_visible: bool,
+    team: bool = False,
 ) -> Request:
+    """As its requester reads it. `team`: for who handles it, with the name of who erased."""
     initial = events[0].payload
     terminal = decision(events)
     outcome: Waiting | Declined | Withdrawn | Accepted = Waiting()
@@ -356,8 +362,8 @@ def render(
     if terminal is not None:
         if terminal.kind != "accept":
             outcome = CLOSED[terminal.kind]()
-            said = terminal.payload.get("reason")  # a decline has one
-            reason = None if said is None else str(said)
+            why = terminal.payload.get("reason")  # a decline has one
+            reason = None if why is None else str(why)
         else:
             destination = terminal.payload["destination"]
             if destination not in ("backlog", "planned"):
@@ -370,10 +376,16 @@ def render(
     view = IntakeViewV1(
         key=key, revision=events[-1].revision, title=str(initial["title"]), outcome=outcome
     )
-    public = tuple(
-        message(reader, project, request_id, e)
+    said = [
+        e
         for e in events
         if e.kind == "reply" or (e.kind == "ask" and e.payload.get("audience") == "requester")
-    )
+    ]
+    public = tuple(message(reader, project, request_id, e) for e in said)
     files = of_message(reader, project, request_id, events[0].revision)
-    return Request(request_id, view, str(initial["body"]), files, public, reason, ticket)
+    known = {e.actor_id for e in (events[0], *said)}
+    if ticket is not None and terminal is not None:
+        shown = shown_comments(reader, str(terminal.payload["ticket_id"]))
+        known |= {str(c["author_id"]) for c in shown}
+    gone = of_request(reader, project, request_id, known=None if team else known)
+    return Request(request_id, view, str(initial["body"]), files, public, reason, ticket, gone)

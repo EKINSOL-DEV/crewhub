@@ -144,7 +144,8 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
         raise PluginError(
             f"plugin {plugin_id}: an applied migration was changed: a plugin's migrations only grow"
         )
-    if intake and row is not None and (applied != 1 or row["checksum"] != intake_guard.PIN):
+    pins = {1: intake_guard.FIRST_PIN, len(intake_guard.FILES): intake_guard.PIN}
+    if intake and row is not None and row["checksum"] != pins.get(applied):
         raise PluginError("Invalid Intake storage version")
     pending = found[applied:]
     if not pending:
@@ -152,6 +153,8 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
     prefix = prefix_of(plugin_id)
     with db.write() as conn:
         before = _objects(conn)
+        if intake and applied:
+            intake_guard.refuse_kept_words(conn)
         for _number, path in pending:
             for statement in _statements_of(plugin_id, path):
                 check_statement(plugin_id, statement)
@@ -159,7 +162,7 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
                 with db.authorizing(deny_private) if not intake else nullcontext():
                     conn.execute(statement)
         if intake:
-            intake_guard.install(conn)
+            intake_guard.install(conn, applied)
         created = (
             _objects(conn) - before
         )  # main AND temp: a miss in the checks above is caught here

@@ -27,7 +27,7 @@ def send_file(who: Intake, name: str, action: str = "intake.note") -> str:
     )
     if who.actor == REQUESTER:
         action = "intake.submit"
-    add(who.tx, PROJECT, who.actor.id, action, row, "")
+    add(who.tx, PROJECT, who.actor.id, action, row)
     return name
 
 

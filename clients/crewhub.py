@@ -2157,10 +2157,13 @@ def ticket_request(api: Api, t: dict[str, Any], ref: str) -> tuple[dict[str, Any
     if not data.get("messages"):
         return None, ""
     blocks = []
+    gone = data.get("gone") or {}
     for i, said in enumerate(data["messages"]):
         theirs = said.get("fromOutside")
         who = "the requester" if theirs else f"{shown(said.get('author'))}, to the requester"
         text = "(the same text as the description above)" if i == 0 and data.get("unchanged") else outside_text(said["body"], theirs)
+        if not said["body"] and gone.get("erased"):  # who and when, as the server tells an agent: "a person"
+            text = f"(this text was erased by {shown(gone['erased'].get('by')) if gone['erased'].get('by') else 'a person'} on {str(gone['erased']['at'])[:10]})"
         if i == 0 and data.get("title"):
             text = f"title: {ticket_title({'title': data['title'], 'fromOutside': True})}\n{text}"
         files = [{**f, "fromOutside": theirs, "ofRequest": True} for f in said["files"]]

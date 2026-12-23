@@ -384,17 +384,24 @@ Copying only `crewhub.db` while the server is running is not a safe backup.
 Stop the server first. Move the current `data/` folder aside instead of deleting it, and put the whole
 `data/` folder of the backup in its place. Use the source version that belongs to it.
 
-**After putting a backup back, remove the file `state/intake-closed`** before you start crewhub:
+**Do you use Intake? After putting a backup back, do these steps in this order:**
 
-```bash
-rm -f ~/.local/share/crewhub-source/data/state/intake-closed
-```
+1. Before you start crewhub, remove the file `state/intake-closed`:
 
-Then list the folder with `ls`: `crewhub.db` is there and `intake-closed` is gone. In every project with Intake,
-people from outside then see only the outcome of their requests, until an admin chooses again under After
-acceptance. crewhub notices most copies by itself, but not a whole disk, a snapshot, or a folder that you moved
-aside and later move back. So remove the file then too. crewhub also does not notice it when the owner is changed
-in the settings on the computer itself and then changed back: choose again yourself under After acceptance.
+   ```bash
+   rm -f ~/.local/share/crewhub-source/data/state/intake-closed
+   ```
+
+2. List the folder with `ls`: `crewhub.db` is there and `intake-closed` is gone.
+3. Start crewhub. In every project with Intake, people from outside now see only the outcome of their requests.
+4. Erase again what was erased after the backup was made: those texts are back, and so are the removed files when
+   you put the uploads back too. crewhub cannot tell you which ones: only the database that you moved aside knows.
+   See [erasing a request](intake-erasing.md).
+5. Choose again under After acceptance what requesters see, in every project with Intake. An admin does this.
+
+crewhub notices most copies by itself, but not a whole disk, a snapshot, or a folder that you moved aside and later
+move back. So do these steps then too. crewhub also does not notice it when the owner is changed in the settings on
+the computer itself and then changed back: choose again yourself under After acceptance.
 
 **The uploads belong with the database.** Attachments are files in the uploads folder; the database only
 knows their names. Back them up together, and **copy the current uploads folder before you put an
@@ -414,9 +421,9 @@ then protects those files, but only for a while:
   go back to an older version, your own copy of the uploads folder is the only protection.
 
 After you put a backup back, look in the log for STOPPED before anybody adds new files. As long as it says that,
-crewhub removes no uploaded files: they may belong to the database you had before. Do not add files until you know
-which database is the right one. The log is what CrewHub prints in the terminal
-where you started it; the macOS service shows it with `crewhub service logs`.
+crewhub removes no uploaded files: they may belong to the database you had before. Only what a person erases or
+removes themselves still goes. Do not add files until you know which database is the right one. The log is what
+CrewHub prints in the terminal where you started it; the macOS service shows it with `crewhub service logs`.
 
 What you find afterwards depends on what you put back:
 

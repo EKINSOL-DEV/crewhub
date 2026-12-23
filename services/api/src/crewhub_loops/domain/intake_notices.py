@@ -49,6 +49,7 @@ What = Literal[
     "rules_looser",
     "record_stopped",
     "record_off",
+    "erase_waits",
 ]
 # What reading ONE request raises when its history is damaged. A fault of the database is not here
 DAMAGED = (ApiError, store.UnavailableError, ValueError, LookupError, TypeError, AttributeError)
@@ -117,6 +118,22 @@ def stands_still(tx: Tx, project: str, *, failed: bool) -> None:
         if person not in away and agent_access.is_human_admin(tx, person):
             what: What = "record_stopped" if failed else "record_off"
             _tell(tx, project, person, what, None, by="system")
+
+
+def erase_waits(tx: Tx, since: str) -> None:
+    """Something read the database for a day, so what was erased is still in its files. For the
+    admins of the installation: they can stop it. Not which request, or whose."""
+    row = tx.query_one(
+        "SELECT project_id FROM p_intake_removals WHERE created_at >= ? ORDER BY created_at"
+        " LIMIT 1",
+        (since,),
+    )
+    if row is None:
+        return
+    for user in tx.query(
+        "SELECT principal_id AS id FROM users WHERE disabled = 0 AND role = 'admin' ORDER BY 1"
+    ):
+        _tell(tx, str(row["project_id"]), str(user["id"]), "erase_waits", None, by="system")
 
 
 def submitted(tx: Tx, project: str, request_id: str, by: str) -> None:

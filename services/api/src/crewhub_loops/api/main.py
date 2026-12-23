@@ -77,7 +77,7 @@ from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
 from crewhub_loops.shutdown import LAST_WRITE_S, ShutdownClock, run_daemon
-from crewhub_loops.uploads import install_upload_gate
+from crewhub_loops.uploads import install_upload_gate, intake_janitor
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
 from crewhub_loops.watchdog.scheduled_setup import make_decider
@@ -390,6 +390,8 @@ def create_app(
         seed_ticket_templates(state)
         repair_lanes_without_account(state)
         uploads = setup_uploads(state)  # directory, janitor; the decode worker starts on demand
+        # CL-856: an erase that an earlier run did not finish; after the plugins were verified
+        intake_janitor.start(state.db, uploads.root)
         shadow = make_shadow(state, settings)  # CL-859 W3e-2: None while the switch is off
         state.services["watchdog_shadow"] = shadow
         decider = make_decider(state, settings)  # CL-861: None while core judges alone

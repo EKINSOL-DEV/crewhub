@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from crewhub_loops.contracts.common import Response, Title
+from crewhub_loops.contracts.common import Response
 
 Destination = Literal["backlog", "planned"]
 
@@ -34,5 +34,5 @@ class IntakeViewV1(Response):
     version: Literal[1] = 1
     key: str
     revision: int = Field(ge=1)
-    title: Title
+    title: str = Field(max_length=200)  # empty once it was erased
     outcome: Annotated[Waiting | Declined | Withdrawn | Accepted, Field(discriminator="status")]

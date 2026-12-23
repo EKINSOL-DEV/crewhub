@@ -19,10 +19,21 @@ from crewhub_loops.plugins.errors import PluginError
 
 log = logging.getLogger(__name__)
 ID = "intake"
-# Same numbered-file digest as migrations.checksum. Check the bytes actually executed.
-PIN = "665521e2c030b87a1fc468983eddd97fbe504d3ba6926b5545d8f552d7d2e57f"
-# The tables of the package, in its order
-TABLES = ("p_intake_requests", "p_intake_history", "p_intake_files")
+# Same numbered-file digest as migrations.checksum: of each file alone, to check the bytes actually
+# executed, and of all files together, which `plugin_schema` keeps.
+FILES = {
+    "001_history.sql": (1, "665521e2c030b87a1fc468983eddd97fbe504d3ba6926b5545d8f552d7d2e57f"),
+    "002_texts_and_removals.sql": (
+        2,
+        "3e87f4a6451663d0039ccc7850d0f1b4fa6f47d1e4ad1e71bfe22fce5bee8277",
+    ),
+}
+FIRST_PIN = FILES["001_history.sql"][1]
+PIN = "0ff0d03d78128feb764d4c08e3adfb04ff9618552fefe3e636e1fe6616b8ace6"
+# The tables of the package, per file and in its order
+_FIRST_TABLES = ("p_intake_requests", "p_intake_history", "p_intake_files")
+_LATER_TABLES = ("p_intake_texts", "p_intake_file_names", "p_intake_removals")
+TABLES = (*_FIRST_TABLES, *_LATER_TABLES)
 _NAMES = ", ".join(f"'{t}'" for t in TABLES)
 _REQUEST_UPDATE = """CREATE TRIGGER p_intake_requests_no_update BEFORE UPDATE ON p_intake_requests
 BEGIN SELECT RAISE(ABORT, 'Intake requests are immutable'); END"""
@@ -57,7 +68,86 @@ BEGIN SELECT RAISE(ABORT, 'An Intake file only joins its message, once'); END"""
 _FILE_DELETE = """CREATE TRIGGER p_intake_files_no_delete BEFORE DELETE ON p_intake_files
 WHEN OLD.request_id IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'A sent Intake file is never deleted'); END"""
-_PROTECTIONS = frozenset(
+# The words of a request stand beside its history (`002`), in tables that only grow at their end:
+# erasing overwrites a text in place with as many blank bytes, which leaves no copy in the database
+# file, where deleting a row can. Do not rebuild these tables, and never VACUUM.
+_TEXTS_INSERT = """\
+CREATE TRIGGER p_intake_texts_insert BEFORE INSERT ON p_intake_texts
+WHEN EXISTS (SELECT 1 FROM p_intake_texts WHERE id = NEW.id)
+ OR EXISTS (SELECT 1 FROM p_intake_texts WHERE project_id = NEW.project_id
+            AND request_id = NEW.request_id AND revision = NEW.revision AND field = NEW.field)
+ OR NOT EXISTS (SELECT 1 FROM p_intake_history WHERE project_id = NEW.project_id
+                AND stream_id = NEW.request_id AND revision = NEW.revision)
+ OR EXISTS (SELECT 1 FROM p_intake_removals WHERE project_id = NEW.project_id
+            AND request_id = NEW.request_id AND what = 'text' AND through >= NEW.revision)
+BEGIN SELECT RAISE(ABORT, 'An Intake text belongs to an event, once'); END"""
+_TEXTS_AT_THE_END = """\
+CREATE TRIGGER p_intake_texts_at_the_end AFTER INSERT ON p_intake_texts
+WHEN EXISTS (SELECT 1 FROM p_intake_texts WHERE id > NEW.id)
+BEGIN SELECT RAISE(ABORT, 'Intake texts only grow at the end'); END"""
+_TEXTS_UPDATE = """\
+CREATE TRIGGER p_intake_texts_update BEFORE UPDATE ON p_intake_texts
+WHEN NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id
+ OR NEW.request_id IS NOT OLD.request_id OR NEW.revision IS NOT OLD.revision
+ OR NEW.field IS NOT OLD.field
+ OR trim(NEW.text, ' ') IS NOT ''
+ OR length(CAST(NEW.text AS BLOB)) IS NOT length(CAST(OLD.text AS BLOB))
+ OR NOT EXISTS (SELECT 1 FROM p_intake_removals WHERE project_id = OLD.project_id
+                AND request_id = OLD.request_id AND what = 'text' AND through >= OLD.revision)
+BEGIN SELECT RAISE(ABORT, 'An Intake text only becomes blank, with its removal line'); END"""
+_TEXTS_NO_DELETE = """\
+CREATE TRIGGER p_intake_texts_no_delete BEFORE DELETE ON p_intake_texts
+BEGIN SELECT RAISE(ABORT, 'An Intake text is never deleted'); END"""
+_FILE_NAMES_INSERT = """\
+CREATE TRIGGER p_intake_file_names_insert BEFORE INSERT ON p_intake_file_names
+WHEN EXISTS (SELECT 1 FROM p_intake_file_names WHERE id = NEW.id)
+ OR EXISTS (SELECT 1 FROM p_intake_file_names
+            WHERE project_id = NEW.project_id AND file_id = NEW.file_id)
+ OR NOT EXISTS (SELECT 1 FROM p_intake_files WHERE project_id = NEW.project_id
+                AND file_id = NEW.file_id AND request_id IS NULL)
+BEGIN SELECT RAISE(ABORT, 'An Intake file name belongs to a loose file, once'); END"""
+_FILE_NAMES_AT_THE_END = """\
+CREATE TRIGGER p_intake_file_names_at_the_end AFTER INSERT ON p_intake_file_names
+WHEN EXISTS (SELECT 1 FROM p_intake_file_names WHERE id > NEW.id)
+BEGIN SELECT RAISE(ABORT, 'Intake file names only grow at the end'); END"""
+_FILE_NAMES_UPDATE = """\
+CREATE TRIGGER p_intake_file_names_update BEFORE UPDATE ON p_intake_file_names
+WHEN NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id
+ OR NEW.file_id IS NOT OLD.file_id
+ OR trim(NEW.filename, ' ') IS NOT ''
+ OR length(CAST(NEW.filename AS BLOB)) IS NOT length(CAST(OLD.filename AS BLOB))
+ OR EXISTS (SELECT 1 FROM p_intake_files
+            WHERE project_id = OLD.project_id AND file_id = OLD.file_id)
+BEGIN SELECT RAISE(ABORT, 'An Intake file name only becomes blank, after its file'); END"""
+_FILE_NAMES_NO_DELETE = """\
+CREATE TRIGGER p_intake_file_names_no_delete BEFORE DELETE ON p_intake_file_names
+BEGIN SELECT RAISE(ABORT, 'An Intake file name is never deleted'); END"""
+_FILES_NO_NAME = """\
+CREATE TRIGGER p_intake_files_no_name BEFORE INSERT ON p_intake_files
+WHEN NEW.filename IS NOT '-' OR NEW.sha256 IS NOT '-'
+BEGIN SELECT RAISE(ABORT, 'The name of an Intake file has its own table'); END"""
+_FILES_NO_DELETE_2 = """\
+CREATE TRIGGER p_intake_files_no_delete BEFORE DELETE ON p_intake_files
+WHEN OLD.request_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p_intake_removals
+ WHERE project_id = OLD.project_id AND file_id = OLD.file_id AND what = 'file')
+BEGIN SELECT RAISE(ABORT, 'A sent Intake file goes only with its removal line'); END"""
+_REMOVALS_INSERT = """\
+CREATE TRIGGER p_intake_removals_insert BEFORE INSERT ON p_intake_removals
+WHEN EXISTS (SELECT 1 FROM p_intake_removals WHERE project_id = NEW.project_id
+             AND removal_id = NEW.removal_id)
+ OR NOT EXISTS (SELECT 1 FROM p_intake_history WHERE project_id = NEW.project_id
+                AND stream_id = NEW.request_id AND revision = NEW.through)
+ OR (NEW.what = 'file' AND NOT EXISTS (SELECT 1 FROM p_intake_files
+     WHERE project_id = NEW.project_id AND file_id = NEW.file_id AND request_id = NEW.request_id
+     AND revision = NEW.through AND storage_key = NEW.storage_key))
+BEGIN SELECT RAISE(ABORT, 'An Intake removal names what is there'); END"""
+_REMOVALS_NO_UPDATE = """\
+CREATE TRIGGER p_intake_removals_no_update BEFORE UPDATE ON p_intake_removals
+BEGIN SELECT RAISE(ABORT, 'Intake removals are immutable'); END"""
+_REMOVALS_NO_DELETE = """\
+CREATE TRIGGER p_intake_removals_no_delete BEFORE DELETE ON p_intake_removals
+BEGIN SELECT RAISE(ABORT, 'Intake removals are immutable'); END"""
+_FIRST_PROTECTIONS = frozenset(
     (
         _REQUEST_UPDATE,
         _REQUEST_DELETE,
@@ -72,7 +162,27 @@ _PROTECTIONS = frozenset(
 )
 
 
-_LOCK = history_lock.HistoryLock(ID, PIN, TABLES, _PROTECTIONS)
+_PROTECTIONS = (_FIRST_PROTECTIONS - {_FILE_DELETE}) | {
+    _TEXTS_INSERT,
+    _TEXTS_AT_THE_END,
+    _TEXTS_UPDATE,
+    _TEXTS_NO_DELETE,
+    _FILE_NAMES_INSERT,
+    _FILE_NAMES_AT_THE_END,
+    _FILE_NAMES_UPDATE,
+    _FILE_NAMES_NO_DELETE,
+    _FILES_NO_NAME,
+    _REMOVALS_INSERT,
+    _REMOVALS_NO_UPDATE,
+    _REMOVALS_NO_DELETE,
+    _FILES_NO_DELETE_2,
+}
+_FIRST_LOCK = history_lock.HistoryLock(ID, FIRST_PIN, _FIRST_TABLES, _FIRST_PROTECTIONS)
+_LOCK = history_lock.HistoryLock(ID, PIN, _FIRST_TABLES, _PROTECTIONS, (_LATER_TABLES,))
+
+
+class KeptWordsError(PluginError):
+    """Words were stored before they could be erased: what holds them never changes."""
 
 
 def _entries(folder: Path) -> list[Path]:
@@ -94,38 +204,74 @@ def claims(plugin_id: str) -> bool:
     return plugin_id == ID or plugin_id.startswith(f"{ID}-")
 
 
-def install(conn: sqlite3.Connection) -> None:
-    """Only on first installation, inside the plugin migration transaction.
+def install(conn: sqlite3.Connection, applied: int) -> None:
+    """The locks of the files after `applied`, inside the plugin migration transaction.
 
     REPLACE may delete a conflicting row without firing the DELETE trigger. Check
     every unique key on INSERT as well, even with recursive triggers disabled.
     """
-    conn.execute(_REQUEST_UPDATE)
-    conn.execute(_REQUEST_DELETE)
-    conn.execute(_REQUEST_REPLACE)
-    conn.execute(_HISTORY_UPDATE)
-    conn.execute(_HISTORY_DELETE)
-    conn.execute(_HISTORY_REPLACE)
-    conn.execute(_FILE_INSERT)
-    conn.execute(_FILE_UPDATE)
-    conn.execute(_FILE_DELETE)
+    if applied < 1:
+        conn.execute(_REQUEST_UPDATE)
+        conn.execute(_REQUEST_DELETE)
+        conn.execute(_REQUEST_REPLACE)
+        conn.execute(_HISTORY_UPDATE)
+        conn.execute(_HISTORY_DELETE)
+        conn.execute(_HISTORY_REPLACE)
+        conn.execute(_FILE_INSERT)
+        conn.execute(_FILE_UPDATE)
+        conn.execute(_FILE_DELETE)
+    conn.execute(_TEXTS_INSERT)
+    conn.execute(_TEXTS_AT_THE_END)
+    conn.execute(_TEXTS_UPDATE)
+    conn.execute(_TEXTS_NO_DELETE)
+    conn.execute(_FILE_NAMES_INSERT)
+    conn.execute(_FILE_NAMES_AT_THE_END)
+    conn.execute(_FILE_NAMES_UPDATE)
+    conn.execute(_FILE_NAMES_NO_DELETE)
+    conn.execute(_FILES_NO_NAME)
+    conn.execute(_REMOVALS_INSERT)
+    conn.execute(_REMOVALS_NO_UPDATE)
+    conn.execute(_REMOVALS_NO_DELETE)
+    conn.execute("DROP TRIGGER p_intake_files_no_delete")
+    conn.execute(_FILES_NO_DELETE_2)
+
+
+def refuse_kept_words(conn: sqlite3.Connection) -> None:
+    """Before the second file: what the first one stored with its words can never be erased."""
+    events, files = conn.execute(
+        "SELECT (SELECT count(*) FROM p_intake_history), (SELECT count(*) FROM p_intake_files)"
+    ).fetchone()
+    if events or files:
+        log.error(
+            "Intake remains off: it holds %d saved steps and %d files of requests from an earlier"
+            " version. Their words are stored where they can never be erased, so this version"
+            " does not go on with them. Nothing was changed, and accepted tickets work as before."
+            " To use Intake, an admin can restore a backup from before it was first used. To read"
+            " what is there, keep this database and ask for help before changing it.",
+            events,
+            files,
+        )
+        raise KeptWordsError("requests of an earlier version")
 
 
 def checked_sql(path: Path) -> str:
     raw = path.read_bytes()
-    if hashlib.sha256(b"1:" + raw).hexdigest() != PIN:
+    number, pin = FILES.get(path.name, (0, ""))
+    if hashlib.sha256(f"{number}:".encode() + raw).hexdigest() != pin:
         raise PluginError("Intake storage migration differs from the reviewed package")
     return raw.decode("utf-8")
 
 
 def check_package(folder: Path) -> None:
     """Refuse anything but the reviewed package, in real folders."""
-    path = folder / "migrations" / "001_history.sql"
-    if folder.is_symlink() or not storage_only(folder) or path.parent.is_symlink():
+    migrations = folder / "migrations"
+    if folder.is_symlink() or not storage_only(folder) or migrations.is_symlink():
         raise PluginError("Unexpected Intake storage folder")
-    if path.is_symlink() or _entries(path.parent) != [path]:
+    found = _entries(migrations)
+    if [p.name for p in found] != list(FILES) or any(p.is_symlink() for p in found):
         raise PluginError("Unexpected Intake migration")
-    checked_sql(path)
+    for path in found:
+        checked_sql(path)
 
 
 def intact(reader: Reader) -> bool:
@@ -204,7 +350,7 @@ def verified_switch(
 
 
 def prior_use(reader: Reader) -> bool:
-    """Only verified switches and the two reviewed tables may survive a restart."""
+    """Only verified switches and the reviewed tables may survive a restart."""
     if reader.query_one("SELECT 1 FROM plugin_schema WHERE plugin_id GLOB 'intake-*' LIMIT 1"):
         return True
     projects = reader.query(
@@ -221,7 +367,11 @@ def prior_use(reader: Reader) -> bool:
     return (
         claimed is None
         or bool(claimed["foreign_objects"])
-        or ((bool(projects) or bool(claimed["total"])) and not intact(reader))
+        or (
+            (bool(projects) or bool(claimed["total"]))
+            and not intact(reader)
+            and not history_lock.intact(reader, _FIRST_LOCK)
+        )
     )
 
 
@@ -244,6 +394,8 @@ def startup(
         migrations.apply(db, ID, folder)
         if not intact(db):
             raise PluginError("Intake protections do not match")
+    except KeptWordsError:
+        return "unavailable"
     except (OSError, sqlite3.Error, PluginError, ValueError):
         log.error(
             "Intake remains off because its plugin or storage could not be verified. "

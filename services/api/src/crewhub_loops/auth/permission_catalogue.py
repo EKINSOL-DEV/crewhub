@@ -924,6 +924,15 @@ ACTIONS: tuple[Action, ...] = (
         note="CL-856: the admins of the project, never an agent",
     ),
     _a(
+        "intake.erase",
+        "intake",
+        "Remove a file or erase the text of a request",
+        "CC-------",
+        name="Erase the text or a file of a request for good",
+        status="by_roles",
+        note="CL-856: the admins of the project, never an agent",
+    ),
+    _a(
         "intake.escalate",
         "intake",
         "Escalate a request to a human",
@@ -1193,6 +1202,8 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
         "intake.ask",
         "intake.escalate",
     ),
+    ("POST", f"{_I}/requests/{{request_id}}/erase"): ("intake.erase",),
+    ("POST", f"{_I}/requests/{{request_id}}/files/{{attachment_id}}/remove"): ("intake.erase",),
     # settings
     ("PUT", "/api/features/global/{key}"): ("settings.global_feature",),
     ("POST", "/api/ticket-templates"): ("settings.templates",),
