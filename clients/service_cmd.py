@@ -2288,6 +2288,7 @@ def build_parser() -> argparse.ArgumentParser:
     upd = service.add_parser("update", help="update from a SIGNED release tarball (backup first, one pointer flip); with no argument it finishes an interrupted update")
     upd.add_argument("tarball", nargs="?", help="crewhub-loops-<tag>.tar.gz, with SHA256SUMS and SHA256SUMS.minisig beside it")
     upd.add_argument("--latest", action="store_true", help="fetch the newest release from dl.crewhub.dev (https), verify it with this install's pinned key, then update to it; 'already on <tag>' when it is the one installed")
+    upd.add_argument("--leave-out", action="append", metavar="PLUGIN", help="go on although this plugin of the installed version is not in the new one (repeat for more); its data stays")
     res = service.add_parser("restore", help="put a backup back; what it replaces is moved aside, never deleted")
     res.add_argument("file", help="a snapshot folder, a crewhub-backup-*.tar archive or an uploads-*.tar archive")
     service.add_parser("setup-code", help="show a new one-time setup code for the browser's first-run page (on a terminal only)")

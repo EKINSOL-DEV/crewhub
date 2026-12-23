@@ -19,6 +19,7 @@ crewhub service setup-code                              # a new one-time setup c
 crewhub service backup [--uploads-backup on|off]                                    # make the daily backup now / set the uploads flag
 crewhub service backup --list-names                                              # list the uploads file names a backup refuses (own terminal only, escaped)
 crewhub service update crewhub-loops-<tag>.tar.gz      # to a newer release, from a SIGNED tarball (SHA256SUMS and SHA256SUMS.minisig beside it)
+crewhub service update crewhub-loops-<tag>.tar.gz --leave-out PLUGIN   # go on without a plugin that is not in the new release
 crewhub service update                                  # (no argument) finish an update that was interrupted
 crewhub service restore <snapshot folder | crewhub-backup-*.tar | uploads-*.tar>   # put a backup back; what it replaces is moved aside
 crewhub service uninstall [--purge-data]               # a dry run unless you are at a terminal and type the install id; see "Uninstall and purge"
@@ -236,6 +237,11 @@ If a watcher is missing after an older updater reported success, run `crewhub se
 ([what does not fit](plugins.md#a-plugin-that-no-longer-fits-is-left-out)). If one does not fit, the update is refused: it names the plugin, the reason and what to do, removes the new release's folder and does not touch the old one, which keeps running if it ran. There is no option to go on without the plugin.
 For a plugin crewhub ships itself that clashes with tables kept from a removed plugin, it names the kept tables that are in the way: report it with that output on the [issue page](https://github.com/EKINSOL-DEV/crewhub/issues).
 An older `crewhub` that updates to the first release with this check does not ask yet; the new release then leaves the plugin out when it starts.
+
+**A plugin that is not in the new release stops the update too (CL-937).** Before it builds anything, the update compares the plugins of the installed release with those of the new one. A plugin
+that somebody put into the installed release by hand is not in the new one, so it would no longer run. The update names it, with the reason (not part of the new version, or also the old format), and stops. Nothing is changed.
+Its data stays in the database. To go on without it, run the same update with `--leave-out PLUGIN` (repeat it for more plugins). An older `crewhub` that updates to the first release with this check does not do it yet.
+Putting a plugin into this kind of installation by hand is not supported: a release with a file added to it is refused at the next start. For plugins of your own, use an [installation from source](install-source.md#your-own-plugins-and-changes).
 
 **`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
 The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh

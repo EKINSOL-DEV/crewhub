@@ -2,7 +2,7 @@
 
 THE ORDER (the coordinator's: stop, backup, migrate, flip ONE pointer, start; every name below is a STEP in `UPDATE_STEPS`, and the code calls `step(name)` at each boundary):
 (1) refuse early; VERIFY the signed release (`service_extract`: SHA256SUMS signed by the key pinned at install, the tarball's digest, slice 2's member check) and EXTRACT it
-into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched), and ask it which plugin it would not run (CL-915); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
+into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched), name the plugins of the old release that it does not have (CL-937), and ask it which plugin it would not run (CL-915); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
 launcher refuses every ordinary start from here), the units are stopped, BOTH ports must refuse connections, the owner lock is TAKEN; (3) BACKUP: a verified archive and a
 one-run proof, made DURABLE (files and folder) before the migration is journaled (no verified archive: nothing changed, the old release starts again); (4) MIGRATE through the
 launcher's CANDIDATE mode (the one-shot token, the inherited lock; it never listens), then `integrity_check` and the schema must be the new release's; (5) COMMIT: the ONE pointer
@@ -669,6 +669,47 @@ PLUGIN_CHECK_SAYS = {4: "the new release would not start here", 5: "the new rele
 UNTOUCHED = "The old release and its data were not touched."  # not "still runs": the update can be asked for while the service is stopped
 
 
+def _plugin_formats(deps, folder: Path) -> dict[str, int | None]:  # noqa: ANN001
+    """The plugins in a release's `plugins/`: id and `sdk` (None: it could not be read). A folder without a `plugin.json` is no plugin (`intake` ships only its tables)."""
+    fs = deps.fs
+    out: dict[str, int | None] = {}
+    for name in sorted(fs.listdir(folder)) if fs.exists(folder) else []:
+        if name.startswith((".", "_")) or not fs.is_dir(folder / name) or not fs.exists(folder / name / "plugin.json"):
+            continue
+        try:
+            sdk = json.loads(fs.read_bytes(folder / name / "plugin.json", 1 << 16)).get("sdk")
+        except (OSError, ValueError, AttributeError, service_fs.UnsafePath):
+            sdk = None
+        out[name] = sdk if type(sdk) is int else None
+    return out
+
+
+def _check_installed_plugins(cmd, deps, lay, release: Path, accepted: list[str]) -> list[str]:  # noqa: ANN001
+    """CL-937: a plugin in the installed version that the new one does not have would be gone after the update. Named, before the build and before anything stops; the person can go on
+    with `--leave-out`. Returns the ids that are left behind. The plugins that ARE in the new version are for `_check_plugins`."""
+    old = lay.xd / "releases" / (_pointer_tag(deps, lay) or "")
+    have, new = _plugin_formats(deps, old / "plugins"), _plugin_formats(deps, release / "plugins")
+    newest = max((sdk for sdk in new.values() if sdk is not None), default=0)
+    gone = {name: sdk for name, sdk in have.items() if name not in new}
+    for name in accepted:
+        if name not in gone:
+            deps.out(f"plugin {name}: nothing to leave out")
+    if not set(gone) - set(accepted):
+        return sorted(gone)
+    lines = "".join(
+        f"\n    {name}: it is not part of the new version" + (f", and it has the old format (sdk {sdk}; the new version uses sdk {newest})" if sdk is not None and sdk < newest else "")
+        for name, sdk in gone.items()
+    )
+    flags = " ".join(f"--leave-out{'=' if name.startswith('-') else ' '}{shlex.quote(name)}" for name in gone)
+    raise cmd.Refused(
+        f"the update stopped, because these plugins would no longer run after it:{lines}\n"
+        f"What happens to the data: it stays in the database (tables, project switches, secrets). The plugin's own folder stays in {old / 'plugins'}.\n"
+        "What the maker of the plugin must do: make it for the new version (docs/plugins.md, section 12). This installation cannot take a plugin of your own;"
+        " an installation from source can (docs/install-source.md).\n"
+        f"To go on without: run the same update again with {flags}\n{UNTOUCHED}"
+    )
+
+
 def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
     """CL-915: ask the NEW release, with its own python, which plugin it would not run, while the old one still serves. It reads the live database read-only and runs no plugin. Anything
     but a clean answer refuses the update: after the migration there is no way back but a restore. No database yet: nothing is kept, and the plugins themselves are still judged.
@@ -755,7 +796,7 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
             return cmd.EXIT_OK
         tarball, folder = got
         try:
-            return _update(cmd, deps, argparse.Namespace(tarball=str(tarball), latest=False), held)
+            return _update(cmd, deps, argparse.Namespace(tarball=str(tarball), latest=False, leave_out=getattr(args, "leave_out", None)), held)
         finally:
             _remove_assets(deps.fs, folder)  # the three downloaded files by their own names, then the folder
     lay = cmd.layout(deps)
@@ -799,6 +840,7 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
         made_new = True
         version, commit = service_extract.extract_release(fs, verified, new_rel, tag)
         _check_support(cmd, deps, lay, new_rel, manifest["port"])
+        left_behind = _check_installed_plugins(cmd, deps, lay, new_rel, getattr(args, "leave_out", None) or [])
         deps.build(new_rel, uv, held)
         _check_plugins(cmd, deps, lay, new_rel)
         tree = deps.tree_hash(new_rel)
@@ -892,7 +934,10 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
     journal_add(deps, lay, jid, "committed")
     step(deps, "committed-journaled")
     # _finish_forward verifies the running release before it records "done".
-    return cmd.EXIT_OK if _finish_forward(cmd, deps, lay, jid, begin, lock) else cmd.EXIT_RED
+    finished = _finish_forward(cmd, deps, lay, jid, begin, lock)
+    if left_behind:
+        deps.out(f"Not running any more, as you asked: {', '.join(left_behind)}. The data stays.")
+    return cmd.EXIT_OK if finished else cmd.EXIT_RED
 
 
 def _aside_name(deps, folder: Path) -> Path:  # noqa: ANN001

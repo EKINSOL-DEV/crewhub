@@ -1317,6 +1317,38 @@ def test_a_plugin_the_new_release_would_not_run_stops_the_update_before_anything
     assert world.update_new() != 0 and world.active and world.pointer() == "v1"
 
 
+@pytest.mark.parametrize(("sdk", "old_format"), [(1, True), (2, False)])
+def test_a_plugin_that_is_not_in_the_new_release_stops_the_update_unless_it_is_left_out(
+    sdk: int, old_format: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CL-937: a plugin put into the installed release by hand."""
+    lists = INSTALL_SH.replace('"infra")', '"infra", "plugins")').encode()
+    world = World(tarball({"install.sh": lists, "plugins/hello/plugin.json": b'{"sdk": 2}'}))
+    plugins = XD / "releases/v1/plugins"
+    for name, text in (
+        ("hello/plugin.json", '{"sdk": 2}'), ("notes/plugin.json", f'{{"sdk": {sdk}}}'), ("intake/migrations/1.sql", ""), ("ruff.toml", ""),
+    ):  # fmt: skip
+        world.fs.put(plugins / name, text)
+    world.fs.sync_all()
+    building = Mock()
+    assert world.update_new(build=building) == 6
+    said = capsys.readouterr().err
+    assert "notes: it is not part of the new version" in said and "--leave-out notes" in said
+    assert ("old format (sdk 1; the new version uses sdk 2)" in said) is old_format
+    assert "hello:" not in said and "intake" not in said
+    assert "stays in the database" in said and "What the maker of the plugin must do" in said
+    assert not building.called and world.active and world.seen == []
+    assert world.pointer() == "v1" and not world.fs.exists(XD / "releases/v2")
+    # the wrong name does not help; the right one goes on, and says it again at the end
+    out: list[str] = []
+    archive = str(world.dl / "crewhub-loops-v2.tar.gz")
+    assert world.update(archive, "--leave-out", "hello", out=out.append) == 6
+    assert "plugin hello: nothing to leave out" in out
+    assert world.update(archive, "--leave-out", "notes", out=out.append) == 0
+    assert world.pointer() == "v2" and "notes" in out[-1]
+    assert world.fs.exists(plugins / "notes/plugin.json")
+
+
 def test_an_update_that_stood_still_never_removes_the_release_another_one_made_active() -> None:
     """CL-915. The order is forced: the first update builds, the second one finishes, and only then
     does the build of the first one fail."""
