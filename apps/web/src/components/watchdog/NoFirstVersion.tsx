@@ -21,7 +21,7 @@ export function NoFirstVersion({ found }: { found: NonNullable<HealthResponse["n
       {found.projects.map(({ slug, name }) => (
         <Card.State key={slug} role="status" data-testid="no-first-version">
           {t("watchdog.card.noFirstVersion", { project: name })}{" "}
-          {isOwner ? <Button size="sm" aria-label={t("firstVersion.openFor", { project: name })} onClick={() => setOpen(slug)}>{t("firstVersion.open")}</Button> : t("watchdog.card.noFirstVersion.owner")}
+          {isOwner ? <span className="cluster"><Button size="sm" aria-label={t("firstVersion.openFor", { project: name })} onClick={() => setOpen(slug)}>{t("firstVersion.open")}</Button></span> : t("watchdog.card.noFirstVersion.owner")}
         </Card.State>
       ))}
       {found.more > 0 ? (

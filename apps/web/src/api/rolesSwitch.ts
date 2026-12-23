@@ -1,10 +1,14 @@
 /* The switch of the project roles (CL-853): where it stands, the owner's way out, and the way to Log and On. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./client";
+import { api, ApiError } from "./client";
 import { featureKeys, projectRoleKeys, rolesReadyKey, rolesSwitchKey } from "./keys";
 
 /** `null`: crewhub cannot read it. That is not off. */
 export type RolesPosition = "off" | "log" | "on" | null;
+
+/** What the server refused was surely not saved: its own sentence. `null`: no answer, or a fault of the server, and then nobody knows. */
+export const surelyRefused = (error: unknown): string | null =>
+  error instanceof ApiError && ((error.status >= 400 && error.status < 500) || error.code === "unavailable") ? error.message : null;
 
 /** Asked once: when it fails, the page offers Off at once. */
 export const useRolesPosition = () =>

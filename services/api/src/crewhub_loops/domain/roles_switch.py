@@ -55,7 +55,15 @@ def days_on_log(_: Tx | ReadTx) -> int:
 
 def good_journal_days(_: Tx | ReadTx) -> int:
     """Days of the write journal without an uncovered write. Nothing keeps these counts yet.
-    Whoever fills this in also asks whether the journal is on NOW."""
+    Whoever fills this in also asks whether the journal is on NOW, and sees to it that:
+    - a day on which it was off, even for a moment, does not count;
+    - the changes of who has which role are among what it watches;
+    - a day with a write of an unknown kind counts only when that day's uncovered writes were
+      really counted, and no unknown kind is left when the days are full;
+    - a day that does not count says which day, why, and how many are still needed: it never starts
+      the count again without a word;
+    - what it reads of a key is never the key or anything made from it, and that a key was used is
+      no change."""
     return 0
 
 

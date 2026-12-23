@@ -13,6 +13,8 @@ const rolesOn: Record<string, string> = {
   "rolesOn.on.outside": "While the roles are on, an agent from outside a project can only work on a ticket where somebody let it in, whatever the setting of the write boundary says. It can then no longer make tickets or reports there, change releases, or work or comment on a ticket where nobody let it in. You can turn the roles off at any moment; then that setting counts again.",
   "rolesOn.on.done": "The project roles are on.",
   "rolesOn.missing": "This is not possible yet. Still missing:",
+  "rolesOn.peopleOne": "And 1 more thing that people still have to finish.",
+  "rolesOn.people": "And {n} more things that people still have to finish.",
   "rolesOn.loadError": "What is still missing could not be loaded. Reload this page.",
   "rolesOn.changed": "Something changed since you looked, so nothing was saved. Look again at what stands here.",
   "rolesOn.unsure": "It is not certain that this was saved. Reload this page and look where the project roles stand.",

@@ -1,8 +1,10 @@
 """CL-853: the owner puts the project roles on Log and turns them on. Over the real door. One thing
 missing refuses, the answer says which, and then nothing at all is written."""
 
+import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 from typing import Any
 
@@ -19,6 +21,7 @@ __all__ = ["_tables_back"]  # the fixture that puts the tables back, for this mo
 ON = "/api/project-access/enforcing"
 BOUNDARY = "agent_write_boundary"
 Turn = Callable[..., Any]
+REAL_LIST = roles_open.OPEN  # as it stands in the code; most tests here put another in its place
 
 
 def _boundary(db: Any, stored: str | None) -> None:
@@ -269,15 +272,56 @@ def test_a_line_of_the_list_that_is_left_holds_it_back_and_is_said(
         assert turn(to).status_code == 200
 
 
+def _guide_should_say(lines: tuple[roles_open.Line, ...]) -> str | None:
+    """What the guide says about today, from what still holds something back."""
+    holds = {line.holds for line in lines}
+    if "log" in holds:
+        return "As it is now, neither Log nor On can be reached."
+    return "As it is now, On cannot be reached." if holds else None
+
+
+def test_the_guide_says_what_cannot_be_reached_as_long_as_that_is_so(ready: Any) -> None:
+    guide = (Path(__file__).parents[3] / "docs/permissions.md").read_text(encoding="utf-8")
+    said = [s for s in re.findall(r"As it is now, [^.]*\.", guide) if "reached" in s]
+    wanted = _guide_should_say(REAL_LIST)
+    assert said == ([] if wanted is None else [wanted])
+    on = tuple(line for line in REAL_LIST if line.holds == "on")
+    assert _guide_should_say(on) == "As it is now, On cannot be reached."
+    assert _guide_should_say(()) is None
+
+
 def test_as_it_is_now_neither_log_nor_on_can_be_reached(
     ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list as it stands in the code. Whoever empties it changes this test, on purpose."""
+    """The list as it stands in the code. Whoever takes a line away does it here too, on purpose."""
     monkeypatch.undo()
-    ids = [line.id for line in roles_open.OPEN]
-    assert len(ids) == len(set(ids)) and {"counts", "own_work", "no_member", "parts", "checks"} <= {
-        line.id for line in roles_open.OPEN if line.holds == "log"
+    assert {line.id: line.holds for line in roles_open.OPEN} == {
+        "counts": "log",
+        "own_work": "log",
+        "no_member": "log",
+        "parts": "log",
+        "checks": "log",
+        "project_rule": "log",
+        "requests": "on",
+        "own_wait": "on",
+        "who_decides": "on",
+        "plugins": "on",
+        "other_plugins": "on",
+        "confirmed": "on",
+        "forms": "on",
+        "links": "on",
+        "every_action": "on",
+        "roads": "on",
+        "long_history": "on",
+        "notices": "on",
+        "trial": "on",
+        "off_again": "on",
+        "losses": "on",
+        "review": "on",
+        "first_days": "on",
+        "owner": "on",
     }
+    assert len({line.id for line in roles_open.OPEN}) == len(roles_open.OPEN)
     for to, stands in (("on", '"log"'), ("log", "false")):
         _switch(ready.db, stands)
         assert turn(to).status_code == 409

@@ -45,8 +45,26 @@ it("while they are off it names only what holds back Log, and gives no button", 
 it("on Log it names all that On still needs", async () => {
   open("log", [line("filled", "log"), line("boundary", "on"), line("owner", "on", true)]);
   await screen.findByTestId("roles-on");
-  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(screen.getAllByRole("listitem", { hidden: true })).toHaveLength(3);
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each([[1, "And 1 more thing that people still have to finish."], [3, "And 3 more things that people still have to finish."]])("folds in what waits for people, %s of them, under what the server sees", async (n, words) => {
+  open("log", [...Array.from({ length: n }, (_, i) => line(`people${i}`, "on", true)), line("boundary", "on")]);
+  const fold = (await screen.findByText(words)).closest("details")!;
+  expect(fold.open).toBe(false);
+  expect(fold.querySelectorAll("li")).toHaveLength(n);
+  const all = screen.getAllByRole("listitem", { hidden: true });
+  expect(all).toHaveLength(n + 1);
+  expect(all[0]).toHaveTextContent("Sentence of boundary.");
+  expect(fold.contains(all[0]!)).toBe(false);
+});
+
+it("folds nothing in when only people are left", async () => {
+  open("log", [line("review", "on", true), line("owner", "on", true)]);
+  await screen.findByTestId("roles-on");
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(document.querySelector("details")).toBeNull();
 });
 
 it("puts them on Log after the second click, and then shows the step to On", async () => {

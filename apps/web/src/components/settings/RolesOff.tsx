@@ -1,9 +1,8 @@
 /* The owner turns the project roles off (CL-853). The way out, so it stands on its own: it reads only where the switch stands, and offers Off also when that
    cannot be read or the question fails. With the roles off there is nothing to do and it shows nothing. Primitives only. */
 import { useState } from "react";
-import { ApiError } from "../../api/client";
 import { useGlobalFeature } from "../../api/features";
-import { useRolesOff, useRolesPosition } from "../../api/rolesSwitch";
+import { surelyRefused, useRolesOff, useRolesPosition } from "../../api/rolesSwitch";
 import { useT } from "../../i18n";
 import { AgentDialog } from "../agents/ActionDialog";
 import { Button, Card } from "../primitives";
@@ -20,8 +19,6 @@ export function RolesOff() {
   const [asking, setAsking] = useState(false);
   if (isPending || (position === "off" && !isError)) return null;
   const stands = isError ? "rolesOff.unknown" : position === "on" ? "rolesOff.on" : position === "log" ? "rolesOff.log" : "rolesOff.unreadable";
-  const error = off.error;
-  const said = error instanceof ApiError && (error.code === "owner_only" || error.code === "unavailable");
   return (
     <Card as="section" aria-labelledby="roles-off-title" data-testid="roles-off">
       <Card.Header title={t("rolesOff.title")} titleId="roles-off-title" />
@@ -30,15 +27,17 @@ export function RolesOff() {
         <div className="cluster">
           <Button variant="danger" wrap disabled={off.isPending} onClick={() => { off.reset(); setAsking(true); }}>{t("rolesOff.go")}</Button>
         </div>
-        {error ? <p role="alert">{said ? error.message : t("rolesOff.unsure")}</p> : null}
+        {off.error ? <p role="alert">{surelyRefused(off.error) ?? t("rolesOff.unsure")}</p> : null}
       </Card.Body>
       {asking ? (
         <AgentDialog title={t("rolesOff.confirmTitle")} onClose={() => setAsking(false)}>
-          <p>{t("rolesOff.confirm")}</p>
-          <p>{t(position === "log" && !isError ? "rolesOff.after.stoodOnLog" : BOUNDARY[String(boundary)] ?? "rolesOff.after")}</p>
-          <div className="notice-actions">
-            <Button variant="danger" onClick={() => { setAsking(false); off.mutate(undefined, { onSuccess: () => toast(t("rolesOff.done")) }); }}>{t("rolesOff.yes")}</Button>
-            <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
+          <div className="stack">
+            <p>{t("rolesOff.confirm")}</p>
+            <p>{t(position === "log" && !isError ? "rolesOff.after.stoodOnLog" : BOUNDARY[String(boundary)] ?? "rolesOff.after")}</p>
+            <div className="notice-actions">
+              <Button variant="danger" onClick={() => { setAsking(false); off.mutate(undefined, { onSuccess: () => toast(t("rolesOff.done")) }); }}>{t("rolesOff.yes")}</Button>
+              <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
+            </div>
           </div>
         </AgentDialog>
       ) : null}

@@ -73,6 +73,9 @@ it("turns them off after the second click, says so and goes away", async () => {
 it.each([
   [new ApiError(503, "unavailable", "The settings of crewhub cannot be written, so the project roles were not turned off."), "cannot be written"],
   [new ApiError(403, "owner_only", "Only the owner may do this."), "Only the owner may do this."],
+  [new ApiError(403, "forbidden", "You cannot do this."), "You cannot do this."],
+  [new ApiError(500, "network", "x"), "It is not certain that the project roles are off."],
+  [new ApiError(0, "network", "x"), "It is not certain that the project roles are off."],
   [new Error("the line broke"), "It is not certain that the project roles are off."],
 ])("keeps the button and says what went wrong: %s", async (error, says) => {
   open("on");

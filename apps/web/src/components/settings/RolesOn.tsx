@@ -3,18 +3,14 @@
    nothing the owner can do about it, so it shows nothing. Primitives only. */
 import { useState } from "react";
 import { ApiError } from "../../api/client";
-import { useRolesReady, useRolesTurn } from "../../api/rolesSwitch";
+import { surelyRefused, useRolesReady, useRolesTurn } from "../../api/rolesSwitch";
 import { useT } from "../../i18n";
 import { AgentDialog } from "../agents/ActionDialog";
 import { Button, Card } from "../primitives";
 import { useToast } from "../Toast";
 
-/** What the server refused was surely not saved: then its own sentence. No answer, or a fault of the server: nobody knows. */
-function why(error: unknown, t: ReturnType<typeof useT>["t"]) {
-  if (!(error instanceof ApiError)) return t("rolesOn.unsure");
-  if (error.code === "version_conflict" || error.code === "conflict") return t("rolesOn.changed");
-  return (error.status >= 400 && error.status < 500) || error.code === "unavailable" ? error.message : t("rolesOn.unsure");
-}
+const why = (error: unknown, t: ReturnType<typeof useT>["t"]) =>
+  error instanceof ApiError && (error.code === "version_conflict" || error.code === "conflict") ? t("rolesOn.changed") : surelyRefused(error) ?? t("rolesOn.unsure");
 
 export function RolesOn() {
   const { t } = useT();
@@ -30,6 +26,8 @@ export function RolesOn() {
   if (position !== "off" && position !== "log") return null;
   const to = position === "off" ? "log" : "on";
   const missing = data.missing.filter((m) => to === "on" || m.holds === "log");
+  // What the server sees stands first and open: the owner can often do something about it. What waits for people folds in under it.
+  const seen = missing.filter((m) => !m.people), open = seen.length > 0 ? seen : missing, folded = seen.length > 0 ? missing.filter((m) => m.people) : [];
   if (to === "log" && missing.some((m) => m.people)) return null;
   return (
     <Card as="section" aria-labelledby="roles-on-title" data-testid="roles-on">
@@ -39,7 +37,13 @@ export function RolesOn() {
         {missing.length > 0 ? (
           <>
             <p>{t("rolesOn.missing")}</p>
-            <ul>{missing.map((m) => <li key={m.id}>{m.sentence}</li>)}</ul>
+            <ul>{open.map((m) => <li key={m.id}>{m.sentence}</li>)}</ul>
+            {folded.length > 0 ? (
+              <Card variant="accordion">
+                <Card.Summary>{t(folded.length === 1 ? "rolesOn.peopleOne" : "rolesOn.people", { n: String(folded.length) })}</Card.Summary>
+                <Card.Body><ul>{folded.map((m) => <li key={m.id}>{m.sentence}</li>)}</ul></Card.Body>
+              </Card>
+            ) : null}
           </>
         ) : revision !== null ? (
           <div className="cluster">
@@ -50,11 +54,13 @@ export function RolesOn() {
       </Card.Body>
       {asking ? (
         <AgentDialog title={t(`rolesOn.${asking.to}.ask`)} onClose={() => setAsking(null)}>
-          <p>{t(`rolesOn.${asking.to}.after`)}</p>
-          {asking.to === "on" ? <p>{t("rolesOn.on.outside")}</p> : null}
-          <div className="notice-actions">
-            <Button variant="primary" onClick={() => { const body = asking; setAsking(null); turn.mutate(body, { onSuccess: () => toast(t(`rolesOn.${body.to}.done`)) }); }}>{t(`rolesOn.${asking.to}.go`)}</Button>
-            <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
+          <div className="stack">
+            <p>{t(`rolesOn.${asking.to}.after`)}</p>
+            {asking.to === "on" ? <p>{t("rolesOn.on.outside")}</p> : null}
+            <div className="notice-actions">
+              <Button variant="primary" onClick={() => { const body = asking; setAsking(null); turn.mutate(body, { onSuccess: () => toast(t(`rolesOn.${body.to}.done`)) }); }}>{t(`rolesOn.${asking.to}.go`)}</Button>
+              <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
+            </div>
           </div>
         </AgentDialog>
       ) : null}
