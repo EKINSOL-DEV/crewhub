@@ -1,5 +1,7 @@
 /* App shell: sidebar + top bar + main for every route except /login. Signed-out visitors go to /login and come
    back afterwards. Below 40rem the app is the phone shell (src/mobile), which has no sidebar. */
+import { RestrictedRequests } from "../intake/IntakePage";
+import { RestrictedNotices } from "./RestrictedNotices";
 import { Checklist } from "./tutorial/Checklist";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -107,18 +109,24 @@ export function AppShell() {
       </div>
     );
   if (!principal) return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
-  /* CL-853 S3: a restricted person reaches nothing but who they are and signing out (the server refuses every page), so no page is
-     shown. Signing out is the one thing here. */
-  if (principal.restricted)
-    return (
+  /* Restricted people never reach an ordinary page. They can sign out and, when explicitly
+     provisioned, use their own requests for projects returned by the host. */
+  if (principal.restricted) {
+    const signOut = () => void logout().then(() => navigate("/login", { replace: true }));
+    const fallback = (
       <div className="boot" data-testid="restricted-page">
         <div className="empty">
           <h1 className="empty-title">{t("shell.restricted.title")}</h1>
           <p className="empty-text">{t("shell.restricted.text")}</p>
-          <Button size="sm" onClick={() => void logout().then(() => navigate("/login", { replace: true }))}>{t("shell.restricted.signOut")}</Button>
+          <Button size="sm" onClick={signOut}>{t("shell.restricted.signOut")}</Button>
         </div>
       </div>
     );
+    return <>
+      <RestrictedNotices navigate={navigate} />
+      <RestrictedRequests fallback={fallback} signOut={signOut} navigate={navigate} />
+    </>;
+  }
 
   const project = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
   const themeLabel = t(`theme.${theme}`);

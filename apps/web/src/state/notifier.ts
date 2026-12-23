@@ -3,6 +3,7 @@
    only whether to show one: this browser has them on, the tab is in the background, and no other tab shows it too. */
 import { translate } from "../i18n";
 import { AGENT_NAME, type Envelope, type NotifyType } from "../api/types";
+import { intakePath } from "../intake/navigation";
 import { appState, notifyApp } from "./appBridge";
 
 /* CL-772: a lane alert's id (`lv_` + 12 Crockford characters, the server's `new_id`) and the closed categories of a blocked lane's alert
@@ -13,6 +14,13 @@ const LANE_CATEGORIES: readonly string[] = ["approval dialog", "question form", 
 
 export const DEVICE_KEY = "chl.notify.device";
 export const DEVICE_EVENT = "chl:notify-device";
+
+/** CL-856: what an Intake notice says, and the page its click opens. */
+export const INTAKE_PAGES = {
+  request: "inbox", question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts",
+} as const;
+type IntakePageName = (typeof INTAKE_PAGES)[keyof typeof INTAKE_PAGES];
+const goToIntake = (slug: string, name: IntakePageName) => window.location.assign(intakePath(slug, { name }));
 
 export interface ShowArgs {
   /** The server's kind of event (the desktop app picks its own text from it). */
@@ -41,6 +49,8 @@ export interface NotifierEnv {
   /** CL-853 S3: the people screen (a person was marked restricted or converted back). */
   openUsers?(): void;
   openPlugins?(): void;
+  /** CL-856: a page of Intake. */
+  openIntake?(slug: string, page: IntakePageName): void;
 }
 
 export interface Notifier {
@@ -113,6 +123,21 @@ export function createNotifier(env: NotifierEnv): Notifier {
         unread.add(tag);
         env.setUnread(unread.size);
         if (env.shouldShow()) env.show({ kind: e.notify, title: plugin, body: env.label(e), tag, onClick: () => env.openPlugins?.() });
+        return;
+      }
+      /* CL-856: something happened to an Intake request, or its rules were published. No ticket: only the number (or the project) and what
+         happened go into the notification, never a word of the request. */
+      if (e.type === "intake.notice" && e.notify === "intake") {
+        const { what, key } = e.payload;
+        if (typeof what !== "string" || !Object.hasOwn(INTAKE_PAGES, what) || !e.project || !AGENT_NAME.test(e.actor.id) || e.seq <= last) return;
+        last = e.seq;
+        if (!env.enabled() || !env.background()) return;
+        const { slug, key: projectKey } = e.project;
+        const tag = `intake-${e.seq}`;
+        unread.add(tag);
+        env.setUnread(unread.size);
+        const body = translate("en", `notify.intake.${what}`, { who: e.actor.id });
+        if (env.shouldShow()) env.show({ kind: e.notify, title: typeof key === "string" ? key : projectKey, body, tag, onClick: () => env.openIntake?.(slug, INTAKE_PAGES[what as keyof typeof INTAKE_PAGES]) });
         return;
       }
       if (!e.notify || !e.ticket || e.seq <= last) return;
@@ -288,6 +313,7 @@ export function browserEnv(open: (ticketKey: string) => void, coordinator: Pick<
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
     openUsers: () => window.location.assign("/settings/users"),
     openPlugins: () => window.location.assign("/settings/plugins"),
+    openIntake: goToIntake,
   };
 }
 
@@ -309,6 +335,7 @@ export function desktopEnv(open: (ticketKey: string) => void): NotifierEnv {
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
     openUsers: () => window.location.assign("/settings/users"),
     openPlugins: () => window.location.assign("/settings/plugins"),
+    openIntake: goToIntake,
   };
 }
 
@@ -327,5 +354,6 @@ export function chooseEnv(browser: NotifierEnv, desktop: NotifierEnv, inApp: () 
     openAgent: (name) => pick().openAgent?.(name),
     openUsers: () => pick().openUsers?.(),
     openPlugins: () => pick().openPlugins?.(),
+    openIntake: (slug, page) => pick().openIntake?.(slug, page),
   };
 }

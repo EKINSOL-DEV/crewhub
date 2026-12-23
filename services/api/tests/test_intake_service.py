@@ -198,6 +198,8 @@ def test_current_assessment_binds_every_class_and_requires_a_dual_role(world):
         use(world).accept(current, "planned")
     with pytest.raises(ApiError):
         use(world, SECOND).accept(current, "planned")
+    assert use(world).triage("r1").needs_sensitive == ("billing",)
+    assert use(world, BOTH).triage("r1").needs_sensitive == ()  # they accept it themselves
     assert use(world, BOTH).accept(current, "planned") == "AL-1"
 
 
@@ -207,8 +209,10 @@ def test_restricted_removal_needs_another_reviewer_and_the_first_grant_stays_liv
     triager.correct(scope, frozenset({"ui"}), "Only labels change")
     pending = triager.triage("r1")
     assert pending.pending == {"ui"} and pending.classes == {"database"}
+    assert pending.refused == ("database",)
     proposal = use(world, SECOND).review_correction("r1")
-    assert proposal.scope == pending.scope and proposal.author == BOTH.id
+    assert proposal.scope == pending.scope and proposal.author == BOTH.id.title()
+    assert (proposal.key, proposal.title) == ("AL-1", "Spelling")
     assert proposal.reason == "Only labels change"
     assert proposal.before == {"database"} and proposal.after == {"ui"}
     with pytest.raises(ApiError):
@@ -216,7 +220,7 @@ def test_restricted_removal_needs_another_reviewer_and_the_first_grant_stays_liv
     with pytest.raises(ApiError):
         use(world, REQUESTER).review_correction("r1")
     assert proposal.reason not in repr(use(world, REQUESTER).requester("r1"))
-    with pytest.raises(InvalidDecisionError):
+    with pytest.raises(ApiError, match="not_found"):
         triager.confirm_correction(pending.scope)
     with pytest.raises(InvalidDecisionError):
         triager.accept(pending.scope, "backlog")
@@ -228,7 +232,7 @@ def test_restricted_removal_needs_another_reviewer_and_the_first_grant_stays_liv
     world[0].execute(
         "UPDATE project_roles SET to_rev=2 WHERE principal_id='eli' AND role='triager'"
     )
-    with pytest.raises(InvalidDecisionError, match="triager"):
+    with pytest.raises(ApiError, match="not_found"):
         use(world, SECOND).confirm_correction(pending.scope)
     assert len(store.history(world[0], PROJECT, "r1")) == 3
 
@@ -270,7 +274,7 @@ def test_versioned_policy_notifies_the_owner_and_supersedes_old_assessments(worl
     with pytest.raises(InvalidDecisionError, match="refuse"):
         use(world, BOTH).accept(latest, "backlog")
     assert admin.publish_policy({"ui": "allow"}, 1) == 2
-    assert [p.rule("ui") for p in admin.policy_history()] == ["refuse", "allow"]
+    assert [p.rules["ui"] for p in admin.policy_history()] == ["refuse", "allow"]
     now = assess(world, replace(latest, policy_revision=2), "ui")
     store.append(tx, PROJECT, "@prompt", 0, "publish_prompt", "ada", {"text": "New"})
     with pytest.raises(InvalidDecisionError):
@@ -376,7 +380,7 @@ def test_disabled_previous_reviewer_invalidates_the_decision_but_not_the_inbox(w
     world[0].execute("UPDATE users SET disabled=1 WHERE principal_id='eli'")
     (item,) = use(world).inbox()
     assert item.pending is None and not item.classes
-    with pytest.raises(InvalidDecisionError, match="previous reviewer"):
+    with pytest.raises(ApiError, match="not_found"):
         use(world, SECOND).confirm_correction(item.scope)
     with pytest.raises(InvalidDecisionError, match="previous reviewer"):
         use(world).accept(item.scope, "planned")

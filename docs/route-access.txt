@@ -477,6 +477,8 @@ POST	/api/intake/{project_id}/prompts/restore	guard	api.intake.human_routes(host
 POST	/api/intake/{project_id}/prompts/restore	write-boundary	person-only	all
 POST	/api/intake/{project_id}/questions	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/questions	write-boundary	person-only	all
+POST	/api/intake/{project_id}/refusals	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/refusals	write-boundary	person-only	all
 GET	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/requests	write-boundary	person-only	all

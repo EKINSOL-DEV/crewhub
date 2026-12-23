@@ -39,6 +39,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+PROJECT_ACTIONS = frozenset(a.id for a in catalogue.actions(scope=catalogue.PROJECT))
+
+
 @dataclass(frozen=True, slots=True)
 class Permission:
     """An action at one status. None means a status-independent operation, never a wildcard."""
@@ -49,7 +52,7 @@ class Permission:
     required: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        if not any(a.id == self.action for a in catalogue.actions(scope=catalogue.PROJECT)):
+        if self.action not in PROJECT_ACTIONS:
             raise ValueError("A plugin must request a known project action")
         if self.status is not None and self.status not in STATUSES:
             raise ValueError("Unknown ticket status")

@@ -24,7 +24,18 @@ class IntakeProjectOut(Response):
     destinations: list[Destination]
 
 
+class IntakeNoticeOut(Response):
+    """What happened to one of the caller's own requests: its number, never a text."""
+
+    key: str
+    project: str
+    what: Literal["question", "accepted", "declined", "reply"]
+    at: str
+
+
 class IntakeDirectoryOut(Response):
     person_id: str
     restricted: bool
     projects: list[IntakeProjectOut]
+    # of a restricted person, who has no stream of events: the last week, newest first
+    notices: list[IntakeNoticeOut] = []

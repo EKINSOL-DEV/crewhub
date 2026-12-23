@@ -150,7 +150,7 @@ def state(events: tuple[StoredEvent, ...], now: datetime, scope: Scope) -> State
             return "escalated"
         if event.kind == "ask" and event.payload.get("audience") == "requester":
             return "asked"
-        if event.kind in ("assess", "correct", "confirm_correction"):
+        if event.kind in ("assess", "correct", "confirm_correction", "sensitive_review", "retract"):
             if _current(event, scope):
                 return "review"
             # A publication invalidated the previous assessment. Reopen for a

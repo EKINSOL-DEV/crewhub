@@ -41,11 +41,14 @@ def loose(source: str) -> list[int]:
 def test_only_the_store_lists_the_endings() -> None:
     assert loose("x = e.kind in ('accept', 'decline')") and loose("q = \"IN ('accept','decline')\"")
     assert loose("x = e.kind == 'decline'") and not loose("x = e.kind == 'accept'")
+    # Only files about Intake (a release can be withdrawn too), and only those with one of the two
+    # words that every list of its own holds: to parse all of them takes too long
+    closing = re.compile(r"""["'](decline|withdraw)["']""")
     src = ROOT / "services/api/src"
     found = {
         str(path.relative_to(src)): lines
         for path in src.rglob("*.py")
-        if "accept" in (text := path.read_text()) or "decline" in text
+        if "intake" in (text := path.read_text()) and closing.search(text)
         if (lines := loose(text))
     }
     assert list(found) == ["crewhub_loops/domain/intake_store.py"]
@@ -53,7 +56,7 @@ def test_only_the_store_lists_the_endings() -> None:
     # The web asks whether a request is open or accepted, never whether it was declined
     ended = re.compile(r"""[!=]==?\s*["'](declined|withdrawn)["']""")
     pages = [p for p in (ROOT / "apps/web/src/intake").rglob("*.ts*") if ".test." not in p.name]
-    assert [p.name for p in pages if ended.search(p.read_text())] == []
+    assert pages and [p.name for p in pages if ended.search(p.read_text())] == []
 
 
 def test_the_table_and_the_views_know_every_ending() -> None:
@@ -93,12 +96,25 @@ def test_a_withdrawn_request_is_closed_everywhere(world: Any) -> None:
             call()
 
 
-@pytest.mark.parametrize("kind", ["retract", "later_word"])
-def test_a_kind_from_a_later_version_asks_for_a_new_assessment(world: Any, kind: str) -> None:
-    """Nothing is accepted on classes that such a step may have changed."""
+def test_a_proposal_taken_back_loosens_nothing(world: Any) -> None:
+    """The classes are what they were before it, and every class that was named once stays held,
+    also one that stood in that proposal alone. Else proposing and taking back would lose one."""
+    scope = assess(world, submit(world), "copy", "database")
+    jo, sam = use(world), use(world, SECOND)
+    jo.correct(scope, frozenset({"copy", "billing"}), "Not the database")
+    put(world, "retract", scope.revision + 2)
+    item = jo.triage("r1")
+    assert (item.lead_state, item.pending, item.answer) == ("review", None, None)
+    assert item.classes == {"copy", "database"} and sam.review_targets() == []
+    use(world, REQUESTER).reply(item.scope, "More")
+    jo.clarify(jo.triage("r1").scope, frozenset({"copy"}), "Only a label")
+    assert sam.review_correction("r1").before == {"billing", "database"}
+
+
+def test_a_kind_from_a_later_version_asks_for_a_new_assessment(world: Any) -> None:
     scope = assess(world, submit(world), "copy")
-    world[0].execute("PRAGMA ignore_check_constraints = ON")  # `later_word` is not in the table
-    put(world, kind, scope.revision + 1)
+    world[0].execute("PRAGMA ignore_check_constraints = ON")
+    put(world, "later_word", scope.revision + 1)
     item = use(world).triage("r1")
     assert (item.lead_state, item.classes) == ("clarify", frozenset())
     with pytest.raises(InvalidDecisionError, match="new assessment"):

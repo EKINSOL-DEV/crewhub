@@ -104,11 +104,11 @@ class Endpoint:
         )
 
 
-def _history(s: Intake) -> list[dto.IntakePolicyRequest]:
-    versions = s.policy_history()
+def _history(s: Intake) -> list[dto.IntakePolicyOut]:
+    first = Guardrails(s.project_id, 0)
     return [
-        dto.IntakePolicyRequest(revision=p.revision, rules=dict(p.rules))
-        for p in (Guardrails(s.project_id, 0), *versions)
+        dto.IntakePolicyOut(revision=0, rules=dict(first.rules), author="", published_at=None),
+        *(dto.IntakePolicyOut.model_validate(p, from_attributes=True) for p in s.policy_history()),
     ]
 
 
@@ -270,6 +270,13 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
     def confirm(body: dto.IntakeScopeRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
         return api.run(lambda s: s.confirm_correction(api.target(body)))
 
+    @router.post("/refusals")
+    def refuse(body: dto.IntakeRefuseRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
+        return api.run(
+            lambda s: s.refuse_correction(api.target(body.scope), body.reason),
+            plain("comment", body.reason),
+        )
+
     @router.post("/acceptances")
     def accept(body: dto.IntakeAcceptRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> str:
         with api.service() as s:
@@ -288,7 +295,7 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
         return api.run(lambda s: s.moderate(api.target(body.scope), body.reply_revision))
 
     @router.get("/policies")
-    def history(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakePolicyRequest]:
+    def history(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakePolicyOut]:
         return api.run(_history)
 
     @router.post("/policies")

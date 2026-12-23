@@ -40,6 +40,29 @@ def test_directory_defaults_off_and_never_advertises_unapproved_destinations(app
     assert nav(app, TRIAGER).projects == [] and nav(app, ADMIN).projects == []
 
 
+def test_a_late_check_of_the_plugin_hides_no_tab_and_the_list_writes_nothing(app, monkeypatch):
+    """Every page asks for the list: it may not wait for a plugin, nor for the write lock."""
+    late = []
+
+    def check(change):
+        late.append(change.action)
+        raise TimeoutError
+
+    host, _ = mount(app, check, additional=("read_own",))
+    nav = next(
+        r.endpoint
+        for r in application_routes(host).routes
+        if isinstance(r, APIRoute) and r.name == "navigation"
+    )
+    monkeypatch.setattr(app.db, "write", None)
+    assert [p.pages for p in nav(app, TRIAGER).projects] == [["inbox"]]
+    assert [p.pages for p in nav(app, REQUESTER).projects] == [["requests"]]
+    assert late == []
+    monkeypatch.undo()
+    with write_tx(app.db) as tx, pytest.raises(ApiError, match="could not check"):
+        Intake(tx, TRIAGER, PROJECT, host).inbox()  # the page itself does ask, and says it
+
+
 def test_restricted_directory_has_only_personal_requests_and_lists_check_the_host_once(app):
     seen = []
     host, _ = mount(

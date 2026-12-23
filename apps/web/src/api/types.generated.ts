@@ -30,7 +30,7 @@ export type DeployState = 'requested' | 'running' | 'cancelling' | 'done' | 'fai
 
 export type EscalationOutcome = 'pending' | 'sent' | 'uncertain'
 
-export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out'
+export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out' | 'intake.notice'
 
 export type HandoffExclusion = 'planned' | 'in_progress' | 'review' | 'done' | 'assigned_other' | 'waiting' | 'archived' | 'carrier' | 'cap'
 
@@ -52,7 +52,7 @@ export type LeadStartAnswer = 'ok' | 'no_herdr' | 'no_program' | 'not_logged_in'
 
 export type MilestoneState = 'planned' | 'active' | 'done' | 'cancelled'
 
-export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction' | 'plugin_left_out'
+export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction' | 'plugin_left_out' | 'intake'
 
 export type ObservedSource = 'probe' | 'started'
 
@@ -2091,6 +2091,12 @@ export interface IntakeClassesRequest {
   reason: string
 }
 
+/** The second person's no to a proposed correction. */
+export interface IntakeRefuseRequest {
+  scope: IntakeScopeRequest
+  reason: string
+}
+
 export interface IntakeAcceptRequest {
   scope: IntakeScopeRequest
   destination: Destination
@@ -2109,6 +2115,14 @@ export interface IntakeModerateRequest {
 export interface IntakePolicyRequest {
   revision: number
   rules: Record<string, IntakeRule>
+}
+
+/** One version of the guardrails. Version 0, the defaults, was published by nobody. */
+export interface IntakePolicyOut {
+  revision: number
+  rules: Record<string, IntakeRule>
+  author: string
+  publishedAt: string | null
 }
 
 export interface IntakeVisibilityRequest {
@@ -2165,20 +2179,40 @@ export interface IntakeEvidenceOut {
   quote: string
 }
 
+/** What the second person said of the last proposal; `reason` is there when they said no. */
+interface IntakeAnswerOut {
+  confirmed: boolean
+  author: string
+  reason: string | null
+  at: string
+}
+
 export interface IntakeTriageOut {
   request: IntakeRequestOut
   scope: IntakeScopeRequest
   requester: string
   classes: string[]
+  refused: string[]
+  needsSensitive: string[]
+  own: boolean
+  needsOther: boolean
   pending: string[] | null
+  answer: IntakeAnswerOut | null
   notes: IntakeMessageOut[]
   waitingModeration: number[]
   leadState: 'waiting' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
   evidence: IntakeEvidenceOut[]
 }
 
+/** `scope` is the version that a yes or a no is bound to. */
 export interface IntakeReviewOut {
   scope: IntakeScopeRequest
+  key: string
+  title: string
+  body: string
+  files: IntakeFileOut[]
+  messages: IntakeMessageOut[]
+  hasNotes: boolean
   before: string[]
   after: string[]
   reason: string
@@ -2188,6 +2222,7 @@ export interface IntakeReviewOut {
 export interface IntakePromptOut {
   revision: number
   author: string
+  publishedAt: string
   text: string
 }
 
@@ -2239,10 +2274,20 @@ export interface IntakeProjectOut {
   destinations: Destination[]
 }
 
+/** What happened to one of the caller's own requests: its number, never a text. */
+interface IntakeNoticeOut {
+  key: string
+  project: string
+  what: 'question' | 'accepted' | 'declined' | 'reply'
+  at: string
+}
+
 export interface IntakeDirectoryOut {
   personId: string
   restricted: boolean
   projects: IntakeProjectOut[]
+  /** of a restricted person, who has no stream of events: the last week, newest first */
+  notices: IntakeNoticeOut[]
 }
 
 export interface ObservedJobs {

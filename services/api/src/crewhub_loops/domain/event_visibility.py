@@ -116,6 +116,12 @@ def event_visibility_sql(
         f" = {viewer_parameter} AND EXISTS (SELECT 1 FROM users u"
         f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0)))"
     )
+    # Intake (CL-856): only the person it is for: no agent, no operator and no other admin.
+    intake_event = (
+        "(e.type != 'intake.notice' OR (json_extract(e.payload, '$.recipientId')"  # noqa: S608
+        f" = {viewer_parameter} AND EXISTS (SELECT 1 FROM users u"
+        f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0)))"
+    )
     # Agent and rights administration (CL-124): human admins only (ids, never credentials).
     admin_types = ", ".join(f"'{t}'" for t in ADMIN_EVENT_TYPES)  # constants
     admin_event = f"(e.type NOT IN ({admin_types}) OR {admin})"  # noqa: S608
@@ -135,7 +141,7 @@ def event_visibility_sql(
         return base
     return (
         f"{base} AND ({lane_event}) AND ({lane_delivery}) AND ({onboarding_event})"
-        f" AND ({owner_request_event}) AND ({admin_event})"
+        f" AND ({owner_request_event}) AND ({admin_event}) AND ({intake_event})"
     )
 
 

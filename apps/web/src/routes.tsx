@@ -1,6 +1,8 @@
 /* The route table of PLAN §9; the wiring of every page stays here. */
 import { Navigate, type RouteObject } from "react-router-dom";
 import { SettingsTerminalsPage } from "./pages/SettingsTerminals";
+import { IntakePage } from "./intake/IntakePage";
+import { INTAKE_ROUTE } from "./intake/navigation";
 import AppShell from "./components/AppShell";
 import ArchivePage from "./pages/Archive";
 import BoardPage from "./pages/Board";
@@ -72,6 +74,7 @@ export const routes: RouteObject[] = [
       { path: "/p/:slug/automations", element: <BuiltinPage id="automations" page="list" /> },
       { path: "/p/:slug/automations/new", element: <BuiltinPage id="automations" page="builder" /> },
       { path: "/p/:slug/automations/:id/edit", element: <BuiltinPage id="automations" page="builder" /> },
+      { path: INTAKE_ROUTE, element: <IntakePage /> },
       { path: "/p/:slug/scheduled", element: <BuiltinPage id="scheduled-tasks" page="list" /> },
       { path: "/p/:slug/scheduled/new", element: <BuiltinPage id="scheduled-tasks" page="form" /> },
       { path: "/p/:slug/scheduled/:id", element: <BuiltinPage id="scheduled-tasks" page="task" /> },

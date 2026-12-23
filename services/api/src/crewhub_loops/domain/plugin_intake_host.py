@@ -13,10 +13,15 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.intake import Destination
-from crewhub_loops.domain import agent_access, plugin_permissions, project_access
+from crewhub_loops.domain import agent_access, intake_notices, plugin_permissions, project_access
 from crewhub_loops.domain.intake_lead import Run
 from crewhub_loops.domain.intake_store import UnavailableError
-from crewhub_loops.domain.plugin_permissions import AccessRequest, Change, PluginPolicy
+from crewhub_loops.domain.plugin_permissions import (
+    AccessRequest,
+    Change,
+    Permission,
+    PluginPolicy,
+)
 from crewhub_loops.domain.tx import Tx, verified_storage, write_tx
 from crewhub_loops.plugins import intake_guard
 
@@ -47,8 +52,7 @@ class IntakeHost:
         registry: PluginRegistry | None = self.app.services.get("plugins")
         item = registry.get(intake_guard.ID) if registry else None
         if (
-            tx.ended
-            or not tx.write_journal_on
+            (isinstance(tx, Tx) and (tx.ended or not tx.write_journal_on))
             or tx.verified_plugin_storage is not verified_storage(self.app.db)
             or intake_guard.ID not in tx.verified_plugin_storage
             or item is None
@@ -105,8 +109,13 @@ class IntakeHost:
         if not rule.required:
             raise ApiError("conflict", "Plugin intake needs a required check for this change")
         change = Change(intake_guard.ID, request.plugin.channel, project, action, destination)
-        plugin_permissions.run_guards(item, policy, rule, change)
+        self._run(item, policy, rule, change)
         return True
+
+    def _run(
+        self, item: "Installed", policy: PluginPolicy, rule: Permission, change: Change
+    ) -> None:
+        plugin_permissions.run_guards(item, policy, rule, change)
 
     def current_run(self, tx: Tx, project: str, request_id: str) -> Run | None:
         if self.resolve_run is None or self._active(tx, project) is None:
@@ -133,17 +142,15 @@ class IntakeHost:
         *,
         setting: Setting = "policy",
     ) -> None:
-        """The attributed append is also the queue entry. Abort the savepoint if absent."""
-        if (
-            owner != self.owner(tx)
-            or setting not in ("policy", "prompt")
-            or not tx.query_one(
-                "SELECT 1 FROM p_intake_history WHERE project_id=? AND stream_id=?"
-                " AND kind=? AND revision=? AND json_extract(payload,'$.owner_id')=?",
-                (project, f"@{setting}", f"publish_{setting}", version, owner),
-            )
-        ):
+        """Tell the owner, unless they published it. Abort the savepoint if the append is absent."""
+        published = tx.query_one(
+            "SELECT actor_id FROM p_intake_history WHERE project_id=? AND stream_id=?"
+            " AND kind=? AND revision=? AND json_extract(payload,'$.owner_id')=?",
+            (project, f"@{setting}", f"publish_{setting}", version, owner),
+        )
+        if owner != self.owner(tx) or setting not in ("policy", "prompt") or published is None:
             raise UnavailableError("Missing private Intake publication")
+        intake_notices.published(tx, project, owner, str(published["actor_id"]), setting)
 
     def notices(
         self,

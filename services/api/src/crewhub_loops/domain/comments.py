@@ -276,6 +276,10 @@ def create_comment_in_tx(
     row = get_comment(tx, comment_id)
     if extra is not None:
         extra(tx, row)
+    if timestamp_action == "comment.create":  # a card's question and answer are the team's
+        from crewhub_loops.domain import intake_notices  # noqa: PLC0415 - import cycle
+
+        intake_notices.commented(tx, ticket, comment_id, actor_id)
     return row
 
 

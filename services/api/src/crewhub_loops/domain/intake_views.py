@@ -7,7 +7,7 @@ from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Wai
 from crewhub_loops.domain import comments, intake_advice
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.intake_files import File, of_comment, of_message
-from crewhub_loops.domain.intake_history import Scope
+from crewhub_loops.domain.intake_history import Rule, Scope
 from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent
 
 
@@ -46,11 +46,29 @@ class Request:
 
 @dataclass(frozen=True)
 class PendingCorrection:
+    """One request, for the second person: what its requester reads too, and the proposal."""
+
     scope: Scope
+    key: str
+    title: str
+    body: str
+    files: tuple[File, ...]
+    messages: tuple[Message, ...]
+    has_notes: bool  # that there are notes for the triagers, never one of them
     before: frozenset[str]
     after: frozenset[str]
     reason: str
     author: str
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What the second person said of the last proposal. A yes and a no show the same."""
+
+    confirmed: bool
+    author: str
+    reason: str | None
+    at: str
 
 
 @dataclass(frozen=True)
@@ -59,21 +77,50 @@ class Triage:
     scope: Scope
     requester: str
     classes: frozenset[str]
+    refused: tuple[str, ...]  # of those classes: what this project refuses, so nobody can accept
+    needs_sensitive: tuple[str, ...]  # of those: what this reader may not accept themselves
+    own: bool  # this reader asked for it: they do not name or change its classes
+    needs_other: bool  # and why: this reader asked for it, so somebody else accepts it
     pending: frozenset[str] | None
+    answer: Answer | None
     notes: tuple[Message, ...]
     waiting_moderation: tuple[int, ...]
     lead_state: intake_advice.State
     evidence: tuple[intake_advice.Evidence, ...]
 
 
+@dataclass(frozen=True)
+class Policy:
+    """One published version of the guardrails: what, who and when."""
+
+    revision: int
+    rules: dict[str, Rule]
+    author: str
+    published_at: str
+
+
+def person(reader: Reader, actor: str) -> str:
+    name = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (actor,))
+    return str(name[0]) if name else ""
+
+
 def message(reader: Reader, project: str, request: str, event: StoredEvent) -> Message:
-    name = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (event.actor_id,))
     return Message(
         event.revision,
-        str(name[0]) if name else "",
+        person(reader, event.actor_id),
         str(event.payload["body"]),
         of_message(reader, project, request, event.revision),
     )
+
+
+def answer(reader: Reader, history: tuple[StoredEvent, ...]) -> Answer | None:
+    """The second person's word, while nothing but a question or a note came after it."""
+    last = next((e for e in reversed(history) if e.kind != "ask"), None)
+    if last is None or last.kind not in ("confirm_correction", "sensitive_review"):
+        return None
+    yes = last.kind == "confirm_correction"
+    reason = None if yes else str(last.payload["reason"])
+    return Answer(yes, person(reader, last.actor_id), reason, last.created_at)
 
 
 def file_ids(*shown: Request | Triage) -> set[str]:
@@ -122,6 +169,22 @@ def followups(
     )
 
 
+def hidden_comments(reader: Reader, ticket_id: str) -> set[str]:
+    """The comments of an accepted ticket that its requester is not shown."""
+    hidden = comments.reader_hidden_ids(reader, ticket_id)
+    # A requester sees nothing of a grill: these are questions to the team, also when somebody else
+    # replied to one, and so is that reply
+    hidden |= {
+        str(row["id"])
+        for row in reader.query(
+            "SELECT c.id FROM comments c JOIN ticket_grill g ON g.ticket_id = c.ticket_id"
+            " AND g.question_comment_id IN (c.id, c.parent_id, c.root_id) WHERE c.ticket_id = ?",
+            (ticket_id,),
+        )
+    }
+    return hidden
+
+
 def _ticket(
     reader: Reader,
     project: str,
@@ -139,17 +202,7 @@ def _ticket(
     )
     if row is None:
         return None
-    hidden = comments.reader_hidden_ids(reader, ticket_id)
-    # A requester sees nothing of a grill: these are questions to the team, also when somebody else
-    # replied to one, and so is that reply
-    hidden |= {
-        str(row["id"])
-        for row in reader.query(
-            "SELECT c.id FROM comments c JOIN ticket_grill g ON g.ticket_id = c.ticket_id"
-            " AND g.question_comment_id IN (c.id, c.parent_id, c.root_id) WHERE c.ticket_id = ?",
-            (ticket_id,),
-        )
-    }
+    hidden = hidden_comments(reader, ticket_id)
     discussion = tuple(
         Message(
             i, str(c["author"]), str(c["body_text"]), of_comment(reader, project, request, c["id"])

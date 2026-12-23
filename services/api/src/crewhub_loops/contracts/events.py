@@ -104,6 +104,7 @@ EventType = Literal[
     "project-access.definition_saved",
     "restriction.updated",
     "plugin.left_out",
+    "intake.notice",  # CL-856: only the person it is for; the number and what happened, no text
 ]
 
 # CL-654: the one hand list is the `EventType` Literal above; this tuple is read from it
@@ -368,3 +369,23 @@ class PluginLeftOutPayload(Response):
     plugin_id: str
     version: str
     reason: LeftOutReason
+
+
+class IntakeNoticePayload(Response):
+    """`intake.notice` (CL-856): something happened to a request, or its rules were published.
+    Served to `recipient_id` alone. Never a title or a text; `key` is null for the rules."""
+
+    recipient_id: str
+    what: Literal[
+        "request",
+        "question",
+        "accepted",
+        "declined",
+        "reply",
+        "correction_confirmed",
+        "correction_refused",
+        "correction_lapsed",
+        "policy_published",
+        "prompt_published",
+    ]
+    key: str | None

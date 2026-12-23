@@ -116,7 +116,7 @@ def test_a_file_is_read_by_whoever_is_shown_its_message(db: Database, tmp_path: 
                 try:
                     who.file(request, name)
                 except ApiError as answer:
-                    assert (answer.code, answer.message) == ("not_found", "Request not found")
+                    assert (answer.code, answer.message) == ("not_found", "Project not found")
                 else:
                     found.append(name)
             return found

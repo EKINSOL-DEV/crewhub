@@ -6,6 +6,7 @@ import { isSessionLost, retryDelay, sessionLost, setSessionLostHandler, shouldRe
 import { keys } from "../api/keys";
 import { IconSprite } from "../components/Icon";
 import { ToastProvider } from "../components/Toast";
+import { DirectoryProvider, type IntakeTransport } from "../intake/Directory";
 import { LangContext } from "../i18n";
 import "../styles/tokens.css";
 import "../styles/kit.css";
@@ -33,7 +34,7 @@ function makeClient() {
   return client;
 }
 
-export function AppProviders({ children, client }: { children: ReactNode; client?: QueryClient }) {
+export function AppProviders({ children, client, intake }: { children: ReactNode; client?: QueryClient; intake?: IntakeTransport }) {
   const [queryClient] = useState(() => client ?? makeClient());
   useEffect(() => {
     setSessionLostHandler(() => dropSession(queryClient));
@@ -46,7 +47,9 @@ export function AppProviders({ children, client }: { children: ReactNode; client
           <ThemeProvider>
             <ToastProvider>
               <IconSprite />
-              <EventsProvider>{children}</EventsProvider>
+              <EventsProvider>
+                {intake ? <DirectoryProvider send={intake}>{children}</DirectoryProvider> : children}
+              </EventsProvider>
             </ToastProvider>
           </ThemeProvider>
         </SessionProvider>

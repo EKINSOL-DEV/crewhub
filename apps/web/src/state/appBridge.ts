@@ -14,14 +14,14 @@ import type { NotifyType } from "../api/types";
 
 export type AppNotificationState = "unavailable" | "not_asked" | "authorized" | "provisional" | "denied";
 const STATES: readonly string[] = ["unavailable", "not_asked", "authorized", "provisional", "denied"];
-const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction", "plugin_left_out"] as const satisfies readonly NotifyType[];
+const KINDS = ["mention", "waiting_on_me", "new_ticket", "comment_on_mine", "status_mine", "agent_done_question", "watchdog", "coordinator_blocked", "agent_action_ambiguous", "agent_action_expired", "access_restriction", "plugin_left_out", "intake"] as const satisfies readonly NotifyType[];
 type KindsCover = Exclude<NotifyType, (typeof KINDS)[number]> extends never ? true : never;
 const kindsCoverEveryNotifyType: KindsCover = true;
 void kindsCoverEveryNotifyType;
 /* CL-853 S3: kinds the desktop app's receiver does not take (apps/desktop/src-tauri/src/apprequest.rs `KINDS`): never sent there, so the
    app never answers `bad-kind`. Until the app learns the kind (its own change, a cargo build), the owner gets NO system notification for it
    inside the desktop app: only the window title's unread count moves. In a browser it shows as any other. */
-const NOT_IN_APP: readonly NotifyType[] = ["access_restriction", "plugin_left_out"];
+const NOT_IN_APP: readonly NotifyType[] = ["access_restriction", "plugin_left_out", "intake"];
 export const APP_CALLBACK = "__crewhubApp";
 const TAG = /^[A-Za-z0-9_-]{1,40}$/;
 const NONCE = /^[0-9a-f]{32}$/;

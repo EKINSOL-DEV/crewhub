@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from "react";
 import type { Ticket } from "../../api/types";
 import { Button } from "../primitives";
+import { TicketFollowups } from "../../intake/TicketFollowups";
 import { useT } from "../../i18n";
 import { useToast } from "../Toast";
 import { COMMENT_ID } from "./commentHash";
@@ -134,6 +135,7 @@ export function Activity({ ticketRef, ticket, tab, onTab, focusComment = null, f
       {tab === "comments" ? (
         <div role="tabpanel" id="panel-comments" aria-labelledby="tab-comments" ref={panel}>
           <Composer ticketRef={ticketRef} ticket={ticket} draft={draft} editorRef={composerRef} />
+          {!ticket.parentKey && <TicketFollowups slug={ticket.project.slug} ticketId={ticket.id} />}
           {comments.isPending ? <p className="muted" role="status">{t("common.loading")}</p> : null}
           {comments.isError ? <p role="alert">{t("ticket.activity.loadFailed")}</p> : null}
           {comments.isSuccess && all.length === 0 ? <p className="muted">{t("ticket.activity.empty")}</p> : null}

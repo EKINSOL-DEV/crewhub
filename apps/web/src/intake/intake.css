@@ -1,0 +1,22 @@
+.intake-view { overflow-wrap: anywhere; min-width: 0; }
+.intake-view h3, .intake-view p { margin: 0; }
+.intake-view h3 { font-size: var(--text-md); }
+.intake-view .intake-message { white-space: pre-wrap; }
+.intake-view .intake-section {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+}
+.intake-view .intake-line { display: grid; gap: var(--space-1); }
+/* One closed request: its title, and beside it (below it on a phone) who, the state and what it waits for. */
+.intake-view .intake-row { flex-wrap: wrap; }
+.intake-view .intake-row > .card-title { flex: 1 1 14rem; min-width: 0; }
+.intake-view .intake-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.intake-view .intake-rule { align-items: end; }
+.intake-view .intake-rule .field { flex: 1 1 10rem; min-width: 0; }
+.intake-page { width: min(100%, 54rem); margin-inline: auto; padding-block: var(--space-5); }
+.intake-personal { padding-inline: var(--space-4); }
+.intake-personal > .intake-rule { align-items: end; justify-content: space-between; }
+.intake-view .intake-status { flex: none; max-width: none; }
+.intake-view .intake-unseen { font-family: var(--font-mono); font-size: 0.875em; color: var(--danger); white-space: pre-wrap; }

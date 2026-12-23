@@ -380,3 +380,21 @@ def admin_plugin_notices(db: Database, viewer: str, events: Sequence[sqlite3.Row
     with db.reading() as reader:  # the stream page holds the lock already (reentrant)
         types, dnd = prefs_of(reader, viewer)
     return found if dnd is None and types.get(PLUGIN_LEFT_OUT) else set()
+
+
+INTAKE = "intake"
+
+
+def intake_notices(db: Database, viewer: str, events: Sequence[sqlite3.Row]) -> set[int]:
+    """CL-856: the `seq`s of the `intake.notice` events for this person, with the type on and
+    do-not-disturb off. Nothing is read unless the batch holds one."""
+    found = {
+        int(e["seq"])
+        for e in events
+        if e["type"] == "intake.notice" and json.loads(e["payload"]).get("recipientId") == viewer
+    }
+    if not found:
+        return set()
+    with db.reading() as reader:  # the stream page holds the lock already (reentrant)
+        types, dnd = prefs_of(reader, viewer)
+    return found if dnd is None and types.get(INTAKE) else set()

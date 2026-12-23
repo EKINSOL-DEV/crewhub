@@ -9,6 +9,7 @@ import pytest
 from crewhub_loops.api import security, shows_outside
 from crewhub_loops.api.routers import intake
 from crewhub_loops.domain import plugin_receipts
+from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.plugin_permissions import AccessRequest
 from crewhub_loops.domain.tx import write_tx
@@ -219,6 +220,8 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     assert key == mine["view"]["key"]
     [mine] = _ok(person, "GET", f"{ROOT}/requests")
     assert mine["view"]["outcome"]["status"] == "accepted"
+    told = _ok(person, "GET", "/api/intake")["notices"]
+    assert [(n["key"], n["what"]) for n in told] == [(key, "accepted"), (key, "question")]
 
     _switch(real_door.state, "plugins", False, 1, OWNER, plugin="intake")
     ticket = _ok(tess, "GET", f"/api/tickets/{key}")["ticket"]
@@ -227,6 +230,33 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     [file] = mine["files"]
     assert tess.get(file["url"]).content == b"mon 3"
     assert person.get(file["url"]).status_code == 404
+
+
+def test_the_owner_hears_who_published_and_the_history_says_when(real_door: Any) -> None:
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    adam = _signed_in(real_door, "adam", "admin")
+    _project(real_door)
+    _roles(real_door, 1)
+    _on(real_door)
+    _ok(adam, "POST", f"{ROOT}/policies", json={"revision": 0, "rules": {"copy": "refuse"}})
+    _ok(adam, "POST", f"{ROOT}/prompts", json={"revision": 0, "text": DEFAULT_PROMPT})
+    _ok(owner, "POST", f"{ROOT}/prompts", json={"revision": 1, "text": DEFAULT_PROMPT})
+
+    def heard(client: Any) -> list[tuple[str, str, str]]:
+        asked = {"notify": "true", "types": "intake.notice"}
+        events = _ok(client, "GET", "/api/events", params=asked)["events"]
+        return [(e["actor"]["id"], e["payload"]["what"], e["notify"]) for e in events]
+
+    assert heard(owner) == [
+        ("adam", "policy_published", "intake"),
+        ("adam", "prompt_published", "intake"),
+    ]
+    assert heard(adam) == []
+    first, second = _ok(owner, "GET", f"{ROOT}/policies")
+    assert (first["author"], first["publishedAt"]) == ("", None)
+    assert second["author"] == "Adam" and second["publishedAt"]
+    versions = _ok(owner, "GET", f"{ROOT}/prompts")["versions"]
+    assert versions[0]["author"] == "Adam" and versions[0]["publishedAt"]
 
 
 @pytest.fixture

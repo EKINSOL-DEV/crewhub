@@ -302,7 +302,7 @@ def test_lost_reviewer_grant_demands_new_clarification_and_confirmation(world, j
     job.tx.execute("UPDATE users SET disabled=1 WHERE principal_id='eli'")
     item = worker.triage("r1")
     assert item.lead_state == "clarify" and not item.classes
-    with pytest.raises(InvalidDecisionError):
+    with pytest.raises(ApiError, match="not_found"):
         use(world, SECOND).confirm_correction(item.scope)
     worker.clarify(item.scope, frozenset({"copy"}), "Reviewed from scratch")
     pending = worker.triage("r1")

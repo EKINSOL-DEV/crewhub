@@ -1,9 +1,14 @@
 """Resolve a human's Intake entry points without granting any operation.
 
-List permissions are checked in this transaction. Button hints use the reviewed
-declaration only, so opening the directory never executes a proposed admission.
-The actual command always rechecks current roles, scope, guards and versions.
+Every page of the web asks this, so it only reads: no write transaction, and none of the
+plugin's own checks, which may take long. A tab therefore says what a role and the reviewed
+declaration allow. The page or the command behind it rechecks everything, those checks included,
+and says so when it refuses.
 """
+
+import sqlite3
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, cast
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue, permission_check
@@ -11,16 +16,74 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.intake import Destination
 from crewhub_loops.contracts.intake_navigation import (
     IntakeDirectoryOut,
+    IntakeNoticeOut,
     IntakePage,
     IntakeProjectOut,
 )
+from crewhub_loops.db.reading import ReadTx
+from crewhub_loops.domain import intake_notices
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.plugin_permissions import AccessRequest, PluginPolicy
+from crewhub_loops.domain.tx import Tx, not_frozen
 from crewhub_loops.plugins import intake_guard
 
+if TYPE_CHECKING:
+    from crewhub_loops.plugins.loader import Installed
+
 REFUSED = frozenset({"forbidden", "conflict", "owner_only", "not_found"})
+
+
+class Look(ReadTx):
+    """One read window in which every question is asked once: the projects share most of them, and
+    within the window an answer cannot change. It has no way to write."""
+
+    def __init__(self, window: ReadTx, verified: frozenset[str]) -> None:
+        self._window = window
+        self._rows: dict[object, list[sqlite3.Row]] = {}
+        self.verified_plugin_storage = verified
+
+    def query(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[sqlite3.Row]:
+        asked = (sql, tuple(params.items()) if isinstance(params, dict) else params)
+        if asked not in self._rows:
+            self._rows[asked] = self._window.query(sql, params)
+        return list(self._rows[asked])
+
+    def query_one(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> sqlite3.Row | None:
+        return next(iter(self.query(sql, params)), None)
+
+    def query_tuples(
+        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
+    ) -> list[tuple[Any, ...]]:
+        return [tuple(row) for row in self.query(sql, params)]
+
+    def assert_not_frozen(self, actor_id: str) -> None:
+        not_frozen(self, actor_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _Hints(IntakeHost):
+    """The same questions for one list, in one read: whether a project's approval stands is asked
+    once, and the plugin's own checks are not run."""
+
+    asked: dict[str, tuple["Installed", PluginPolicy, AccessRequest] | None] = field(
+        default_factory=dict
+    )
+
+    def _active(
+        self, tx: Tx, project: str
+    ) -> tuple["Installed", PluginPolicy, AccessRequest] | None:
+        if project not in self.asked:
+            self.asked[project] = IntakeHost._active(self, tx, project)
+        return self.asked[project]
+
+    def _run(self, *_: object) -> None:
+        return None
 
 
 def _visible(service: Intake, action: str) -> bool:
@@ -120,8 +183,10 @@ def nowhere(actor: Principal) -> IntakeDirectoryOut:
     return IntakeDirectoryOut(person_id=actor.id, restricted=actor.restricted, projects=[])
 
 
-def directory(tx: Tx, actor: Principal, host: IntakeHost) -> IntakeDirectoryOut:
+def directory(reader: Tx | Look, actor: Principal, host: IntakeHost) -> IntakeDirectoryOut:
     result = nowhere(actor)
+    host = _Hints(host.app, host.context, host.resolve_run)
+    tx = cast(Tx, reader)  # only its reading half is used here, and `Look` has no other
     if intake_guard.ID not in tx.verified_plugin_storage:
         return result
     # Every project where it is on, or was. `_links` asks the one reader of roles what the caller
@@ -141,4 +206,11 @@ def directory(tx: Tx, actor: Principal, host: IntakeHost) -> IntakeDirectoryOut:
             continue
         if entry is not None:
             result.projects.append(entry)
+    if actor.restricted:
+        slugs = {p.project_id: p.slug for p in result.projects if "requests" in p.pages}
+        result.notices = [
+            IntakeNoticeOut(key=key, project=slugs[project], what=what, at=at)
+            for key, project, what, at in intake_notices.waiting(tx, actor.id, slugs)
+            if what in ("question", "accepted", "declined", "reply")
+        ]
     return result

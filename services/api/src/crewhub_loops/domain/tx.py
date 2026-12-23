@@ -61,6 +61,16 @@ def dispatch_is_open(reader: "Reader") -> bool:
     return row is None or str(row["value"]) != "0"
 
 
+def not_frozen(reader: "Reader", actor_id: str) -> None:
+    """409 `identity_frozen` when `actor_id` is one of the two principals of a running identity
+    migration (AG8a)."""
+    row = reader.query_one("SELECT value FROM meta WHERE key = 'identity_freeze'")
+    if row is not None and actor_id in json.loads(row["value"]).get("ids", []):
+        from crewhub_loops.api.errors import ApiError
+
+        raise ApiError("identity_frozen", "This identity is being migrated", status=409)
+
+
 class WriteIdentity:
     """Compare by identity only. Evidence cannot use it to inspect or write a transaction."""
 
@@ -225,13 +235,8 @@ class Tx:
         return cur.lastrowid
 
     def assert_not_frozen(self, actor_id: str) -> None:
-        """409 `identity_frozen` when `actor_id` is one of the two principals of a running identity
-        migration (AG8a): the freeze row is read in the same transaction as the write."""
-        row = self.query_one("SELECT value FROM meta WHERE key = 'identity_freeze'")
-        if row is not None and actor_id in json.loads(row["value"]).get("ids", []):
-            from crewhub_loops.api.errors import ApiError
-
-            raise ApiError("identity_frozen", "This identity is being migrated", status=409)
+        """`not_frozen`, with the freeze row read in the same transaction as the write."""
+        not_frozen(self, actor_id)
 
     def emit(
         self,

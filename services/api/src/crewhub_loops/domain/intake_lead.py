@@ -6,9 +6,17 @@ from typing import Literal, Protocol
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_check, permission_roles
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import agent_access, held_roles, intake_rules, plugins, project_access
+from crewhub_loops.domain import (
+    agent_access,
+    held_roles,
+    intake_notices,
+    intake_rules,
+    plugins,
+    project_access,
+)
 from crewhub_loops.domain import intake_advice as advice
 from crewhub_loops.domain import intake_store as store
+from crewhub_loops.domain import intake_views as views
 from crewhub_loops.domain.intake_access import Host, Session
 from crewhub_loops.domain.intake_history import Guardrails, Scope
 from crewhub_loops.domain.intake_service import _binding, _text
@@ -62,6 +70,7 @@ class Prompt:
     revision: int
     text: str
     author: str
+    published_at: str
 
 
 @dataclass(frozen=True)
@@ -78,7 +87,12 @@ class Prompts(Session):
     def history(self) -> tuple[Prompt, ...]:
         self.require("intake.policy_publish")
         return tuple(
-            Prompt(e.revision, str(e.payload["text"]), e.actor_id)
+            Prompt(
+                e.revision,
+                str(e.payload["text"]),
+                views.person(self.tx, e.actor_id),
+                e.created_at,
+            )
             for e in store.history(self.tx, self.project_id, "@prompt")
         )
 
@@ -213,7 +227,12 @@ class Lead:
         if type(result) is advice.Question:
             question = advice.question_text(result)
             if question is not None:
-                return self._save("ask", audience="requester", body=question)
+                revision = self._save("ask", audience="requester", body=question)
+                scope = self.run.scope
+                intake_notices.answered(
+                    self.tx, scope.project_id, scope.request_id, "question", self.actor.id
+                )
+                return revision
             return self.failed()
         if type(result) is advice.Escalation:
             return self._save("escalate", reason="human_requested")

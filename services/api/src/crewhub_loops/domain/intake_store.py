@@ -25,7 +25,7 @@ _ACTIONS = {
     "confirm_correction": "intake.sensitive_review",
     "ask": "intake.ask",
     "escalate": "intake.escalate",
-    "sensitive_review": "intake.sensitive_review",
+    "sensitive_review": "intake.sensitive_review",  # the second person says no, with a reason
     "accept": "intake.admit",
     "decline": "intake.decline",
     "withdraw": "intake.reply",

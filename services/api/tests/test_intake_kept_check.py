@@ -99,7 +99,7 @@ def _answers(desk: Desk) -> None:
     desk.ok(REQUESTER, "POST", f"/requests/{row['request_id']}/reply", reply)
 
 
-@pytest.mark.parametrize("before", ["named by the lead", "a proposal waits", "a proposal ended"])
+@pytest.mark.parametrize("before", ["named by the lead", "a proposal waits", "the second said no"])
 @pytest.mark.parametrize("again", ["billing", "copy"])
 def test_looser_rules_leave_an_open_request_its_second_person(
     desk: Desk, before: str, again: str
@@ -108,10 +108,9 @@ def test_looser_rules_leave_an_open_request_its_second_person(
     desk.lead("billing")
     if before != "named by the lead":
         assert desk.name("/corrections", "copy").status_code == 200
-    if before == "a proposal ended":
-        # The lead answers afresh: what was proposed before it has ended
-        _answers(desk)
-        desk.lead("copy")
+    if before == "the second said no":
+        no = {"scope": desk.item()["scope"], "reason": "It is about money"}
+        desk.ok(SECOND, "POST", "/refusals", no)
     assert not desk.accept()
     desk.publish(LOOSE)
     assert not desk.accept()
@@ -221,6 +220,32 @@ def test_a_class_only_the_lead_named_needs_one_person_with_both_roles(desk: Desk
     desk.submit()
     desk.lead("billing")
     assert not desk.accept() and desk.accept(BOTH)
+
+
+def test_a_class_that_was_refused_stays_so_until_two_people_change_it(desk: Desk) -> None:
+    """The other way out: declined, and sent in again under the rules of today."""
+    desk.publish({"billing": "refuse", "copy": "allow"})
+    desk.submit()
+    desk.lead("billing")
+    desk.publish(LOOSE)
+    assert desk.name("/clarifications", "billing").status_code == 200
+    assert not desk.accept() and not desk.accept(BOTH)
+    assert desk.name("/corrections", "copy").status_code == 200
+    assert not desk.accept()
+    assert desk.confirm() and desk.accept()
+
+
+def test_a_refused_request_that_is_sent_again_starts_with_the_rules_of_today(desk: Desk) -> None:
+    desk.publish({"billing": "refuse", "copy": "allow"})
+    desk.submit()
+    desk.lead("billing")
+    desk.publish(LOOSE)
+    no = {"scope": desk.item()["scope"], "reason": "Send it in again"}
+    desk.ok(TRIAGER, "POST", "/declines", no)
+    desk.submit()
+    [*_, new] = desk.app.db.query("SELECT request_id FROM p_intake_requests ORDER BY number")
+    assert desk.item()["request"]["requestId"] == new["request_id"]
+    assert desk.name("/clarifications", "billing").status_code == 200 and desk.accept()
 
 
 def test_who_loosened_the_rules_may_be_the_second_person(desk: Desk) -> None:

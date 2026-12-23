@@ -49,6 +49,13 @@ class IntakeClassesRequest(Request):
     reason: Text
 
 
+class IntakeRefuseRequest(Request):
+    """The second person's no to a proposed correction."""
+
+    scope: IntakeScopeRequest
+    reason: Text
+
+
 class IntakeAcceptRequest(Request):
     scope: IntakeScopeRequest
     destination: Destination
@@ -67,6 +74,15 @@ class IntakeModerateRequest(Request):
 class IntakePolicyRequest(Request):
     revision: Revision
     rules: dict[ClassName, IntakeRule] = Field(min_length=1, max_length=32)
+
+
+class IntakePolicyOut(Response):
+    """One version of the guardrails. Version 0, the defaults, was published by nobody."""
+
+    revision: int
+    rules: dict[str, IntakeRule]
+    author: str
+    published_at: str | None
 
 
 class IntakeVisibilityRequest(Request):
@@ -122,12 +138,26 @@ class IntakeEvidenceOut(Response):
     quote: str
 
 
+class IntakeAnswerOut(Response):
+    """What the second person said of the last proposal; `reason` is there when they said no."""
+
+    confirmed: bool
+    author: str
+    reason: str | None
+    at: str
+
+
 class IntakeTriageOut(Response):
     request: IntakeRequestOut
     scope: IntakeScopeRequest
     requester: str
     classes: list[str]
+    refused: list[str]
+    needs_sensitive: list[str]
+    own: bool
+    needs_other: bool
     pending: list[str] | None
+    answer: IntakeAnswerOut | None
     notes: list[IntakeMessageOut]
     waiting_moderation: list[int]
     lead_state: Literal[
@@ -137,7 +167,15 @@ class IntakeTriageOut(Response):
 
 
 class IntakeReviewOut(Response):
+    """`scope` is the version that a yes or a no is bound to."""
+
     scope: IntakeScopeRequest
+    key: str
+    title: str
+    body: str
+    files: list[IntakeFileOut]
+    messages: list[IntakeMessageOut]
+    has_notes: bool
     before: list[str]
     after: list[str]
     reason: str
@@ -147,6 +185,7 @@ class IntakeReviewOut(Response):
 class IntakePromptOut(Response):
     revision: int
     author: str
+    published_at: str
     text: str
 
 

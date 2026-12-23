@@ -45,6 +45,7 @@ ROADS = {
     ("POST", "/clarifications"): (CLASSES, TRIAGE),
     ("POST", "/corrections"): (CLASSES, TRIAGE),
     ("POST", "/confirmations"): (SCOPE, ("sensitive_reviewer",)),
+    ("POST", "/refusals"): ({"scope": SCOPE, "reason": "No"}, ("sensitive_reviewer",)),
     ("POST", "/acceptances"): ({"scope": SCOPE, "destination": "planned"}, TRIAGE),
     ("POST", "/declines"): ({"scope": SCOPE, "reason": "No"}, TRIAGE),
     ("PUT", "/visibility"): ({"revision": 0, "visibility": "outcome"}, PROJECT_ADMIN),
@@ -92,7 +93,8 @@ def test_a_road_refuses_everybody_without_its_role(app: AppState, road: tuple[st
     assert status(replace(TRIAGER, restricted=True), *needs) == 404  # not what this session is
     assert app.db.query_one("SELECT count(*) AS n FROM p_intake_history") == before
     # Past the door for who has it. Of a reply: somebody else's request, so there is none for them
-    own = road[1].endswith("/reply")
+    # Of a yes or a no: there is no open proposal, so there is none for them either
+    own = road[1].endswith(("/reply", "/confirmations", "/refusals"))
     assert status(TRIAGER if needs else ADMIN, *needs) in ((404,) if own else (200, 409))
 
 
@@ -192,15 +194,20 @@ def test_people_with_the_role_have_their_own_requests_and_nobody_elses(app: AppS
         admin.submit("r2", "Theirs", "Text")
         assert [r.request_id for r in member.own()] == ["r1"]
         assert [r.request_id for r in admin.own()] == ["r2"]
-        assert member.reply_to("r1", 1, "More") == 2
-        for actor, replies in ((TRIAGER, True), (ADMIN, False)):
+        assert member.reply_to("r1", 1, "More") == admin.reply_to("r2", 1, "More") == 2
+        for actor in (TRIAGER, ADMIN):
             [project] = directory(tx, actor, host).projects
-            assert "requests" in project.pages and project.can_reply is replies
+            assert "requests" in project.pages and project.can_reply
     refused = []
     for call in (Intake.requester, lambda s, r: s.reply_to(r, 1, "More")):
-        for request in ("r2", "r-none"):
+        for who, request in (
+            (TRIAGER, "r2"),
+            (ADMIN, "r1"),
+            (TRIAGER, "r-none"),
+            (ADMIN, "r-none"),
+        ):
             with pytest.raises(ApiError) as answer, write_tx(app.db, app.bus) as tx:
-                call(Intake(tx, TRIAGER, PROJECT, host), request)
+                call(Intake(tx, who, PROJECT, host), request)
             refused.append((answer.value.status, answer.value.message))
     assert len(set(refused)) == 1
 

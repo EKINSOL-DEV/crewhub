@@ -12,9 +12,9 @@ from crewhub_loops.api.state import AppState, StateDep
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.intake_navigation import IntakeDirectoryOut
 from crewhub_loops.domain.intake_lead import Preview
-from crewhub_loops.domain.intake_navigation import directory, nowhere
+from crewhub_loops.domain.intake_navigation import Look, directory, nowhere
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import verified_storage
 
 type IntakeHostOf = Callable[[AppState], IntakeHost | None]
 
@@ -52,13 +52,13 @@ def application_routes(
         state: StateDep, actor: Annotated[Principal, Depends(require_human)]
     ) -> IntakeDirectoryOut:
         found = current(state)
-        # Every page of the web asks this: no write transaction while Intake was on nowhere
+        # Every page of the web asks this: nothing else is read while Intake was on nowhere
         if found is None or not state.db.query_one(
             "SELECT 1 FROM project_plugins WHERE plugin_id = 'intake' LIMIT 1"
         ):
             return nowhere(actor)
-        with write_tx(state.db, state.bus) as tx:
-            return directory(tx, actor, found)
+        with state.db.reading() as window:
+            return directory(Look(window, verified_storage(state.db)), actor, found)
 
     # One flat router: the start reads the routes of a router file, not of one nested in it
     router.routes.extend(human_routes(current, preview=preview).routes)
