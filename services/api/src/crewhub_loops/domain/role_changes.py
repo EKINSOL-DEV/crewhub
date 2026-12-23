@@ -19,6 +19,8 @@ THE LIMITS, all on the server:
 * Taking away also works for an account that is off or gone, in an archived project, for a role this
   version does not know, and when the event or the audit row cannot be written: the revision holds
   who, when and what.
+* The open requests for the owner's click about the same agent in the same project end with it.
+  Taking away never fails on that; giving does.
 
 While the roles are not in force they allow and refuse nothing. The answer says so (`inForce`).
 """
@@ -47,6 +49,7 @@ from crewhub_loops.domain import (
     lead_triage,
     plugin_permissions,
     project_access,
+    request_ends,
     restriction,
     role_contents,
 )
@@ -628,6 +631,7 @@ def apply(
         left = _live(_stored(tx, project_id), principal_id)
         if ((role, "admin") in left) is not giving or (not giving and set(ending) & set(left)):
             raise ApiError("conflict", "The role was not changed", {"reason": "not_changed"})
+        request_ends.role_changed(tx, principal_id, project_id, given=giving)
         _audit(tx, shown, actor.id, operation_id, revision)
     return {
         "principalId": principal_id,

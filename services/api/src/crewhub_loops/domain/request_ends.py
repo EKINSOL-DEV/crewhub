@@ -120,10 +120,32 @@ def _overlap(one: str | None, other: str | None) -> bool:
     return one is None or other is None or one == other
 
 
+def _roles_by_hand(tx: Reader, what: About) -> list[list[Any]]:
+    """Per project of the request the newest change of a role of its agent by hand. Not a role that
+    came or went with a membership or the lead: that change ends its own requests."""
+    if what.project is None and what.right is None:
+        return []
+    rows = tx.query(
+        "SELECT v.project_id, max(v.revision) AS last FROM audit_entries a"
+        " JOIN project_access_revisions v"
+        " ON v.operation_id = json_extract(a.evidence, '$.operation')"
+        " WHERE a.target_id IN (SELECT value FROM json_each(?))"
+        " AND a.action IN ('project-access.give', 'project-access.take')"
+        " GROUP BY v.project_id ORDER BY v.project_id",
+        (json.dumps(sorted(what.agents)),),
+    )
+    return [[r["project_id"], r["last"]] for r in rows if _overlap(what.project, r["project_id"])]
+
+
 def state(tx: Reader, action: str, asked: dict[str, Any]) -> Any:
     """What a request without a revision is compared with, at the click and when it is carried out.
     It holds only what the request is about, so that another change leaves the request as it is."""
     what = about(tx, action, asked)
+    found, roles = _state(tx, action, asked, what), _roles_by_hand(tx, what)
+    return {"state": found, "roles": roles} if roles else found
+
+
+def _state(tx: Reader, action: str, asked: dict[str, Any], what: About) -> Any:
     if what.right is not None:
         rows = tx.query(
             "SELECT id, project_id, revoked_at IS NULL AS on_now FROM agent_rights"
@@ -349,6 +371,18 @@ def membership_changed(tx: Tx, agent: str, project: str, *, given: bool) -> None
         lambda row, asked: about(tx, row["action"], asked).member == (agent, project),
         giving=given,
     )
+
+
+def role_changed(tx: Tx, agent: str, project: str, *, given: bool) -> None:
+    """An admin gave the agent a role in the project by hand, or took one away. What the roles
+    contain is not about one agent, so a change of that ends nothing."""
+
+    def hit(row: sqlite3.Row, asked: dict[str, Any]) -> bool:
+        what = about(tx, row["action"], asked)
+        everywhere = what.right is not None and what.right[1] is None
+        return agent in what.agents and (everywhere or what.project == project)
+
+    _end(tx, "a role of its agent in the project was given or taken since", hit, giving=given)
 
 
 def setting_changed(tx: Tx, project: str, key: str) -> None:
