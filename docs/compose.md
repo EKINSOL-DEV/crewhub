@@ -143,8 +143,8 @@ Do not use the account commands in the container while it migrates: what they ch
 copy and a plugin's migration is not in the copy.
 
 **If the API keeps restarting,** read its log (`logs api`). It refuses, or a migration failed, and
-Compose starts it again and again: each time it copies and checks the database again. **Stop it** with
-`down`, solve what the log says and start it again, or go back (below).
+Compose starts it again and again: each time it copies and checks the database again, and writes to its
+log. **Stop it** with `down`, solve what the log says and start it again, or go back (below).
 
 **If the log says that the database was damaged already,** stop it with `down`. Going back is the safe
 way. To migrate it all the same, once:
