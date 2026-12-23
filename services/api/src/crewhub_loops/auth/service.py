@@ -43,8 +43,10 @@ from crewhub_loops.auth.cli_logins import CliLogins
 from crewhub_loops.auth.device import DeviceCookies
 from crewhub_loops.auth.hosts import HostKeys
 from crewhub_loops.auth.store import AuthStore, LastAdminError, UserExistsError, UserRow
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.write_journal import SETUP, approval
 from crewhub_loops.ids import PRINCIPAL_ID_RE
 from crewhub_loops.timeutil import iso_after, parse_iso, utcnow
 
@@ -208,6 +210,8 @@ class Host:
 
 
 HOST = Host()
+# For the write journal: a change of an ordinary person, and one to or from admin.
+USERS, ADMINS = approval("settings.users"), approval("settings.users_admin")
 
 
 def _via(acting: "Acting | Host") -> str:
@@ -646,6 +650,8 @@ class AuthService:
         if not PRINCIPAL_ID_RE.match(user_id):
             raise ApiError("validation_error", "id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
+        users = ADMINS if role == "admin" else USERS
+        action = users if isinstance(acting, Acting) else SETUP
 
         def guard(tx: Tx) -> None:
             from crewhub_loops.domain.user_access import authorize_create
@@ -667,7 +673,7 @@ class AuthService:
 
                 write_event(tx, created.id, "set", new_id("op_"), actor)
                 evidence["restricted"] = True
-            standing_given(tx, created.id, actor_id=actor)
+            standing_given(tx, created.id, actor_id=actor, action=action)
             record(
                 tx,
                 actor_id=actor,
@@ -713,6 +719,10 @@ class AuthService:
         if row is None:
             raise ApiError("not_found", f"user {user_id} not found")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
+        # a change of an account that is there, so not `setup`, also by the operator's command
+        # The roles follow only a change to or from admin, so that is the action, whatever else the
+        # same request changes.
+        action = ADMINS if isinstance(acting, Acting) else IDENTITY
 
         def guard(tx: Tx, current: UserRow) -> None:
             from crewhub_loops.domain.user_access import authorize_update
@@ -745,7 +755,7 @@ class AuthService:
 
             if before.role != after.role:
                 follow = standing_given if after.role == "admin" else standing_taken
-                follow(tx, after.id, actor_id=actor)
+                follow(tx, after.id, actor_id=actor, action=action)
             changed = [
                 name
                 for name, given in (

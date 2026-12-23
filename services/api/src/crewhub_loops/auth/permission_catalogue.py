@@ -825,11 +825,12 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "project.first_roles",
         "project",
-        "Give a project that an older version made the first version of its roles",
+        "Give projects the first version of their roles: all of them once, or one that an older"
+        " version made",
         "-C-------",
         scope=INSTALLATION,
         note="the owner's own session",
-        name="Give an older project its first roles",
+        name="Give projects their first roles",
     ),
     # -- round 2 (CL-845 §6.2, step 1): classification, lead delivery, policy, correction,
     #    decisions. PLACEHOLDERS: no route performs them yet, and the rows move to the Intake

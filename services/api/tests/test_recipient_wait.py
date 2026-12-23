@@ -957,7 +957,7 @@ def test_a_long_wait_keeps_no_project_from_its_archive_and_no_ticket_from_its_nu
     assert projects.project_busy(world.db, row["id"])["deliveries"] == 0
     assert watchdog.open_delivery_tickets(world.db, [ticket]) == set()
     with deliveries.write_tx(world.db, None) as tx:
-        projects.archive_in_tx(tx, row, OWNER_ID)
+        projects.archive_in_tx(tx, row, OWNER_ID, action=projects.CREATE_ARCHIVE)
     with world.db.write() as conn:
         conn.execute("UPDATE projects SET archived_at = NULL WHERE id = ?", (row["id"],))
     assert world.states() == {"unroutable": 2}  # they end there, not some day

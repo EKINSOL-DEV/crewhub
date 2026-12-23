@@ -1388,11 +1388,30 @@ export interface LaneWakesHealth {
   hasLeads?: boolean
 }
 
+/** For the switch of the roles: `good` measured days in a row (seven are needed), what was not covered on them and what was set up without a person. `stopped` and `why`: the day before them that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC. */
+interface WriteJournalDays {
+  good: number
+  needed: number
+  uncovered: number
+  setup: number
+  last: string | null
+  stopped: string | null
+  why: string | null
+  differs: string | null
+  tooSlow: boolean
+  /** also: nobody names an action that crewhub does not know */
+  enough: boolean
+}
+
 /** The write journal (CL-853), which records what a change touched and never refuses one. `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then, at a change of `table` when that is known. Never a reason for `ok` to be false. */
 interface WriteJournalHealth {
   state: 'on' | 'off' | 'failed'
   since: string | null
   table: string | null
+  /** actions somebody named that crewhub does not know, a plugin mostly */
+  unknown: string[]
+  /** until the roles are switched on */
+  days: WriteJournalDays | null
 }
 
 export interface HealthResponse {

@@ -54,18 +54,13 @@ planned_notice | old-check | server (no action of its own), system_role
 plugin_schema | not-by-an-agent | server: the migrations of a plugin, at the start
 plugin_secrets | proven | keys
 policy_overrides | proven | actions
-project_access_revisions | proven | rights
 project_access_seed | proven | rights
 project_feature_state | proven | projects
 project_features | proven | projects
 project_links | old-check | project.links
-project_own_role_actions | proven | rights
-project_own_roles | proven | rights
 project_plugins | proven | projects
 project_repos | proven | projects: first of its group, an agent with the project-admin right can change the branch a deploy takes
-project_roles | proven | rights
 project_starts | old-check | project.create_setup, identity_and_host
-project_status_rules | proven | rights
 project_types_made | not-by-an-agent | person: manages the project types
 projects | proven | projects
 reader_reads | old-check | server (no action of its own)

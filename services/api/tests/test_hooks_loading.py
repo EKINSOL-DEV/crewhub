@@ -1060,3 +1060,21 @@ def test_a_mark_that_is_not_an_implementation_mark_gets_the_registrys_named_refu
     registration = hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
     with pytest.raises(HookRegistrationError, match="not marked with @hookimpl"):
         Registry(SPECS).publish([registration])
+
+
+def test_a_plugin_that_names_an_action_nobody_knows_starts_and_is_named(tmp_path: Path) -> None:
+    from crewhub_loops.domain import write_journal
+
+    write_journal.reset_process_state()
+    code = (
+        "from crewhub_loops.domain.write_journal import approval\n"
+        "CLOSE = approval('gone.word')\nLIST = approval(['ticket.close'])\nDICT = approval({})\n"
+    )
+    plugin(tmp_path / "plugins", "some-plugin", code + TIMER_PLUGIN)
+    with TestClient(app_for(tmp_path, tmp_path / "plugins")) as client:
+        routes = {route.path for route in iter_api_routes(client.app)}  # type: ignore[arg-type]
+        assert any(path.endswith("/projects/{slug}/notes") for path in routes)
+        assert write_journal.unknown_words() == [
+            "(no action at all) (crewhub_plugin_some_plugin)",
+            "gone.word (crewhub_plugin_some_plugin)",
+        ]

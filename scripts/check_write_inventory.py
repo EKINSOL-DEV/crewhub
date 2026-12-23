@@ -170,15 +170,17 @@ def check_governed_tables(
             problems.append(f"{table}: group names must be unique and non-empty")
         if any(not cols for _, cols in g.groups):
             problems.append(f"{table}: a column group holds no column")
-        for label, col in (("object", g.object_col), ("key", g.key_col), ("value", g.value_col)):
+        named = [("object", g.object_col), *(("key", c) for c in g.key_cols), ("value", g.value_col)]
+        for label, col in named:
             if col is not None and col not in columns:
                 problems.append(f"{table}: the {label} column {col} does not exist")
         info = list(conn.execute(f"PRAGMA table_info({table})"))  # noqa: S608
+        problems += [f"{table}: {p}" for p in g.key_problems({r[1]: r[2] for r in info})]
         pk = [r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]]
         if not pk:
             problems.append(f"{table}: a governed table needs a primary key")
         for col in pk:
-            if col not in (g.object_col, g.key_col):
+            if col not in (g.object_col, *g.key_cols):
                 problems.append(
                     f"{table}: the primary key column {col} is neither the object nor the key"
                 )
@@ -529,6 +531,15 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
         run(with_gov(ticket_labels=cat.Governed("ticket_id", None, None))),
         "neither the object nor the key",
     )
+    several = _copy(conn)
+    several.execute("CREATE TABLE zz_keys (id TEXT, a TEXT, b TEXT, raw BLOB, PRIMARY KEY (id, a, b))")
+    for label, key, needle in (
+        ("a key that names one column too few", ("a", "raw"), "b is neither the object nor the key"),
+        ("a key column for raw bytes", ("a", "b", "raw"), "can hold raw bytes"),
+        ("a key column named twice", ("a", "b", "b"), "each once"),
+        ("the object as part of the key", ("id", "a", "b"), "without the object"),
+    ):
+        expect(label, run(with_gov(zz_keys=cat.Governed("id", key, None)), c=several), needle)
     name, first = next(iter(d.exempt.items()))
     expect(
         "an empty exemption reason",

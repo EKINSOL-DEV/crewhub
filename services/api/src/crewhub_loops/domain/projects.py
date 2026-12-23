@@ -7,6 +7,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
+from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delegations, delivery_wait, request_ends
@@ -40,6 +41,7 @@ from crewhub_loops.domain.rights import (
     require_human_or_project_admin,
 )
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import approval
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, utcnow
@@ -143,6 +145,11 @@ def key_check(reader: Reader, key: str, reserved: Collection[str]) -> dict[str, 
     }
 
 
+# The actions that a change of the roles follows here, for the write journal.
+CREATE_ARCHIVE = approval("project.create_archive")
+LEAD = approval("project.lead")
+
+
 def create_project_tx(
     tx: Tx,
     *,
@@ -163,6 +170,7 @@ def create_project_tx(
     type: str | None = None,
     known_types: Collection[str] = frozenset(),
     start_from: StartFrom | None = None,
+    action: Approval,
 ) -> str:
     """The body of `create_project`, in the caller's transaction (the New project wizard makes the
     lead agent in the same one). Returns the new project's id."""
@@ -263,7 +271,9 @@ def create_project_tx(
         )
     from crewhub_loops.domain import project_access_seed  # import cycle through features
 
-    project_access_seed.new_project(tx, project_id, actor_id=actor_id or "system", saved=now)
+    project_access_seed.new_project(
+        tx, project_id, actor_id=actor_id or "system", saved=now, action=action
+    )
     return project_id
 
 
@@ -320,6 +330,7 @@ def create_project(
             strict_lead=strict_lead,
             authorization=authorization,
             start_from=start_from,
+            action=CREATE_ARCHIVE,
         )
     return get_project(db, slug)
 
@@ -588,15 +599,15 @@ def apply_project_update(
     params += [now, slug]
     who, pid = actor_id or "system", str(row["id"])
     if "lead_id" in sets:
-        restriction.roles_settled(tx, str(sets["lead_id"]), pid, actor_id=who)
+        restriction.roles_settled(tx, str(sets["lead_id"]), pid, actor_id=who, action=LEAD)
     tx.execute(
         f"UPDATE projects SET {', '.join(assignments)}, updated_at = ? WHERE slug = ?",  # noqa: S608
         tuple(params),
     )
     if "lead_id" in sets:
-        restriction.roles_given(tx, str(sets["lead_id"]), pid, actor_id=who)
-        restriction.roles_taken(tx, str(old["lead_id"]), pid, actor_id=who)
-        _follow_lead_triage(tx, pid, who, "lead")
+        restriction.roles_given(tx, str(sets["lead_id"]), pid, actor_id=who, action=LEAD)
+        restriction.roles_taken(tx, str(old["lead_id"]), pid, actor_id=who, action=LEAD)
+        _follow_lead_triage(tx, pid, who, "lead", LEAD)
     report_lines = 0
     if "lead_id" in sets:  # CL-502: the old lead's lines of a person's comments on reports move
         from crewhub_loops.domain.membership_handoff import hand_lead_report_comments
@@ -753,14 +764,17 @@ def _end_waiting(tx: Tx, project_id: str, actor_id: str) -> None:
     deliveries.give_up(tx, rows, deliveries.PROJECT_ARCHIVED, actor_id, now)
 
 
-def _follow_lead_triage(tx: Tx, project_id: str, actor_id: str, why: Any) -> None:
+def _follow_lead_triage(tx: Tx, project_id: str, actor_id: str, why: Any, action: Approval) -> None:
     from crewhub_loops.domain import lead_triage  # it reaches this module again
 
-    lead_triage.follow(tx, project_id, actor_id=actor_id, trigger=why)
+    lead_triage.follow(tx, project_id, actor_id=actor_id, trigger=why, action=action)
 
 
-def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True) -> None:
-    """Make the project read-only (after `check_archivable`). `emit=False`: a rolled-back trial."""
+def archive_in_tx(
+    tx: Tx, row: sqlite3.Row, actor_id: str, *, action: Approval, emit: bool = True
+) -> None:
+    """Make the project read-only (after `check_archivable`). `action`: what the caller does, an
+    archive or the removal of the agent that leads it. `emit=False`: a rolled-back trial."""
     now = now_iso()
     tx.execute(
         "UPDATE projects SET archived_at = ?, archived_by = ?, revision = revision + 1,"
@@ -769,7 +783,7 @@ def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True)
     )
     if emit:
         request_ends.project_switched(tx, str(row["id"]), on=False)
-        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive")
+        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive", action)
         _end_waiting(tx, str(row["id"]), actor_id)
         delegations.emit(
             tx,
@@ -811,7 +825,7 @@ def archive_project(
         require_human(tx, actor_id, admin=True, authorization=authorization)
         row = get_project(tx, slug)
         check_archivable(tx, row, revision=revision)
-        archive_in_tx(tx, row, actor_id)
+        archive_in_tx(tx, row, actor_id, action=CREATE_ARCHIVE)
     return get_project(db, slug)
 
 
@@ -844,7 +858,7 @@ def restore_project(
             (now_iso(), row["id"]),
         )
         request_ends.project_switched(tx, str(row["id"]), on=True)
-        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive")
+        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive", CREATE_ARCHIVE)
         delegations.emit(
             tx,
             "project.restored",

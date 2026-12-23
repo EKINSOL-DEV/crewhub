@@ -35,7 +35,7 @@ from crewhub_loops.db.migrate import (
     guard_schema,
     newer_allowed,
 )
-from crewhub_loops.domain import schedule
+from crewhub_loops.domain import journal_days, schedule
 from crewhub_loops.settings import Settings
 from crewhub_loops.shutdown import STOP_S, ShutdownClock, close_process_pools
 
@@ -462,8 +462,11 @@ def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
     db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
     try:
         with db.exclusive("one-shot migrate behind the backup gate: no other thread") as conn:
-            return backup_gate.migrate(conn, settings, directory)
+            done = backup_gate.migrate(conn, settings, directory)
+        journal_days.command_begins(db)  # the next start then knows whose change it was
+        return done
     finally:
+        journal_days.command_ends(db)
         db.close()
 
 

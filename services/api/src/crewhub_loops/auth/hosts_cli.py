@@ -13,7 +13,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from crewhub_loops.auth.cli_common import open_db
+from crewhub_loops.auth.cli_common import close_db, open_db
 from crewhub_loops.auth.hosts import HostKeyError, HostKeys
 
 
@@ -39,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
-        db.close()
+        close_db(db)
     state = "enrolled" if created else "already enrolled"
     print(f"{state} host {host_id} (key {fingerprint})")
     return 0

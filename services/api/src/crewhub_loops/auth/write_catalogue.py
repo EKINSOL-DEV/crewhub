@@ -10,20 +10,45 @@ the reference tables populated only by migrations.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NewType
 
 
 @dataclass(frozen=True)
 class Governed:
     """A governed table: the column that names the object a row belongs to, the column that is the
     row's key inside that object (None: the row is the object), and the column whose NEW value the
-    journal records (a status write carries its value, §2.7)."""
+    journal records (a status write carries its value, §2.7). A table whose rows take more than one
+    column to name has them all in `key_col`: the journal then writes one text the database makes of
+    them, and a scope gets the same text from `write_journal.row_key`."""
 
     object_col: str
-    key_col: str | None
+    key_col: str | tuple[str, ...] | None
     value_col: str | None
     # the column groups a scope names (every column in exactly one group, checked against the
     # schema); a table without groups has one group per column
     groups: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @property
+    def key_cols(self) -> tuple[str, ...]:
+        if self.key_col is None:
+            return ()
+        return (self.key_col,) if isinstance(self.key_col, str) else self.key_col
+
+    def key_problems(self, types: dict[str, str]) -> list[str]:
+        """What is wrong with a key of several columns; `types`: the table's columns with their
+        declared type. Raw bytes cannot be in the text of a key, so a column that is made for them
+        is refused here and never at a write."""
+        if self.key_col is None or isinstance(self.key_col, str):
+            return []
+        found = []
+        if len(self.key_col) < 2 or len({self.object_col, *self.key_col}) <= len(self.key_col):
+            found.append(
+                "a key of several columns names two or more, each once, without the object"
+            )
+        for col in self.key_col:
+            if col in types and (not types[col] or "BLOB" in types[col].upper()):
+                found.append(f"the key column {col} can hold raw bytes")
+        return found
 
 
 @dataclass(frozen=True)
@@ -79,6 +104,15 @@ GOVERNED: dict[str, Governed] = {
         ),
     ),
     "ticket_labels": Governed("ticket_id", "label_id", None),
+    # What a role may do in one project, and what a move of a ticket needs there. A row is born in
+    # one revision and ends in a later one; a rule carries the action the move asks for.
+    "project_own_roles": Governed("project_id", ("role", "from_rev"), None),
+    "project_own_role_actions": Governed("project_id", ("role", "action", "from_rev"), None),
+    "project_status_rules": Governed("project_id", ("change", "from_rev"), "action"),
+    # Who has which role in one project, and the history of its access. A role is born in one
+    # revision and ends in a later one; a revision carries the kind of change that made it.
+    "project_access_revisions": Governed("project_id", "revision", "plan_kind"),
+    "project_roles": Governed("project_id", ("principal_id", "role", "source", "from_rev"), None),
     # A key's row is the fact that it exists, was used or was revoked. The journal keeps no value
     # of these tables: the row is named by its owner and its short fingerprint, never the digest.
     "host_keys": Governed(
@@ -107,10 +141,14 @@ GOVERNED: dict[str, Governed] = {
     ),
 }
 
+# By which action a write is made, handed on from the change to the function that writes. A type of
+# its own, so that a plain text or tuple is refused by the type check; `write_journal.approval`
+# makes one, in crewhub's own code of a known word only.
+Approval = NewType("Approval", tuple[str, ...])
 # What a scope round a write of a key, a host, a person or an account names. The permission
 # catalogue has no action for these: it exempts their routes under this reason
 # (`permission_catalogue.EXEMPT`), and their own guards decide.
-IDENTITY = ("identity_and_host",)
+IDENTITY = Approval(("identity_and_host",))
 
 # Plugin storage that needs the same journal and coverage as governed core data.
 # The plugin migration owns the tables. No payload, actor text or comment enters a journal row.
@@ -460,17 +498,12 @@ PENDING: frozenset[str] = frozenset(
         "plugin_secrets",
         "policy_overrides",
         "project_feature_state",
-        "project_access_revisions",
         "project_access_seed",
         "project_features",
         "project_links",
-        "project_own_role_actions",
-        "project_own_roles",
         "project_plugins",
-        "project_roles",
         "project_repos",
         "project_starts",
-        "project_status_rules",
         "project_types_made",
         "projects",
         "reader_reads",

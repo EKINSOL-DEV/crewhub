@@ -31,6 +31,7 @@ from crewhub_loops.contracts.common import Kind, Priority, Status
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, exit_newer
+from crewhub_loops.domain import journal_days
 from crewhub_loops.domain.labels import (
     DEFAULT_LABEL_COLOR,
     create_label,
@@ -204,8 +205,10 @@ def _import_missing(dry_run: bool) -> int:
                 # CL-444: this command may create the database; CL-536: behind the backup gate
                 with db.exclusive("command line: the gated migration, one process") as conn:
                     backup_gate.migrate(conn, settings)
+                journal_days.command_begins(db)
                 plan = import_missing(db, settings.config_dir)
             finally:
+                journal_days.command_ends(db)
                 db.close()
     except SchemaNewer as exc:  # CL-292: refused before any write, exit 3
         exit_newer(exc)
@@ -270,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # CL-444: this command may create the database; CL-536: behind the backup gate
         with db.exclusive("command line: the gated migration, one process") as conn:
             backup_gate.migrate(conn, settings)
+        journal_days.command_begins(db)
         report = seed_features(db, args.file, dry_run=args.features_dry_run)
     except backup_gate.BackupGateRefused as exc:  # CL-536: no backup proof, no migration
         print(f"crewhub-seed: {exc}", file=sys.stderr)
@@ -278,6 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"crewhub-seed: {_safe(exc)}", file=sys.stderr)
         return 1
     finally:
+        journal_days.command_ends(db)
         db.close()
     prefix = "dry run: " if args.features_dry_run else ""
     print(prefix + report.summary())

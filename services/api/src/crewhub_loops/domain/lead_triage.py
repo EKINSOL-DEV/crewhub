@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
+from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.domain import held_roles, plugins, project_access, restriction
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access_preview import Project
@@ -75,6 +76,7 @@ def _write(
     *,
     actor_id: str,
     trigger: Trigger,
+    action: Approval,
 ) -> None:
     ended = change == "ended"
     restriction._revise(
@@ -88,6 +90,7 @@ def _write(
         () if ended else (row.role,),
         given_as=row.source,
         note=f"The lead's triage role {change} for {row.principal_id}",
+        action=action,
     )
     tx.emit(
         "project-access.lead_triage",
@@ -118,9 +121,10 @@ def missing(reader: Reader, project_id: str) -> str | None:
     )
 
 
-def follow(tx: Tx, project_id: str, *, actor_id: str, trigger: Trigger) -> bool:
+def follow(tx: Tx, project_id: str, *, actor_id: str, trigger: Trigger, action: Approval) -> bool:
     """Bring the role in line with the facts of now. True when it is; False after a logged fault.
-    Endings first, each on its own: a role that cannot be given never keeps an old one alive."""
+    Endings first, each on its own: a role that cannot be given never keeps an old one alive.
+    `action`: that of the change it follows."""
     try:
         with tx.savepoint():
             plan = _plan(tx, project_id)
@@ -138,7 +142,15 @@ def follow(tx: Tx, project_id: str, *, actor_id: str, trigger: Trigger) -> bool:
     ):
         try:
             with tx.savepoint():
-                _write(tx, project_id, row, change, actor_id=actor_id, trigger=trigger)  # type: ignore[arg-type]
+                _write(
+                    tx,
+                    project_id,
+                    row,
+                    change,  # type: ignore[arg-type]
+                    actor_id=actor_id,
+                    trigger=trigger,
+                    action=action,
+                )
         except Exception:
             if not tx.conn.in_transaction:
                 raise
@@ -152,7 +164,7 @@ def follow(tx: Tx, project_id: str, *, actor_id: str, trigger: Trigger) -> bool:
     return done
 
 
-def follow_agent(tx: Tx, agent: str, *, actor_id: str) -> None:
+def follow_agent(tx: Tx, agent: str, *, actor_id: str, action: Approval) -> None:
     """After an agent is switched on or off: every project it leads."""
     for row in tx.query("SELECT id FROM projects WHERE lead_id = ? ORDER BY id", (agent,)):
-        follow(tx, str(row["id"]), actor_id=actor_id, trigger="agent")
+        follow(tx, str(row["id"]), actor_id=actor_id, trigger="agent", action=action)

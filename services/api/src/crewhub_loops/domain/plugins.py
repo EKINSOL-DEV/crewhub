@@ -19,9 +19,11 @@ from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import approval
 from crewhub_loops.plugins import intake_guard
 from crewhub_loops.timeutil import now_iso
 
+SWITCH = approval("plugin.switch")  # for the write journal
 LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
 
 
@@ -150,5 +152,5 @@ def set_enabled(
         if channel is not None:
             from crewhub_loops.domain import lead_triage  # it reads the switch here
 
-            lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake")
+            lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake", action=SWITCH)
         return enabled, new_revision

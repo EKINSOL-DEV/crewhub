@@ -9,6 +9,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_roles import ROLES
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain import role_changes, write_journal
@@ -116,7 +117,7 @@ def test_a_role_is_given_and_taken_as_shown_and_the_history_says_who_and_what(
         ("boss", "project-access.give"), ("ada", "project-access.take")
     ]  # fmt: skip
     with write_tx(db) as tx:  # what was taken away stays away at a change of the account
-        standing_given(tx, "sam", actor_id="ada")
+        standing_given(tx, "sam", actor_id="ada", action=IDENTITY)
     assert _held(db, "sam") == PERSON
 
 

@@ -39,13 +39,23 @@ from crewhub_loops.domain.features import require_owner_ready
 from crewhub_loops.domain.planned import PLANNED
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import DELETE, INSERT, UPDATE, Entry, authorize, one_row
+from crewhub_loops.domain.write_journal import (
+    DELETE,
+    INSERT,
+    UPDATE,
+    Entry,
+    approval,
+    authorize,
+    one_row,
+)
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.textsafe import BAD_CHARS
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
 # The `meta` keys of the lane authority (`files` until the cutover, then `db`, and how it became
 # `db`) are `inventory.AUTHORITY_KEY` and `inventory.AUTHORITY_ORIGIN_KEY`, written once there.
+MEMBERS_ADD = approval("project.members_add")  # for the write journal
+MEMBERS_REMOVE = approval("project.members_remove")  # for the write journal
 LABEL_MAX = 80
 # desired column of the lane -> observed column -> the name in `drift`
 _DRIFT_FIELDS = (
@@ -300,19 +310,19 @@ def set_membership(
         if (found is not None) == member:
             return False
         if member:
-            restriction.roles_settled(tx, name, project_id, actor_id=actor_id)
+            restriction.roles_settled(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
             tx.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
                 " VALUES (?, ?, ?, ?)",
                 (name, project_id, actor_id, now_iso()),
             )
-            restriction.roles_given(tx, name, project_id, actor_id=actor_id)
+            restriction.roles_given(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
         else:
             tx.execute(
                 "DELETE FROM agent_projects WHERE agent_id = ? AND project_id = ?",
                 (name, project_id),
             )
-            restriction.roles_taken(tx, name, project_id, actor_id=actor_id)
+            restriction.roles_taken(tx, name, project_id, actor_id=actor_id, action=MEMBERS_REMOVE)
         request_ends.membership_changed(tx, name, project_id, given=member)
         evidence: dict[str, Any] = {"projectId": project_id, "projectSlug": slug}
         if (
@@ -1622,7 +1632,9 @@ def remove_agent_in_tx(
         raise ApiError("conflict", _HISTORY_SENTENCE, status=409) from None
     # A role row has no foreign key to its account. When one could not be ended the principal stays,
     # without an agent record: nobody can act as it, and no new account can take the name.
-    ended = restriction.end_roles(tx, name, actor_id=actor.id, note="The agent was removed")
+    ended = restriction.end_roles(
+        tx, name, actor_id=actor.id, note="The agent was removed", action=IDENTITY
+    )
     if not ended and "principal" in removed:
         removed.remove("principal")
     from crewhub_loops.domain import assistant, automations, dm, owner_requests, scheduled_tasks

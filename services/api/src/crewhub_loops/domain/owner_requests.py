@@ -29,6 +29,7 @@ from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.auth.agents import fingerprint_of
 from crewhub_loops.auth.cli_logins import _owner_ok, session_alive
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.common import Request
 from crewhub_loops.contracts.owner_requests import (
     RETIRED_OPERATIONS,
@@ -689,7 +690,7 @@ def _agent_remove_prepare(
         for project in led:
             row = get_project(tx, str(project["slug"]))
             check_archivable(tx, row)
-            archive_in_tx(tx, row, wanted.name, emit=False)
+            archive_in_tx(tx, row, wanted.name, action=IDENTITY, emit=False)
         _lane_row, live = check_agent_removable(
             tx, actor=owner, name=wanted.name, revoke_keys=True, trial=True
         )
@@ -755,7 +756,7 @@ def _agent_remove_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, 
     for item in json.loads(request["expect"]).get("archive", []):
         row = get_project(tx, item["slug"])
         check_archivable(tx, row, revision=item["revision"])
-        archive_in_tx(tx, row, owner_id)
+        archive_in_tx(tx, row, owner_id, action=IDENTITY)
         audit.record(
             tx,
             actor_id=owner_id,

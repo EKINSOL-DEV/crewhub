@@ -17,6 +17,7 @@ from crewhub_loops.domain import (
     restriction,
     write_journal,
 )
+from crewhub_loops.domain.agents import MEMBERS_REMOVE
 from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_standstill import Standstill
@@ -720,7 +721,9 @@ def test_taking_away_works_while_the_record_is_broken(
         who, page = person, "requests"  # who triages goes on reading what was asked
     elif what == "role":
         with write_tx(real_door.db) as tx:
-            assert restriction.end_roles(tx, "tess", actor_id=OWNER_ID, project_id=PROJECT)
+            assert restriction.end_roles(
+                tx, "tess", actor_id=OWNER_ID, action=MEMBERS_REMOVE, project_id=PROJECT
+            )
     elif what == "access":
         road = "/api/users/tess/restriction"
         _ok(owner, "POST", road, json={"hash": _ok(owner, "POST", f"{road}/preview")["hash"]})

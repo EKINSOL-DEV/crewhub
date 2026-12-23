@@ -55,8 +55,15 @@ domain/milestone_handoff.py::_hand_off_ticket | tickets | - | -
 domain/notifications.py::_store_dnd | users | - | -
 domain/notifications.py::_store_types | users | - | -
 domain/plugin_receipts.py::_append | plugin_permission_receipts | - | -
+domain/project_access_seed.py::_first_revision | project_access_revisions | - | -
+domain/project_access_seed.py::_first_revision | project_roles | - | -
 domain/release_actions.py::_sync_carrier | tickets | - | -
 domain/release_actions.py::_to_review | tickets | - | -
+domain/restriction.py::_revise | project_access_revisions | - | -
+domain/restriction.py::_revise | project_roles | - | -
+domain/role_contents_changes.py::_write | project_own_role_actions | - | -
+domain/role_contents_changes.py::_write | project_own_roles | - | -
+domain/role_contents_changes.py::_write | project_status_rules | - | -
 domain/setup_lead.py::_follow_lead | agents | - | -
 domain/ticket_write.py::change_ticket | tickets | - | -
 domain/tickets.py::_write_labels | ticket_labels | - | -

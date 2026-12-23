@@ -15,7 +15,7 @@ import sys
 from collections.abc import Sequence
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth.cli_common import open_db, read_secret
+from crewhub_loops.auth.cli_common import close_db, open_db, read_secret
 from crewhub_loops.auth.service import HOST, AuthService
 
 
@@ -78,7 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc.strerror or exc}", file=sys.stderr)
         return 1
     finally:
-        db.close()
+        close_db(db)
     return 0
 
 

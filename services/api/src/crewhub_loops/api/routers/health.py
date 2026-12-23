@@ -8,6 +8,7 @@ came with the request (the AuthGuard resolved it); an anonymous caller gets no p
 import os
 import socket
 import stat
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -21,10 +22,17 @@ from crewhub_loops.contracts.auth import (
     LaneWakesHealth,
     LaneWatchHealth,
     WatchdogHealth,
+    WriteJournalDays,
     WriteJournalHealth,
 )
 from crewhub_loops.contracts.common import PrincipalRef
-from crewhub_loops.domain import features, lane_health, write_journal
+from crewhub_loops.domain import (
+    features,
+    journal_days,
+    lane_health,
+    project_access,
+    write_journal,
+)
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.deliveries import LEAD_AGENT_SQL
 from crewhub_loops.domain.lanes import nudge_lanes, nudge_leads
@@ -174,7 +182,12 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
         ),
     ).dump()
     if principal is not None and principal.is_human and principal.is_admin:
-        journal = WriteJournalHealth.model_validate(write_journal.status())
+        journal = WriteJournalHealth.model_validate(
+            {**write_journal.status(), "unknown": write_journal.unknown_words()}
+        )
+        if project_access.access_state(state.db) != "active":  # they are there for that switch
+            judged = journal_days.judged(state.db)
+            journal.days = WriteJournalDays.model_validate(asdict(judged))
         body["writeJournal"] = journal.dump()
     else:
         body.pop("writeJournal", None)

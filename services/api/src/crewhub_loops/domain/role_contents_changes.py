@@ -51,11 +51,21 @@ from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.role_contents import ACTIONS, CHANGES, EDITABLE, NOBODY, STATUS_ACTIONS
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    INSERT,
+    UPDATE,
+    Entry,
+    approval,
+    authorize,
+    names,
+    row_key,
+)
 from crewhub_loops.ids import new_id
 
 log = logging.getLogger(__name__)
 
 AUDIT = "project-access.contents"
+MANAGE = approval("project.manage_access")
 UNCERTAIN = "This can give people back what was taken away. We cannot show for whom."
 _RANK = {"deny": 0, "conditional": 1, "allow": 2}
 _STANDARD = {role.id: role for role in ROLES}
@@ -390,7 +400,7 @@ def apply(
                 raise stale
             revision = restriction._revise(
                 tx, facts.project_id, actor.id, operation_id, "definition", actor.id, (), (),
-                note=reason,
+                note=reason, action=MANAGE,
             )  # fmt: skip
             _write(tx, facts, new, set(wanted.roles), revision)
             if role_contents.stored(tx, facts.project_id) != new:
@@ -430,47 +440,98 @@ def _not_saved() -> ApiError:
     )
 
 
+def _rows(
+    tx: Tx, facts: _Facts, new: role_contents.Stored, roles: set[str], revision: int
+) -> tuple[Entry, ...]:
+    """The rows this save ends and the rows it makes, each by its whole key."""
+    project_id, old = facts.project_id, facts.stored
+    ends = frozenset({"to_rev"})
+    rows: list[Entry] = []
+    for r in tx.query(
+        "SELECT role, action, from_rev FROM project_own_role_actions"
+        " WHERE project_id = ? AND to_rev IS NULL",
+        (project_id,),
+    ):
+        if r["role"] in roles:
+            key = row_key(tx, "project_own_role_actions", **dict(r))
+            rows.append(Entry("project_own_role_actions", UPDATE, project_id, key, ends))
+    for r in tx.query(
+        "SELECT role, from_rev FROM project_own_roles WHERE project_id = ? AND to_rev IS NULL",
+        (project_id,),
+    ):
+        if r["role"] in roles & (old.own - new.own):
+            key = row_key(tx, "project_own_roles", **dict(r))
+            rows.append(Entry("project_own_roles", UPDATE, project_id, key, ends))
+    for r in tx.query(
+        "SELECT change, action, from_rev FROM project_status_rules"
+        " WHERE project_id = ? AND to_rev IS NULL",
+        (project_id,),
+    ):
+        if (r["change"], r["action"]) in old.rules - new.rules:
+            key = row_key(tx, "project_status_rules", change=r["change"], from_rev=r["from_rev"])
+            rows.append(Entry("project_status_rules", UPDATE, project_id, key, ends))
+    for role in roles & (new.own - old.own):
+        key = row_key(tx, "project_own_roles", role=role, from_rev=revision)
+        rows.append(Entry("project_own_roles", INSERT, project_id, key))
+    for role, action in new.actions:
+        if role in roles:
+            key = row_key(
+                tx, "project_own_role_actions", role=role, action=action, from_rev=revision
+            )
+            rows.append(Entry("project_own_role_actions", INSERT, project_id, key))
+    for change, action in new.rules - old.rules:
+        key = row_key(tx, "project_status_rules", change=change, from_rev=revision)
+        rows.append(Entry("project_status_rules", INSERT, project_id, key, value=action))
+    return tuple(rows)
+
+
 def _write(
     tx: Tx, facts: _Facts, new: role_contents.Stored, roles: set[str], revision: int
 ) -> None:
     """Every named role ends ALL its live actions here, and only then gets the new ones: an action
     that stayed behind would otherwise count again, or stop the same one from coming back."""
     project_id, old = facts.project_id, facts.stored
-    for role in sorted(roles):
-        tx.execute(
-            "UPDATE project_own_role_actions SET to_rev = ?"
-            " WHERE project_id = ? AND role = ? AND to_rev IS NULL",
-            (revision, project_id, role),
+    named: tuple[Entry, ...] = ()
+    if tx.write_journal_on:
+        named = names(
+            tx, "contents of the roles", lambda: _rows(tx, facts, new, roles, revision), ()
         )
-        if role in old.own - new.own:
+    with authorize(tx, MANAGE, named):
+        for role in sorted(roles):
             tx.execute(
-                "UPDATE project_own_roles SET to_rev = ?"
+                "UPDATE project_own_role_actions SET to_rev = ?"
                 " WHERE project_id = ? AND role = ? AND to_rev IS NULL",
                 (revision, project_id, role),
             )
-        if role in new.own - old.own:
+            if role in old.own - new.own:
+                tx.execute(
+                    "UPDATE project_own_roles SET to_rev = ?"
+                    " WHERE project_id = ? AND role = ? AND to_rev IS NULL",
+                    (revision, project_id, role),
+                )
+            if role in new.own - old.own:
+                tx.execute(
+                    "INSERT INTO project_own_roles (project_id, role, from_rev) VALUES (?, ?, ?)",
+                    (project_id, role, revision),
+                )
+            for action in sorted(a for r, a in new.actions if r == role):
+                tx.execute(
+                    "INSERT INTO project_own_role_actions (project_id, role, action, from_rev)"
+                    " VALUES (?, ?, ?, ?)",
+                    (project_id, role, action, revision),
+                )
+        for change, _ in sorted(old.rules - new.rules):
             tx.execute(
-                "INSERT INTO project_own_roles (project_id, role, from_rev) VALUES (?, ?, ?)",
-                (project_id, role, revision),
+                "UPDATE project_status_rules SET to_rev = ?"
+                " WHERE project_id = ? AND change = ? AND to_rev IS NULL",
+                (revision, project_id, change),
             )
-        for action in sorted(a for r, a in new.actions if r == role):
+        for change, action in sorted(new.rules - old.rules):
             tx.execute(
-                "INSERT INTO project_own_role_actions (project_id, role, action, from_rev)"
+                "INSERT INTO project_status_rules (project_id, change, action, from_rev)"
                 " VALUES (?, ?, ?, ?)",
-                (project_id, role, action, revision),
+                (project_id, change, action, revision),
             )
-    for change, _ in sorted(old.rules - new.rules):
-        tx.execute(
-            "UPDATE project_status_rules SET to_rev = ?"
-            " WHERE project_id = ? AND change = ? AND to_rev IS NULL",
-            (revision, project_id, change),
-        )
-    for change, action in sorted(new.rules - old.rules):
-        tx.execute(
-            "INSERT INTO project_status_rules (project_id, change, action, from_rev)"
-            " VALUES (?, ?, ?, ?)",
-            (project_id, change, action, revision),
-        )
 
 
 def overview(reader: Reader, slug: str, *, actor: Principal) -> dict[str, Any]:

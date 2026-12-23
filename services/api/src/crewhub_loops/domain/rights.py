@@ -9,6 +9,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.common import Reader
@@ -184,7 +185,9 @@ def grant_right(
             )
         except sqlite3.IntegrityError:
             raise ApiError("exists", "This agent already holds this right") from None
-        restriction.standing_given(tx, agent_id, actor_id=actor_id, project_id=project_id)
+        restriction.standing_given(
+            tx, agent_id, actor_id=actor_id, project_id=project_id, action=IDENTITY
+        )
         request_ends.right_changed(tx, agent_id, project_id, given=True)
         evidence = {"rightId": right_id, "right": right, "projectId": project_id}
         audit.record(
@@ -233,7 +236,11 @@ def revoke_right(
             (now_iso(), actor_id, right_id),
         )
         restriction.standing_taken(
-            tx, str(row["agent_id"]), actor_id=actor_id, project_id=row["project_id"]
+            tx,
+            str(row["agent_id"]),
+            actor_id=actor_id,
+            project_id=row["project_id"],
+            action=IDENTITY,
         )
         request_ends.right_changed(tx, str(row["agent_id"]), row["project_id"], given=False)
         evidence = {"rightId": right_id, "right": row["right"], "projectId": row["project_id"]}

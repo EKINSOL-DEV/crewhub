@@ -303,8 +303,15 @@ def apply(
             saved=now_iso(),
             grants=shown.grants,
             note=f"First version, given by the owner: {reason}",
+            action=project_access_seed.FIRST_ROLES,
         )
-        lead_triage.follow(tx, body["projectId"], actor_id=caller.id, trigger="first_version")
+        lead_triage.follow(
+            tx,
+            body["projectId"],
+            actor_id=caller.id,
+            trigger="first_version",
+            action=project_access_seed.FIRST_ROLES,
+        )
         audit.record(
             tx,
             actor_id=caller.id,

@@ -39,16 +39,28 @@ from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, delegations, held_roles, project_access
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    INSERT,
+    OWN_STATE,
+    UPDATE,
+    Entry,
+    approval,
+    authorize,
+    names,
+    row_key,
+)
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
+USERS = approval("settings.users")  # for the write journal
 
 Kind = Literal["marking", "conversion", "compat", "save", "lead_triage", "definition"]
 INTAKE_ROLE = "intake"
@@ -296,11 +308,14 @@ def _revise(
     given_as: str = "conversion",
     note: str = "",
     must_tell: bool = True,
+    *,
+    action: Approval,
 ) -> int:
     """One new revision of the project: the rows in `ending` end in it, `granting` are born in it.
     Called only for a project with rows to end or give, which exist only once seeded; the check is
     the second lock (the database refuses a revision before the seed too). `must_tell=False`: a
-    fault in the event never stops it (taking a role away); the revision says who and when."""
+    fault in the event never stops it (taking a role away); the revision says who and when.
+    `action`: what the change is that brings this one, for the write journal. Its caller knows."""
     project_access.require_seeded(tx)
     row = tx.query_one(
         "SELECT max(revision) AS latest FROM project_access_revisions WHERE project_id = ?",
@@ -309,23 +324,68 @@ def _revise(
     if row is None or row["latest"] is None:
         raise ApiError("conflict", "A project lacks an initial access revision")
     revision = int(row["latest"]) + 1
-    tx.execute(
-        "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
-        " saved_by, saved_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (project_id, revision, operation_id, kind, actor_id, now_iso(), note),
-    )
-    for role, source in ending:
-        tx.execute(
-            "UPDATE project_roles SET to_rev = ? WHERE project_id = ? AND principal_id = ?"
-            " AND role = ? AND source = ? AND to_rev IS NULL",
-            (revision, project_id, principal_id, role, source),
+    named: tuple[Entry, ...] = ()
+    if (
+        tx.write_journal_on
+    ):  # each row by its whole key: the revision, what ends in it, what is born
+        named = names(
+            tx,
+            "roles of a project",
+            lambda: (
+                Entry("project_access_revisions", INSERT, project_id, str(revision), value=kind),
+                *(
+                    Entry(
+                        "project_roles",
+                        UPDATE,
+                        project_id,
+                        row_key(tx, "project_roles", **dict(r)),
+                        frozenset({"to_rev"}),
+                    )
+                    for r in tx.query(
+                        "SELECT principal_id, role, source, from_rev FROM project_roles"
+                        " WHERE project_id = ? AND principal_id = ? AND to_rev IS NULL",
+                        (project_id, principal_id),
+                    )
+                    if (r["role"], r["source"]) in ending
+                ),
+                *(
+                    Entry(
+                        "project_roles",
+                        INSERT,
+                        project_id,
+                        row_key(
+                            tx,
+                            "project_roles",
+                            principal_id=principal_id,
+                            role=role,
+                            source=given_as,
+                            from_rev=revision,
+                        ),
+                    )
+                    for role in granting
+                ),
+            ),
+            (),
         )
-    for role in granting:
+    own = action == OWN_STATE
+    with authorize(tx, () if own else action, named, own_state=own):
         tx.execute(
-            "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (project_id, principal_id, role, given_as, revision),
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
+            " saved_by, saved_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (project_id, revision, operation_id, kind, actor_id, now_iso(), note),
         )
+        for role, source in ending:
+            tx.execute(
+                "UPDATE project_roles SET to_rev = ? WHERE project_id = ? AND principal_id = ?"
+                " AND role = ? AND source = ? AND to_rev IS NULL",
+                (revision, project_id, principal_id, role, source),
+            )
+        for role in granting:
+            tx.execute(
+                "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (project_id, principal_id, role, given_as, revision),
+            )
     # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
     # there is none yet, and the change these roles follow writes its own, with what it changed.
     try:
@@ -351,7 +411,13 @@ def _revise(
 
 
 def end_roles(
-    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None, note: str = ""
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
+    note: str = "",
 ) -> bool:
     """The one way out when access is taken away: end every live role of the account, whatever
     gave it and without any calculation, in the caller's transaction. One new revision per project
@@ -375,7 +441,16 @@ def end_roles(
         try:
             with tx.savepoint():
                 _revise(
-                    tx, found, principal_id, operation_id, "compat", actor_id, ending, (), note=note
+                    tx,
+                    found,
+                    principal_id,
+                    operation_id,
+                    "compat",
+                    actor_id,
+                    ending,
+                    (),
+                    note=note,
+                    action=action,
                 )
         except Exception:
             if not tx.conn.in_transaction:
@@ -396,7 +471,9 @@ def end_roles(
     return done
 
 
-def _follow_standing(tx: Tx, principal_id: str, project_id: str, actor_id: str) -> None:
+def _follow_standing(
+    tx: Tx, principal_id: str, project_id: str, actor_id: str, action: Approval
+) -> None:
     """Bring the stored roles of one account in one project in line with what it is there NOW: end
     each row that no longer counts, give what the mapping gives. Nothing to change writes nothing.
     A project without a first revision has no roles yet, so nothing is written there either."""
@@ -421,36 +498,43 @@ def _follow_standing(tx: Tx, principal_id: str, project_id: str, actor_id: str) 
             ending,
             granting,
             now.source,
+            action=action,
         )
 
 
-def roles_settled(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> None:
+def roles_settled(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> None:
     """BEFORE a change that gives access: end what is left of an earlier one that could not be
     ended. Such a row counts for nothing now, but the new standing would carry it again, a role
     given by hand included. A fault is raised, as in `roles_given`. Mostly there is nothing."""
-    _follow_standing(tx, principal_id, project_id, actor_id)
+    _follow_standing(tx, principal_id, project_id, actor_id, action)
 
 
-def roles_given(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> None:
+def roles_given(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> None:
     """After a change that GIVES access (a new lead, a new member), in the same transaction. A fault
     is raised, so the change does not go through without its roles."""
-    _follow_standing(tx, principal_id, project_id, actor_id)
+    _follow_standing(tx, principal_id, project_id, actor_id, action)
 
 
-def roles_taken(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> bool:
+def roles_taken(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> bool:
     """After a change that TAKES access (no longer the lead, an ended membership), in the same
     transaction. A fault never stops the change: then every role of the account here ends
     (`end_roles`), and when even that fails `held_roles` counts none of the rows that are left
     without a reason."""
     try:
         with tx.savepoint():
-            _follow_standing(tx, principal_id, project_id, actor_id)
+            _follow_standing(tx, principal_id, project_id, actor_id, action)
         return True
     except Exception:
         if not tx.conn.in_transaction:
             raise
         log.exception("The roles of %s in project %s: all of them end", principal_id, project_id)
-        return end_roles(tx, principal_id, actor_id=actor_id, project_id=project_id)
+        return end_roles(tx, principal_id, actor_id=actor_id, project_id=project_id, action=action)
 
 
 def _where(tx: Tx, project_id: str | None) -> list[str]:
@@ -462,23 +546,33 @@ def _where(tx: Tx, project_id: str | None) -> list[str]:
     return [str(row["id"]) for row in tx.query("SELECT id FROM projects ORDER BY id")]
 
 
-def standing_settled(tx: Tx, principal_id: str, *, actor_id: str) -> None:
+def standing_settled(tx: Tx, principal_id: str, *, actor_id: str, action: Approval) -> None:
     """`roles_settled` in every project, before a standing that carries roles given by hand."""
     for found in _where(tx, None):
-        roles_settled(tx, principal_id, found, actor_id=actor_id)
+        roles_settled(tx, principal_id, found, actor_id=actor_id, action=action)
 
 
 def standing_given(
-    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
 ) -> None:
     """`roles_given` after a change of standing: a new account, an operator, a right to
     administer, a new admin. In every project, or in the one project of the right."""
     for found in _where(tx, project_id):
-        roles_given(tx, principal_id, found, actor_id=actor_id)
+        roles_given(tx, principal_id, found, actor_id=actor_id, action=action)
 
 
 def standing_taken(
-    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
 ) -> bool:
     """`roles_taken` after a standing was taken away. No fault stops it: when even the projects
     cannot be read, nothing is written and `held_roles` counts by the standing itself."""
@@ -490,7 +584,9 @@ def standing_taken(
         log.exception("The projects of %s could not be read", principal_id)
         return False
     # a list first: each project is tried, also after one that failed
-    return all([roles_taken(tx, principal_id, found, actor_id=actor_id) for found in where])
+    return all(
+        [roles_taken(tx, principal_id, found, actor_id=actor_id, action=action) for found in where]
+    )
 
 
 def _confirmed(preview: dict[str, Any], expected_hash: str) -> None:
@@ -526,6 +622,7 @@ def mark(
                 actor_id,
                 [(e["role"], e["source"]) for e in p["ending"]],
                 (),
+                action=USERS,
             )
             for p in preview["projects"]
         }
@@ -580,6 +677,7 @@ def convert(
                 actor_id,
                 [(e["role"], e["source"]) for e in p["ending"]],
                 p["granting"],
+                action=USERS,
             )
             for p in preview["projects"]
             if p["ending"] or p["granting"]

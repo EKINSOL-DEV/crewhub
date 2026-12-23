@@ -1,0 +1,679 @@
+"""CL-853: which days the write journal watched whole, for the people who decide about the roles."""
+
+import ast
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+import crewhub_loops
+from crewhub_loops.api import main
+from crewhub_loops.db.connection import Database
+from crewhub_loops.db.migrate import current_version, discover
+from crewhub_loops.domain import journal_days as jd
+from crewhub_loops.domain import write_journal
+from crewhub_loops.domain.board import move_ticket
+from crewhub_loops.domain.tickets import create_ticket
+from crewhub_loops.settings import Settings
+from crewhub_loops.shutdown import ShutdownClock
+from test_park_kept_every_writer import world
+
+DAY = date(2026, 12, 27)
+NOON = datetime(2026, 12, 27, 12, tzinfo=UTC)
+ROOT = Path(crewhub_loops.__file__).resolve().parents[4]
+
+
+class Clock:
+    """A wall clock and a running clock that only move when a test says so."""
+
+    def __init__(self, at: datetime = NOON) -> None:
+        self.at, self.ran = at, 0.0
+
+    def on(self, **by: float) -> None:
+        self.at += timedelta(**by)
+        self.ran += timedelta(**by).total_seconds()
+
+
+@pytest.fixture
+def db() -> Iterator[Database]:
+    write_journal.reset_process_state()
+    made, _ = world()
+    create_ticket(made, None, actor_id="nick", project="demo", title="first")  # the journal is on
+    yield made
+    made.close()
+
+
+def look_back(db: Database, clock: Clock) -> jd.Found:
+    with db.exclusive("a start") as conn:
+        return jd.look_back(db.path, conn, clock.at)
+
+
+def begin(db: Database, clock: Clock) -> jd.Watch:
+    """A start, without the thread."""
+    watch = jd.Watch(db, look_back(db, clock), wall=lambda: clock.at, running=lambda: clock.ran)
+    watch.look()
+    return watch
+
+
+def write(db: Database, title: str = "one more") -> None:
+    ticket = create_ticket(db, None, actor_id="nick", project="demo", title=title)
+    move_ticket(
+        db, None, str(ticket["id"]), actor_id="nick", version=int(ticket["version"]),
+        status="in_progress", after_id=None,
+    )  # fmt: skip
+
+
+def meta(db: Database, key: str) -> Any:
+    row = db.query_one("SELECT value FROM meta WHERE key = ?", (key,))
+    return None if row is None else json.loads(row["value"])
+
+
+def whys(db: Database, day: date = DAY) -> list[str]:
+    kept = meta(db, jd.DAY + day.isoformat())
+    return [] if kept is None else [b["why"] for b in kept["broken"]]
+
+
+def judged(db: Database, today: date) -> jd.Judged:
+    return jd.judged(db, today)
+
+
+def test_a_day_with_a_clean_restart_in_it_is_watched_whole(db: Database) -> None:
+    clock = Clock(datetime(2026, 12, 26, 23, tzinfo=UTC))
+    watch = begin(db, clock)
+    clock.on(hours=2)
+    watch.look()  # just after midnight: the 26th ends, not whole
+    write(db)
+    clock.on(hours=11)
+    watch.stop(lambda: 5.0)
+    assert meta(db, jd.STOP)["sum"] and not whys(db)
+    clock.on(seconds=20)
+    watch = begin(db, clock)
+    assert meta(db, jd.STOP) is None  # read once
+    write(db)
+    clock.on(hours=12)
+    watch.look()
+    (stretch,) = meta(db, jd.DAY + "2026-12-27")["stretches"]
+    assert stretch["from"] == "2026-12-27T00:00:00Z" and stretch["to"] == "2026-12-28T00:00:00Z"
+    assert stretch["covered"] > 0
+    found = judged(db, date(2026, 12, 28))
+    assert (found.good, found.last, found.why) == (1, "2026-12-27", "no_proof")
+
+
+def test_a_hard_stop_leaves_no_proof(db: Database) -> None:
+    clock = Clock(datetime(2026, 12, 27, tzinfo=UTC))
+    begin(db, clock)
+    clock.on(hours=5)
+    watch = begin(db, clock)  # the first one never said goodbye
+    clock.on(hours=20)
+    watch.look()
+    assert judged(db, date(2026, 12, 28)).why == "no_proof"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ("UPDATE users SET role = 'member' WHERE principal_id = 'nick'", "differs"),
+        (
+            "INSERT INTO events (type, project_id, actor_id, payload, ts)"
+            " SELECT type, project_id, actor_id, payload, ts FROM events LIMIT 1",
+            "went_on",
+        ),
+        (  # an older version of crewhub: an account it changed makes an entry and no event
+            "INSERT INTO audit_entries (ts, actor_id, action)"
+            " VALUES ('2026-12-27T12:00:20.000Z', 'nick', 'user.role')",
+            "went_on",
+        ),
+    ],
+)
+def test_what_changed_while_it_was_stopped_is_found(db: Database, change: str, why: str) -> None:
+    clock = Clock()
+    begin(db, clock).stop(lambda: 5.0)
+    clock.on(seconds=30)
+    with db.write() as conn:
+        conn.execute(change)
+    begin(db, clock)
+    assert whys(db) == [why]
+    found = judged(db, DAY)
+    assert found.why == why and (found.differs is not None) == (why == "differs")
+
+
+def test_the_operators_command_is_no_strange_hand_and_two_lose_nothing(db: Database) -> None:
+    clock = Clock(jd._wall())
+    today = clock.at.date()
+    begin(db, clock).stop(lambda: 5.0)
+    assert not whys(db, today)
+    for _ in range(2):
+        jd.command_begins(db)
+        assert "command" in whys(db, today)  # one that is cut off leaves this
+        write(db)
+        jd.command_ends(db)
+        assert not whys(db, today)
+    both = meta(db, jd.COMMAND + today.isoformat())["covered"]
+    jd.command_ends(db)  # over already: nothing twice
+    assert both > 0 and meta(db, jd.COMMAND + today.isoformat())["covered"] == both
+    clock.on(seconds=30)
+    begin(db, clock)
+    assert whys(db, today) == ["command"]
+    assert judged(db, today).differs is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "why"),
+    [
+        ("at", "2026-12-27T12:00:40Z", "clock"),
+        ("at", "2026-12-27T11:40:00Z", "hole"),
+        ("lists", "another version", "lists"),
+        ("sum", None, "broken_off"),
+        ("v", 2, None),
+        ("at", "a while ago", None),
+    ],
+)
+def test_a_stop_that_cannot_be_used_says_why_and_the_start_goes_on(
+    db: Database, key: str, value: object, why: str | None
+) -> None:
+    clock = Clock()
+    begin(db, clock).stop(lambda: 5.0)
+    row = {**meta(db, jd.STOP), key: value, "why": "a word of another version"}
+    with write_journal_tx(db) as tx:
+        jd._store(tx, jd.STOP, row, clock.at)
+    clock.on(seconds=30)
+    begin(db, clock)
+    assert whys(db) == ([why] if why else [])
+    assert meta(db, jd.STOP) is None
+
+
+def write_journal_tx(db: Database) -> Any:
+    from crewhub_loops.domain.tx import write_tx
+
+    return write_tx(db)
+
+
+@pytest.mark.parametrize("by", [timedelta(days=366), timedelta(hours=-3)])
+def test_a_clock_that_jumps_costs_the_day_and_wipes_nothing(db: Database, by: timedelta) -> None:
+    clock = Clock()
+    with write_journal_tx(db) as tx:
+        for n in range(1, 62):
+            jd._change(tx, DAY - timedelta(days=n), clock.at, lambda day: None)
+    watch = begin(db, clock)
+    clock.at += by
+    clock.ran += 60
+    watch.look()
+    for _ in range(2):
+        clock.on(days=1)
+        watch.look()
+    assert whys(db) == ["clock"] and whys(db, clock.at.date() - timedelta(days=2))
+    assert len(jd._rows(db, jd.DAY)) >= 61
+
+
+def test_sixty_days_stay(db: Database) -> None:
+    clock = Clock()
+    with write_journal_tx(db) as tx:
+        for n in range(1, 80):
+            jd._change(tx, DAY - timedelta(days=n), clock.at, lambda day: None)
+    watch = begin(db, clock)
+    clock.on(days=1)
+    watch.look()
+    kept = sorted(jd._rows(db, jd.DAY))
+    assert kept[0] == (DAY - timedelta(days=60)).isoformat() and kept[-1] == DAY.isoformat()
+
+
+def test_a_journal_that_fell_out_costs_every_day_it_is_out(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    watch = begin(db, clock)
+    monkeypatch.setattr(write_journal, "status", lambda: {"state": "failed"})
+    watch.look()
+    clock.on(days=1)
+    watch.look()
+    watch.stop(lambda: 5.0)
+    assert whys(db) == ["failed"] and whys(db, DAY + timedelta(days=1)) == ["failed"]
+    assert meta(db, jd.STOP) is None
+
+
+# -- the sum: in time, after the last write, before the migration ---------------------------------
+
+
+def slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A question that never ends by itself: only the interrupt can break it off."""
+    count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT max(i) FROM n"
+    monkeypatch.setattr(jd, "_watched", lambda conn: iter([(f"({count})", "meta", "1")]))
+
+
+def test_a_slow_sum_is_broken_off_at_a_stop_and_the_last_write_is_kept(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, order = Clock(), []
+    watch = begin(db, clock)
+    slow(monkeypatch)
+    monkeypatch.setattr(jd, "RESERVE_S", 0.0)
+    monkeypatch.setattr(main.reader_log, "flush", lambda *a, **k: order.append("last write"))
+    monkeypatch.setattr(main.reader_log, "warn_unflushed", lambda: None)
+    real = jd._sum
+    monkeypatch.setattr(jd, "_sum", lambda *a: (order.append("sum"), real(*a[:2], 0.01))[1])
+    stop = ShutdownClock(now=lambda: 0, deadline=5)
+    stop.after_last_write = watch.stop
+    began = time.monotonic()
+    main._last_write(db, stop, safe=True)
+    assert time.monotonic() - began < 1 and db.closed
+    assert order == ["last write", "sum"]
+
+
+KEYS = (
+    "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at)"
+    " VALUES ('{0}', 'lead', '{0}', '2026-12-27T00:00:00Z')"
+)
+
+
+def test_neither_a_key_nor_its_ordinary_use_gets_into_the_sum(db: Database) -> None:
+    def total(change: str) -> str | None:
+        with db.exclusive("a test") as conn:
+            conn.execute(change)
+            return jd._add_up(conn, 5).value
+
+    with db.exclusive("a test") as conn:
+        conn.execute("DELETE FROM agent_keys")
+    one = total(KEYS.format("a" * 64))
+    assert one == total("UPDATE agent_keys SET last_used_at = '2026-12-27T12:00:30Z'")
+    assert one == total("UPDATE agents SET last_seen_at = '2026-12-27T12:00:30Z'")
+    assert one == total("UPDATE users SET password_hash = 'another'")
+    assert one != total("UPDATE agent_keys SET revoked_at = '2026-12-27T12:00:30Z'")
+    with db.exclusive("a test") as conn:
+        read = [columns + key for columns, _, key in jd._watched(conn)]
+    assert not [r for r in read if re.search("digest|fingerprint|password", r)]
+
+
+# Columns whose name looks like a secret and that are none: somebody decided about each.
+NO_SECRET = {
+    ("tickets", "key"),  # its name, as in AA-1
+    ("users", "cred_version"),  # counts the sign-outs everywhere
+    ("p_intake_files", "sha256"),  # of the file that somebody sent
+    ("p_intake_files", "storage_key"),  # the name the file is stored under
+    ("p_intake_removals", "storage_key"),  # the same name, of a file that has to go
+    ("p_intake_file_names", "sha256"),  # of the content, as it stood in `p_intake_files`
+}
+
+
+def test_a_new_column_that_looks_like_a_secret_waits_for_a_decision(db: Database) -> None:
+    from crewhub_loops.plugins import migrations
+
+    migrations.apply(db, "intake", ROOT / "plugins/intake")
+    looks = re.compile(
+        "hash|digest|passw|token|secret|cred|key|sha|fingerprint|salt|nonce|signature|cookie|code"
+    )
+    found = {
+        (table, str(column["name"]))
+        for table in {**jd.GOVERNED, **jd.GOVERNED_PLUGINS}
+        for column in db.query(f"PRAGMA table_info({table})")
+        if looks.search(str(column["name"]))
+    }
+    left_out = {(t, c) for t, columns in jd.LEFT_OUT.items() for c in columns}
+    assert found - left_out == NO_SECRET, "leave it out of the sum, or say here why it is none"
+    for table, column in left_out:
+        assert db.query_one(f"SELECT count({column}) AS n FROM {table}") is not None
+
+
+def test_a_key_used_before_the_stop_costs_nothing_and_after_it_somebody_worked(
+    db: Database,
+) -> None:
+    clock = Clock()
+    with db.write() as conn:
+        conn.execute(KEYS.format("b" * 64))
+    begin(db, clock).stop(lambda: 5.0)
+    clock.on(seconds=30)
+    for used, why in (("2026-12-27T11:59:59.900Z", None), ("2026-12-27T12:00:20.000Z", "went_on")):
+        with db.write() as conn:
+            conn.execute("UPDATE agent_keys SET last_used_at = ?", (used,))
+        assert look_back(db, clock) == jd.Found(NOON, why)
+
+
+def test_a_start_whose_sum_is_broken_off_skips_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    slow(monkeypatch)
+    told: list[jd.Sum] = []
+
+    def look(path: str, conn: sqlite3.Connection) -> jd.Found:
+        conn.execute("CREATE TABLE events (seq INTEGER)")
+        conn.execute("CREATE TABLE meta (key TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('a row')")
+        told.append(jd._add_up(conn, 0.01))
+        conn.execute("DROP TABLE events")
+        conn.execute("DROP TABLE meta")
+        return jd.Found(NOON, told[0].why)
+
+    monkeypatch.setattr(main.journal_days, "look_back", look)
+    state = main.build_state(Settings(db_path=Path(":memory:"), config_dir=ROOT / "config"))
+    assert told == [jd.Sum(None, 0, "too_slow")]
+    with state.db.exclusive("a test") as conn:  # the very connection the sum was broken off on
+        assert current_version(conn) == len(discover())  # the migration came after it, whole
+    with state.db.write() as conn:
+        conn.execute("UPDATE meta SET value = value")
+    assert "journal_days" in state.services
+    state.db.close()
+
+
+def test_the_sum_takes_nothing_from_a_connection_that_goes_on(db: Database) -> None:
+    with db.exclusive("a test") as conn:
+        assert jd._add_up(conn, 5).value and jd._add_up(conn, -1).why == "too_slow"
+        endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n LIMIT 9999)"
+        assert conn.execute(f"{endless} SELECT max(i) FROM n").fetchone()[0] == 9999
+        assert not conn.in_transaction
+
+
+def test_a_slow_sum_does_not_hold_up_a_start(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    begin(db, clock).stop(lambda: 5.0)
+    slow(monkeypatch)
+    monkeypatch.setattr(jd, "START_S", 0.01)
+    began = time.monotonic()
+    begin(db, clock)
+    assert time.monotonic() - began < 1 and whys(db) == ["too_slow"]
+
+
+def test_no_time_left_at_a_stop_makes_no_sum_and_a_fault_does_not_reach_it(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    watch = begin(db, clock)
+    watch.stop(lambda: 0.1)
+    assert (meta(db, jd.STOP)["sum"], meta(db, jd.STOP)["why"]) == (None, "too_slow")
+    monkeypatch.setattr(watch, "_look", lambda *a, **k: 1 / 0)
+    watch.stop(lambda: 5.0)  # raises nothing
+
+
+def test_the_sum_sees_every_column_and_not_the_order_of_writing() -> None:
+    def total(*rows: tuple[str, str]) -> str | None:
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.execute("CREATE TABLE events (seq INTEGER)")
+        conn.execute("CREATE TABLE users (principal_id TEXT PRIMARY KEY, role TEXT)")
+        conn.executemany("INSERT INTO users VALUES (?, ?)", rows)
+        return jd._add_up(conn, 5).value
+
+    assert total(("a", "x"), ("b", "y")) == total(("b", "y"), ("a", "x")) != total(("a", "x"))
+    assert total(("a", "x")) != total(("a", "y"))
+    # another sum of the same rows is no strange hand: raise `HOW`, and put it here
+    assert (jd.HOW, str(total(("a", "x")))[:16]) == (2, "ad53f96717e13552")
+
+
+def test_the_start_compares_before_the_migration_and_the_stop_sums_after_the_last_write() -> None:
+    source = Path(main.__file__).read_text(encoding="utf-8")
+    assert source.index("journal_days.look_back(") < source.index("backup_gate.migrate(conn")
+    last = source[source.index("def _last_write(") :]
+    order = [
+        "reader_log.flush(",
+        "clock.after_last_write(",
+        "db.close_if_idle(workers_stopped=idle)",
+    ]
+    places = [last.index(w) for w in order]
+    assert places == sorted(places)
+
+
+# -- judging ----------------------------------------------------------------------------------------
+
+
+def day_row(lists: str = "L", *, covered: int = 5, uncovered: int = 0, broken: str = "") -> Any:
+    def row(day: date) -> str:
+        at, end = (jd._iso(jd._midnight(day + timedelta(days=n))) for n in (0, 1))
+        stretch = {"from": at, "to": end, "covered": covered, "setup": 1 if covered else 0}
+        marks = [{"at": at, "why": broken}] if broken else []
+        stretches = [{**stretch, "uncovered": uncovered}]
+        return json.dumps({"v": 1, "lists": lists, "stretches": stretches, "broken": marks})
+
+    return row
+
+
+def judge(*days: Any, commands: dict[int, str] | None = None) -> jd.Judged:
+    """`days`: yesterday first."""
+    rows = {
+        (DAY - timedelta(days=n)).isoformat(): make(DAY - timedelta(days=n))
+        for n, make in enumerate(days, 1)
+        if make is not None
+    }
+    ran = {(DAY - timedelta(days=n)).isoformat(): v for n, v in (commands or {}).items()}
+    return jd.judge(rows, ran, DAY, "L")
+
+
+GOOD, EMPTY, LEAK = day_row(), day_row(covered=0), day_row(uncovered=3)
+
+
+def test_seven_measured_days_without_an_uncovered_write_are_enough() -> None:
+    assert judge(*[GOOD] * 7).enough and judge(*[GOOD] * 7).setup == 7
+    assert judge(GOOD, EMPTY, EMPTY, *[GOOD] * 6).enough  # a quiet day is skipped
+    leak = judge(GOOD, LEAK, GOOD, GOOD)
+    assert (leak.good, leak.uncovered, leak.enough) == (4, 3, False)
+    assert not judge(*[GOOD] * 6, LEAK).enough
+    assert judge(*[GOOD] * 7, LEAK).enough  # only the last seven
+    far = judge(*[GOOD, EMPTY, EMPTY, EMPTY] * 7)
+    assert (far.good, far.enough) == (6, False)  # within 21 days
+
+
+def test_the_page_says_the_rule_that_the_code_follows() -> None:
+    page = (ROOT / "apps/web/src/i18n/en/watchdog.ts").read_text(encoding="utf-8")
+    said = "A day without any change is skipped. A day that does not count starts the count again."
+    assert f'"watchdog.days.rule": "{said}"' in page
+    skipped = judge(GOOD, GOOD, EMPTY, GOOD, GOOD, GOOD)
+    assert (skipped.good, skipped.stopped) == (5, None)
+    again = judge(GOOD, GOOD, day_row(broken="hole"), GOOD, GOOD, GOOD)
+    assert (again.good, again.stopped, again.why) == (2, "2026-12-24", "hole")
+
+
+@pytest.mark.parametrize(
+    ("bad", "why"),
+    [
+        (day_row("another list"), "lists"),
+        (day_row(broken="hole"), "hole"),
+        (day_row(broken="a word of later"), "unreadable"),
+        (lambda day: '{"v":2}', "unreadable"),
+        (lambda day: "not json", "unreadable"),
+        (None, "no_proof"),
+    ],
+)
+def test_a_day_that_does_not_count_ends_the_row(bad: Any, why: str) -> None:
+    found = judge(GOOD, GOOD, bad, *[GOOD] * 7)
+    assert (found.good, found.stopped, found.why) == (2, "2026-12-24", why)
+
+
+def test_a_word_nobody_knows_must_be_gone_first() -> None:
+    days = {
+        (DAY - timedelta(days=n)).isoformat(): GOOD(DAY - timedelta(days=n)) for n in range(1, 8)
+    }
+    assert jd.judge(days, {}, DAY, "L").enough
+    held = jd.judge(days, {}, DAY, "L", unknown=1)
+    assert (held.good, held.enough) == (7, False)
+
+
+def test_a_command_on_a_new_install_leaves_it_empty_for_its_first_start(db: Database) -> None:
+    jd.command_begins(db)
+    write(db)
+    jd.command_ends(db)
+    assert not db.query("SELECT key FROM meta WHERE key >= 'write_journal' AND key < 'write_k'")
+
+
+def test_a_tick_looks_once_a_minute_and_at_midnight(db: Database) -> None:
+    clock = Clock(datetime(2026, 12, 27, 23, 59, 50, tzinfo=UTC))
+    watch, looks = begin(db, clock), []
+    watch.look = lambda: looks.append(clock.ran)  # type: ignore[method-assign]
+    clock.on(seconds=5)
+    watch.tick()
+    assert not looks
+    clock.on(seconds=5)
+    watch.tick()
+    assert looks == [10.0]
+
+
+def test_a_command_counts_along_and_an_unreadable_one_costs_its_day() -> None:
+    row = {"v": 1, "last": "2026-12-26T09:00:00Z", "covered": 0, "setup": 1, "uncovered": 2}
+    assert judge(GOOD, commands={1: json.dumps(row)}).uncovered == 2
+    assert judge(GOOD, commands={1: "?"}).why == "unreadable"
+
+
+def test_three_slow_restarts_in_a_row_are_said() -> None:
+    slow_day = day_row(broken="too_slow")
+    assert judge(slow_day, slow_day, slow_day).too_slow
+    assert not judge(slow_day, day_row(broken="hole"), slow_day, slow_day).too_slow
+    assert not judge(GOOD, slow_day, slow_day, slow_day).too_slow  # over, since a good day
+    assert not judge(slow_day, GOOD, slow_day, slow_day).too_slow
+    assert judge(slow_day, EMPTY, slow_day, slow_day).too_slow  # a day without a change is skipped
+
+
+def test_a_slow_restart_over_midnight_is_one() -> None:
+    def marked(*at: str) -> Any:
+        return lambda day: json.dumps(
+            {"v": 1, "lists": "L", "stretches": [],
+             "broken": [{"at": f"{day}T{t}Z", "why": "too_slow"} for t in at]}
+        )  # fmt: skip
+
+    assert not judge(marked("00:00:20"), marked("12:00:00", "23:59:50")).too_slow
+    assert judge(marked("00:00:20", "00:02:00"), marked("23:59:50", "12:00:00")).too_slow
+
+
+def test_the_days_are_not_enough_while_the_journal_does_not_watch() -> None:
+    days = {
+        (DAY - timedelta(days=n)).isoformat(): GOOD(DAY - timedelta(days=n)) for n in range(1, 8)
+    }
+    assert jd.judge(days, {}, DAY, "L").enough
+    assert not jd.judge(days, {}, DAY, "L", on=False).enough
+
+
+def test_a_row_that_names_no_day_is_left_alone() -> None:
+    days = {
+        (DAY - timedelta(days=n)).isoformat(): GOOD(DAY - timedelta(days=n)) for n in range(1, 8)
+    }
+    odd = dict.fromkeys(("zzz", "", "20261226", "9999-12-31"), GOOD(DAY))
+    assert jd.judge({**days, **odd}, {}, DAY, "L") == jd.judge(days, {}, DAY, "L")
+
+
+@pytest.mark.parametrize("value", ["CAST(X'7BFF' AS TEXT)", "X'00FF'", f"'{'[' * 20000}'"])
+def test_a_damaged_row_costs_its_day_and_nothing_else(db: Database, value: str) -> None:
+    clock = Clock()
+    watch = begin(db, clock)
+    with db.write() as conn:
+        for key in (jd.DAY + "2026-12-27", jd.DAY + "2026-12-26", jd.COMMAND + "2026-12-26"):
+            conn.execute(
+                f"INSERT INTO meta (key, value, updated_at) VALUES (?, {value}, '')", (key,)
+            )
+    found = judged(db, date(2026, 12, 28))
+    assert (found.why, found.stopped) == ("unreadable", "2026-12-27")
+    watch.stop(lambda: 5.0)
+    assert meta(db, jd.STOP)["sum"]  # the stop is still kept
+
+
+def test_what_an_admin_must_be_told_is_never_cut_off(db: Database) -> None:
+    watch = begin(db, Clock())
+    watch._pending = [(NOON, "clock")] * 30 + [(NOON, "differs")]
+    watch.look()
+    assert whys(db)[0] == "differs" and len(whys(db)) == 20
+
+
+@pytest.mark.parametrize(("left", "asked"), [(0.2, []), (2.0, ["busy_timeout = 0", "stop"])])
+def test_the_last_stretch_needs_time_and_waits_for_no_other_writer(
+    monkeypatch: pytest.MonkeyPatch, left: float, asked: list[str]
+) -> None:
+    monkeypatch.setattr(main, "reader_log", Mock())
+    db, order = Mock(), []
+    db.lock_held.return_value = False
+    db.pragma.side_effect = order.append
+    clock = ShutdownClock(now=lambda: 0, deadline=left)
+    clock.after_last_write = lambda _: order.append("stop")
+    main._last_write(db, clock, safe=True)
+    assert order[-2:] == asked
+
+
+def test_a_start_waits_for_no_other_writer_and_that_day_does_not_count(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, waits = Clock(), []
+    begin(db, clock).stop(lambda: 5.0)
+    usual = db.pragma("busy_timeout")
+    watch = jd.Watch(db, look_back(db, clock), wall=lambda: clock.at, running=lambda: clock.ran)
+
+    def busy(_: Any) -> None:
+        waits.append(db.pragma("busy_timeout"))
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jd, "write_tx", busy)
+        watch.begin()
+    assert waits == [0] and db.pragma("busy_timeout") == usual and not whys(db)
+    clock.on(minutes=1)
+    watch.tick()
+    assert whys(db) == ["broken_off"] and meta(db, jd.STOP) is None
+
+    watch = jd.Watch(db, jd.Found(), wall=lambda: clock.at, running=lambda: clock.ran)
+    with monkeypatch.context() as patch:
+        patch.setattr(jd, "write_tx", busy)
+        patch.setattr(jd.write_journal, "status", lambda: {"state": "off"})
+        watch.begin()
+    assert watch._since is None  # nobody watches, so no stretch begins
+
+
+def test_the_first_look_comes_with_the_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+
+    def look(watch: jd.Watch) -> None:
+        with watch._db.exclusive("a test") as conn:
+            looks.append(current_version(conn))
+
+    monkeypatch.setattr(jd.Watch, "look", look)
+    state = main.build_state(Settings(db_path=Path(":memory:"), config_dir=ROOT / "config"))
+    assert looks == [len(discover())]
+    state.db.close()
+
+
+# -- what it may touch, and who may see it ------------------------------------------------------------
+
+
+def test_another_list_of_writers_starts_the_count_again() -> None:
+    import hashlib
+
+    text = (ROOT / "scripts/write-scoped-writers.txt").read_text(encoding="utf-8")
+    lines = [x for x in text.splitlines() if x.strip() and not x.startswith("#")]
+    now = hashlib.sha256("".join(f"{x}\n" for x in lines).encode()).hexdigest()
+    assert now == jd.WRITERS, f"put {now} in journal_days.WRITERS"
+
+
+def test_another_watched_table_or_key_starts_the_count_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = jd.lists()
+    name, kept = next(iter(jd.GOVERNED.items()))
+    monkeypatch.setitem(jd.GOVERNED, name, replace(kept, key_col="another"))
+    assert jd.lists() != before
+
+
+def test_every_reader_of_meta_names_a_key() -> None:
+    """The sum of the watched tables stands there: no route, export or plugin shows it all."""
+    seen = 0
+    for path in [
+        *(ROOT / "services/api/src").rglob("*.py"),
+        *(ROOT / "plugins").rglob("*.py"),
+    ]:
+        for node in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(
+                    str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values
+                )
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            else:
+                continue
+            for found in re.finditer(r"\b(?:FROM|JOIN) meta\b(.*)", text, re.S):
+                seen += 1
+                assert re.match(r"( m)? (WHERE key|ON m\.key|WHERE \{\})", found[1]) or (
+                    found[1] == " WHERE "
+                ), (path, text)
+    assert seen > 40
+
+
+def test_only_the_fixed_words_are_kept() -> None:
+    assert jd.WHY == {
+        "off", "failed", "hole", "too_slow", "broken_off", "differs", "clock", "lists",
+        "went_on", "command",
+    }  # fmt: skip

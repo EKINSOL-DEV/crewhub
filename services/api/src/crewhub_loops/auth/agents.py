@@ -618,7 +618,7 @@ class AgentKeys:
                     agent_switched(tx, agent, on=not disabled)
                 from crewhub_loops.domain.lead_triage import follow_agent
 
-                follow_agent(tx, agent, actor_id="system")
+                follow_agent(tx, agent, actor_id="system", action=IDENTITY)
             if herdr_session is not None:
                 set_session_in_tx(tx, agent, herdr_session)
         return True

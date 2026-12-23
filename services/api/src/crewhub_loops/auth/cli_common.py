@@ -7,6 +7,7 @@ from crewhub_loops import backup_gate, owner_lock
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, exit_newer
+from crewhub_loops.domain import journal_days
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.settings import Settings
 
@@ -42,8 +43,15 @@ def open_db(settings: Settings | None = None) -> Database:
     except backup_gate.BackupGateRefused as exc:
         db.close()
         raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
+    journal_days.command_begins(db)
     seed_all(db, settings.config_dir)
     return db
+
+
+def close_db(db: Database) -> None:
+    """The end of a command that began with `open_db`: what it wrote is counted for the day."""
+    journal_days.command_ends(db)
+    db.close()
 
 
 def read_secret(path: str | None, *, prompt: str) -> str:

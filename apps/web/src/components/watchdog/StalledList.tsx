@@ -7,7 +7,7 @@ import { useProjectsAuthed } from "../board/queries";
 import { useWatchdog, useWriteJournal } from "../../api/dashboard";
 import { Card, Chip } from "../primitives";
 import { quietMinutes, useMinuteNow } from "./format";
-import { formatDuration, formatMomentSentence } from "../../lib/time";
+import { formatDuration, formatLongDay, formatMomentSentence } from "../../lib/time";
 
 export type MonitoringProblem = "off" | "stopped" | "unavailable" | "partial" | "error";
 
@@ -19,6 +19,37 @@ export function monitoringProblem(w: { monitoring: string; stopped: boolean; mod
   if (w.monitoring !== "ok") return "unavailable";
   if (w.lastError) return "error";
   return null;
+}
+
+/* For the switch of the roles (admins, until it is on): the days that count, and why the count stopped. It shows; people decide. */
+function JournalDays({ journal: { days, unknown } }: { journal: NonNullable<ReturnType<typeof useWriteJournal>["data"]> }) {
+  const { t, lang } = useT();
+  const day = (value: string) => formatLongDay(value, lang);
+  return (
+    <>
+      {days?.differs ? <Card.State role="status">{t("watchdog.days.differs", { day: day(days.differs) })}</Card.State> : null}
+      {days?.tooSlow ? <Card.State role="status">{t("watchdog.days.tooSlow")}</Card.State> : null}
+      {days ? (
+        <Card.State data-testid="journal-days">
+          {[
+            [
+              t("watchdog.days.count", { good: days.good, needed: days.needed }),
+              days.good < days.needed ? t("watchdog.days.needed", { n: days.needed - days.good }) : "",
+              t("watchdog.days.uncovered", { n: days.uncovered }),
+            ],
+            [t("watchdog.days.rule")],
+            [
+              unknown?.length ? t("watchdog.days.word") : "",
+              t("watchdog.days.setup", { n: days.setup }),
+              days.stopped ? t("watchdog.days.stopped", { day: day(days.stopped), why: t(`watchdog.days.why.${days.why ?? "unreadable"}`) }) : "",
+              t("watchdog.days.honest"),
+              t("watchdog.days.replaced"),
+            ],
+          ].map((line, n) => <div key={n}>{line.filter(Boolean).join(" ")}</div>)}
+        </Card.State>
+      ) : null}
+    </>
+  );
 }
 
 export function StalledList({ enabled }: { enabled: boolean }) {
@@ -55,6 +86,10 @@ export function StalledList({ enabled }: { enabled: boolean }) {
           {t(journal.table ? "watchdog.card.journalTable" : "watchdog.card.journal", { since: formatMomentSentence(t, journal.since ?? "", { lang }), table: journal.table ?? "" })}
         </Card.State>
       ) : null}
+      {journal?.unknown?.length ? (
+        <Card.State role="status" data-testid="journal-unknown">{t("watchdog.card.journalUnknown", { names: journal.unknown.join(", ") })}</Card.State>
+      ) : null}
+      {journal ? <JournalDays journal={journal} /> : null}
       {q.isSuccess && open.length === 0 && journal?.state !== "failed" ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
       <ul className="list" data-testid="stalled-list">
         {open.map(({ ticket: k, stall }) => (

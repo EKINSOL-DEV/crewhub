@@ -34,16 +34,24 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue
-from crewhub_loops.auth.write_catalogue import GOVERNED, GOVERNED_PLUGINS, Governed
+from crewhub_loops.auth.write_catalogue import (
+    GOVERNED,
+    GOVERNED_PLUGINS,
+    IDENTITY,
+    Approval,
+    Governed,
+)
 from crewhub_loops.timeutil import now_iso
 
 if TYPE_CHECKING:
@@ -56,10 +64,45 @@ INSERT, UPDATE, DELETE = "insert", "update", "delete"
 
 # What an automation does to a ticket: no action of the catalogue.
 SYSTEM_VERBS = frozenset({"add_label", "ask", "ask_person", "send_to"})
-_ACTIONS = SYSTEM_VERBS | {action.id for action in permission_catalogue.ACTIONS}
+# What the importer of a features file does itself (`tickets._feature_seed_effects`): no action of
+# the catalogue either, and no claim that a person approved it.
+IMPORT_VERBS = frozenset({"seed_feature", "seed_feature_ready"})
+# What crewhub sets up without a person: the start from the config file and the operator's command.
+# No action of the catalogue, so nobody can get it as a right. Counted under a word of its own.
+SETUP = Approval(("setup",))
+# A write of somebody's own state: no action of the catalogue decides it. For a function that hands
+# the action on; `authorize` itself takes `own_state`.
+OWN_STATE = Approval(("own state",))
+_ACTIONS = (
+    SYSTEM_VERBS | IMPORT_VERBS | {*SETUP, *IDENTITY} | {a.id for a in permission_catalogue.ACTIONS}
+)
+
+
+def _known(word: object) -> bool:
+    """Whatever a plugin hands on: a list or a dict cannot even be looked up."""
+    return isinstance(word, str) and word in _ACTIONS
+
+
+def approval(action: str) -> Approval:
+    """The action that a function hands on to the one that writes. Made once, where the module is
+    read, from a word in the code (a test holds both for crewhub and its own plugins). A word nobody
+    knows is refused in crewhub's own modules only, so a test finds it before a release and no data
+    or setting can stop the start. For anybody else, a plugin, it refuses nothing: what is written
+    under it counts as not covered, and an admin gets it by name (`unknown_words`)."""
+    if not _known(action):
+        caller = str(sys._getframe(1).f_globals.get("__name__", ""))
+        if caller.startswith("crewhub_loops."):
+            raise ValueError(f"write journal: there is no action {action}")
+        with _lock:
+            _note_word(action, caller.partition(".")[0])
+        log.error("write journal: %s names an action nobody knows", caller.partition(".")[0])
+    return Approval((action,))
+
+
 _lock = threading.Lock()
 # (table, operation, groups, actions) already named in the log, this process (tests clear it)
 _logged: set[tuple[str, str, str, str]] = set()
+_unknown: dict[str, str] = {}  # an action somebody named and nobody knows: the module, if known
 # Strict test mode (CL-853 B1), switched on ONLY by the test session (`force_strict`, from pytest's
 # own configuration): the product reads no environment variable for it. Three append-only logs the
 # judge reads through its own cursors, so a test that inspects them or an observation reset can
@@ -80,7 +123,8 @@ def seen_issuers() -> list[str]:
         return sorted(_seen_issuers)
 
 
-_counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
+# (table, operation, "covered" | "uncovered" | "setup")
+_counts: Counter[tuple[str, str, str]] = Counter()
 
 
 @dataclass(frozen=True)
@@ -410,6 +454,44 @@ def one_row(
     return (Entry(table, operation, object_id, key, frozenset(columns) or None),)
 
 
+def row_key(tx: Tx, table: str, **parts: str | int) -> str:
+    """The key of one row of a table whose key has several columns, for the `key` of an `Entry`.
+    The database makes this text, as it does in the journal: made here it could differ in a quote
+    or an accent. Each value first takes the type of its column, as it does when it is stored: a
+    number in a text column is text."""
+    names = GOVERNED[table].key_col
+    if not isinstance(names, tuple) or set(parts) != set(names):
+        raise ValueError(f"write journal: this is not the key of a row of {table}")
+    if any(isinstance(part, bytes | bytearray | memoryview) for part in parts.values()):
+        raise ValueError(f"write journal: raw bytes in the key of a row of {table}")
+    kinds = {r[1]: r[2] for r in tx.conn.execute(f"PRAGMA main.table_info({table})")}  # noqa: S608
+    values = ", ".join(f"CAST(? AS {kinds[name]})" for name in names)
+    made = tx.conn.execute(f"SELECT json_array({values})", [parts[name] for name in names])  # noqa: S608
+    return str(made.fetchone()[0])
+
+
+def names[T](tx: Tx, road: str, make: Callable[[], T], otherwise: T) -> T:
+    """What `make` looks up only to tell the journal which rows a write touches, and by which
+    right. It reads and never writes.
+
+    The one place for a fault in it, whatever the fault is: the log says once on which road, the
+    write goes on with `otherwise` and its rows count as not covered. The journal itself still
+    works, so it stays on. A refusal goes through, and so does every fault once the transaction has
+    ended: later statements would each be saved by themselves."""
+    try:
+        return make()
+    except ApiError:
+        raise
+    except Exception as exc:
+        if not tx.conn.in_transaction:
+            raise
+        if road not in _unsupported:
+            _unsupported.add(road)
+            kind = type(exc).__name__  # never its text: that can hold a value
+            _say("write journal: the rows of a write could not be named (%s, %s)", road, kind)
+        return otherwise
+
+
 @dataclass(frozen=True)
 class Scope:
     actions: tuple[str, ...]
@@ -419,11 +501,11 @@ class Scope:
 
 def _problems(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]:
     """What in a governed declaration does not fit the schema (checked BEFORE anything is made)."""
-    columns = [r[1] for r in conn.execute(f"PRAGMA main.table_info({table})")]  # noqa: S608
+    columns = {r[1]: r[2] for r in conn.execute(f"PRAGMA main.table_info({table})")}  # noqa: S608
     if not columns:
         return [f"{table}: not a table"]
-    found: list[str] = []
-    for col in (g.object_col, g.key_col, g.value_col):
+    found = [f"{table}: {problem}" for problem in g.key_problems(columns)]
+    for col in (g.object_col, *g.key_cols, g.value_col):
         if col is not None and col not in columns:
             found.append(f"{table}: no column {col}")
     if g.groups:
@@ -440,7 +522,13 @@ def _trigger_sql(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]
     seq = "(SELECT COALESCE(MAX(seq), 0) + 1 FROM write_journal)"
 
     def key(ref: str) -> str:
-        return f"{ref}.{g.key_col}" if g.key_col else "''"
+        if g.key_col is None or isinstance(g.key_col, str):
+            return f"{ref}.{g.key_col}" if g.key_col else "''"
+        # Raw bytes in a text column would make json_array fail and with it the user's write: such
+        # a row has no key, so no scope that names a key covers it.
+        parts = ", ".join(f"{ref}.{col}" for col in g.key_col)
+        kinds = ", ".join(f"typeof({ref}.{col})" for col in g.key_col)
+        return f"CASE WHEN 'blob' IN ({kinds}) THEN NULL ELSE json_array({parts}) END"
 
     def value(ref: str) -> str:
         return f"{ref}.{g.value_col}" if g.value_col else "NULL"
@@ -461,16 +549,25 @@ def _trigger_sql(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]
             f" {value(ref)}, {scope}); SELECT wj_own();"
         )
 
-    def create(suffix: str, event: str, body: str) -> str:
+    def create(suffix: str, event: str, body: str, when: str = "") -> str:
         head = f"CREATE TEMP TRIGGER wj_{table}_{suffix} AFTER {event} ON main.{table}"
-        return f"{head} WHEN wj_active() = 1 BEGIN {body} END"  # noqa: S608
+        return f"{head} WHEN wj_active() = 1{when} BEGIN {body} END"  # noqa: S608
 
     star = repr("*")
-    return [
+    triggers = [
         create("i", "INSERT", row(INSERT, "NEW", star)),
         create("u", "UPDATE", row(UPDATE, "NEW", changed)),
         create("d", "DELETE", row(DELETE, "OLD", star)),
     ]
+    # a change of the key itself touches two rows: the old one is recorded too
+    if isinstance(g.key_col, tuple):
+        names = (g.object_col, *g.key_col)
+        moved = (
+            f" AND ({', '.join('OLD.' + c for c in names)})"
+            f" IS NOT ({', '.join('NEW.' + c for c in names)})"
+        )
+        triggers.append(create("k", "UPDATE", row(UPDATE, "OLD", changed), moved))
+    return triggers
 
 
 def attach_plugin_tables(conn: sqlite3.Connection) -> None:
@@ -631,6 +728,8 @@ def _covered(
 ) -> bool:
     if scope is None or not (scope.actions or scope.own_state):
         return False
+    if not all(map(_known, scope.actions)):
+        return False  # a word of nobody approves nothing: a slip shows as a write not covered
     whole = cols == "*"  # an insert or a delete writes every group
     written = frozenset(c for c in cols.split(",") if c and c != "*")
     for e in scope.footprint:
@@ -647,6 +746,14 @@ def _covered(
     return False
 
 
+def _note_word(word: object, module: str = "") -> None:
+    """Keep by name what crewhub does not know: at most ten, and only what looks like an action."""
+    fits = isinstance(word, str) and re.fullmatch(r"[a-z0-9_.-]{1,60}", word)
+    name = str(word) if fits else "(no action at all)"
+    if name in _unknown or len(_unknown) < 10:
+        _unknown[name] = module[:80] or _unknown.get(name, "")
+
+
 def _named(cols: str, scope: Scope | None) -> tuple[str, str]:
     """The column groups and the actions of a write, for the log. Only words of the code's own
     lists, never a value: an action they do not have is `unknown`, the caller's own row is `own`,
@@ -654,7 +761,7 @@ def _named(cols: str, scope: Scope | None) -> tuple[str, str]:
     groups = "all" if cols == "*" else cols.strip(",") or "none"
     if scope is None or not scope.actions:
         return groups, "own" if scope is not None and scope.own_state else "none"
-    return groups, ",".join(sorted({a if a in _ACTIONS else "unknown" for a in scope.actions}))
+    return groups, ",".join(sorted({a if _known(a) else "unknown" for a in scope.actions}))
 
 
 def observe(tx: Tx) -> None:
@@ -682,9 +789,14 @@ def observe(tx: Tx) -> None:
                     if "::" in issuer:
                         _seen_issuers.add(issuer)
                 if covered:
-                    _counts[(table, op, "covered")] += 1
+                    kind = "setup" if scopes[scope_id].actions == SETUP else "covered"
+                    _counts[(table, op, kind)] += 1
                 else:
                     _counts[(table, op, "uncovered")] += 1
+                    scope = scopes.get(scope_id)
+                    for word in () if scope is None else scope.actions:
+                        if not _known(word):
+                            _note_word(word)
                     bad[(table, op, *_named(cols, scopes.get(scope_id)))] += 1
                     if strict:
                         _row_log(tx).append((table, op, obj, site))
@@ -695,7 +807,7 @@ def observe(tx: Tx) -> None:
                 first = combination not in _logged
                 _logged.add(combination)
             if first:  # not `_say`: a log that raises switches the journal off (the guard below)
-                log.warning(
+                (log.error if "unknown" in combination[3] else log.warning)(
                     "write journal: table %s, %s, group %s, action %s:"
                     " %d row(s) outside an authorized scope",
                     *combination,
@@ -814,8 +926,15 @@ def strict_take() -> list[tuple[str, str, str | None, str]]:
     return _take("inspect", _strict_log)
 
 
+def unknown_words() -> list[str]:
+    """For a human admin: the actions somebody named that crewhub does not know, a plugin mostly,
+    each with the module that named it when it was made there."""
+    with _lock:
+        return sorted(f"{word} ({module})" if module else word for word, module in _unknown.items())
+
+
 def counts() -> dict[tuple[str, str, str], int]:
-    """The observation window so far: (table, operation, covered | uncovered) -> rows."""
+    """The observation window so far: (table, operation, covered | uncovered | setup) -> rows."""
     with _lock:
         return dict(_counts)
 
@@ -825,6 +944,7 @@ def reset_process_state() -> None:
     with _lock:
         _logged.clear()
         _counts.clear()
+        _unknown.clear()
         _cursors["inspect"] = len(_strict_log)  # a test's look starts here; the judge's does not
         _dead.clear()
         _off_logged.clear()

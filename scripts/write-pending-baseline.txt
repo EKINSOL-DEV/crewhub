@@ -1,8 +1,8 @@
 # CL-853 S4: the tables that were PENDING (not yet governed) when the write journal arrived.
 # PENDING may only shrink: a table that is not in this file cannot be added to it. A slice that
 # governs a table leaves its line here (it may stay; PENDING is what is checked against it).
-# added with migrations 115 and 116 (CL-853 S2): project_access_revisions, project_access_seed,
-# project_roles, restriction_events (governed by the slice that wraps their writers)
+# added with migrations 115 and 116 (CL-853 S2): project_access_seed, restriction_events
+# (governed by the slice that wraps their writers)
 agent_actions
 agent_lanes
 agent_login_state
@@ -65,18 +65,13 @@ planned_notice
 plugin_schema
 plugin_secrets
 policy_overrides
-project_access_revisions
 project_access_seed
 project_feature_state
 project_features
 project_links
-project_own_role_actions
-project_own_roles
 project_plugins
 project_repos
-project_roles
 project_starts
-project_status_rules
 project_type_revisions
 project_types_made
 projects

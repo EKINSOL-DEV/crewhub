@@ -10,15 +10,17 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_roles import REVIEWER, ROLES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import role_changes, role_contents
+from crewhub_loops.domain import role_changes, role_contents, write_journal
 from crewhub_loops.domain import role_contents_changes as changes
 from crewhub_loops.domain.held_roles import held_roles
+from crewhub_loops.domain.tx import write_tx
 from test_role_giving import (
     ADA,
     BOSS,
     db,  # noqa: F401 - the same project and accounts
 )
 from test_role_giving import _do as give
+from test_write_journal import _break as break_journal
 
 PLAN = "move:backlog>planned:open"
 SMALL = {"reviewer": ["ticket.close"]}
@@ -86,6 +88,93 @@ def test_a_save_does_what_was_shown_and_the_history_says_who_why_and_what(db: Da
     assert entry["contents"] == [
         {"what": "role", "name": "reviewer", "before": None, "after": ["ticket.close"]}
     ]
+
+
+GROUPS = ("project_own_roles", "project_own_role_actions", "project_status_rules")
+
+
+def journal(kind: str) -> dict[tuple[str, str], int]:
+    found = {(t, op): n for (t, op, k), n in write_journal.counts().items() if k == kind}
+    write_journal.reset_process_state()
+    return {k: n for k, n in found.items() if k[0] in GROUPS}
+
+
+def test_every_row_of_a_save_belongs_to_the_right_that_was_asked(
+    db: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_journal.reset_process_state()
+    write_journal.sandbox(db)
+    save(db, SMALL, {PLAN: "ticket.close"})
+    assert journal("uncovered") == {}
+    save(db, {"reviewer": ["ticket.close", "ticket.reject"]}, {PLAN: "none"})
+    assert journal("covered") == {
+        ("project_own_role_actions", "update"): 1,
+        ("project_own_role_actions", "insert"): 2,
+        ("project_status_rules", "update"): 1,
+        ("project_status_rules", "insert"): 1,
+    }
+    with write_tx(db, None) as tx:  # the types of the real columns: a number is stored as one
+        for table in GROUPS:
+            names = write_journal.GOVERNED[table].key_cols
+            for r in tx.query(f"SELECT *, json_array({','.join(names)}) AS made FROM {table}"):  # noqa: S608
+                loose = {name: str(r[name]) for name in names}
+                assert write_journal.row_key(tx, table, **loose) == r["made"]
+    write_journal.reset_process_state()
+    named = changes._rows
+    monkeypatch.setattr(changes, "_rows", lambda *a: named(*a)[1:])  # one row not named
+    save(db, {"reviewer": None}, {})
+    assert sum(journal("uncovered").values()) == 1
+
+
+@pytest.mark.parametrize("fault", [TypeError, KeyError, sqlite3.OperationalError])
+def test_a_fault_at_naming_the_rows_never_stops_a_save(
+    db: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fault: type[Exception],
+) -> None:
+    def broken(*_: object, **__: object) -> str:
+        raise fault("planted")
+
+    write_journal.reset_process_state()
+    write_journal.sandbox(db)
+    save(db, SMALL, {PLAN: "ticket.close"})
+    journal("covered")
+    monkeypatch.setattr(changes, "row_key", broken)
+    save(db, {"reviewer": None}, {})
+    assert reviewer(db) == REVIEWER.actions and write_journal.status()["state"] == "on"
+    assert f"(contents of the roles, {fault.__name__})" in caplog.text
+    assert "planted" not in caplog.text
+    assert journal("covered") == {}
+    save(db, SMALL, {PLAN: "ticket.close"})
+    assert sum(journal("uncovered").values()) == 3  # the role, its action and the rule
+
+
+def test_only_a_fault_at_naming_is_swallowed(db: Database) -> None:  # noqa: F811
+    def refuse() -> str:
+        raise ApiError("forbidden", "No")
+
+    with write_tx(db, None) as tx, pytest.raises(ApiError):
+        write_journal.names(tx, "a test", refuse, "")
+
+    with pytest.raises(KeyError), write_tx(db, None) as tx:  # the transaction has ended
+
+        def ended() -> str:
+            tx.conn.execute("ROLLBACK")
+            raise KeyError("planted")
+
+        write_journal.names(tx, "a test", ended, "")
+
+
+@pytest.mark.parametrize("part", ["wj_own", "wj_active"])
+def test_a_broken_journal_never_stops_a_save(db: Database, part: str) -> None:  # noqa: F811
+    write_journal.sandbox(db)
+    save(db, SMALL, {PLAN: "ticket.close"})
+    break_journal(db, part)
+    save(db, {"reviewer": None}, {})
+    assert reviewer(db) == REVIEWER.actions and write_journal.status()["state"] == "failed"
+    write_journal.reset_process_state()
 
 
 def test_own_then_standard_then_own_again_with_the_same_action(db: Database) -> None:  # noqa: F811

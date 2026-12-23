@@ -149,7 +149,7 @@ def create_agent_rows(
             " VALUES (?, ?, ?, ?, ?, ?)",
             (name, role, herdr_session, int(external), int(reader), int(viewer)),
         )
-    restriction.standing_given(tx, name, actor_id=actor_id)
+    restriction.standing_given(tx, name, actor_id=actor_id, action=IDENTITY)
     request_ends.agent_made_or_removed(tx, name, made=True)
     validate_new_name(
         name
@@ -262,7 +262,7 @@ def patch_agent(
             set_disabled_in_tx(tx, name, bool(changes["disabled"]))
             if bool(row["disabled"]) != changes["disabled"]:
                 kept = request_ends.agent_switched(tx, name, on=not changes["disabled"])
-            lead_triage.follow_agent(tx, name, actor_id=actor_id)
+            lead_triage.follow_agent(tx, name, actor_id=actor_id, action=IDENTITY)
         if "herdr_session" in changes:
             if tx.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (name,)):
                 _move_lane(tx, name, changes["herdr_session"])
@@ -342,7 +342,7 @@ def set_lead(
         # Becoming the installation lead gives no role, it only ends the one of a right to
         # administer. So no fault in the roles may keep the old installation lead in place.
         for changed in (name, *before):
-            restriction.standing_taken(tx, changed, actor_id=principal.id)
+            restriction.standing_taken(tx, changed, actor_id=principal.id, action=IDENTITY)
         for old in before:
             request_ends.lead_changed(tx, old, appointed=False)
             request_ends.lead_changed(tx, name, appointed=True)
@@ -416,11 +416,11 @@ def set_agent_flag(
                     payload={"agentId": old["principal_id"]},
                 )
         if flag == "is_operator" and value:
-            restriction.standing_settled(tx, name, actor_id=principal.id)
+            restriction.standing_settled(tx, name, actor_id=principal.id, action=IDENTITY)
         _set_flag(tx, name, flag, value)
         if flag == "is_operator":  # the other two flags carry no project role
             follow = restriction.standing_given if value else restriction.standing_taken
-            follow(tx, name, actor_id=principal.id)
+            follow(tx, name, actor_id=principal.id, action=IDENTITY)
         audit.record(
             tx,
             actor_id=principal.id,

@@ -41,7 +41,7 @@ from crewhub_loops.domain.routing import (
 )
 from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
-from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
+from crewhub_loops.domain.write_journal import Entry, authorize, names, note_unsupported
 from crewhub_loops.ids import new_ticket_id, parse_ticket_ref
 from crewhub_loops.timeutil import now_iso, to_iso
 
@@ -277,30 +277,25 @@ class _Creation:
 
 def _ticket_actor_kind(tx: Tx, actor_id: str) -> str | None:
     """Every system principal, including legacy imports, is outside the user routes."""
-    try:
+
+    def kind() -> str | None:
         row = tx.query_one("SELECT kind FROM principals WHERE id = ?", (actor_id,))
-    except sqlite3.Error:
-        if not tx.conn.in_transaction:
-            raise  # Continuing would commit later statements individually.
-        note_unsupported("ticket actor")
-        return None
-    return None if row is None else str(row["kind"])
+        return None if row is None else str(row["kind"])
+
+    return names(tx, "ticket actor", kind, None)
 
 
 def _tutorial_label_ids(tx: Tx) -> set[str]:
     # Migration 040 inserts these global labels even without explicit labels. Existing
     # installations can have different IDs from the defaults in migrations 017 and 040.
-    try:
+    def ids() -> set[str]:
         rows = tx.query(
             "SELECT id FROM labels WHERE project_id IS NULL"
             " AND lower(name) IN ('smoke', 'tutorial')"
         )
-    except sqlite3.Error:
-        if not tx.conn.in_transaction:
-            raise  # Continuing would commit later statements individually.
-        note_unsupported("tutorial labels")
-        return set()
-    return {str(row["id"]) for row in rows}
+        return {str(row["id"]) for row in rows}
+
+    return names(tx, "tutorial labels", ids, set())
 
 
 def _feature_seed_effects(

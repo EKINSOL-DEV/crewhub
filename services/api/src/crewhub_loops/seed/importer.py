@@ -24,6 +24,7 @@ from crewhub_loops.db.migrate import SchemaNewer, current_version, discover, new
 from crewhub_loops.domain.common import Reader, require_lead_agent
 from crewhub_loops.domain.project_rules import RESERVED_SLUGS
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import SETUP
 from crewhub_loops.seed.config_loader import (
     AgentSeed,
     ConfigError,
@@ -104,9 +105,9 @@ def import_missing(db: Database, config_dir: Path, *, dry_run: bool = False) -> 
         if dry_run:
             return plan
         for agent in plan.agents:
-            insert_agent(tx, agent, now)
+            insert_agent(tx, agent, now, action=SETUP)
         for project in plan.projects:
-            insert_project(tx, project, now)
+            insert_project(tx, project, now, action=SETUP)
     return plan
 
 

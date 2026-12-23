@@ -29,6 +29,9 @@ class ShutdownClock:
     # Set when the stop has written the read log and said what becomes of the database: from then
     # on the process may end itself, with the database held (`serve.end_itself`).
     hold_database: Callable[[float], bool] | None = None
+    # What still wants to look at the database after the last write, when nobody writes any more. It
+    # gets `remaining` and keeps to it.
+    after_last_write: Callable[[Callable[[], float]], None] | None = None
 
     def begin(self) -> float:
         if self.deadline is None:

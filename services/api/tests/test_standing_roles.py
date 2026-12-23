@@ -20,6 +20,7 @@ from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.project_access_preview import Project, mapped_grants
 from crewhub_loops.domain.project_access_standing import stored_snapshot
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.write_journal import SETUP
 from crewhub_loops.seed import config_loader
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import iso_after
@@ -154,11 +155,13 @@ class World:
                         name=name, session="s", role="router" if name == "router-1" else "lead"
                     ),
                     "t",
+                    action=SETUP,
                 )
             config_loader.insert_users(
                 tx,
                 [config_loader.UserSeed(id="kim", display_name="Kim", role="member")],
                 "t",
+                action=SETUP,
             )
 
     def revisions(self) -> int:

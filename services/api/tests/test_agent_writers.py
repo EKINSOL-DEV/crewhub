@@ -9,6 +9,7 @@ from typing import Literal
 import pytest
 
 from crewhub_loops.auth.agents import AgentIdentity, AgentKeys
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.lanes import LaneObservations
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import write_journal
@@ -81,7 +82,9 @@ def pictured(db: Database, folder: Path) -> None:
 
 def seeded(db: Database) -> None:
     with write_tx(db) as tx:
-        seed.insert_agent(tx, seed.AgentSeed(name="filed", session="s", role="lead"), "t")
+        seed.insert_agent(
+            tx, seed.AgentSeed(name="filed", session="s", role="lead"), "t", action=IDENTITY
+        )
 
 
 def with_a_lane(db: Database, session: str) -> None:

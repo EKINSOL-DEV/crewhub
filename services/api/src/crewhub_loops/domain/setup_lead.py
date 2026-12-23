@@ -105,10 +105,10 @@ def choose_lead(
         now = now_iso()
         for agent in chosen.agents:
             if agent.crewhub_lead:
-                seed.insert_agent(tx, agent, now)
+                seed.insert_agent(tx, agent, now, action=IDENTITY)
         for project in chosen.projects:
             if project.lead == name:
-                seed.insert_project(tx, project, now, actor_id=actor_id)
+                seed.insert_project(tx, project, now, actor_id=actor_id, action=IDENTITY)
         # the other seeded agents sat in the placeholder session: they follow the lead
         others = {a.name for a in config.agents if not a.crewhub_lead}
         moved = sum(_follow_lead(tx, name, old.session, session) for name in sorted(others))

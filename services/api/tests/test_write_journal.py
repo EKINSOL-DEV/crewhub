@@ -13,6 +13,7 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import agents as agent_keys
 from crewhub_loops.auth.permission_transitions import CREATIONS
 from crewhub_loops.auth.store import AuthStore
+from crewhub_loops.auth.write_catalogue import Governed
 from crewhub_loops.contracts.plugins import PluginDecision, PluginDecisionRequest
 from crewhub_loops.domain import (
     agent_admin,
@@ -39,6 +40,11 @@ READY = "lb_awaiting_deploy"
 def _fresh_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(wj.ENV, raising=False)
     wj.reset_process_state()
+
+
+def _all_triggers() -> int:
+    """The one of the sequence, three per table, and a fourth where several columns are the key."""
+    return 1 + sum(4 if isinstance(g.key_col, tuple) else 3 for g in wj.GOVERNED.values())
 
 
 def ready_ticket(db):  # noqa: ANN001, ANN201
@@ -73,9 +79,11 @@ def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
         assert tx.query("SELECT 1 FROM temp.sqlite_master WHERE name = 'write_journal'")
         assert tx.write_journal_on
         made = tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0]
-        assert made == 1 + 3 * len(wj.GOVERNED)
+        assert made == _all_triggers()
         installed = tx.query("SELECT name, tbl_name FROM temp.sqlite_master WHERE type = 'trigger'")
         expected = {f"wj_{table}_{op}": table for table in wj.GOVERNED for op in "iud"}
+        several = [table for table, g in wj.GOVERNED.items() if isinstance(g.key_col, tuple)]
+        expected |= {f"wj_{table}_k": table for table in several}
         expected["wj_seq"] = "write_journal"
         assert {row["name"]: row["tbl_name"] for row in installed} == expected
     assert wj.counts()[("tickets", "insert", "covered")] == 1  # it really ran on that write
@@ -457,7 +465,7 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     assert len(seen) > 10
     triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
     # the sequence trigger, three per governed table
-    assert len(triggers) == 1 + 3 * len(wj.GOVERNED)
+    assert len(triggers) == _all_triggers()
     with db.write() as conn:
         generated = {q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)}
     assert set(triggers) == generated | {wj._SEQ_TRIGGER}  # byte-equal to what the generator builds
@@ -603,6 +611,15 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             " VALUES ('lb_x', NULL, 'x', 'coral', '2026-01-01T00:00:00Z')"
         )
         conn.execute("INSERT INTO hosts (id, label, created_at) VALUES ('hs_x', 'x', 'now')")
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'s','nick','t')")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
+            "saved_by,saved_at) SELECT id,1,'s','seed','nick','t' FROM projects WHERE slug='demo'"
+        )
+        conn.execute(
+            "INSERT INTO project_roles SELECT id,'nick','viewer','admin',1,NULL FROM projects"
+            " WHERE slug='demo'"
+        )
     swap = {"id": "'tk_zz'", "number": "9999", "key": "'DM-9999'"}
     copy_sql = (  # a copy of the ticket under a new id, number and key
         f"INSERT INTO tickets ({', '.join(names)}) SELECT "
@@ -659,6 +676,31 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("update", "UPDATE agent_keys SET last_used_at = 'now' WHERE fingerprint = 'f'"),
             ("delete", "DELETE FROM agent_keys WHERE fingerprint = 'f'"),
         ),
+        "project_own_roles": (
+            ("insert", "INSERT INTO project_own_roles (project_id,role,from_rev) SELECT id,'reviewer',1 FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE project_own_roles SET role='planner'"),
+            ("delete", "DELETE FROM project_own_roles"),
+        ),
+        "project_own_role_actions": (
+            ("insert", "INSERT INTO project_own_role_actions (project_id,role,action,from_rev) SELECT id,'reviewer','ticket.close',1 FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE project_own_role_actions SET role='planner'"),
+            ("delete", "DELETE FROM project_own_role_actions"),
+        ),
+        "project_status_rules": (
+            ("insert", "INSERT INTO project_status_rules (project_id,change,action,from_rev) SELECT id,'move:backlog>planned:open','none',1 FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE project_status_rules SET action='ticket.close'"),
+            ("delete", "DELETE FROM project_status_rules"),
+        ),
+        "project_access_revisions": (
+            ("insert", "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at) SELECT id,2,'n','save','nick','t' FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE project_access_revisions SET plan_kind='compat'"),
+            ("delete", "DELETE FROM project_access_revisions"),
+        ),
+        "project_roles": (  # in the revision of the steps above
+            ("insert", "INSERT INTO project_roles SELECT id,'nick','planner','admin',2,NULL FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE project_roles SET to_rev=2 WHERE from_rev=1"),
+            ("delete", "DELETE FROM project_roles"),
+        ),
     }  # fmt: skip
     assert set(steps) == set(wj.GOVERNED), "a governed table needs its three steps here"
     # SQLite resolves the unqualified names in a trigger body. Check its actual destinations
@@ -681,8 +723,14 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
                     fixed = {
                         "plugin_permission_receipts": "plugin_receipt_fixed",
                         "automation_recovery": "automation_recovery_fixed",
+                        "project_own_roles": "own_role_fixed",
+                        "project_own_role_actions": "own_role_action_fixed",
+                        "project_status_rules": "status_rule_fixed",
+                        "project_access_revisions": "access_revision_fixed",
+                        "project_roles": "access_role_fixed",
                     }
-                    if table in fixed and op in {"update", "delete"}:
+                    ends = (table, op) == ("project_roles", "update")  # the one change it knows
+                    if table in fixed and op in {"update", "delete"} and not ends:
                         with pytest.raises(sqlite3.IntegrityError, match=fixed[table]):
                             tx.execute(sql)
                         assert not tx.query("SELECT tbl, op FROM temp.write_journal")
@@ -693,8 +741,88 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
     assert writes == {
         (f"wj_{table}_{op}", sqlite3.SQLITE_INSERT, "temp", "write_journal")
         for table in steps
-        for op in "iud"
+        for op in ("iudk" if isinstance(wj.GOVERNED[table].key_col, tuple) else "iud")
     }  # wj_seq validates the sequence without writing anything
+
+
+@pytest.fixture
+def keyed(monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    """A governed table whose rows take two columns beside the object to name."""
+    db, _ = world()
+    wj.sandbox(db)
+    with db.write() as conn:
+        conn.execute(
+            "CREATE TABLE zz (id TEXT, a TEXT, rev INTEGER, v TEXT, PRIMARY KEY (id,a,rev))"
+        )
+        wj._clear(conn)  # the next write makes the journal again, with this table
+    monkeypatch.setitem(wj.GOVERNED, "zz", Governed("id", ("a", "rev"), None))
+    return db
+
+
+ODD = 'q"b\\é/,1]'
+INTO_ZZ = "INSERT INTO zz VALUES ('p',?,?,'x')"
+
+
+def _counted(db, sql: str, values: tuple[object, ...], *keys: tuple[str, int], **entry):  # noqa: ANN001, ANN003, ANN202
+    """Run one write in a scope that names these rows: (covered, counted as not approved)."""
+    wj.reset_process_state()
+    op = sql.split()[0].lower()
+    with write_tx(db, None) as tx:
+        rows = [
+            wj.Entry("zz", op, "p", wj.row_key(tx, "zz", rev=rev, a=a), **entry) for a, rev in keys
+        ]
+        with wj.authorize(tx, ("ticket.close",), tuple(rows)):
+            tx.execute(sql, values)
+    done = wj.counts()
+    return tuple(
+        sum(n for (_, _, kind), n in done.items() if kind == k) for k in ("covered", "uncovered")
+    )
+
+
+def test_a_row_named_by_several_columns_is_covered_only_by_its_whole_key(keyed) -> None:  # noqa: ANN001
+    assert _counted(keyed, INTO_ZZ, (ODD, 3), (ODD, 3)) == (1, 0)
+    assert _counted(keyed, INTO_ZZ, (ODD, 4), (ODD, 3)) == (0, 1)  # one column differs
+    assert _counted(keyed, INTO_ZZ, ('q","b', 1), ("q", 1)) == (0, 1)
+    assert _counted(keyed, INTO_ZZ, (7, "8"), (7, "8")) == (1, 0)  # stored as "7" and 8
+    edit = "UPDATE zz SET v = 'y' WHERE rev = ?"
+    assert _counted(keyed, edit, (3,), (ODD, 3), columns=frozenset({"v"})) == (1, 0)
+    assert _counted(keyed, "DELETE FROM zz WHERE rev = ?", (4,), (ODD, 4)) == (1, 0)
+
+
+def test_a_change_of_the_key_itself_counts_for_the_old_row_and_the_new_one(keyed) -> None:  # noqa: ANN001
+    assert _counted(keyed, INTO_ZZ, ("a", 1), ("a", 1)) == (1, 0)
+    move = "UPDATE zz SET rev = ?"
+    assert _counted(keyed, move, (2,), ("a", 2)) == (1, 1)
+    assert _counted(keyed, move, (3,), ("a", 3), ("a", 2)) == (2, 0)
+
+
+def test_raw_bytes_in_a_key_are_refused_at_the_set_up_and_never_stop_a_write(keyed) -> None:  # noqa: ANN001
+    with write_tx(keyed, None) as tx:
+        for parts in ({"a": b"x", "rev": 1}, {"a": "x"}, {"a": "x", "rev": 1, "v": "y"}):
+            with pytest.raises(ValueError, match="of a row of zz"):
+                wj.row_key(tx, "zz", **parts)
+        with pytest.raises(ValueError, match="not the key"):
+            wj.row_key(tx, "tickets", id="x")
+    assert _counted(keyed, INTO_ZZ, (b"x", 1), ("x", 1)) == (0, 1)
+    assert keyed.query_one("SELECT count(*) AS n FROM zz")["n"] == 1
+    assert wj.status()["state"] == "on"
+
+
+def test_a_table_with_one_key_column_keeps_the_journal_it_had() -> None:
+    db, _ = world()
+    with db.write() as conn:
+        for table, g in wj.GOVERNED.items():
+            made = wj._trigger_sql(conn, table, g)
+            if not isinstance(g.key_col, tuple):
+                assert len(made) == 3 and "json_array" not in "".join(made)
+        first = wj._trigger_sql(conn, "ticket_labels", wj.GOVERNED["ticket_labels"])[0]
+    assert first == (
+        "CREATE TEMP TRIGGER wj_ticket_labels_i AFTER INSERT ON main.ticket_labels WHEN wj_active()"
+        " = 1 BEGIN INSERT INTO write_journal (seq, tbl, op, object_id, row_key, cols, val, scope_id)"
+        " VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM write_journal), 'ticket_labels', 'insert',"
+        " NEW.ticket_id, NEW.label_id, '*', NULL, (SELECT MAX(scope_id) FROM write_scope_open));"
+        " SELECT wj_own(); END"
+    )
 
 
 def test_a_reused_connection_id_never_inherits_the_old_count() -> None:
@@ -1440,24 +1568,26 @@ def test_an_admin_sees_the_state_of_the_journal_and_health_stays_green(
     for block in ("_watchdog_health", "_lane_watch"):
         monkeypatch.setattr(health, block, lambda *_args: None)
     monkeypatch.setattr(health, "_lane_wakes", lambda *_args: None)
+    monkeypatch.setattr(health.project_access, "access_state", lambda _db: "active")  # no days
     settings = SimpleNamespace(
         uploads_dir=Path("/"), socket_path=Path("/x"), port=1, release_id="", install_id=""
     )
-    state = SimpleNamespace(settings=settings, services={})
+    state = SimpleNamespace(settings=settings, services={}, db=None)
 
     def seen(who: Principal | None) -> dict[str, object]:
         request = SimpleNamespace(state=SimpleNamespace(principal=who))
         return health.health(request, state)  # type: ignore[arg-type]
 
     admin = Principal("nick", "user", "N", "session", role="admin")
-    assert seen(admin)["writeJournal"] == {"state": "on", "since": None, "table": None}
+    quiet = {"since": None, "table": None, "unknown": [], "days": None}
+    assert seen(admin)["writeJournal"] == {**quiet, "state": "on"}
     monkeypatch.setenv(wj.ENV, "off")
-    assert seen(admin)["writeJournal"] == {"state": "off", "since": None, "table": None}
+    assert seen(admin)["writeJournal"] == {**quiet, "state": "off"}
     monkeypatch.setattr(wj, "_dead", [wj.Failure("2026-12-23T10:00:00.000Z", "agent_keys")])
     body = seen(admin)
     assert body["ok"] is True
     assert body["writeJournal"] == {
-        "state": "failed", "since": "2026-12-23T10:00:00.000Z", "table": "agent_keys",
+        **quiet, "state": "failed", "since": "2026-12-23T10:00:00.000Z", "table": "agent_keys",
     }  # fmt: skip
     for other in (
         None,

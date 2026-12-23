@@ -17,12 +17,14 @@ from crewhub_loops.auth import store as account_store
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.service import HOST, Acting, AuthService
 from crewhub_loops.auth.store import AuthStore
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import activity_seen, dm, notifications, write_journal
 from crewhub_loops.domain.agent_admin import create_agent, patch_agent
 from crewhub_loops.domain.agents import remove_agent
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import SETUP
 from crewhub_loops.seed import config_loader as seed
 from crewhub_loops.timeutil import iso_after
 from test_park_kept_every_writer import world
@@ -53,8 +55,12 @@ def event(db: Database) -> None:
 
 def seed_rows(db: Database) -> None:
     with write_tx(db) as tx:
-        seed.insert_users(tx, [seed.UserSeed(id="kim", display_name="Kim", role="member")], "t")
-        seed.insert_agent(tx, seed.AgentSeed(name="filed", session="s", role="lead"), "t")
+        seed.insert_users(
+            tx, [seed.UserSeed(id="kim", display_name="Kim", role="member")], "t", action=SETUP
+        )
+        seed.insert_agent(
+            tx, seed.AgentSeed(name="filed", session="s", role="lead"), "t", action=IDENTITY
+        )
 
 
 BARE: dict[str, Callable[[Database], object]] = {

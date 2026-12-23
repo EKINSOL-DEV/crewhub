@@ -8,11 +8,12 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import intake_store as store
-from crewhub_loops.domain import projects, role_contents_changes, tickets
+from crewhub_loops.domain import projects, role_contents_changes, tickets, write_journal
 from crewhub_loops.domain.intake_history import InvalidDecisionError, Scope
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import bundled, intake_guard
+from test_role_contents_changes import save
 
 PROJECT = "pr_1"
 ADMIN = Principal("ada", "user", "Ada", "session", role="admin")
@@ -127,6 +128,22 @@ def assess(world, scope, *classes):
         },
     )
     return replace(scope, revision=revision)
+
+
+def test_a_request_goes_through_after_a_save_whose_rows_could_not_be_named(project_db, monkeypatch):
+    prepare_intake(project_db)
+    with project_db.write() as conn:
+        conn.execute(
+            "INSERT INTO sessions (token_hash,user_id,created_at,last_seen_at,expires_at)"
+            " VALUES ('ada','ada','t','t','2999-01-01T00:00:00Z')"
+        )
+    write_journal.sandbox(project_db)  # rows that are not covered, on purpose
+    monkeypatch.setattr(role_contents_changes, "row_key", None)
+    save(project_db, {"reviewer": ["ticket.close"]}, {})
+    assert write_journal.status()["state"] == "on"  # Intake writes nothing without it
+    write_journal.reset_process_state()
+    with write_tx(project_db) as tx:
+        submit((tx, Host()))
 
 
 @pytest.mark.parametrize("destination", ["backlog", "planned"])

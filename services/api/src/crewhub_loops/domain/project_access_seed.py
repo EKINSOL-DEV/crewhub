@@ -12,9 +12,19 @@ from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
+from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.domain import audit, delegations, project_access, project_access_standing
 from crewhub_loops.domain.permission_preview import comparison_version
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    INSERT,
+    OWN_STATE,
+    Entry,
+    approval,
+    authorize,
+    names,
+    row_key,
+)
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -24,6 +34,7 @@ if TYPE_CHECKING:
     from crewhub_loops.domain.project_access_preview import Grant
 
 SEED_AUDIT = "project-access.seed"
+FIRST_ROLES = approval("project.first_roles")  # the action, for the write journal
 _ORDINARY = frozenset(r.id for r in ORDINARY_ROLES)
 
 
@@ -120,21 +131,51 @@ def _first_revision(
     actor_id: str,
     saved: str,
     grants: Iterable[Grant],
+    action: Approval,
     note: str = "",
 ) -> int:
-    revision = tx.execute(
-        "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
-        " plan_kind, saved_by, saved_at, note) VALUES (?, 1, ?, ?, ?, ?, ?)",
-        (project_id, operation, kind, actor_id, saved, note),
-    )
-    _require_insert(revision.rowcount == 1)
-    rows = [(project_id, g.principal_id, g.role, g.source) for g in grants]
-    inserted = tx.executemany(
-        "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-        " VALUES (?, ?, ?, ?, 1)",
-        rows,
-    )
-    _require_insert(inserted.rowcount == len(rows))
+    given = tuple(grants)
+    named: tuple[Entry, ...] = ()
+    if tx.write_journal_on:
+        named = names(
+            tx,
+            "first roles",
+            lambda: (
+                Entry("project_access_revisions", INSERT, project_id, "1", value=kind),
+                *(
+                    Entry(
+                        "project_roles",
+                        INSERT,
+                        project_id,
+                        row_key(
+                            tx,
+                            "project_roles",
+                            principal_id=g.principal_id,
+                            role=g.role,
+                            source=g.source,
+                            from_rev=1,
+                        ),
+                    )
+                    for g in given
+                ),
+            ),
+            (),
+        )
+    own = action == OWN_STATE
+    with authorize(tx, () if own else action, named, own_state=own):
+        revision = tx.execute(
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
+            " plan_kind, saved_by, saved_at, note) VALUES (?, 1, ?, ?, ?, ?, ?)",
+            (project_id, operation, kind, actor_id, saved, note),
+        )
+        _require_insert(revision.rowcount == 1)
+        rows = [(project_id, g.principal_id, g.role, g.source) for g in given]
+        inserted = tx.executemany(
+            "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+            " VALUES (?, ?, ?, ?, 1)",
+            rows,
+        )
+        _require_insert(inserted.rowcount == len(rows))
     seq = delegations.emit(
         tx,
         "project-access.revised",
@@ -159,7 +200,7 @@ def _first_revision(
     return len(rows)
 
 
-def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
+def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str, action: Approval) -> None:
     """Record the ordinary mapping in the creating transaction, once the installation is seeded.
     Also with the rules on: without a first revision nobody but an admin could work in the project
     until the owner gives it one (`first_version`)."""
@@ -179,6 +220,7 @@ def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
         actor_id=actor_id,
         saved=saved,
         grants=grants,
+        action=action,
     )
 
 
@@ -213,6 +255,7 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
                 actor_id=caller.id,
                 saved=saved,
                 grants=(grant for person in view.principals for grant in person.proposed),
+                action=FIRST_ROLES,
             )
         entry = audit.record(
             tx,

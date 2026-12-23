@@ -54,9 +54,11 @@ from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, project_is_archived
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import approval
 from crewhub_loops.ids import new_id
 
 log = logging.getLogger(__name__)
+MANAGE = approval("project.manage_access")  # for the write journal
 
 Change = Literal["give", "take"]
 Holder = Literal["person", "admin", "requester", "agent"]
@@ -620,6 +622,7 @@ def apply(
             + (f"{'to' if giving else 'from'} {principal_id}")
             + (" (themselves)" if shown["yourself"] else ""),
             must_tell=giving,
+            action=MANAGE,
         )
         # "No fault" is not "done": look at what is really stored
         left = _live(_stored(tx, project_id), principal_id)

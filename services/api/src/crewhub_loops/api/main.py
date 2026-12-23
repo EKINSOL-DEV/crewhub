@@ -62,6 +62,7 @@ from crewhub_loops.domain import (
     desktop_assistant,
     desktop_sharing,
     desktop_trust,
+    journal_days,
     owner_requests,
     pane_service,
     reader_log,
@@ -101,8 +102,14 @@ def build_state(settings: Settings) -> AppState:
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)
     with db.exclusive("start-up: the gated migration, before the app serves") as conn:
+        # before the migration: only what others wrote since the last stop can differ
+        found = journal_days.look_back(db.path, conn)
         backup_gate.migrate(conn, settings)
-    return AppState(settings=settings, db=db, bus=Bus())
+    state = AppState(settings=settings, db=db, bus=Bus())
+    days = journal_days.Watch(db, found)
+    days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
+    state.services["journal_days"] = days
+    return state
 
 
 async def _provision(state: AppState, work: service_provision.ProvisionWork | None = None) -> None:
@@ -221,6 +228,9 @@ async def _pane_sweeper(state: AppState) -> None:
                 await state.db.workers.run_sync(auth.remove_ended_sessions)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the clean-up of ended sessions failed", exc_info=True)
+        days: journal_days.Watch | None = state.services.get("journal_days")
+        if days is not None:
+            await state.db.workers.run_sync(days.tick)  # CL-853; a fault stays inside
 
 
 def assert_route_checks(app: FastAPI) -> None:
@@ -305,6 +315,9 @@ def _last_write(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
                 if busy_timeout is not None:
                     db.pragma(f"busy_timeout = {busy_timeout}")
         reader_log.warn_unflushed()  # says nothing when everything is written
+        if idle and clock.after_last_write is not None and clock.remaining() >= LAST_WRITE_S:
+            db.pragma("busy_timeout = 0")  # a writer elsewhere costs the day, never the stop
+            clock.after_last_write(clock.remaining)
         db.close_if_idle(workers_stopped=idle)
     finally:
         db.lock.release()
@@ -336,6 +349,9 @@ def create_app(
                 ", ".join(newer),
             )
         state.db.checkpoint_on_start()  # after schema checks, before any worker starts
+        days: journal_days.Watch | None = state.services.get("journal_days")
+        if days is not None:
+            clock.after_last_write = days.stop
         app.state.chl = state
         if feature_service.lane_wakes_forced_off():  # CL-467: a fixed sentence, no value
             logger.warning("lane wakes are forced off by the operator (the emergency brake is on)")

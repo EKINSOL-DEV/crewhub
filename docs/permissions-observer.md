@@ -100,7 +100,7 @@ line, this note and the state file go.
 
 ## The write journal and its off switch (CL-853 S4)
 
-Like the observer, the write journal only WATCHES. It records which rows of the governed tables (today `tickets` and `ticket_labels`) a write
+Like the observer, the write journal only WATCHES. It records which rows of the governed tables (`GOVERNED` in `auth/write_catalogue.py`) a write
 changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
 sees changes. It lives in the connection's TEMP schema, never in the database file.
 The log names each new combination of table, operation, column group and action once per start, never a value, a name or an id:
@@ -144,6 +144,10 @@ key that exists already, a wrong column) stays that error, and the journal stays
 `write journal: it failed at a change of agent_keys and is switched off for this process; the change was made without it`.
 **Where an admin sees it.** `GET /api/health` gives a signed-in human admin `writeJournal`: `state` (`on`, `off` by the setting, `failed`), `since` and
 `table`. The dashboard shows one line when it is `failed`. It never makes `ok` false.
+
+**The seven days.** The dashboard also shows an admin how many full days in a row the journal watched; the roles need seven. A roll-out that keeps
+crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the seven days begin again. So plan no roll-out in that
+week without knowing this. A short, clean restart joins the day.
 
 When it is on, the first write that no scope covers logs one line per table, per process: the table, the operation and a row count, never a
 value or a name.

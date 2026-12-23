@@ -597,6 +597,23 @@ class LaneWakesHealth(Response):
     has_leads: bool = False
 
 
+class WriteJournalDays(Response):
+    """For the switch of the roles: `good` measured days in a row (seven are needed), what was not
+    covered on them and what was set up without a person. `stopped` and `why`: the day before them
+    that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC."""
+
+    good: int
+    needed: int = 7
+    uncovered: int
+    setup: int
+    last: str | None
+    stopped: str | None
+    why: str | None
+    differs: str | None
+    too_slow: bool
+    enough: bool  # also: nobody names an action that crewhub does not know
+
+
 class WriteJournalHealth(Response):
     """The write journal (CL-853), which records what a change touched and never refuses one.
     `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then,
@@ -605,6 +622,9 @@ class WriteJournalHealth(Response):
     state: Literal["on", "off", "failed"]
     since: str | None = None
     table: str | None = None
+    # actions somebody named that crewhub does not know, a plugin mostly
+    unknown: list[str] = []
+    days: WriteJournalDays | None = None  # until the roles are switched on
 
 
 class HealthResponse(Response):
