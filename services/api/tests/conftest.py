@@ -2095,6 +2095,9 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
         return
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
+    # On again here too: what this module closes, and what a fixture of the next module or of the
+    # session opens, runs before the next test's own `revive` and must be watched as well.
+    _wj.revive()
     if mode == "report":
         report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
         if rows and report:

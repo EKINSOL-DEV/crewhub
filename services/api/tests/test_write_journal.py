@@ -1465,3 +1465,18 @@ def test_an_admin_sees_the_state_of_the_journal_and_health_stays_green(
         Principal("lead", "agent", "L", "key", agent_role="lead", operator=True),
     ):
         assert "writeJournal" not in seen(other)
+
+
+@pytest.fixture(scope="class")
+def on_before_the_test() -> bool:
+    """A fixture of a class, a module or the session runs before the next test's own fixtures."""
+    return wj.enabled()
+
+
+class TestTheNextFileIsWatched:
+    def test_one_leaves_it_off(self) -> None:
+        wj._off("a trial", None)
+        assert not wj.enabled()
+
+    def test_what_opens_for_the_next_is_watched(self, on_before_the_test: bool) -> None:
+        assert on_before_the_test
