@@ -6,7 +6,7 @@ from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.intake import Destination
-from crewhub_loops.domain import agent_access, intake_advice, tickets
+from crewhub_loops.domain import agent_access, intake_advice, intake_rules, tickets
 from crewhub_loops.domain import intake_files as files_of
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain import intake_views as views
@@ -21,6 +21,8 @@ from crewhub_loops.domain.intake_history import (
     Scope,
     admit,
 )
+from crewhub_loops.domain.intake_rules import names as _names
+from crewhub_loops.domain.intake_rules import saved as _rules
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.ids import new_ticket_id
 from crewhub_loops.timeutil import iso_after, utcnow
@@ -38,18 +40,6 @@ def _text(value: str, limit: int = 4000) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ValueError("Invalid Intake text")
     return value.strip()
-
-
-def _names(value: object) -> frozenset[str]:
-    if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
-        raise InvalidDecisionError("Invalid saved classes")
-    return frozenset(value)
-
-
-def _rules(project: str, revision: int, value: object) -> Guardrails:
-    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
-        raise InvalidDecisionError("Invalid saved guardrails")
-    return Guardrails(project, revision, tuple(sorted(value.items())))
 
 
 def _binding(scope: Scope) -> dict[str, object]:
@@ -98,12 +88,9 @@ class Intake(Session):
             raise store.ConflictError("This request already has a decision")
         return events
 
-    def _policy(self) -> Guardrails:
-        versions = self._events("@policy")
-        if not versions:
-            return Guardrails(self.project_id, 0)
-        version = versions[-1]
-        return _rules(self.project_id, version.revision, version.payload.get("rules"))
+    def _policy(self, events: Events) -> Guardrails:
+        """The rules as they count for this request; without one, those of today."""
+        return intake_rules.for_request(self.tx, self.project_id, events)
 
     def _append(self, scope: Scope, kind: str, **fields: object) -> int:
         return store.append(
@@ -128,12 +115,12 @@ class Intake(Session):
 
     def _held(self, events: Events, policy: Guardrails) -> frozenset[str]:
         """What a person's own classification may not drop alone: every class of this request
-        that is not simply allowed now, and the doubt of a lead that gave no classes. Only a
-        removal that two people confirmed, who both still have that right, takes one out, and
-        only the classes the second one saw go."""
+        that was not simply allowed all the time since it was named, and the doubt of a lead
+        that gave no classes. Only a removal that two people confirmed, who both still have that
+        right, takes one out, and only the classes the second one saw go."""
         held: set[str] = set()
         proposal: tuple[str, frozenset[str]] | None = None
-        for event in events:
+        for i, event in enumerate(events):
             if event.kind == "escalate":
                 held.add("unclassified")
             elif event.kind == "assess":
@@ -145,15 +132,16 @@ class Intake(Session):
                 try:
                     author = self._previous_reviewer(proposal[0])
                     confirmer = self._previous_reviewer(event.actor_id)
+                    intake_rules.second_person(events[:i], event.actor_id)
                 except InvalidDecisionError:
                     continue
-                if author.triager and confirmer.sensitive and author != confirmer:
+                if author.triager and confirmer.sensitive:
                     held -= _names(event.payload.get("gone"))
         return frozenset(name for name in held if policy.rule(name) != "allow")
 
     def _review(self, scope: Scope, events: Events) -> Review:
         """Replay the contiguous assessment chain, using current grants at each step."""
-        policy = self._policy()
+        policy = self._policy(events)
         assessment = None
         pending = None
         start = next(
@@ -318,7 +306,8 @@ class Intake(Session):
 
     def correct(self, scope: Scope, classes: frozenset[str], reason: str) -> int:
         self.require("intake.reclassify")
-        review = self._review(scope, self._current(scope))
+        events = self._current(scope)
+        review = self._review(scope, events)
         if review.pending:
             raise InvalidDecisionError("A second reviewer is required")
         correction = Correction(
@@ -327,7 +316,7 @@ class Intake(Session):
             reviewer(self.tx, self.project_id, self.actor.id),
             _text(reason),
         )
-        correction.removed(scope, self._policy())
+        correction.removed(scope, self._policy(events))
         return self._append(scope, "correct", classes=sorted(classes), reason=correction.reason)
 
     def review_correction(self, request_id: str) -> views.PendingCorrection:
@@ -360,7 +349,7 @@ class Intake(Session):
         if views.decision(events):
             raise InvalidDecisionError("No correction needs confirmation")
         change = self._review(scope, events).pending
-        if change is None or change.author.person_id == self.actor.id:
+        if change is None or self.actor.id in intake_rules.first_persons(events):
             raise InvalidDecisionError("No correction needs this reviewer's confirmation")
         return views.PendingCorrection(
             scope, change.before.classes, change.after, change.reason, change.author.person_id
@@ -368,12 +357,14 @@ class Intake(Session):
 
     def confirm_correction(self, scope: Scope) -> int:
         self.require("intake.sensitive_review")
-        review = self._review(scope, self._current(scope))
+        events = self._current(scope)
+        review = self._review(scope, events)
         if review.pending is None:
             raise InvalidDecisionError("No correction needs confirmation")
+        intake_rules.second_person(events, self.actor.id)
         review.pending.resolve(
             review.pending.before.scope,
-            self._policy(),
+            self._policy(events),
             confirmer=reviewer(self.tx, self.project_id, self.actor.id),
         )
         change = review.pending
@@ -392,9 +383,10 @@ class Intake(Session):
         self.require("intake.admit", destination=destination)
         events = self._current(scope)
         assessment = self._decide(scope, events)
-        policy = self._policy()
+        policy = self._policy(events)
         if any(policy.rule(c) == "needs_human" for c in assessment.classes):
             self.require("intake.sensitive_review")
+            intake_rules.second_person(events, self.actor.id)
         admit(
             scope,
             policy,

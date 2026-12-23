@@ -6,12 +6,12 @@ from typing import Literal, Protocol
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_check, permission_roles
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import agent_access, held_roles, plugins, project_access
+from crewhub_loops.domain import agent_access, held_roles, intake_rules, plugins, project_access
 from crewhub_loops.domain import intake_advice as advice
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.intake_access import Host, Session
 from crewhub_loops.domain.intake_history import Guardrails, Scope
-from crewhub_loops.domain.intake_service import _binding, _rules, _text
+from crewhub_loops.domain.intake_service import _binding, _text
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import intake_guard
@@ -54,10 +54,7 @@ def _lead(tx: Tx, project: str) -> str:
 
 
 def _rules_for(tx: Tx, project: str) -> Guardrails:
-    policy = store.history(tx, project, "@policy")
-    if not policy:
-        return Guardrails(project, 0)
-    return _rules(project, policy[-1].revision, policy[-1].payload.get("rules"))
+    return intake_rules.for_request(tx, project, ())
 
 
 @dataclass(frozen=True)

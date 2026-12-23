@@ -128,7 +128,7 @@ def admit(
     actor: Reviewer,
     destination: Destination,
 ) -> Destination:
-    """Apply the strictest current rule to the entire set, without asking a model."""
+    """Apply the strictest rule to the entire set, without asking a model."""
     actor.require_triage()
     policy.check(scope)
     assessment.current(scope)
@@ -136,7 +136,7 @@ def admit(
         raise InvalidDecisionError("Choose Backlog or Planned")
     rules = {policy.rule(name) for name in assessment.classes}
     if "refuse" in rules:
-        raise InvalidDecisionError("The current guardrails refuse this request")
+        raise InvalidDecisionError("The guardrails refuse this request")
     if "needs_human" in rules and not actor.sensitive:
         raise InvalidDecisionError("The triager needs sensitive review permission")
     return destination
