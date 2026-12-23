@@ -29,7 +29,8 @@ What the check refuses, comparing the current files (kept current by gen_plugin_
 - an existing hook changed its kind, scope, result, firstresult or order, lost an argument, or went from called to declared only;
 - an existing event changed where it shows or its payload;
 - a job limit narrowed (a higher minimum, a lower maximum);
-- the manifest got a new required field, an existing field's schema changed, or an object's own rules changed (only the
+- the manifest got a new required field, an existing field's schema changed (also when it accepts more, such as a new command:
+  widening it takes a deliberate change of this check), or an object's own rules changed (only the
   `description` and `title` KEYWORDS are prose; a field that is named "title" is compared like any other);
 - a deprecation list that is not a list of {"what", "name", "since"} entries with a known `what` and a valid `since`.
 A higher major version (3.0.0) ends the 2.x promise: the check says so and passes; that change is a review decision.
@@ -960,8 +961,9 @@ def _self_test_files() -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--self-test", action="store_true", help="prove every rule on planted breaks (a fixture of its own)")
-    parser.add_argument("--release", action="store_true", help="refuse a release whose own baseline is not made, or does not bite")
+    mode = parser.add_mutually_exclusive_group()  # together, the self-test would answer for the release
+    mode.add_argument("--self-test", action="store_true", help="prove every rule on planted breaks (a fixture of its own)")
+    mode.add_argument("--release", action="store_true", help="refuse a release whose own baseline is not made, or does not bite")
     args = parser.parse_args()
     failures = self_test()
     if failures or args.self_test:

@@ -54,12 +54,15 @@ from plugin_api_files import Refused, links, read_bytes, read_json, strict_loads
 
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest  # noqa: E402
 from crewhub_loops.domain.hook_events import event_declarations  # noqa: E402
+from crewhub_loops.hooks.commands import COMMAND_NAMES  # noqa: E402
 from crewhub_loops.hooks.dispatch import Dispatcher  # noqa: E402
 from crewhub_loops.hooks.events import EventDecl  # noqa: E402
 from crewhub_loops.hooks.nudge_views import describe_views, type_text  # noqa: E402
 from crewhub_loops.hooks.registry import Registry  # noqa: E402
 from crewhub_loops.hooks.specs import SPECS  # noqa: E402
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES  # noqa: E402
+from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS  # noqa: E402
+from crewhub_loops.semver import RANGE_PATTERN  # noqa: E402
 
 FORMAT = 1  # the layout of docs/plugin-api/; the website's reader checks it, a change is a new number
 OUT = ROOT / "docs" / "plugin-api"
@@ -169,8 +172,34 @@ def hook_api() -> dict[str, Any]:
     return api
 
 
+def _as_the_loader_reads(schema: dict[str, Any]) -> None:
+    """What the loader refuses in a manifest of this SDK and the model does not: the model also reads the manifest of another SDK,
+    to leave that plugin out with a reason. Published before the first baseline, for a stricter schema is a break afterwards.
+    A schema cannot say: the folder has the plugin's id, the file is at most 16 KiB, no features need each other in a circle."""
+    fields, requires = schema["properties"], schema["$defs"]["Requires"]
+    version_range = {"pattern": RANGE_PATTERN, "type": "string"}
+    schema["required"] = [*schema["required"], "requires"]
+    requires["required"] = ["hooks"]
+    requires["properties"]["hooks"] = {**version_range, "title": requires["properties"]["hooks"]["title"]}
+    features = requires["properties"]["features"]
+    features["patternProperties"] = dict.fromkeys(features["patternProperties"], version_range)
+    features["additionalProperties"] = False
+    fields["id"]["not"] = {"const": CORE_PLUGIN}
+    fields["title"]["pattern"] = r"\S"  # not only spaces
+    for name in ("secrets", "hosts", "installationWide"):  # not in SDK 2 yet
+        fields[name]["maxItems"] = 0
+    for name, known in (("commands", COMMAND_NAMES), ("hostTasks", CORE_TASKS.keys() - CORE_ONLY_TASKS)):
+        fields[name]["uniqueItems"] = True
+        fields[name]["items"] = {"enum": sorted(known), "type": "string"}
+    # host tasks and the command that asks for them: both or neither
+    asks = {"properties": {"commands": {"contains": {"const": "host_task.ask"}}}, "required": ["commands"]}
+    tasks = {"properties": {"hostTasks": {"minItems": 1}}, "required": ["hostTasks"]}
+    schema["allOf"] = [{"if": asks, "then": tasks}, {"if": tasks, "then": asks}]
+
+
 def manifest_schema() -> dict[str, Any]:
     schema = PluginManifest.model_json_schema(by_alias=True)
+    _as_the_loader_reads(schema)
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = f"crewhub-plugin-manifest-sdk-{max(SUPPORTED_SDKS)}"
     return schema
