@@ -230,7 +230,9 @@ def test_a_wrong_answer_applies_nothing_and_the_event_waits(project_db, plugin, 
     stored_event(project_db)
     plugin.mode("on")
     monkeypatch.setattr(
-        automation_host.AutomationHost, "_answer", lambda self, reader, project, asked: "difference"
+        automation_host.AutomationHost,
+        "_put",
+        lambda self, unit, project, asked: ("difference", ""),
     )
     change(project_db)
     assert effects(project_db)[:2] == ([], 0) and recovery(project_db)["waiting"] == 1

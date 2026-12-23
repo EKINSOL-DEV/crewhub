@@ -58,7 +58,7 @@ def tick(db: Database, bus: Bus | None) -> None:
     decider = automation_decider.of(db)
     if decider is not None:
         decider.report()
-    if automation_decider.paused(db):
+    if automation_decider.paused(db) or (decider is not None and decider.resting):
         return
     until = time.monotonic() + BUDGET_S
     turn = _turns.setdefault(db, _Turn())
@@ -75,7 +75,7 @@ def tick(db: Database, bus: Bus | None) -> None:
             if (record := next(records, None)) is None:
                 going.remove(one)
                 continue
-            if time.monotonic() >= until:
+            if time.monotonic() >= until or (decider is not None and decider.resting):
                 return
             turn.project, turn.after[project] = project, record.sequence
             try:

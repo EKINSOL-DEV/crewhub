@@ -606,9 +606,9 @@ def install_lifecycles(
     states: FeatureStateStore,
     modes: Mapping[lifecycle.Feature, str],
     unavailable: Collection[str],
-) -> None:
+) -> dict[lifecycle.Feature, lifecycle.Decider]:
     """Who decides Deploy, Releases and Milestones from here on (CL-862)."""
-    lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, modes, unavailable)
+    return lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, modes, unavailable)
 
 
 def load(

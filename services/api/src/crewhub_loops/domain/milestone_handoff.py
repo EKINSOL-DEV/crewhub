@@ -205,6 +205,7 @@ def _snapshot(
             {"field": "tickets", "reason": "other_project", "ids": other},
         )
     reasons: dict[str, str] = {}
+    questions: dict[str, lifecycle.Asked] = {}
     for ticket_id, version in pairs:
         row = found.get(ticket_id)
         if row is None:
@@ -214,25 +215,25 @@ def _snapshot(
         elif int(row["version"]) != version:
             reasons[ticket_id] = "changed"
         else:
-            reason = lifecycle.decide(
-                db,
-                tx,
-                "milestones",
-                str(milestone["project_id"]),
-                {
-                    "operation": "handoff",
-                    "current": milestone["state"],
-                    "archived": row["archived_at"] is not None,
-                    "ticket_status": row["status"],
-                    "assigned_elsewhere": row["assignee_id"] not in (None, recipient_id),
-                    "waiting": row["waiting_on_id"] is not None,
-                    "carrier": bool(row["is_carrier"]),
-                },
-                lifecycle.Choices("handoff", exclusions(row, recipient_id)),
-                new_work=True,
-            )
-            if reason is not None:
-                reasons[ticket_id] = reason
+            facts = {
+                "operation": "handoff",
+                "current": milestone["state"],
+                "archived": row["archived_at"] is not None,
+                "ticket_status": row["status"],
+                "assigned_elsewhere": row["assignee_id"] not in (None, recipient_id),
+                "waiting": row["waiting_on_id"] is not None,
+                "carrier": bool(row["is_carrier"]),
+            }
+            choices = lifecycle.Choices("handoff", exclusions(row, recipient_id))
+            questions[ticket_id] = (facts, choices)
+    if questions:  # together: a question costs a hop to another thread (`in_time.py`)
+        project_id = str(milestone["project_id"])
+        answers = lifecycle.decide_all(
+            db, tx, "milestones", project_id, list(questions.values()), new_work=True
+        )
+        refused = {i: reason for i, reason in zip(questions, answers, strict=True) if reason}
+        # in the order of the request, as a person sees them
+        reasons = {i: r for i, _ in pairs if (r := reasons.get(i) or refused.get(i))}
     if reasons:
         raise ApiError(
             "snapshot_stale",

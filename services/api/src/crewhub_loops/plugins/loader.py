@@ -141,6 +141,7 @@ class PluginRegistry:
     # not in the program's own folder
     deciding_lifecycles: frozenset[str] = frozenset()
     missing_lifecycles: frozenset[str] = frozenset()
+    judges: Mapping[lifecycle.Feature, lifecycle.Decider] = field(default_factory=dict)
     hand_over: lifecycle_setup.HandOver | None = None  # what became of `CHL_LIFECYCLE_DECIDER`
 
     def list(self) -> list[Installed]:
@@ -935,7 +936,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         )
         if registry.hand_over is not None and registry.hand_over.since is not None:
             registry.deciding_lifecycles = bundled.LIFECYCLES
-        hook_load.install_lifecycles(
+        registry.judges = hook_load.install_lifecycles(
             state.services,
             state.db,
             state.feature_states,

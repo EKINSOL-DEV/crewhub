@@ -170,7 +170,7 @@ def test_an_answer_the_facts_do_not_support_starts_and_skips_nothing(world, answ
             (to_iso(world.due - timedelta(minutes=1)), to_iso(world.due)),
         )
     before = world.next()
-    wrong = tasks.Decider(lambda *_: answer, decides=True)
+    wrong = tasks.Decider(lambda *_: lambda: answer, decides=True)
     assert tasks.tick(world.db, None, now=world.due, decider=wrong) == 0
     assert [r["id"] for r in world.runs()] == ["sr_open"] and world.next() == before
 
@@ -195,7 +195,7 @@ def test_without_the_plugin_nothing_new_starts_and_the_newest_slot_runs_when_it_
 @pytest.mark.parametrize("fails", ["no answer", "an answer that is not true"])
 def test_the_page_says_that_nothing_starts_while_the_plugin_gives_no_answer(world, fails):
     answers = [lambda: 1 / 0 if fails == "no answer" else "hourly_cap", lambda: None]
-    judge = tasks.Decider(lambda *_: answers[0](), decides=True)
+    judge = tasks.Decider(lambda *_: answers[0], decides=True)
 
     def said():
         shown = SimpleNamespace(db=world.db, services={"scheduled_decider": judge})
@@ -224,7 +224,7 @@ def test_only_the_project_of_the_task_without_an_answer_says_it_and_not_when_tha
     tasks.put_settings(world.db, None, enabled=True, version=0, **make)
     tasks.create_task(world.db, None, raw=RAW, skills_dir=Path(), **make)
     judge = tasks.Decider(
-        lambda _, project, __: None if project == "p_beta" else 1 / 0, decides=True
+        lambda _, project, __: lambda: None if project == "p_beta" else 1 / 0, decides=True
     )
     shown = SimpleNamespace(db=world.db, services={"scheduled_decider": judge})
 
@@ -242,7 +242,10 @@ def test_only_the_project_of_the_task_without_an_answer_says_it_and_not_when_tha
 
 def test_the_brake_is_core_s_and_the_plugin_is_not_asked(world, monkeypatch):
     monkeypatch.setenv("CHL_SCHEDULED_TASKS_FORCE_OFF", "1")
-    for judge in (tasks.Decider(None, decides=True), tasks.Decider(lambda *_: 1 / 0, decides=True)):
+    for judge in (
+        tasks.Decider(None, decides=True),
+        tasks.Decider(lambda *_: lambda: 1 / 0, decides=True),
+    ):
         assert tasks.tick(world.db, None, now=parse_iso(world.next()), decider=judge) == 1
         assert world.runs()[0]["reason"] == "paused"
 
@@ -254,8 +257,7 @@ def test_who_decides_by_default_in_a_comparison_and_in_a_folder_without_the_pack
     both = decider(world, "compare")
     assert tasks.tick(world.db, None, now=world.due, decider=both) == 1
     assert compared(both) == (1, 0, 0)
-    core = lambda *_: pytest.fail("asked inside the write")  # noqa: E731
-    wrong = tasks.Decider(core, decides=False, later=lambda *_: lambda: "daily_cap")
+    wrong = tasks.Decider(lambda *_: lambda: "daily_cap", decides=False)
     assert tasks.tick(world.db, None, now=world.due + timedelta(hours=2), decider=wrong) == 1
     assert compared(wrong) == (1, 1, 0)
     world.state.services["hooks"] = None

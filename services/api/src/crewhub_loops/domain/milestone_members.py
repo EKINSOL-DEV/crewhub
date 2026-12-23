@@ -419,7 +419,7 @@ def create_held_ticket(
     kind: str = "task",
     priority: str = "normal",
     label_ids: Sequence[str] = (),
-    deploy_unavailable: bool = False,
+    deploy_unavailable: lifecycle.Blocked = False,
     extra: Any = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:

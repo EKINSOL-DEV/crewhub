@@ -64,32 +64,24 @@ def _view(facts: SlotFacts) -> ScheduledFacts:
 
 def _asker(
     dispatcher: Dispatcher, state: Any, graph: Any
-) -> tuple[
-    Callable[[Reader, str, SlotFacts], str | None],
-    Callable[[Reader, str, SlotFacts], Callable[[], str | None]],
-]:
+) -> Callable[[Reader, str, SlotFacts], Callable[[], str | None]]:
     states = state.feature_states
 
-    def put(
-        unit: ReaderContext | KnownContext, project_id: str, view: ScheduledFacts
-    ) -> str | None:
+    def put(unit: KnownContext, project_id: str, view: ScheduledFacts) -> str | None:
         with dispatcher.session(unit) as session:
             answer = session.run_targeted(HOOK, FEATURE, project_id=project_id, facts=view)
         if type(answer.value) is not ScheduledDecision:
             raise SlotRefusedError(answer.reason or "malformed")
         return answer.value.skip
 
-    def ask(reader: Reader, project_id: str, facts: SlotFacts) -> str | None:
-        # A reader over the sweep's own transaction: it can write nothing and start no command.
-        return put(ReaderContext(reader, states, graph), project_id, _view(facts))
-
-    def later(reader: Reader, project_id: str, facts: SlotFacts) -> Callable[[], str | None]:
-        # The reader is not kept: by the time of the question it is somebody else's transaction.
+    def ask(reader: Reader, project_id: str, facts: SlotFacts) -> Callable[[], str | None]:
+        # The reader is not kept: the plugin is asked in another thread, and one that runs along
+        # when it is somebody else's transaction.
         unit = KnownContext(project_id, ReaderContext(reader, states, graph).enabled(project_id))
         view = _view(facts)
         return lambda: put(unit, project_id, view)
 
-    return ask, later
+    return ask
 
 
 def _checker(
@@ -121,8 +113,8 @@ def make_decider(state: Any, settings: Settings) -> Decider | None:
         impls = dispatcher.registry.table.impls.get(HOOK, ())
         if any(i.feature_id == FEATURE for i in impls):
             log.info("scheduled tasks: the built-in plugin is asked (%s)", mode)
-            ask, later = _asker(dispatcher, state, graph)
-            return Decider(ask, decides=mode == "plugin", check=_checker(dispatcher), later=later)
+            ask = _asker(dispatcher, state, graph)
+            return Decider(ask, decides=mode == "plugin", check=_checker(dispatcher))
     if mode == "compare":
         log.warning("scheduled tasks: nothing to compare with, the plugin is not there")
         return None

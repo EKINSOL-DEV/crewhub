@@ -92,13 +92,10 @@ def world(project_db, request, monkeypatch):
     monkeypatch.setattr(tasks, "_tick_no", [0])
     go, judges = threading.Event(), []
 
-    def inside(*_):
-        pytest.fail("asked inside the write")
-
     def start(write, plugin):
         def use(name):
             if name == "slot":
-                judge = tasks.Decider(inside, decides=False, later=lambda *_: plugin)
+                judge = tasks.Decider(lambda *_: plugin, decides=False)
             elif name == "check":  # asked also when the plugin decides the slots
                 judge = tasks.Decider(None, decides=True, check=lambda _: plugin)
             else:
@@ -187,7 +184,7 @@ def reachable(question):
 
 def test_a_note_that_cannot_be_made_does_not_stop_the_write(world, caplog):
     judge, act = world.start(deploy, lambda: None)
-    judge._later = lambda *_: 1 / 0
+    judge._ask = lambda *_: 1 / 0
     assert act()
     assert compared(judge) == (0, 0, 1)
     assert "does not count as a day of running along" in caplog.text

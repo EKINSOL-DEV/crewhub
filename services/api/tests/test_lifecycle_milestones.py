@@ -38,7 +38,14 @@ def world(project_db):
     made = []
 
     def use(ask, *, decides=True):
-        lifecycle.use(db, {"milestones": lifecycle.Decider("milestones", ask, decides=decides)})
+        lifecycle.use(
+            db,
+            {
+                "milestones": lifecycle.Decider(
+                    "milestones", ask and (lambda *q: lambda: ask(*q)), decides=decides
+                )
+            },
+        )
 
     def new(title="Delivery"):
         made.append(milestones.create_milestone(db, None, "alpha", actor_id="ada", title=title))

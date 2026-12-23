@@ -14,7 +14,7 @@ clearing up (archive, order, the text of what is published) and history go on, w
 rules. With `core` and `compare` nothing is refused."""
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, get_args
 from weakref import WeakKeyDictionary
@@ -23,6 +23,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.beside import Beside, NoAnswerError, Question
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.in_time import InTime
 
 if TYPE_CHECKING:
     from crewhub_loops.domain.tx import Tx
@@ -51,36 +52,42 @@ class AnswerError(NoAnswerError):
     """No answer, or one the facts do not support. It carries a fixed word, no text of a package."""
 
 
-# (reader, project id, facts) -> (action, refusal), exactly one of them
-Ask = Callable[[Reader, str, Mapping[str, object]], tuple[str | None, str | None]]
-# The same question, made now and asked later: it holds its own facts and no reader
-Later = Callable[[Reader, str, Mapping[str, object]], Callable[[], tuple[str | None, str | None]]]
+# (reader, project id, facts) -> a question that holds its own facts and no reader. Its answer:
+# (action, refusal), exactly one of them
+Ask = Callable[[Reader, str, Mapping[str, object]], Callable[[], tuple[str | None, str | None]]]
+# one question of a write: the facts, and what core answers itself
+Asked = tuple[Mapping[str, object], Choices]
+# whether new work of a feature is refused: its package is not there (True), or was too late too
+# often (`in_time.py`)
+Blocked = bool | Literal["too_late"]
 
 
 class Decider:
     """One built-in package as the judge. `ask` None: it is not there."""
 
-    def __init__(
-        self, feature: Feature, ask: Ask | None, *, decides: bool, later: Later | None = None
-    ) -> None:
+    def __init__(self, feature: Feature, ask: Ask | None, *, decides: bool) -> None:
         self.feature = feature
         self._ask = ask
-        self._later = later
         self.decides = decides
         self.beside = Beside(feature)
+        self.in_time = InTime(feature)
 
     @property
     def missing(self) -> bool:
         return self.decides and self._ask is None
 
-    def judge(
-        self, reader: Reader, project_id: str, facts: Mapping[str, object], own: Choices
-    ) -> str | None:
-        """The package's refusal, or None: go on with `own.action`. It may name any refusal that is
-        true, and may go on only when there is none."""
+    @property
+    def blocked(self) -> Blocked:
+        return "too_late" if self.in_time.shut else self.missing
+
+    def judge(self, tx: "Tx", project_id: str, questions: Sequence[Asked]) -> list[str | None]:
+        """Per question the package's refusal, or None: go on with `own.action`. It may name any
+        refusal that is true, and may go on only when there is none."""
         if self._ask is None:
             raise AnswerError("unavailable")
-        return self._checked(self._ask(reader, project_id, facts), own)
+        asks = [self._ask(tx, project_id, facts) for facts, _ in questions]
+        answers = self.in_time.ask(tx, lambda: [ask() for ask in asks])
+        return [self._checked(a, own) for a, (_, own) in zip(answers, questions, strict=True)]
 
     @staticmethod
     def _checked(answer: tuple[str | None, str | None], own: Choices) -> str | None:
@@ -97,9 +104,9 @@ class Decider:
         """Core has already decided. Only noted here; asked when the write is over."""
 
         def make() -> Question:
-            if self._later is None:
+            if self._ask is None:
                 raise AnswerError("unavailable")
-            ask = self._later(tx, project_id, facts)
+            ask = self._ask(tx, project_id, facts)
 
             def word() -> str:
                 action, refusal = ask()
@@ -127,7 +134,7 @@ def of(db: Database, feature: Feature) -> Decider | None:
 def require_started(db: Database, feature: Feature) -> None:
     """`require_new` for a function that has the database and not the services."""
     decider = _deciders.get(db, {}).get(feature)
-    require_available(feature, decider is not None and decider.missing)
+    require_available(feature, decider is not None and decider.blocked)
 
 
 def decide(
@@ -140,23 +147,39 @@ def decide(
     *,
     new_work: bool,
 ) -> str | None:
-    """The refusal to raise, or None: go on with `own.action`. Call it after every check of rights,
-    revision and state that is not in `facts`. Without a usable answer, new work is refused and
-    anything else goes on with core's own rules: a package never blocks a way back."""
+    """`decide_all` for one question."""
+    return decide_all(db, tx, feature, project_id, [(facts, own)], new_work=new_work)[0]
+
+
+def decide_all(
+    db: Database,
+    tx: "Tx",
+    feature: Feature,
+    project_id: str,
+    questions: Sequence[Asked],
+    *,
+    new_work: bool,
+) -> list[str | None]:
+    """Per question the refusal to raise, or None: go on with `own.action`. Call it after every
+    check of rights, revision and state that is not in the facts. Without a usable answer, new
+    work is refused and anything else goes on with core's own rules: a package never blocks a way
+    back."""
     decider = _deciders.get(db, {}).get(feature)
-    first = next(iter(own.refusals), None)
+    first = [next(iter(own.refusals), None) for _, own in questions]
     if decider is None:
         return first
     if not decider.decides:
-        decider.compare(tx, project_id, facts, own)
+        for facts, own in questions:
+            decider.compare(tx, project_id, facts, own)
         return first
     try:
-        return decider.judge(tx, project_id, facts, own)
-    except AnswerError as exc:
+        return decider.judge(tx, project_id, questions)
+    except NoAnswerError as exc:
         log.error("%s: no usable answer of the package (%s)", feature, exc.reason)
     except Exception as exc:  # noqa: BLE001 - whatever is wrong, a way back stays open
         log.error("%s: no usable answer of the package (%s)", feature, type(exc).__name__)
     if new_work:
+        require_available(feature, decider.blocked)
         raise ApiError(
             "unavailable",
             f"{_NAMES[feature]} gave no usable answer, so nothing was changed. Try again later.",
@@ -166,13 +189,17 @@ def decide(
     return first
 
 
-def unavailable(services: Mapping[str, object], feature: Feature) -> bool:
-    """Whether new work of this feature is refused: its package decides and is not there."""
+def unavailable(services: Mapping[str, object], feature: Feature) -> Blocked:
+    """Whether new work of this feature is refused: its package decides and is not there,
+    or was too late too often."""
     registry = services.get("plugins")
     if feature not in getattr(registry, "deciding_lifecycles", ()):
         return False
     if feature in getattr(registry, "missing_lifecycles", ()):
         return True
+    judge = getattr(registry, "judges", {}).get(feature)
+    if judge is not None and judge.in_time.shut:
+        return "too_late"
     return any(s.id == feature and s.state != "ok" for s in getattr(registry, "builtins", ()))
 
 
@@ -181,7 +208,16 @@ def unavailable_features(services: Mapping[str, object]) -> frozenset[str]:
     return frozenset(feature for feature in FEATURES if unavailable(services, feature))
 
 
-def require_available(feature: Feature, blocked: bool) -> None:
+def require_available(feature: Feature, blocked: Blocked) -> None:
+    if blocked == "too_late":
+        raise ApiError(
+            "unavailable",
+            f"{_NAMES[feature]} answered too late three times within an hour, so new work is"
+            " paused. History stays readable and clearing up still works."
+            " Ask the person who runs this server.",
+            {"feature": feature},
+            status=503,
+        )
     if blocked:
         raise ApiError(
             "unavailable",

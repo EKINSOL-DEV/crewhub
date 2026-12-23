@@ -72,7 +72,7 @@ def decide_with(db: Database, feature: str, mode: str = "plugin", ask: Any = Non
     """This server lets the package judge (or `ask`, a made-up answer). Returns the judge."""
     if ask is not None:
         judge = lifecycle.Decider(  # type: ignore[arg-type]
-            feature, ask, decides=mode == "plugin", later=lambda *question: lambda: ask(*question)
+            feature, lambda *question: lambda: ask(*question), decides=mode == "plugin"
         )
         lifecycle.use(db, {feature: judge})  # type: ignore[dict-item]
         return judge
@@ -177,8 +177,13 @@ def watch_answers(state: AppState, feature: str, monkeypatch: pytest.MonkeyPatch
     ask, seen = judge._ask, []
 
     def asked(reader: Any, project_id: str, facts: Any) -> Any:
-        seen.append(answer := ask(reader, project_id, facts))  # type: ignore[misc]
-        return answer
+        question = ask(reader, project_id, facts)  # type: ignore[misc]
+
+        def answered() -> object:
+            seen.append(answer := question())
+            return answer
+
+        return answered
 
     assert judge.decides and ask is not None
     monkeypatch.setattr(judge, "_ask", asked)

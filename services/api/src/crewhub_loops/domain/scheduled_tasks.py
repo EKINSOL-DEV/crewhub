@@ -56,6 +56,7 @@ from crewhub_loops.domain.deliveries import (
     settle_obsolete,
 )
 from crewhub_loops.domain.delivery_kind_base import BaseKind, StartChecks
+from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.reports import refuse_key_like
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
@@ -1324,40 +1325,45 @@ class SlotRefusedError(NoAnswerError):
 class Decider:
     """The built-in plugin as judge (CL-861, `watchdog/scheduled_setup.py`). `ask` None: it is not
     available, and no new run starts. `decides` False: core decides, the plugin is asked when
-    the write is over (`beside.py`) and a difference is logged. `check` and `later` make a question
-    now that is asked then: it holds its own facts and no reader."""
+    the write is over (`beside.py`) and a difference is logged. `ask` and `check` make a question
+    that holds its own facts and no reader."""
 
     def __init__(
         self,
-        ask: Callable[[Reader, str, SlotFacts], str | None] | None,
+        ask: Callable[[Reader, str, SlotFacts], Callable[[], str | None]] | None,
         *,
         decides: bool,
         check: Callable[[TaskFacts | ProposalFacts], Callable[[], tuple[str, ...]]] | None = None,
-        later: Callable[[Reader, str, SlotFacts], Callable[[], str | None]] | None = None,
     ) -> None:
         self._ask = ask
         self._check = check
-        self._later = later
         self.decides = decides
         self._unanswered: set[str] = set()  # the tasks whose last answer could not be used
         self.beside = Beside("scheduled tasks")
+        self.in_time = InTime("scheduled tasks")
 
     @property
     def unavailable(self) -> bool:
-        return self._ask is None
+        return self._ask is None or self.in_time.shut
+
+    @property
+    def resting(self) -> bool:
+        """It decides and gives no answer now: every slot stays due."""
+        return self.unavailable or (self.decides and self.in_time.closed)
 
     def unanswered(self, tasks_on: Iterable[str]) -> list[str]:
         """Those of these tasks that start nothing: the plugin that decides gave no usable answer
         for them the last time. The next good answer ends that."""
         return [t for t in tasks_on if self.decides and t in self._unanswered]
 
-    def judge(self, reader: Reader, task: sqlite3.Row, facts: SlotFacts) -> str | None:
+    def judge(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts) -> str | None:
         """The plugin's answer, checked: it may name any reason that is true, and may say "run" only
         when there is none. So it can never start what a limit forbids."""
         if self._ask is None:
             raise SlotRefusedError("unavailable")
         self._unanswered.add(str(task["id"]))
-        skip = self._checked(self._ask(reader, str(task["project_id"]), facts), facts)
+        ask = self._ask(tx, str(task["project_id"]), facts)
+        skip = self._checked(self.in_time.ask(tx, ask), facts)
         self._unanswered.discard(str(task["id"]))
         return skip
 
@@ -1392,9 +1398,9 @@ class Decider:
         """Core has already decided. Only noted here; asked when the write is over."""
 
         def make() -> Question:
-            if self._later is None:
+            if self._ask is None:
                 raise SlotRefusedError("unavailable")
-            ask = self._later(tx, project_id, facts)
+            ask = self._ask(tx, project_id, facts)
 
             def word() -> str:
                 skip = ask()
@@ -1421,7 +1427,7 @@ def _pass(tx: Tx, now: datetime, until: float, decider: Decider | None) -> int:
     paused = features.scheduled_tasks_paused(tx)
     dispatch = tx.dispatch_open()
     _settle_open(tx, now, paused)
-    if decider is not None and decider.unavailable and not paused and dispatch:
+    if decider is not None and decider.resting and not paused and dispatch:
         return 0  # `next_run_at` stays: the newest slot is judged when the plugin is back
     waiting = [i for i, (_, until_tick) in _failing.items() if _tick_no[0] < until_tick]
     due = tx.query(
@@ -1438,6 +1444,8 @@ def _pass(tx: Tx, now: datetime, until: float, decider: Decider | None) -> int:
     for task in due:
         if written >= MAX_SLOTS_PER_TICK or time.monotonic() > until:
             break  # what is left waits for the next tick
+        if decider is not None and decider.resting and not paused and dispatch:
+            break  # it was too late just now: the others stay due as well
         backoff = _failing.get(str(task["id"]))
         tx.execute("SAVEPOINT scheduled_slot")
         try:

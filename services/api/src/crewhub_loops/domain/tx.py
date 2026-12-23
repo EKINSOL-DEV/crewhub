@@ -29,6 +29,7 @@ from crewhub_loops.auth import caller
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import beside, intake_mark, write_journal
+from crewhub_loops.domain.in_time import Waited
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -107,6 +108,7 @@ class Tx:
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
         self.automation_decider: Any = None  # who plans the rules, None: core
+        self.plugins_waited = Waited()  # for the plugins that decide (`in_time.py`)
         # what the built-in plugins are asked when this write is over, while they only run along
         self.beside: beside.Notes = []
         # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint

@@ -312,6 +312,7 @@ ROADS = {
     },
     "domain/desktop_assistant.py": {"start": AFTER},
     "domain/erase_traces.py": {"Traces._start": OWN},
+    "domain/in_time.py": {"InTime.ask": OWN},
     "domain/plugin_checks.py": {"bounded": TRIED},
     "domain/reader_log.py": {"_count": OWN},
     "domain/watchdog_shadow.py": {"Shadow.start": OWN},

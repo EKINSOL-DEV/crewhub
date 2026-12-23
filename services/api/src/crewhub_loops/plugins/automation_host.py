@@ -14,10 +14,10 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider as decider
 from crewhub_loops.domain import automations as rules
 from crewhub_loops.domain.beside import Beside, NoAnswerError, Question
-from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_enablement import Graph, KnownContext, ReaderContext
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks import Dispatcher
 from crewhub_loops.hooks.nudge_views import AutomationFacts
@@ -39,20 +39,27 @@ class AutomationHost:
         self._counts: Counter[str] = Counter()
         self._reported = time.monotonic()
         self.beside = Beside(AUTOMATIONS_ID)
+        self.in_time = InTime(AUTOMATIONS_ID)
 
     @property
     def available(self) -> bool:
         found = self._dispatcher.registry.table.impls.get(HOOK, ())
-        return any(impl.feature_id == AUTOMATIONS_ID for impl in found)
+        return not self.in_time.shut and any(impl.feature_id == AUTOMATIONS_ID for impl in found)
 
-    def _answer(self, reader: Reader, project_id: str, asked: compared.Question) -> str:
+    @property
+    def resting(self) -> bool:
+        return self.decides and self.in_time.closed
+
+    def _known(self, tx: Tx, project_id: str) -> KnownContext | None:
+        """What is enabled now. The transaction itself never goes along to another thread."""
         graph = self._dispatcher.enablement_graph
         if not isinstance(graph, Graph):
-            return "unavailable"
-        return self._put(ReaderContext(reader, self._states, graph), project_id, asked)[0]
+            return None
+        effective = ReaderContext(tx, self._states, graph).enabled(project_id)
+        return KnownContext(project_id, effective)
 
     def _put(
-        self, unit: ReaderContext | KnownContext, project_id: str, asked: compared.Question
+        self, unit: KnownContext, project_id: str, asked: compared.Question
     ) -> tuple[str, str]:
         with self._dispatcher.session(unit) as session:
 
@@ -71,7 +78,7 @@ class AutomationHost:
 
     def check(
         self,
-        reader: Reader,
+        tx: Tx,
         project_id: str,
         enabled: list[rules.RuleView],
         event: rules.EventView,
@@ -79,10 +86,21 @@ class AutomationHost:
         project: rules.ProjectView,
     ) -> None:
         asked = compared.question(enabled, event, ticket, project)
-        outcome = "refused" if asked is None else self._answer(reader, project_id, asked)
+        outcome = "refused" if asked is None else self._in_time(tx, project_id, asked)
         self._count(outcome)
         if outcome != "match":
             raise decider.UndecidedError(outcome)
+
+    def _in_time(self, tx: Tx, project_id: str, asked: compared.Question) -> str:
+        try:
+            unit = self._known(tx, project_id)
+            if unit is None:
+                return "unavailable"
+            return self.in_time.ask(tx, lambda: self._put(unit, project_id, asked))[0]
+        except NoAnswerError as exc:
+            return exc.reason
+        except Exception:  # noqa: BLE001 - what is enabled could not be read: no answer
+            return "unavailable"
 
     def compare(
         self,
@@ -97,11 +115,7 @@ class AutomationHost:
 
         def make() -> Question:
             asked = compared.question(enabled, event, ticket, project)
-            graph = self._dispatcher.enablement_graph
-            unit = None
-            if isinstance(graph, Graph):
-                effective = ReaderContext(tx, self._states, graph).enabled(project_id)
-                unit = KnownContext(project_id, effective)
+            unit = self._known(tx, project_id)
 
             def ask() -> str:
                 outcome, words = "refused" if asked is None else "unavailable", ""

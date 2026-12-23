@@ -10,7 +10,6 @@ from weakref import WeakKeyDictionary
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automations as rules
-from crewhub_loops.domain.common import Reader
 
 if TYPE_CHECKING:
     from crewhub_loops.domain.tx import Tx
@@ -27,11 +26,16 @@ class Decider(Protocol):
     @property
     def available(self) -> bool: ...
 
+    @property
+    def resting(self) -> bool:
+        """It decides and gives no answer now (`in_time.py`): what waits goes on waiting."""
+        ...
+
     def accepts(self, rule: rules.RuleView) -> bool: ...
 
     def check(
         self,
-        reader: Reader,
+        tx: "Tx",
         project_id: str,
         enabled: list[rules.RuleView],
         event: rules.EventView,

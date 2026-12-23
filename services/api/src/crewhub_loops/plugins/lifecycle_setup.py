@@ -19,7 +19,7 @@ from crewhub_loops.domain import lifecycle
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_enablement import Graph, KnownContext, ReaderContext
 from crewhub_loops.domain.feature_states import FeatureStateStore
-from crewhub_loops.domain.lifecycle import AnswerError, Ask, Decider, Feature, Later
+from crewhub_loops.domain.lifecycle import AnswerError, Ask, Decider, Feature
 from crewhub_loops.hooks import Dispatcher
 from crewhub_loops.hooks.nudge_views import DeployFacts, MilestoneFacts, ReleaseFacts
 from crewhub_loops.settings import Settings
@@ -111,14 +111,10 @@ def _graph_of(dispatcher: object, feature: Feature) -> Graph | None:
     return dispatcher.enablement_graph if any(i.feature_id == feature for i in impls) else None
 
 
-def asker(
-    dispatcher: Dispatcher, states: FeatureStateStore, graph: Graph, feature: Feature
-) -> tuple[Ask, Later]:
+def asker(dispatcher: Dispatcher, states: FeatureStateStore, graph: Graph, feature: Feature) -> Ask:
     hook, facts_of = _QUESTIONS[feature]
 
-    def put(
-        unit: ReaderContext | KnownContext, project_id: str, facts: Any
-    ) -> tuple[str | None, str | None]:
+    def put(unit: KnownContext, project_id: str, facts: Any) -> tuple[str | None, str | None]:
         with dispatcher.session(unit) as session:
             answer = session.run_targeted(hook, feature, project_id=project_id, facts=facts)
         if answer.status != "ok":
@@ -132,19 +128,14 @@ def asker(
 
     def ask(
         reader: Reader, project_id: str, facts: Mapping[str, object]
-    ) -> tuple[str | None, str | None]:
-        # A reader over the caller's own transaction: it can write nothing and start no command.
-        return put(ReaderContext(reader, states, graph), project_id, facts_of(**facts))
-
-    def later(
-        reader: Reader, project_id: str, facts: Mapping[str, object]
     ) -> Callable[[], tuple[str | None, str | None]]:
-        # The reader is not kept: by the time of the question it is somebody else's transaction.
+        # The reader is not kept: the plugin is asked in another thread, and one that runs along
+        # when it is somebody else's transaction.
         unit = KnownContext(project_id, ReaderContext(reader, states, graph).enabled(project_id))
         made = facts_of(**facts)
         return lambda: put(unit, project_id, made)
 
-    return ask, later
+    return ask
 
 
 def install(
@@ -153,17 +144,17 @@ def install(
     states: FeatureStateStore,
     modes: Mapping[Feature, str],
     unavailable: Collection[str],
-) -> None:
+) -> dict[Feature, Decider]:
     """At every start. `unavailable`: the deciding packages that are missing or did not start."""
     deciders: dict[Feature, Decider] = {}
     for feature, mode in modes.items():
         if mode == "core":
             continue
         decides = mode == "plugin"
-        ask = later = None
+        ask = None
         graph = _graph_of(dispatcher, feature)
         if graph is not None and isinstance(dispatcher, Dispatcher):
-            ask, later = asker(dispatcher, states, graph, feature)
+            ask = asker(dispatcher, states, graph, feature)
         if ask is not None:
             log.info("%s: the built-in package is asked (%s)", feature, mode)
         elif decides and feature in unavailable:
@@ -171,5 +162,6 @@ def install(
         else:  # nothing to compare with, or a plugins folder of its own that never had it
             log.warning("%s: this plugins folder has no such package, core decides", feature)
             continue
-        deciders[feature] = Decider(feature, ask, decides=decides, later=later)
+        deciders[feature] = Decider(feature, ask, decides=decides)
     lifecycle.use(db, deciders)
+    return deciders

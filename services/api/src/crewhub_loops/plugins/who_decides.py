@@ -17,7 +17,8 @@ log = logging.getLogger(__name__)
 
 # `server`: core alone. `compare`: core, and the package is asked beside it. `not_compared`: that
 # was asked for, and the package cannot be asked. `plugin`: the package.
-# `paused`: the package should decide and cannot be asked, so new work waits. `removed`: an admin
+# `paused`: the package should decide and cannot be asked, or was too late too often (`in_time.py`),
+# so new work waits. `removed`: an admin
 # took it out, and the feature does nothing
 By = Literal["server", "compare", "not_compared", "plugin", "paused", "removed"]
 
@@ -64,7 +65,7 @@ def who_decides(
     }
     for feature in lifecycle.FEATURES:
         judge = lifecycle.of(db, feature)
-        out[feature] = "server" if judge is None else _by(judge.decides, not judge.missing)
+        out[feature] = "server" if judge is None else _by(judge.decides, not judge.blocked)
     for package, comparison in (
         (plugin_answers.NUDGES, "watchdog_shadow"),
         (plugin_answers.REPORTS, "report_input"),

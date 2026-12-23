@@ -75,7 +75,7 @@ def set_ready(
     actor_id: str,
     version: int,
     ready: bool,
-    deploy_unavailable: bool = False,
+    deploy_unavailable: lifecycle.Blocked = False,
 ) -> sqlite3.Row:
     """Mark (`ready=True`) or unmark the ticket. A person or the project's lead; only an In progress
     ticket is marked (409 `not_in_progress`); the feature must be on (409 `feature_off`); a stale
