@@ -1817,6 +1817,23 @@ def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
     )  # the world's vault
 
 
+@probe("plugin.remove", roads=(("PUT", "/api/builtin-plugins/{plugin_id}/removal"),))
+def _plugin_removal(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", "/api/plugins").json()["builtins"]
+    now = next((b for b in got if b["id"] == "release-report"), {"state": "ok", "revision": 0})
+    removed = now["state"] != "removed"
+    return w.send(
+        who,
+        "PUT",
+        "/api/builtin-plugins/release-report/removal",
+        json={
+            "removed": removed,
+            "reason": "a probe" if removed else "",
+            "revision": now["revision"],
+        },
+    )
+
+
 @probe("plugin.switch", roads=(("PUT", "/api/projects/{slug}/plugins/{plugin_id}"),))
 def _plugin_switch(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]

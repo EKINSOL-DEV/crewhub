@@ -244,6 +244,8 @@ const projects: Record<string, string> = {
   "project.features.reason.package_unavailable": "Switched on, but its package did not start on this installation. New work is paused; history stays readable.",
   "project.features.reason.dependency_unavailable": "Switched on, but it needs {needs}, which is not available at an accepted version.",
   "project.features.reason.dependency_off": "Switched on, but it needs {needs}, which is off or not working.",
+  "project.features.reason.plugin_removed": "Switched on, but an admin removed its plugin, so nothing is sent or written.",
+  "project.features.removed": "An admin removed its plugin on {date}: {reason}",
   "project.features.leftOut.works": "This feature keeps working. A plugin folder with the same name ({id}) is not crewhub's own package, so that folder is left out. Settings > Plugins says what helps.",
   "project.features.leftOut.waits": "Switched on, but the plugin folder {id} is not crewhub's own package, so it was left out. New work is paused; history stays readable. Settings > Plugins says what helps.",
   "project.features.leftOut.folder": "A plugin folder with the same name ({id}) is not crewhub's own package, so that folder is left out. Settings > Plugins says what helps.",

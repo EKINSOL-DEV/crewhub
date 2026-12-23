@@ -267,6 +267,7 @@ MIRRORED: tuple[str, ...] = (
     "PluginDecisionOut",
     "PluginDecisionRequest",
     "PluginOut",
+    "PluginRemovalRequest",
     "PluginReviewOut",
     "PluginReviewsResponse",
     "PluginScopeOut",

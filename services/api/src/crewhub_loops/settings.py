@@ -205,6 +205,15 @@ class Settings(BaseSettings):
     deploy_decider: Literal["core", "compare", "plugin"] = "core"
     releases_decider: Literal["core", "compare", "plugin"] = "core"
     milestones_decider: Literal["core", "compare", "plugin"] = "core"
+    # CL-859: the same for the `release-report` built-in: each saved report is compared with what
+    # the plugin would have written. It never writes a report. Read once at start.
+    builtin_report_shadow: Literal["off", "on"] = "off"
+    # CL-859: `on` hands the decisions of one feature to its built-in plugin; core's own rules for
+    # it are then not used, and a plugin without a usable answer sends no nudge and leaves the
+    # report due. One feature at a time, on the owner's word after its comparison. Read once at
+    # start; a feature that is handed over is not compared any more.
+    builtin_nudges_decide: Literal["off", "on"] = "off"
+    builtin_report_decides: Literal["off", "on"] = "off"
     # W9: a restart whose last committed run is at most this old keeps the continuity (a deploy);
     # 0 = every restart clears it.
     watchdog_restart_grace_s: Annotated[int, Field(ge=0)] = 300

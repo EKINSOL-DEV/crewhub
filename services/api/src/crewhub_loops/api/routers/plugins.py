@@ -3,6 +3,8 @@
     GET /api/plugins[?project=<slug>]        the installed plugins (with `?project`: on or off
     there, and its revision)
     PUT /api/projects/{slug}/plugins/{id}    {enabled, revision}: a human ADMIN only, audited
+    PUT /api/builtin-plugins/{id}/removal    {removed, reason, revision}: a human ADMIN's session
+        only, audited (CL-859): two built-in plugins can be removed here, and restored
     PUT, DELETE /api/plugins/{id}/secrets/{name}   a declared secret of a plugin (CL-259 step 3):
         a human ADMIN only, audited WITHOUT the value; no route returns a value or anything
         derived from it. `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
@@ -26,12 +28,13 @@ from crewhub_loops.contracts.plugins import (
     PluginDecisionOut,
     PluginDecisionRequest,
     PluginOut,
+    PluginRemovalRequest,
     PluginReviewsResponse,
     PluginSecretRequest,
     PluginsResponse,
     PluginSwitchRequest,
 )
-from crewhub_loops.domain import plugin_reviews
+from crewhub_loops.domain import builtin_plugins, plugin_reviews
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.projects import get_project
@@ -41,6 +44,9 @@ from crewhub_loops.plugins.secrets import SecretStore
 
 MOUNT_ORDER = 660  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
+    # CL-859: a human admin removes a built-in plugin here, or restores it (target: the plugin)
+    "plugins.builtin.remove": {"plugin", "revision"},
+    "plugins.builtin.restore": {"plugin", "revision"},
     "plugins.review": {"plugin", "channel", "revision"},
     "plugins.disable": {"plugin", "revision"},
     # CL-259: a human admin switches a plugin on or off for one project (target: the project)
@@ -85,7 +91,7 @@ def _out(
     )
 
 
-def _builtins(registry: PluginRegistry) -> list[BuiltinOut]:
+def _builtins(state: StateDep, registry: PluginRegistry) -> list[BuiltinOut]:
     return [
         BuiltinOut(
             id=b.id,
@@ -93,8 +99,11 @@ def _builtins(registry: PluginRegistry) -> list[BuiltinOut]:
             reason=b.reason,
             removed_by=b.removed_by,
             removed_at=b.removed_at,
+            removable=b.id in builtin_plugins.REMOVABLE,
+            revision=b.revision,
+            pending=b.pending,  # type: ignore[arg-type]
         )
-        for b in registry.builtins
+        for _, b in sorted(builtin_plugins.builtins(state.db, registry).items())
     ]
 
 
@@ -123,7 +132,7 @@ def list_plugins(
         return PluginsResponse(
             plugins=[_out(state, i) for i in _plugins(registry)],
             left_out=_left_out(registry),
-            builtins=_builtins(registry),
+            builtins=_builtins(state, registry),
             secrets_key=_store(state).key_state(),
             has_plugin_reviews=plugin_reviews.has_plugin_reviews(state, principal, registry),
         )
@@ -135,7 +144,7 @@ def list_plugins(
     return PluginsResponse(
         plugins=out,
         left_out=_left_out(registry),
-        builtins=_builtins(registry),
+        builtins=_builtins(state, registry),
         secrets_key=_store(state).key_state(),
     )
 
@@ -184,6 +193,25 @@ def switch_plugin(
         principal=principal,
     )
     return _out(state, item, enabled, revision)
+
+
+@router.put("/builtin-plugins/{plugin_id}/removal")
+def set_builtin_removed(
+    state: StateDep,
+    plugin_id: str,
+    body: PluginRemovalRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> BuiltinOut:
+    builtin_plugins.set_removed(
+        state,
+        plugin_id,
+        body.removed,
+        reason=body.reason,
+        revision=body.revision,
+        principal=principal,
+    )
+    found = next((b for b in _builtins(state, _registry(state)) if b.id == plugin_id), None)
+    return found or BuiltinOut(id=plugin_id, state="ok", removable=True)
 
 
 def _declared(state: StateDep, plugin_id: str, name: str) -> Installed:

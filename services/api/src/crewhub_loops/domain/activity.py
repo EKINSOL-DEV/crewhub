@@ -105,8 +105,9 @@ def list_activity(
     where.append(
         "(e.type NOT IN ('report.created', 'report.commented') OR EXISTS (SELECT 1 FROM reports r"  # noqa: S608
         f" WHERE r.id = json_extract(e.payload, '$.reportId') AND {live}"
-        " AND (e.type = 'report.created' OR EXISTS (SELECT 1 FROM report_comments c"
-        " WHERE c.id = json_extract(e.payload, '$.commentId') AND c.deleted_at IS NULL))))"
+        " AND ((e.type = 'report.created' AND r.recovered_at IS NULL)"
+        " OR (e.type = 'report.commented' AND EXISTS (SELECT 1 FROM report_comments c"
+        " WHERE c.id = json_extract(e.payload, '$.commentId') AND c.deleted_at IS NULL)))))"
     )
     kinds = list(dict.fromkeys(actor_kinds))
     keep_watchdog = (

@@ -78,7 +78,8 @@ An update of crewhub does not stop the server over a plugin of your own that was
 - **Nothing of it is lost:** its tables, project switches and approved permissions stay, and it works again once it fits. A version that asks for more access, or for a hook range outside the approved one, needs a new review first. After `hook_version` that is nearly always so. A secret that was entered for an SDK 1 plugin stays stored too, but SDK 2 cannot read it, and it cannot be removed while the plugin does not run. Remove a secret you no longer want to keep here before the update.
 - **It is told:** Settings > Plugins shows it as "Not running", with the reason and what helps, and an old link to its tab says so too. The log has one line at every start, `plugin <id>: left out (<reason>)`. For a folder with the name of a built-in there is a second line: which folder it is, and what does not run now. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. An admin who has crewhub open in a browser when the server starts gets one notification per plugin and version. Whoever opens it later does not, and neither does the desktop app: Settings > Plugins always shows it.
 - **You can ask beforehand.** `crewhub-plugin-check` of the new version says the same about everything in this section, without starting it. `crewhub service update` asks it for you. Or ask it yourself: [with Compose](compose.md#update-it), [with a source installation](install-source.md#start-stop-and-recover). It runs no plugin, so it does not see one whose code fails, or whose migrations do (a gap in the numbers, a table that is not its own, an applied migration that was edited). Try a plugin you changed on a copy first.
-- **Everything else stops the start as before.** So does a plugin crewhub ships itself (`git`, `bitbucket`, `hello` and the built-ins) that does not fit, or a changed `release-report` or `watchdog-nudge`. A folder named `automations`, `deploy`, `milestones`, `releases` or `scheduled-tasks` that is not crewhub's own, unchanged package is left out with `reserved_id` instead: rename your plugin, or put back the folder of this version.
+- **Everything else stops the start as before.** So does a genuine package of crewhub itself (`git`, `bitbucket`, `hello` and the built-ins) that does not fit this server.
+- **A changed or damaged built-in is left out, and the server starts.** This holds for a folder named `automations`, `deploy`, `milestones`, `release-report`, `releases`, `scheduled-tasks` or `watchdog-nudge` that is not crewhub's own, unchanged package, so also for a plugin of yours with such a name. The reason is `reserved_id`. Put back the folder of this version, or rename your plugin. The feature is never silently gone: its switch stays, and the project's Features table says whether it keeps working or its new work waits. New work waits only where a setting lets that package decide.
 
 **To rename a plugin**, choose a name that was never used in this installation, and change all of these. With only a part of them the server does not start, or the plugin fails when it is used:
 
@@ -326,7 +327,7 @@ A plugin panel on Settings > Plugins (a plugin's settings live in its own tab fo
 
 Keep the plugin ID and the files of applied migrations unchanged. The ported plugin then finds its tables as they were, and it is on at once in every project where it was on. SDK 2 has no secrets, so a value that was entered for the old plugin stays stored, encrypted, and nothing reads it. **Remove a secret you no longer want to keep before the update**, in Settings > Plugins: afterwards that is not possible, also not when the plugin runs again. The generated list of the promised names is in `docs/plugin-api/`.
 
-**What the server does with hooks.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook but one runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did where there is such a candidate (`on_event`), and calls nobody. `after_event` is only observed, with no comparison, and `on_state_changed` has no call site yet. What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed. The one hook that executes is `on_unload`, below.
+**What the server does with hooks.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook but one runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did where there is such a candidate (`on_event`), and calls nobody. `after_event` is only observed, with no comparison, and `on_state_changed` has no call site yet. What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed. The one hook that executes for every plugin is `on_unload`, below. A reserved hook is asked directly, and only when a setting says so (**Who decides**, below).
 
 **Plugin startup and shutdown.** The app calls `PluginLifecycle.open` to load plugins, enable `on_unload` and start timers. On shutdown it prints the observation line, stops timers and dispatches unload hooks with dependents first. Each exception counts as an error. The first exception class per feature is logged. Other callbacks can still run within the remaining budget.
 
@@ -350,7 +351,7 @@ A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
 **When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
 
-**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.7.0`.
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.9.0`.
 
 Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version leaves the plugin out (section 2). Two installed plugins with overlapping prefixes stop startup with `prefix_overlap`, also when one of them has no tables; an overlap with kept tables leaves the plugin out. Section 4 gives the rule and its one exception, a built-in without tables. Resolve collisions before upgrading. Keep existing plugin data intact.
 
@@ -394,19 +395,29 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 | `on_unload` | collect | the server is stopping | **yes**, with dependents first, within the shared shutdown budget above |
 | `on_event` | isolate | an event was emitted, in its transaction, before the commit | no: the server only counts the events of a project |
 | `after_event` | deferred | the same event, after the commit | no: the server only counts them; the durable worker comes in a later step |
-| `on_observation` | collect | evaluate a ticket stall | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `on_planned_scan` | collect | choose eligible Planned notices | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `delivery_check` | collect | check a queued notification | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `compose_nudge` | collect | choose recipients and wording | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `compose_release_report` | collect | format a release summary | not for an outside plugin: reserved for `release-report`, registered only |
-| `plan_automations` | collect | compare a proposed rule plan for one event | not for an outside plugin: reserved for `automations`, offline comparison only |
+| `on_observation` | collect | evaluate a ticket stall | not for an outside plugin: reserved for `watchdog-nudge` |
+| `on_planned_scan` | collect | choose eligible Planned notices | not for an outside plugin: reserved for `watchdog-nudge` |
+| `delivery_check` | collect | check a queued notification | not for an outside plugin: reserved for `watchdog-nudge` |
+| `compose_nudge` | collect | choose recipients and wording | not for an outside plugin: reserved for `watchdog-nudge` |
+| `compose_release_report` | collect | format a release summary | not for an outside plugin: reserved for `release-report` |
+| `plan_automations` | collect | plan what the rules do with one event | not for an outside plugin: reserved for `automations` |
 | `plan_scheduled_slot` | collect | judge one due slot of a scheduled task | not for an outside plugin: reserved for `scheduled-tasks` |
 | `check_scheduled_task` | collect | check the lengths and numbers of a task that is saved or proposed | not for an outside plugin: reserved for `scheduled-tasks` |
 | `plan_deploy` | collect | answer one step of a deploy: claim, cancel, report | not for an outside plugin: reserved for `deploy` |
 | `plan_release` | collect | answer a publish request, its withdrawal or a publication | not for an outside plugin: reserved for `releases` |
-| `plan_milestone` | collect | answer a change of a milestone's state, or whether one ticket can be handed off | not for an outside plugin: reserved for `milestones`, offline comparison only |
+| `plan_milestone` | collect | answer a change of a milestone's state, or whether one ticket can be handed off | not for an outside plugin: reserved for `milestones` |
 
-Core still sends notifications, creates release reports and runs automations. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+**Who decides.** Unless a setting says otherwise, the server decides everything itself and asks no built-in package. All these settings are off by default, and the server reads them once, at its start:
+
+| Setting | Default | Lets the package decide | Only compares |
+| --- | --- | --- | --- |
+| `CHL_AUTOMATIONS_PLUGIN` | `off` | `on` | `compare` |
+| `CHL_SCHEDULED_DECIDER` | `core` | `plugin` | `compare` |
+| `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER`, `CHL_MILESTONES_DECIDER` | `core` | `plugin` | `compare` |
+| `CHL_BUILTIN_NUDGES_DECIDE` | `off` | `on` | `CHL_WATCHDOG_SHADOW=on` |
+| `CHL_BUILTIN_REPORT_DECIDES` | `off` | `on` | `CHL_BUILTIN_REPORT_SHADOW=on` |
+
+A package only answers. The server still does every write and every delivery, and it checks each answer. When a package that decides gives no usable answer, the server does not fall back to its own rules for new work: no nudge goes out, a release report stays due, and an event waits for its automation rules while the ticket change itself goes on. The paragraphs below say it for the others.
 
 **Scheduled tasks.** The server owns the clock, the emergency brake, the limits, the delivery and the history. For a due slot it gathers the facts (is the agent there and free, is a run still open, how many runs were made) and decides whether the slot runs or is skipped. `CHL_SCHEDULED_DECIDER` says who decides:
 
@@ -418,7 +429,7 @@ A task that is saved or proposed is always checked by the server. With `compare`
 
 With `plugin`, a package that fails, is missing or was removed starts no new run, and the Scheduled page says so. Tasks, history and started runs stay. When it is back, each task runs its newest due slot, and the slots before it are listed as missed. A server with a plugins folder of its own that never had this package goes on with the server's own rules.
 
-The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
+The automation package plans one event or quiet check at a time. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
 
 **Deploy, Releases and Milestones** each ship as a package of their own, and each has a setting that says who decides: `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` and `CHL_MILESTONES_DECIDER`.
 
@@ -432,9 +443,11 @@ A person who starts something new then reads that it could not start and whom to
 
 **Deploy:** if the package is missing or does not start, a new deploy and a new Ready mark are refused with a 503, and the project's Features table says why. A deploy under way can still be claimed, reported, cancelled and released by force, and the history stays readable.
 
-**Releases:** without its package, a new draft, a publish request, a forced publication and an edit of a draft nobody asked to publish are refused. What a person already asked to publish can be finished or withdrawn, and a draft can be deleted. The text of a published release can still be changed, its tag and app note recorded, and the release removed.
+**Releases:** without its package, a new draft, a publish request, a forced publication and an edit of a draft nobody asked to publish are refused. So are a tag and an app note on a draft nobody asked to publish. What a person already asked to publish can be finished or withdrawn, and a draft can be deleted. The text of a published release can still be changed, its tag and app note recorded, and the release removed.
 
 **Milestones:** without its package, nothing new goes into a milestone: no new milestone, edit, held ticket, attached ticket or hand-off. A held ticket stays held and can still be released or detached, a hand-off can be withdrawn, and a milestone can be cancelled, archived, opened again, moved or deleted.
+
+Automations, Scheduled tasks, Deploy, Releases and Milestones can be switched off in each project, but they cannot be removed from the installation.
 
 The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 

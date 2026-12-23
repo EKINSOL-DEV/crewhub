@@ -299,7 +299,7 @@ type BoundaryMode = 'off' | 'log' | 'on'
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'incompatible' | 'package_unavailable' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -1824,6 +1824,13 @@ interface FeatureMeta {
   dependencies: FeatureDependency[]
 }
 
+/** CL-859: an admin removed the plugin of this built-in feature, and why, in their words. */
+interface FeatureRemovedOut {
+  reason: string
+  removedBy: string
+  removedAt: string
+}
+
 export interface CatalogueEntryOut {
   /** the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the value is read from */
   id: string
@@ -1850,6 +1857,8 @@ export interface CatalogueEntryOut {
   blockedBy: string[]
   /** a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it was left out and nothing of it runs. `reason` says whether the feature itself still works. */
   leftOut: LeftOutReason | null
+  /** the same, for one an admin removed */
+  removed: FeatureRemovedOut | null
 }
 
 export interface FeatureCatalogueResponse {
@@ -2621,13 +2630,26 @@ export interface PluginOut {
   secrets: SecretOut[]
 }
 
-/** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`; `reason` is the loader's fixed word for the step). */
+/** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package; `reason` is then the loader's fixed word, and the admin's own words for `removed`). */
 interface BuiltinOut {
   id: string
-  state: 'ok' | 'removed' | 'unavailable'
+  state: 'ok' | 'removed' | 'unavailable' | 'left_out'
   reason: string
   removedBy: string
   removedAt: string
+  removable: boolean
+  /** of its last removal: what a removal or restore sends back */
+  revision: number
+  /** recorded, and waiting for the next start of the server */
+  pending: 'removal' | 'restore' | null
+}
+
+/** CL-859: remove a built-in plugin for the whole installation, or restore it. */
+export interface PluginRemovalRequest {
+  removed: boolean
+  /** required for a removal */
+  reason?: string
+  revision: number
 }
 
 /** CL-915: an installed plugin that is not running, because it no longer fits this version. It has no switch, page or route; its data stays. `message` says why and what helps; `chain` names the left-out plugins it needs, nearest first (`requires_left_out` only). */

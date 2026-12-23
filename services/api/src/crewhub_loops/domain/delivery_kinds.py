@@ -9,13 +9,15 @@ inside `_route_message`, so there is no import cycle).
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import DeliveryReason
-from crewhub_loops.domain import nudge_text, shadow_tap
+from crewhub_loops.domain import nudge_text, plugin_answers, shadow_tap
 from crewhub_loops.domain.common import Reader, clip, has_subtasks
 from crewhub_loops.domain.deliveries import (
     RELEASE_WITHDRAWN,
@@ -217,7 +219,9 @@ def _stalled_message(
                 "stall",
                 in_tx=True,
             )
-        return grouped
+        return _plugins_line(
+            grouped, lambda: _shadow_stall(reader, row, prefix, base, now, members, grouped)
+        )
     event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
     payload = {} if event is None else json.loads(event["payload"])
     key = one_line(str(payload.get("ticket", "")))
@@ -246,7 +250,29 @@ def _stalled_message(
             "stall",
             in_tx=True,
         )
-    return single
+    return _plugins_line(
+        single,
+        lambda: _shadow_stall(
+            reader, row, prefix, base, now, [], single, (key, payload, kids, minutes)
+        ),
+    )
+
+
+class NoLineError(ApiError):
+    """The plugin decides the words of a nudge and gave none: this nudge is not sent now."""
+
+    def __init__(self) -> None:
+        super().__init__("conflict", "The nudge has no text now")
+
+
+def _plugins_line(out: str, make: Callable[[], ShadowCompose]) -> str:
+    """Core's line `out`, or the plugin's once it decides (CL-859)."""
+    if not plugin_answers.decides(plugin_answers.NUDGES):
+        return out
+    answer = plugin_answers.ask(plugin_answers.NUDGES, make)
+    if not isinstance(answer, str):
+        raise NoLineError
+    return answer
 
 
 def _shadow_stall(
@@ -467,7 +493,15 @@ class StalledKind(TicketKind):
         verdict = stall_send_check(tx, row, now, cfg)
         if verdict == "obsolete":
             return ClaimVerdict("settle", STALL_OBSOLETE)  # the stall is over (or left the watch)
-        return ClaimVerdict("defer") if verdict == "defer" else None
+        if verdict == "defer":
+            return ClaimVerdict("defer")
+        if plugin_answers.decides(plugin_answers.NUDGES):
+            # a nudge without words waits here, so it cannot stop the claim of what is behind it
+            try:
+                self.line(tx, row, "", now, cfg)
+            except NoLineError:
+                return ClaimVerdict("defer")
+        return None
 
     def start_checks(
         self, tx: Tx, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None"

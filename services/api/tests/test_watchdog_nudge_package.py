@@ -36,8 +36,7 @@ from crewhub_loops.domain.watchdog_shadow import compare, freeze_item
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
 from crewhub_loops.plugins import bundled, hook_load
-from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
+from crewhub_loops.plugins.loader import discover_plugins, leave_out, setup_plugins
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import to_iso
 from crewhub_loops.watchdog import shadow_setup
@@ -521,9 +520,9 @@ def test_an_installed_layout_finds_the_package_genuine_and_an_override_stays_unt
     assert discover_plugins(plugins).genuine == frozenset(SHIPPED)
     other = tmp_path / "other" / "plugins"  # an operator's folder holding the same package
     shutil.copytree(plugins, other)
-    with pytest.raises(PluginError) as refused:
-        discover_plugins(other)
-    assert refused.value.reason == "reserved_id"
+    found = discover_plugins(other)
+    assert not found.genuine
+    assert {(p.id, p.reason) for p in leave_out(found, ())} == {(i, "reserved_id") for i in SHIPPED}
 
 
 def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
@@ -2822,3 +2821,28 @@ def test_with_no_shadow_the_render_sites_prepare_nothing_for_one(monkeypatch: py
     assert type(nl._tickets(reader, row, "stalled")) is str  # type: ignore[arg-type]  # noqa: SLF001
     tracked = nl._tickets(reader, row, "stalled", track=True)  # type: ignore[arg-type]  # noqa: SLF001
     assert isinstance(tracked, nl._Keys) and tracked.keys == ("CL-1", "CL-2")  # noqa: SLF001
+
+
+def test_a_long_parked_run_exhausts_the_comparison_budget_without_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 1)
+    monkeypatch.setattr(watchdog, "_MAX_EARLY_PAGES", 2)
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        since = to_iso(NOW - timedelta(minutes=10))
+        planned_world(db, *((f"CL-{i}", since) for i in range(1, 6)))
+        sink: list[Any] = []
+        with write_tx(db) as tx:
+            tx.execute(
+                "UPDATE tickets SET parked_until = ?, parked_by = 'other',"
+                " parked_reason = 'waiting', parked_at = ? WHERE key != 'CL-5'",
+                (to_iso(NOW + timedelta(minutes=5)), since),
+            )
+            assert watchdog.planned_pass(
+                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+            ) == (0, 0)
+        assert sink == [watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")]
+    finally:
+        db.close()

@@ -1,0 +1,242 @@
+"""CL-859: a built-in plugin that is not running is seen with its reason, and an admin removes and restores one."""
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers.feature_catalogue import _switch_and_read, get_project_catalogue
+from crewhub_loops.api.routers.plugins import list_plugins
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.feature_catalogue import PutFeatureStateRequest
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import automation_decider, features, lifecycle, plugin_answers, reports
+from crewhub_loops.domain.builtin_plugins import builtins, set_removed
+from crewhub_loops.domain.feature_catalogue import project_catalogue
+from crewhub_loops.domain.nudge_switch import intervenes, intervening_projects
+from crewhub_loops.plugins import bundled, fit
+from crewhub_loops.plugins.bundled import BuiltinState
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
+from crewhub_loops.watchdog import scheduled_setup
+from crewhub_loops.watchdog.shadow_setup import wire_builtins
+from test_plugin_left_out import add, state_for
+from test_release_report_recovery import _at, _draft, _publish
+from test_release_report_shadow import state as state  # noqa: PLC0414 - the fixture
+
+ADA = Principal("ada", "user", "Ada", via="session", role="admin")
+
+
+def app_of(db: Database, *states: BuiltinState, **settings: Any) -> Any:
+    said = {"plugins_dir": Path(), "builtin_nudges_decide": "off", "builtin_report_decides": "off"}
+    app = SimpleNamespace(db=db, bus=None, settings=SimpleNamespace(**said | settings))
+    return app, PluginRegistry(builtins=list(states))
+
+
+def test_an_admin_removes_and_restores_a_built_in(project_db: Database) -> None:
+    """The feature stops at once, the project switch stays, and a stale click is refused."""
+    db = project_db
+    features.set_feature(db, None, "alpha", "watchdog_nudge", True, revision=0, actor_id="ada")
+    app, registry = app_of(db, BuiltinState("watchdog-nudge", "ok"))
+
+    def change(removed: bool, revision: int, who: Principal = ADA) -> None:
+        reason = "too loud" if removed else ""
+        set_removed(app, "watchdog-nudge", removed, reason=reason, revision=revision, principal=who)
+
+    for who in (replace(ADA, via="api_key"), Principal("bot", "agent", "Bot", via="api_key")):
+        with pytest.raises(ApiError) as refused:
+            change(True, 0, who)
+        assert refused.value.code == "forbidden"
+    assert intervenes(db, "pr_1") and intervening_projects(db) == {"pr_1"}
+    change(True, 0)
+    assert not intervenes(db, "pr_1") and intervening_projects(db) == set()
+    now = builtins(db, registry)["watchdog-nudge"]
+    assert (now.state, now.reason, now.removed_by) == ("removed", "too loud", "ada")
+    assert (now.revision, now.pending) == (1, "removal")
+    entry = next(e for e in project_catalogue(db, registry, "pr_1") if e.id == "watchdog-nudge")
+    assert entry.removed is not None and entry.removed.reason == "too loud"
+    assert (entry.value, entry.reason) == (True, "plugin_removed")
+    for removed, revision in ((True, 1), (False, 0)):  # removed already; an old page
+        with pytest.raises(ApiError) as stale:
+            change(removed, revision)
+        assert stale.value.code == "version_conflict"
+    change(False, 1)  # the package this repository ships loads, so it may come back
+    assert intervenes(db, "pr_1")
+    after = PluginRegistry(builtins=[BuiltinState("watchdog-nudge", "removed", "too loud")])
+    assert builtins(db, after)["watchdog-nudge"].pending == "restore"
+    change(True, 1)
+    done = db.query("SELECT action FROM audit_entries WHERE target_id = 'watchdog-nudge'")
+    assert sorted(r["action"] for r in done) == [
+        "plugins.builtin.remove",
+        "plugins.builtin.remove",
+        "plugins.builtin.restore",
+    ]
+
+
+def test_a_package_that_cannot_start_is_not_restored(
+    project_db: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app, registry = app_of(project_db)
+    set_removed(app, "release-report", True, reason="x", revision=0, principal=ADA)
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: tmp_path)
+    with pytest.raises(ApiError) as refused:
+        set_removed(app, "release-report", False, reason="", revision=1, principal=ADA)
+    assert refused.value.code == "conflict"
+    assert builtins(project_db, registry)["release-report"].state == "removed"
+
+
+DECIDES = {
+    "release-report": "builtin_report_decides",
+    "watchdog-nudge": "builtin_nudges_decide",
+}
+
+
+@pytest.mark.parametrize("name", list(DECIDES))
+def test_a_restore_the_next_start_would_stop_on_is_refused(
+    project_db: Database, tmp_path: Path, name: str
+) -> None:
+    """The settings name another plugins folder, without the package: only a server on which the
+    plugin does not decide starts from it."""
+    app, registry = app_of(project_db, plugins_dir=tmp_path, **{DECIDES[name]: "on"})
+    set_removed(app, name, True, reason="x", revision=0, principal=ADA)
+    with pytest.raises(ApiError) as refused:
+        set_removed(app, name, False, reason="", revision=1, principal=ADA)
+    assert refused.value.code == "conflict" and "bundled_missing" in refused.value.message
+    assert builtins(project_db, registry)[name].state == "removed"
+    setattr(app.settings, DECIDES[name], "off")
+    set_removed(app, name, False, reason="", revision=1, principal=ADA)
+
+
+def start(db: Database, folder: Path, name: str) -> tuple[Any, PluginRegistry]:
+    """A start with an empty plugins folder while the setting says that this plugin decides."""
+    app = state_for(folder, db)
+    setattr(app.settings, DECIDES[name], "on")
+    return app, setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), app)
+
+
+@pytest.mark.parametrize("name", list(DECIDES))
+def test_a_missing_folder_without_a_removal_stops_the_start(
+    project_db: Database, tmp_path: Path, name: str
+) -> None:
+    with pytest.raises(PluginError) as stopped:
+        start(project_db, tmp_path, name)
+    assert stopped.value.reason == "bundled_missing"
+
+
+def test_with_the_nudges_removed_the_server_starts_and_nudges_nothing(
+    project_db: Database, tmp_path: Path
+) -> None:
+    db = project_db
+    features.set_feature(db, None, "alpha", "watchdog_nudge", True, revision=0, actor_id="ada")
+    removal, _ = app_of(db)
+    set_removed(removal, "watchdog-nudge", True, reason="loud", revision=0, principal=ADA)
+    app, registry = start(db, tmp_path, "watchdog-nudge")
+    made = wire_builtins(app, app.settings)
+    assert made is not None and plugin_answers.decides("watchdog-nudge")
+    try:
+        assert not intervenes(db, "pr_1")
+        entry = next(e for e in project_catalogue(db, registry, "pr_1") if e.id == "watchdog-nudge")
+        assert (entry.reason, entry.removed and entry.removed.reason) == ("plugin_removed", "loud")
+    finally:
+        made.close(stopped=True, deadline=0.0)
+
+
+def test_with_the_reports_removed_the_server_starts_and_a_report_stays_due(
+    state: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db = state.db
+    due = "SELECT count(*) FROM releases WHERE report_retry_at IS NOT NULL"
+    _publish(db, None, _draft(db, monkeypatch))  # it could not be saved: due
+    nick = Principal("nick", "user", "Nick", via="session", role="admin")
+    removal, _ = app_of(db)
+    set_removed(removal, "release-report", True, reason="quiet", revision=0, principal=nick)
+    app, registry = start(db, tmp_path, "release-report")
+    made = wire_builtins(app, app.settings)
+    assert made is not None
+    try:
+        monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 5)
+        _at(monkeypatch, 60)
+        reports.retry_due_release_report(db, None)  # looked at, and only moved
+        assert db.query_one(due)[0] == 1 and db.query("SELECT 1 FROM reports") == []
+        project = db.query_one("SELECT project_id FROM releases")[0]
+        entry = next(
+            e for e in project_catalogue(db, registry, project) if e.id == "release-report"
+        )
+        assert (entry.reason, entry.removed and entry.removed.reason) == ("plugin_removed", "quiet")
+    finally:
+        made.close(stopped=True, deadline=0.0)
+
+
+# the setting that hands each feature to its package
+SETTING = DECIDES | {
+    "automations": "automations_plugin",
+    "scheduled-tasks": "scheduled_decider",
+    "deploy": "deploy_decider",
+    "milestones": "milestones_decider",
+    "releases": "releases_decider",
+}
+
+
+def new_work_waits(app: Any, name: str) -> bool:
+    """What the feature's own code asks before it begins something new."""
+    if name in DECIDES:  # no answer: no nudge goes and a report stays due
+        return plugin_answers.decides(name) and plugin_answers.ask(name, object) is None
+    if name == "automations":  # its events wait
+        return automation_decider.paused(app.db)
+    if name == "scheduled-tasks":  # no slot is judged, so none is written
+        judge = app.services["scheduled_decider"]
+        return judge is not None and judge.decides and judge.unavailable
+    try:
+        lifecycle.require_new(app.services, name)  # type: ignore[arg-type]
+    except ApiError as refused:
+        return refused.status == 503
+    return False
+
+
+@pytest.mark.parametrize("ours", [True, False], ids=["damaged", "own-folder"])
+@pytest.mark.parametrize("name", sorted(fit.NOT_OURS_IS_LEFT_OUT))
+def test_a_left_out_package_that_would_decide_is_never_silently_gone(
+    project_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, ours: bool
+) -> None:
+    """The setting says that the package decides, and the package is left out: damaged in the
+    program's own folder, or somebody's folder of that name in a plugins folder of their own. The
+    server starts, the others go on, and an admin sees on the screen which of the two it is: new
+    work waits, or the server's own rules go on."""
+    add(tmp_path, name)
+    if ours:
+        for module in (bundled, scheduled_setup):
+            monkeypatch.setattr(module, "program_plugins_dir", lambda: tmp_path)
+    app = state_for(tmp_path, project_db)
+    app.settings.watchdog_mode = "nudge"
+    lets_decide = "plugin" if SETTING[name].endswith("_decider") else "on"
+    setattr(app.settings, SETTING[name], lets_decide)
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), app)
+    app.services["scheduled_decider"] = scheduled_setup.make_decider(app, app.settings)
+    made = wire_builtins(app, app.settings)
+
+    def put(enabled: bool, revision: int) -> Any:
+        body = PutFeatureStateRequest(enabled=enabled, revision=revision)
+        return _switch_and_read(app, "alpha", name, body, ADA)
+
+    try:
+        rows = {e.id: e for e in get_project_catalogue("alpha", app, ADA).entries}
+        on = rows[name] if rows[name].value else put(True, rows[name].revision or 0)
+        waits = new_work_waits(app, name)
+        # in a folder of one's own these four go on by the server's own rules
+        assert waits == (ours or name in {"automations", "release-report", "watchdog-nudge"})
+        assert (on.value, on.left_out) == (True, "reserved_id")
+        assert on.reason == ("package_unavailable" if waits else None)
+        assert [n for n in SETTING if n != name and new_work_waits(app, n)] == []
+        (told,) = list_plugins(app, ADA).left_out  # Settings > Plugins: and what helps
+        assert told.id == name and "put back the folder of this version" in told.message
+        off = put(False, on.revision or 0)  # a person can always switch it off
+        assert (off.value, off.reason, off.left_out) == (False, None, "reserved_id")
+    finally:
+        automation_decider.use(project_db, None)
+        lifecycle.use(project_db, {})
+        if made is not None:
+            made.close(stopped=True, deadline=0.0)

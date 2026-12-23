@@ -17,7 +17,7 @@ import threading
 import time
 from contextlib import suppress
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database, commit_guard
@@ -31,12 +31,23 @@ from crewhub_loops.domain import (
     scheduled_tasks,
 )
 from crewhub_loops.domain import watchdog as domain
+from crewhub_loops.domain.report_input import ReportInput
 from crewhub_loops.domain.watchdog_shadow import Shadow
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import utcnow
 from crewhub_loops.watchdog.shadow_setup import items_of
 
 log = logging.getLogger(__name__)
+
+
+class ReportRound(Protocol):
+    """What the watchdog's round needs of the report comparison (CL-859)."""
+
+    report_input: ReportInput | None
+
+    def tick(self) -> None: ...
+
+    def close(self, *, stopped: bool, deadline: float) -> None: ...
 
 
 class Watchdog:
@@ -47,8 +58,10 @@ class Watchdog:
         settings: Settings,
         shadow: Shadow | None = None,
         decider: scheduled_tasks.Decider | None = None,
+        builtins: ReportRound | None = None,
     ) -> None:
         self._db = db
+        self._builtins = builtins  # CL-859: None (the default) = no report is compared
         self._shadow = (
             shadow  # CL-859 W3e-2: None (the default and the switch off) = nothing is collected
         )
@@ -90,7 +103,12 @@ class Watchdog:
             if thread.is_alive():
                 left = 5.0 if deadline is None else max(0.0, deadline - time.monotonic())
                 thread.join(timeout=left)
-        return not (self._thread.is_alive() or self._fast_thread.is_alive())
+        ended = not (self._thread.is_alive() or self._fast_thread.is_alive())
+        builtins = getattr(self, "_builtins", None)
+        if builtins is not None:
+            until = time.monotonic() + 1.0 if deadline is None else deadline
+            builtins.close(stopped=ended, deadline=until)
+        return ended
 
     def run_once(self, *, now: datetime | None = None) -> None:
         """One tick; the first after a start is a `clock_reset` or a short restart. Never raises."""
@@ -137,6 +155,8 @@ class Watchdog:
             # Finish the ordinary round even during shutdown. Recovery can wait
             # for another tick and must yield the daily quota to current work.
             self._retry_release_report(moment)
+            if self._builtins is not None:
+                self._builtins.tick()  # CL-859: never raises
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
         except Exception as exc:
@@ -216,7 +236,14 @@ class Watchdog:
             return
         try:
             if reports.release_report_due(self._db, now=moment) and not self._stop.is_set():
-                reports.retry_due_release_report(self._db, self._bus, stopping=self._stop.is_set)
+                target = None if self._builtins is None else self._builtins.report_input
+                reports.retry_due_release_report(
+                    self._db,
+                    self._bus,
+                    stopping=self._stop.is_set,
+                    automatic=True,
+                    target=target,
+                )
         except Exception as exc:
             if isinstance(exc, sqlite3.ProgrammingError):
                 # A bad binding in recovery must not stop unrelated work on an open database.
@@ -225,6 +252,9 @@ class Watchdog:
                 except Exception as probe:
                     if isinstance(probe, sqlite3.ProgrammingError):
                         self._stop.set()
+                        with suppress(Exception):
+                            log.warning("watchdog stopped after a failed database probe")
+                        return
             # Keep report contents out of the log. Even a failed handler must stay local.
             with suppress(Exception):
                 if isinstance(exc, sqlite3.Error):

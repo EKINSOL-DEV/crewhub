@@ -205,6 +205,7 @@ def publish_release(
         is_admin=principal.is_admin,
         revision=body.revision,
         force=body.force,
+        target=state.services.get("report_input"),  # CL-859: None while reports are not compared
     )
     return ReleaseResponse(release=release_out(state.db, row))
 

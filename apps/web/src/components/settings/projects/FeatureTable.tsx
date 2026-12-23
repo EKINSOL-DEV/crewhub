@@ -3,6 +3,7 @@
    own sentence (`ApiError.message`; only this table does so, the shared `toastError` is unchanged). Chips are the existing variants: `chip-model` (version), `chip-label` (channel), `chip-dot` (state). */
 import type { CatalogueEntryOut } from "../../../api/types.generated";
 import { useT } from "../../../i18n";
+import { formatDay } from "../../../lib/time";
 import { isConflict, isTooLarge } from "../../../api/errors";
 import { useFeatureStates, useSwitchFeatureState } from "../../../api/featureStates";
 import { Card, Chip, Field } from "../../primitives";
@@ -49,6 +50,7 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
       <td data-label={t("project.features.col.feature")}>
         {entry.label}
         {inactive && reasonText && leftOut !== LEFT_OUT_WAITS ? <p className="hint">{reasonText}</p> : null}
+        {entry.removed ? <p className="hint">{t("project.features.removed", { date: formatDay(entry.removed.removedAt), reason: entry.removed.reason })}</p> : null}
         {leftOut ? <p className="hint">{t(leftOut, { id: entry.id })}</p> : null}
       </td>
       <td data-label={t("project.features.col.value")}>

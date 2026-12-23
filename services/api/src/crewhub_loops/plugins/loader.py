@@ -40,7 +40,7 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain import lifecycle, plugin_permissions
+from crewhub_loops.domain import lifecycle, plugin_answers, plugin_permissions
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
@@ -401,8 +401,10 @@ _NEEDED_BY = {
     "automations": ("automations_plugin", "on", "no automation rule runs"),
     "deploy": ("deploy_decider", "plugin", "no new deploy starts, one under way goes on"),
     "milestones": ("milestones_decider", "plugin", "nothing new goes into a milestone"),
+    "release-report": ("builtin_report_decides", "on", "release reports wait"),
     "releases": ("releases_decider", "plugin", "no new release starts, one under way goes on"),
     "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
+    "watchdog-nudge": ("builtin_nudges_decide", "on", "no nudge goes out"),
 }
 # A server with a plugins folder of its own goes on with its own rules for these (`make_decider`,
 # `bundled.missing_lifecycles`).
@@ -829,6 +831,15 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             raise PluginError(
                 "the automations plugin is not in this program", reason="bundled_missing"
             )
+        # CL-859: the same for these two; one an admin removed is in `builtins`: it starts
+        for decides, plugin_id in (
+            (state.settings.builtin_nudges_decide, plugin_answers.NUDGES),
+            (state.settings.builtin_report_decides, plugin_answers.REPORTS),
+        ):
+            if decides == "on" and plugin_id not in known:
+                raise PluginError(
+                    f"the {plugin_id} plugin is not in this program", reason="bundled_missing"
+                )
         hook_load.install_automations(state.services, state.db, state.feature_states, mode)
         hook_load.install_lifecycles(
             state.services,

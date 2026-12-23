@@ -130,6 +130,8 @@ def start_without(
         plugins_dir=shipped,
         plugin_secrets_key_file=None,
         automations_plugin="off",
+        builtin_nudges_decide="off",
+        builtin_report_decides="off",
         **{f"{f}_decider": "plugin" if f == feature else "core" for f in bundled.LIFECYCLES},
     )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

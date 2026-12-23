@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delivery_wait, nudge_policy, nudge_switch
+from crewhub_loops.domain import delivery_wait, nudge_policy, nudge_switch, plugin_answers
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
@@ -1182,6 +1182,25 @@ def _shadow_observation(
         sink.append(ShadowLost("on_observation", shadow_observation_kind(facts, decision.action)))
 
 
+def _plugins_step(t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]) -> Decision:
+    """CL-859: what the plugin does about this stall, once it decides. Core has found the stall
+    and still opens and closes its state; only rules 7 (does the nudge go at once), 8 and 9 are
+    the plugin's. No answer: nothing is sent, the state stays."""
+    onset = decision.action == "onset_stalled"
+    held = shadow_observation_kind(facts, decision.action) == "stalled_held"
+    if not (onset or held or decision.action in ("nudge", "escalate")):
+        return decision
+    answer = plugin_answers.ask(
+        plugin_answers.NUDGES,
+        lambda: ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)),
+    )
+    if onset:
+        return replace(decision, nudge=answer == "nudge")
+    if answer == "nudge":
+        return Decision("nudge")
+    return Decision("escalate") if answer == "escalate" else NONE
+
+
 def reset_detected(
     reader: Reader, now: datetime, cfg: WatchdogConfig, first_tick: bool = False
 ) -> bool:
@@ -1282,6 +1301,9 @@ def _tick(
 
     nudging = nudge_switch.intervening_projects(tx)
     observe_only = replace(cfg, mode="observe")
+    plugins_turn = plugin_answers.decides(plugin_answers.NUDGES)
+    if plugins_turn and sink is None:
+        sink = []  # the plugin is asked from the same values a shadow collects; nobody reads this
     # CL-76: what one lead is told in this tick is one message, so the nudges and the attention
     # notices are collected per lead here and applied after the loop.
     # Keyed by (lead, project): the send-time checks and the `watchdog_nudge` switch are the owner
@@ -1407,6 +1429,8 @@ def _tick(
             # W9: the picture may predate the restart. Continuity is kept and a resolution is
             # applied, but nothing opens and nothing is sent while the restart holds it.
             continue
+        if plugins_turn and gate is not None:
+            decision = _plugins_step(t, facts, decision, gate)
         episode = 0 if w is None else int(w["episode"])
         ctx = _Ctx(tx, t, w, group, episode, activity[ticket_id], now, cfg)
         if decision.action == "resume" and decision.resolution is not None:
@@ -1563,6 +1587,9 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 # The two levels have independent cutoffs and eligibility. The extra row
 # records overflow without counting an excluded ticket towards either limit.
 MAX_EARLY = 200
+# Bound comparison work inside the writer even if every candidate is parked.
+# An incomplete scan is always recorded as lost and cannot qualify a switch.
+_MAX_EARLY_PAGES = 4
 # Filter already notified tickets by their exact episode and recipient before
 # ordering. They can otherwise fill many pages after a threshold change.
 _EARLY_AGENT = """NOT EXISTS (
@@ -1600,7 +1627,7 @@ def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list
     bound = _EARLY_FIRST
     bindings = {**params, "page_size": most}
     eligible: list[sqlite3.Row] = []
-    while True:
+    for _ in range(_MAX_EARLY_PAGES):
         rows = tx.query(page.replace("{BOUND}", bound), bindings)
         for row in rows:
             if row["eligible"]:
@@ -1612,6 +1639,11 @@ def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list
         # The last raw row advances the cursor even if every row was excluded.
         bindings.update(since=rows[-1]["since"], after_id=rows[-1]["id"])
         bound = _EARLY_NEXT
+    raise _IncompleteEarlyScanError
+
+
+class _IncompleteEarlyScanError(Exception):
+    """Comparison budget exhausted before the last candidate."""
 
 
 def planned_pass(
@@ -1688,6 +1720,8 @@ def planned_pass(
             if sink is not None:
                 late_rows.append(member)
             late.append(r)
+    if plugin_answers.decides(plugin_answers.NUDGES):
+        return _planned_by_plugin(tx, now=now, cfg=cfg, by_agent=by_agent, late=late, lead=lead)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
     # read BEFORE this pass writes its own notices; nothing at all without a shadow
     windows = None if sink is None else _shadow_windows(tx, sink)
@@ -1720,6 +1754,52 @@ def planned_pass(
     if sink is not None and late_rows:
         _shadow_grouping(sink, now, "planned_coordinator", lead, late_rows, [(lead, late)])
     return made_agent, made_late
+
+
+def _planned_by_plugin(
+    tx: Tx,
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    by_agent: dict[str, list[sqlite3.Row]],
+    late: list[sqlite3.Row],
+    lead: str,
+) -> tuple[int, int]:
+    """CL-859: the notices of this pass once the plugin decides. Core found the tickets that are
+    due and can be told; the plugin picks those that are said now (the window and the one notice
+    per recipient are its rules). Only a ticket core offered can be picked. No answer, or a
+    history that cannot be read: no notice, and the tickets stay due."""
+    windows = _shadow_windows(tx, [])
+    if windows is None or not (by_agent or late):
+        return 0, 0
+    groups = [("agent", PLANNED_AGENT_CODE, who, rows) for who, rows in sorted(by_agent.items())]
+    if late:
+        groups.append(("coordinator", PLANNED_COORDINATOR_CODE, lead, late))
+
+    def question() -> ShadowPlanned:
+        rows: dict[str, list[tuple[str, str, str]]] = {"agent": [], "coordinator": []}
+        for level, _, who, items in groups:
+            stored = _resolved(tx, who)
+            rows[level] += [(str(r["key"]), str(r["since"]), stored) for r in items]
+        return ShadowPlanned(
+            now=now,
+            agent_min=cfg.planned_agent_min,
+            coordinator_min=cfg.planned_coordinator_min,
+            window_min=cfg.planned_window_min,
+            agent=tuple(rows["agent"]),
+            coordinator=tuple(rows["coordinator"]),
+            windows=windows,
+            made=frozenset(),
+        )
+
+    answer = plugin_answers.ask(plugin_answers.NUDGES, question)
+    picked = answer if isinstance(answer, frozenset) else frozenset()
+    made = {"agent": 0, "coordinator": 0}
+    for level, code, who, items in groups:
+        said = [r for r in items if (str(r["key"]), level) in picked]
+        if said:
+            made[level] += _planned_notice(tx, now, who, code, level, said)
+    return made["agent"], made["coordinator"]
 
 
 @dataclass(frozen=True)
@@ -1839,6 +1919,8 @@ def _shadow_planned(
         sink.append(base)
         if over:  # more than the cap: the comparison is incomplete, so the boot is not clean
             sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
+    except _IncompleteEarlyScanError:
+        sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
     except Exception:  # noqa: BLE001 - counted, never raised
         sink.append(ShadowLost("on_planned_scan", "planned"))
 

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
 import { featureStateKeys } from "./keys";
 import type { PluginApi } from "../plugins/sdk";
-import type { PluginDecisionOut, PluginDecisionRequest, PluginReviewOut, PluginReviewsResponse } from "./types";
+import type { PluginDecisionOut, PluginDecisionRequest, PluginRemovalRequest, PluginReviewOut, PluginReviewsResponse } from "./types";
 import type { PluginOut, PluginsResponse, PluginSwitchRequest } from "../plugins/types";
 
 const secretPath = (id: string, name: string) => `/api/plugins/${id}/secrets/${name}`;
@@ -60,6 +60,18 @@ export function useRemoveSecret(id: string, name: string) {
     gcTime: 0,
     mutationFn: () => api.del<PluginOut>(secretPath(id, name)),
     onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.all }),
+  });
+}
+
+/** CL-859: a human admin removes a built-in plugin for the whole installation, or restores it; the revision is the one seen. */
+export function useSetBuiltinRemoved() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: PluginRemovalRequest & { id: string }) => api.put<PluginsResponse["builtins"][number]>(`/api/builtin-plugins/${id}/removal`, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: featureStateKeys.all });
+      return qc.invalidateQueries({ queryKey: pluginKeys.all });
+    },
   });
 }
 

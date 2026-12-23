@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.plugins import bundled
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import discover_plugins
+from crewhub_loops.plugins.loader import discover_plugins, leave_out
 from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for
 from test_plugins import ADMIN
@@ -148,6 +148,9 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
             "reason": "register_failed",
             "removedBy": "",
             "removedAt": "",
+            "removable": True,
+            "revision": 0,
+            "pending": None,
         }
     ]
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
@@ -272,8 +275,9 @@ def test_a_package_holding_a_cache_file_is_not_genuine(tmp_path, monkeypatch):
     assert [m.id for _, m in discover_plugins(program)] == ["release-report"]
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "plugin.cpython-313.pyc").write_bytes(b"stale")
-    with pytest.raises(PluginError, match="release-report"):
-        discover_plugins(program)  # not genuine: judged as any plugin (a reserved id)
+    found = discover_plugins(program)  # not genuine: left out, as any plugin with a reserved id
+    assert [(p.id, p.reason) for p in leave_out(found, ())] == [("release-report", "reserved_id")]
+    assert not found
 
 
 def test_a_sibling_module_runs_from_source_and_writes_no_bytecode(tmp_path, monkeypatch):

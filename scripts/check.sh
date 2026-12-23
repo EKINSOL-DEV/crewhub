@@ -120,6 +120,8 @@ gen_design_mirror|design: design/{tokens,kit}.css are byte-identical to apps/web
 gen_schemas|schemas: docs/host-report.schema.json, docs/team.schema.json and docs/team-inputs.schema.json are what the models give
 gen_plugin_docs|plugin docs: docs/plugin-api/ is what the hook API and the manifest model give, and holds only public text
 GENERATORS
+# A built-in plugin whose files changed without its hash is left out or stops the start. Many tests then turn red; this line names the cause.
+run "built-in plugins: plugins/bundled.json holds the hash of every package as it is now (scripts/bundled_inventory.py --check)" bash -c "cd $API && $UV run python ../../scripts/bundled_inventory.py --check"
 # CL-864 G3: the plugin API keeps the owner's promise (CL-852 Q1): additions only within one major version, a removal only after a
 # deprecation that shipped in a full release; compared with the committed baseline of the last release (docs/plugin-api/released/).
 # It runs only when the plugin docs step above passed (its patterns and ledger cleared every published text of the folder) and the record

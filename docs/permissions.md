@@ -196,6 +196,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `project.create_archive` | - | Y | - | - | - | - | - | - | C | - | - | installation | existing | Create, archive and restore a project (a human admin or a verified delegation) |
 | `project.create_setup` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Install the type's draft rules or start a project from a repo while creating it (a human admin (api/routers/projects.py:205-217)) |
 | `plugin.secrets` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Set or remove a plugin's declared secret (a human admin, audited without the value (api/routers/plugins.py:121,135)) |
+| `plugin.remove` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Remove a built-in plugin from this installation, or restore it (a human admin's own session, audited (domain/builtin_plugins.py)) |
 | `settings.global_feature` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Switch a global feature (the owner only) |
 | `settings.templates` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Ticket templates and project types (a human admin) |
 | `settings.users` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Create and change ordinary people (not admins) (a human admin (domain/user_access.py:38,65-78)) |
@@ -205,8 +206,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) (the owner's own session) |
 | `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
 | `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | planned | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
-| `intake.read_own` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Read one's own Intake requests and their public conversation (CL-853 §2.6: the requester's own requests only) |
-| `intake.reply` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Reply in one's own Intake request's public conversation (CL-853 §2.6: the requester's own requests only) |
+| `intake.read_own` | O | O | - | - | - | - | - | - | - | - | O | project | planned | Read one's own Intake requests and their public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
+| `intake.reply` | O | O | - | - | - | - | - | - | - | - | O | project | by_roles | Reply in one's own Intake request's public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
 | `intake.answer` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Answer a clarification question on one's own Intake request (CL-853 §2.6: a question addressed to the requester) |
 | `intake.classify` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Record or change a request's classification (CL-853 §2.6: the current designated lead, a named request, a restricted triage run) |
 | `intake.lead_delivery` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Deliver a request to the designated lead for triage (CL-853 §2.6: to the current designated lead, bound to the request and a restricted run) |

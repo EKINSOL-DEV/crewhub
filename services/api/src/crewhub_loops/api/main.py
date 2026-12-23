@@ -80,7 +80,7 @@ from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
 from crewhub_loops.watchdog.scheduled_setup import make_decider
-from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow
+from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow, wire_builtins
 
 logger = logging.getLogger(__name__)
 
@@ -381,8 +381,11 @@ def create_app(
         state.services["watchdog_shadow"] = shadow
         decider = make_decider(state, settings)  # CL-861: None while core judges alone
         state.services["scheduled_decider"] = decider
+        # CL-859: a plugin that decides, and the report comparison; None while all are off
+        builtins = wire_builtins(state, settings)
+        state.services["report_input"] = None if builtins is None else builtins.report_input
         # the stall watchdog (CL-27)
-        watchdog = Watchdog(state.db, state.bus, settings, shadow, decider)
+        watchdog = Watchdog(state.db, state.bus, settings, shadow, decider, builtins)
         state.services["watchdog"] = watchdog
         watchdog.start()
         # CL-315: the would-refuse record's own worker and file, owned by the lifespan

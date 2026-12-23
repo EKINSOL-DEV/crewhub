@@ -214,6 +214,8 @@ GET	/api/automations/drafts	guard	api.routers.automations.refuse_admin_key, auth
 GET	/api/automations/schema	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/board/{slug}	guard	api.routers.tickets.list_filter, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/board/{slug}	viewer-read	-	all
+PUT	/api/builtin-plugins/{plugin_id}/removal	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/builtin-plugins/{plugin_id}/removal	write-boundary	person-only	all
 GET	/api/capacity	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all
 GET	/api/claude-accounts	admin-scope	-	all
 GET	/api/claude-accounts	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all

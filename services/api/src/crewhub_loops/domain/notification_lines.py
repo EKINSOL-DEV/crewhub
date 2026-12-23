@@ -13,7 +13,13 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from crewhub_loops.domain import delivery_wait, late_deliveries, nudge_text, shadow_tap
+from crewhub_loops.domain import (
+    delivery_wait,
+    late_deliveries,
+    nudge_text,
+    plugin_answers,
+    shadow_tap,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deliveries import one_line
 from crewhub_loops.domain.shadow_tap import ShadowCompose
@@ -196,14 +202,32 @@ def _compose_of(
     )
 
 
+def _seen() -> dict[str, Any] | None:
+    """What a line function notes for whoever is asked about the line; None: nobody is asked."""
+    asked = shadow_tap.armed() or plugin_answers.decides(plugin_answers.NUDGES)
+    return {} if asked else None
+
+
+def _said(
+    kind: str, row: Mapping[str, Any], now: datetime, out: str | None, seen: dict[str, Any] | None
+) -> str | None:
+    """Core's line `out`, or the plugin's once it decides (CL-859). No answer: no line."""
+    if seen is None:
+        return out
+    if shadow_tap.armed():
+        shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
+    if not plugin_answers.decides(plugin_answers.NUDGES):
+        return out
+    answer = plugin_answers.ask(
+        plugin_answers.NUDGES, lambda: _compose_of(kind, row, now, out, seen)
+    )
+    return answer if isinstance(answer, str) else None
+
+
 def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
-    seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
+    seen = _seen()
     out = _attention_text(reader, row, now, seen)
-    if seen is not None:
-        shadow_tap.offer(
-            lambda: _compose_of("attention", row, now, out, seen), "compose_nudge", "attention"
-        )
-    return out
+    return _said("attention", row, now, out, seen)
 
 
 def _attention_text(
@@ -230,13 +254,9 @@ def _attention_text(
 
 
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
-    seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
+    seen = _seen()
     out = _unanswered_text(reader, row, now, seen)
-    if seen is not None:
-        shadow_tap.offer(
-            lambda: _compose_of("unanswered", row, now, out, seen), "compose_nudge", "unanswered"
-        )
-    return out
+    return _said("unanswered", row, now, out, seen)
 
 
 def _unanswered_text(
@@ -289,13 +309,9 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     """`uncertain`/`unroutable` alert of a watchdog nudge's own delivery (the existing path told
     the coordinator already; the line now says lane, ticket and quiet time, amendment 3a). Same
     numbers as the escalation line, from the nudge event."""
-    seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
+    seen = _seen()
     out = _nudge_alert_text(reader, row, now, seen)
-    if seen is not None:
-        shadow_tap.offer(
-            lambda: _compose_of("alert", row, now, out, seen), "compose_nudge", "alert"
-        )
-    return out
+    return _said("alert", row, now, out, seen)
 
 
 def _nudge_alert_text(
@@ -338,12 +354,10 @@ def _nudge_alert_text(
 
 
 def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
-    seen: dict[str, Any] | None = {} if shadow_tap.armed() else None
+    seen = _seen()
     out = _planned_text(reader, row, seen)
-    if seen is not None:
-        kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
-        shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
-    return out
+    kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
+    return _said(kind, row, now, out, seen)
 
 
 def _planned_text(

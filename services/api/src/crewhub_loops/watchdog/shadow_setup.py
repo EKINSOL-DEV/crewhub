@@ -1,5 +1,5 @@
 """CL-859 W3e-2a: where the shadow of `watchdog-nudge` is made and ended (the lifespan calls these
-two, nowhere else).
+three, nowhere else).
 
 `make_shadow` reads the kill switch ONCE: `Settings.watchdog_shadow` is `off` by default and then
 nothing is built, started or collected (the tick gets no sink). With it on, the built-in is asked
@@ -18,8 +18,9 @@ from datetime import datetime
 from typing import Any, Final
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import reports, shadow_tap
+from crewhub_loops.domain import plugin_answers, reports, shadow_tap
 from crewhub_loops.domain import shadow_evidence as ev
+from crewhub_loops.domain.delivery_text import one_line
 from crewhub_loops.domain.feature_enablement import ReaderContext
 from crewhub_loops.domain.report_input import ReportInput, ReportSample
 from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
@@ -49,7 +50,7 @@ from crewhub_loops.timeutil import parse_iso, to_iso
 log = logging.getLogger(__name__)
 # what the two wiring modules (the lifespan and the runner) may take from here: nothing that holds
 # the dispatcher or its key. `test_watchdog_shadow.py` pins who imports this module and what for.
-__all__ = ["end_shadow", "items_of", "make_shadow"]
+__all__ = ["end_shadow", "items_of", "make_shadow", "wire_builtins"]
 
 # where the loader keeps the dispatcher (`hook_load.HOOKS_SERVICE_KEY`; a test pins they agree)
 SERVICE_KEY = "hooks"
@@ -353,6 +354,9 @@ class _ReportComparison:
 def make_shadow(state: Any, settings: Settings) -> Shadow | None:
     """The started shadow, or None: the switch is off, the dispatcher or its graph is not there."""
     if settings.watchdog_shadow != "on":
+        return None
+    if settings.builtin_nudges_decide == "on":
+        log.warning("watchdog shadow: off, the plugin decides itself: nothing to compare with")
         return None
     dispatcher = state.services.get(SERVICE_KEY)
     graph = getattr(dispatcher, "enablement_graph", None)
@@ -748,3 +752,146 @@ def tap_sink(shadow: Shadow, cfg: WatchdogConfig) -> Callable[[object], None]:
             shadow.submit([one])
 
     return hand
+
+
+# ---- CL-859: a built-in plugin that decides, and the start of the report comparison -------------
+
+_LINE_LIMIT = 4_000  # characters of one line core types or shows, whoever made it
+
+
+def _one_message(answer: v.Composition, raw: ShadowCompose) -> str | None:
+    """The one line of a composition: exactly one message, to the recipient core named, in one
+    plain line. Anything else is no answer."""
+    if len(answer.groups) != 1:
+        return None
+    (group,) = answer.groups
+    text = group.text
+    usable = (
+        type(group) is v.ComposedGroup
+        and group.recipient == raw.recipient
+        and type(text) is str
+        and 0 < len(text) <= _LINE_LIMIT
+        and one_line(text) == text
+    )
+    return text if usable else None
+
+
+def _in_cores_words(question: object, answer: object) -> object | None:
+    """The answer as the plain value the caller in `domain/` waits for. The dispatcher checked its
+    class; None: core cannot use it."""
+    if isinstance(question, reports.Publication) and type(answer) is v.ReleaseReportComposition:
+        answer.__post_init__()
+        return plugin_answers.ReportText(
+            title=answer.title,
+            summary=answer.summary,
+            lines=answer.lines,
+            bullets=answer.bullets,
+            keys_only=answer.keys_only,
+        )
+    if isinstance(question, ShadowDelivery):
+        return True if type(answer) is v.Allow else None
+    if isinstance(question, ShadowCompose) and type(answer) is v.Composition:
+        return _one_message(answer, question)
+    if isinstance(question, ShadowPlanned) and type(answer) is v.Eligibility:
+        return frozenset((i.ticket_key, i.level) for i in answer.items)
+    if isinstance(question, ShadowRaw) and type(answer) is v.Intervene:
+        return answer.kind if answer.kind in ("nudge", "escalate") else None
+    return None
+
+
+def _decider(state: Any, cfg: WatchdogConfig) -> Callable[[object], object | None]:
+    """Ask the plugin a question of `domain/`, on a reader of its own: the answer is a value and
+    nothing the plugin can do writes."""
+
+    def ask(raw: object) -> object | None:
+        question: Item | ReportSample
+        if isinstance(raw, reports.Publication):
+            question = ReportSample(
+                project_id=raw.project_id,
+                label=raw.label,
+                day=raw.day,
+                count=raw.count,
+                members=raw.members,
+                keys_only=False,
+                saved=("", "", "", ""),
+            )
+        elif isinstance(raw, ShadowRaw | ShadowPlanned | ShadowCompose | ShadowDelivery):
+            question = to_item(raw, cfg)
+        else:
+            return None
+        dispatcher = state.services.get(SERVICE_KEY)
+        if not isinstance(dispatcher, Dispatcher) or dispatcher.enablement_graph is None:
+            return None
+        with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
+            answer = _ask(session, question)
+        return _in_cores_words(raw, answer.value) if answer.status == "ok" else None
+
+    return ask
+
+
+class Builtins:
+    """What the lifespan holds of this: the input of the report comparison (None: not compared),
+    a `tick` for the watchdog's round, and `close`. It holds no way to reach a plugin."""
+
+    def __init__(self, state: Any, settings: Settings) -> None:
+        self.report_input: ReportInput | None = None
+        self._comparison: _ReportComparison | None = None
+        self._closed = self._finished = False
+        by_plugin = {
+            plugin_answers.NUDGES: settings.builtin_nudges_decide,
+            plugin_answers.REPORTS: settings.builtin_report_decides,
+        }
+        self.decide = frozenset(feature for feature, how in by_plugin.items() if how == "on")
+        if self.decide:
+            ask = _decider(state, WatchdogConfig.from_settings(settings))
+            plugin_answers.arm(self.decide, lambda raw: None if self._closed else ask(raw), self)
+            log.info("built-in plugins that decide: %s", ", ".join(sorted(self.decide)))
+        if settings.builtin_report_shadow == "on":
+            self._compare_reports(state)
+
+    def _compare_reports(self, state: Any) -> None:
+        if _REPORT in self.decide:
+            log.warning("report comparison: off, the plugin decides itself: nothing to compare")
+            return
+        try:
+            source = ReportInput(state.db)
+            self._comparison = _ReportComparison(state, source)
+            self.report_input = source
+        except Exception as exc:  # noqa: BLE001 - a comparison never stops a start
+            log.warning("report comparison: off, it could not start (%s)", type(exc).__name__)
+
+    def tick(self) -> None:
+        """Compare the reports saved since the last round. Never raises."""
+        if self._comparison is None:
+            return
+        try:
+            self._comparison.drain()
+        except Exception as exc:  # noqa: BLE001 - never worth a tick
+            log.warning("report comparison: a round failed (%s)", type(exc).__name__)
+
+    def close(self, *, stopped: bool, deadline: float) -> None:
+        """With the watchdog's own stop, once or more. `stopped`: its threads have ended. If one
+        still runs, the features stay handed over with no answer, so that core's own rules cannot
+        take a last turn."""
+        self._closed = True
+        if stopped:
+            plugin_answers.disarm(self)
+        if self._comparison is None or self._finished:
+            return
+        self._finished = stopped  # a later call can still finish what a running thread held up
+        try:
+            clean = stopped and self._comparison.finish(deadline=deadline)
+        except Exception:  # noqa: BLE001 - the shutdown goes on
+            clean = False
+        log.info("report comparison: stopped%s", "" if clean else ", this run does not count")
+
+
+def wire_builtins(state: Any, settings: Settings) -> Builtins | None:
+    """What the settings switch on, or None: all of them are off by default and then nothing is
+    made, armed or collected."""
+    switches = (
+        settings.builtin_nudges_decide,
+        settings.builtin_report_decides,
+        settings.builtin_report_shadow,
+    )
+    return Builtins(state, settings) if "on" in switches else None

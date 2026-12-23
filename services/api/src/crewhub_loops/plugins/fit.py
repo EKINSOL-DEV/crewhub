@@ -4,8 +4,9 @@ An update must not stop a server over a plugin of somebody else that was fine be
 is left out, and the server starts, for four reasons only: its id is one the server now
 uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server, or
 its SDK is not one this server speaks. A plugin that needs a left-out plugin is left out with it,
-with the chain in the reason. Everything else stops the start as before: a plugin this program ships
-(`SHIPPED_PLUGINS`) that does not fit, a changed built-in outside `NOT_OURS_IS_LEFT_OUT`, an invalid
+with the chain in the reason. A changed or damaged package of `NOT_OURS_IS_LEFT_OUT` is left out
+too. Everything else stops the start as before: a genuine plugin of this program
+(`SHIPPED_PLUGINS`) that does not fit, a changed one outside `NOT_OURS_IS_LEFT_OUT`, an invalid
 `plugin.json`, two installed plugins that overlap, a failing import, `register` or migration.
 
 Decided before any plugin migrates or is imported: a left-out plugin runs no code and no migration,
@@ -79,10 +80,20 @@ class LeftOut:
     chain: tuple[str, ...] = ()
 
 
-# A folder with one of these names that is not our genuine package (`plugins/bundled.py`) is left
-# out and the server starts, in any plugins folder. Our genuine package that does not fit stops it.
+# Our genuine package (`plugins/bundled.py`) that does not FIT this server stops the start: that is
+# our own mistake. A folder with one of these names that is not that package is left out and the
+# server starts, in any plugins folder: somebody else's plugin, and ours when it was changed or
+# damaged. Where such a package decides, new work waits and the Features table says so.
 NOT_OURS_IS_LEFT_OUT = frozenset(
-    {"automations", "deploy", "milestones", "releases", "scheduled-tasks"}
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
 )
 
 
@@ -91,9 +102,12 @@ def refuse_reserved(ids: Iterable[str]) -> None:
     plugin's: two entries of one scope would share it. Nor is the name of a plugin of our own."""
     taken = refuse_reserved_ids(list(ids))
     if taken is not None:
+        # ours, changed or damaged: a new name is no way out for that one
+        ours = "if this folder came with crewhub, put back the folder of this version; if not, "
         raise PluginError(
             f"plugin {taken}: its id is one crewhub uses itself, for a feature, a setting"
-            f" or a plugin of its own: {_rename(taken)}, not to a name that begins with"
+            f" or a plugin of its own: {ours if taken in NOT_OURS_IS_LEFT_OUT else ''}"
+            f"{_rename(taken)}, not to a name that begins with"
             f" {taken}- when it has tables here{_NEW_NAME}",
             reason="reserved_id",
             plugin=taken,

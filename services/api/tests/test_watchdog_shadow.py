@@ -1865,7 +1865,11 @@ def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_func
 
     root = SRC.parents[3]  # the repository
     wanted = {
-        "services/api/src/crewhub_loops/api/main.py": {"end_shadow", "make_shadow"},
+        "services/api/src/crewhub_loops/api/main.py": {
+            "end_shadow",
+            "make_shadow",
+            "wire_builtins",
+        },
         "services/api/src/crewhub_loops/watchdog/runner.py": {"items_of"},
     }
     seen: dict[str, set[str]] = {}
@@ -1897,7 +1901,7 @@ def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_func
     assert scanned > 100  # the scan really read the tree (server, plugins and clients)
     assert stray == []
     assert seen == wanted
-    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow"}
+    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow", "wire_builtins"}
 
 
 def test_the_evaluator_reaches_the_dispatcher_only_through_run_targeted_for_each_hook():

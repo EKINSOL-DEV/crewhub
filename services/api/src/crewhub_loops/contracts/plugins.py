@@ -9,13 +9,15 @@ tables, named
 secrets, declared hosts) are rules the loader checks, not a wall."""
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
     SecretStr,
+    StrictBool,
+    StrictInt,
     StringConstraints,
     model_validator,
 )
@@ -163,13 +165,33 @@ class PluginOut(Response):
 
 class BuiltinOut(Response):
     """CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed
-    in its own import or `register(ctx)`; `reason` is the loader's fixed word for the step)."""
+    in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package;
+    `reason` is then the loader's fixed word, and the admin's own words for `removed`)."""
 
     id: str
-    state: Literal["ok", "removed", "unavailable"]
+    state: Literal["ok", "removed", "unavailable", "left_out"]
     reason: str = ""
     removed_by: str = ""
     removed_at: str = ""
+    removable: bool = False
+    revision: int = 0  # of its last removal: what a removal or restore sends back
+    # recorded, and waiting for the next start of the server
+    pending: Literal["removal", "restore"] | None = None
+
+
+class PluginRemovalRequest(Request):
+    """CL-859: remove a built-in plugin for the whole installation, or restore it."""
+
+    removed: StrictBool
+    reason: str = Field(default="", max_length=300)  # required for a removal
+    revision: Annotated[StrictInt, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _a_removal_says_why(self) -> Self:
+        self.reason = self.reason.strip()
+        if self.removed != bool(self.reason):
+            raise ValueError("a removal says why, a restore has no reason")
+        return self
 
 
 # CL-915: the loader's word for why it left a plugin out (`plugins/fit.py`)

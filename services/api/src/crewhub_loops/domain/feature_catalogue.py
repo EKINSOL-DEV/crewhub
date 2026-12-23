@@ -30,10 +30,12 @@ from crewhub_loops.contracts.feature_catalogue import (
     CatalogueSystem,
     FeatureCompatibility,
     FeatureMeta,
+    FeatureRemovedOut,
 )
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest
-from crewhub_loops.domain import features, lifecycle
+from crewhub_loops.domain import features, lifecycle, plugin_answers
 from crewhub_loops.domain.agent_access import is_human_admin
+from crewhub_loops.domain.builtin_plugins import builtins
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
     AUTOMATIONS_ID,
@@ -419,17 +421,31 @@ def project_catalogue(
         for e in adapter(reader, registry, project_id, view, store)
     ]
     archived = _archived(reader, project_id)
+    known = builtins(reader, registry)
+    gone = {
+        b.id: FeatureRemovedOut(reason=b.reason, removed_by=b.removed_by, removed_at=b.removed_at)
+        for b in known.values()
+        if b.state == "removed" and b.removed_by
+    }
+    waiting = {  # its plugin decides, and is not there to be asked
+        i
+        for i in plugin_answers.FEATURES
+        if plugin_answers.decides(i) and (i not in known or known[i].state != "ok")
+    }
     stops = _Stops(
         archived=archived,
-        unavailable_packages=lifecycle.unavailable_features({"plugins": registry}) | view.undecided,
+        removed=plugin_answers.FEATURES & gone.keys(),
+        unavailable_packages=lifecycle.unavailable_features({"plugins": registry})
+        | view.undecided
+        | waiting,
         scheduled_paused=features.scheduled_tasks_paused(reader),
         dispatch_open=dispatch_is_open(reader),
         watchdog_mode=view.watchdog_mode,
     )
     left = {p.id: p.reason for p in registry.left_out}
     rows = [
-        e.model_copy(update={"left_out": left[e.id]})
-        if e.kind == "switch" and e.system != "plugins" and e.id in left
+        e.model_copy(update={"left_out": left.get(e.id), "removed": gone.get(e.id)})
+        if e.kind == "switch" and e.system != "plugins" and (e.id in left or e.id in gone)
         else e
         for e in _with_reasons(rows, stops)
     ]
@@ -454,6 +470,7 @@ class _Stops:
     the feature's own code reads it."""
 
     archived: bool
+    removed: frozenset[str]  # `builtin_plugins.set_removed`: it sends and writes nothing
     unavailable_packages: frozenset[str]  # `lifecycle.unavailable`: new work is refused
     scheduled_paused: bool  # `features.scheduled_tasks_paused`: the operator's brake or the owner's
     dispatch_open: bool  # `Tx.dispatch_open` (`dispatch_is_open`): scheduled runs and nudges
@@ -465,6 +482,8 @@ def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
     own code already reads."""
     if stops.archived:
         return "project_archived"
+    if e.id in stops.removed:
+        return "plugin_removed"
     if e.id == SCHEDULED_TASKS_ID:
         # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
         # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them

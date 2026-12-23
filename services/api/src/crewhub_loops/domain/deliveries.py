@@ -33,6 +33,7 @@ from crewhub_loops.domain import (
     identity_migration,
     lane_marks,
     needs_login,
+    plugin_answers,
     shadow_tap,
 )
 from crewhub_loops.domain.common import (
@@ -517,6 +518,17 @@ def nudging_allowed(
     # a project that switched it off is core's own refusal: the built-in is not asked
     if allowed and shadow_tap.armed():
         _shadow_delivery(reader, ticket_id, reason, mode, True)
+    if allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859: anything but yes is no
+
+        def question() -> ShadowDelivery:
+            found = reader.query_one(
+                "SELECT key, project_id FROM tickets WHERE id = ?", (ticket_id,)
+            )
+            assert found is not None
+            key, project_id = str(found["key"]), str(found["project_id"])
+            return ShadowDelivery(reason, key, project_id, utcnow(), "nudge", True)
+
+        return plugin_answers.ask(plugin_answers.NUDGES, question) is True
     return allowed
 
 

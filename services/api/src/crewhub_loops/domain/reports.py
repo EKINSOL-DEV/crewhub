@@ -29,7 +29,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, report_input
+from crewhub_loops.domain import audit, plugin_answers, report_input
 from crewhub_loops.domain.agent_validation import key_like, redact_key_like
 from crewhub_loops.domain.comments import mentioned_parties, thread_root
 from crewhub_loops.domain.common import (
@@ -158,12 +158,14 @@ def list_reports(
     if after is not None:
         if type(after[0]) is not int or not 0 <= after[0] <= 2**63 - 1:  # noqa: E721
             raise ApiError("validation_error", "Invalid cursor")
-        where.append("r.rowid < ?")
+        where.append(
+            "(r.created_at, r.rowid) < (SELECT created_at, rowid FROM reports WHERE rowid = ?)"
+        )
         params.append(after[0])
     rows = reader.query(
         "SELECT r.*, r.rowid AS n, p.slug AS project_slug FROM reports r"  # noqa: S608
         f" JOIN projects p ON p.id = r.project_id WHERE {' AND '.join(where)}"
-        " ORDER BY r.rowid DESC LIMIT ?",
+        " ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
         (*params, limit + 1),
     )
     page = rows[:limit]
@@ -248,12 +250,15 @@ def create_report_in_tx(
     source_ref: str | None = None,
     extra: Hook | None = None,
     payload_extra: dict[str, Any] | None = None,
+    recovered_publication: str | None = None,
 ) -> sqlite3.Row:
     """The ONE way a report is made, in the caller's transaction (an automation applies it inside
     the event's). `extra` binds the attachments with the new row; `payload_extra` is added to the
     event (an automation says which one made it)."""
     if source not in SOURCES:
         raise ApiError("validation_error", "Unknown source", {"field": "source"})
+    if recovered_publication is not None and (source != "release" or actor_id != SYSTEM):
+        raise ApiError("validation_error", "Only a release report can be recovered")
     project = get_project(tx, slug)
     require_active_project(tx, str(project["id"]))
     clean_title, clean_summary = validate(title, summary)
@@ -266,7 +271,7 @@ def create_report_in_tx(
         cap = AGENT_REPORTS_PER_DAY if agent else SYSTEM_REPORTS_PER_DAY
         made = tx.query_one(
             "SELECT count(*) AS n FROM reports WHERE project_id = ? AND author_id = ?"
-            " AND created_at >= ?",
+            " AND COALESCE(recovered_at, created_at) >= ?",
             (project["id"], actor_id, since),
         )
         if made is not None and int(made["n"]) >= cap:
@@ -285,7 +290,8 @@ def create_report_in_tx(
     now = now_iso()
     tx.execute(
         "INSERT INTO reports (id, project_id, number, title, summary, body_json, body_text,"
-        " author_id, source, source_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " author_id, source, source_ref, created_at, recovered_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             report_id,
             project["id"],
@@ -297,7 +303,8 @@ def create_report_in_tx(
             actor_id,
             source,
             source_ref,
-            now,
+            recovered_publication or now,
+            now if recovered_publication else None,
         ),
     )
     tx.emit(
@@ -807,25 +814,46 @@ def release_report_after_publish(tx: Tx, release_id: str) -> WrittenReport | Non
 def _clear_retry(tx: Tx, release_id: str) -> None:
     tx.execute(
         "UPDATE releases SET report_retry_label = NULL, report_retry_step = NULL,"
-        " report_retry_at = NULL WHERE id = ?",
+        " report_retry_at = NULL, report_retry_expired_at = NULL WHERE id = ?",
         (release_id,),
     )
 
 
+# Bound unattended delivery. An older publication keeps its original marker, also after a long
+# outage or pause, so that it can be recovered explicitly (`automatic=False`). Nothing in the
+# program does that yet: no route, page or command. The log line and the page say so.
+_AUTO_RETRY_WINDOW = timedelta(days=7)
 _DUE_RELEASE_REPORT = (
-    "SELECT r.id, r.state, r.deleted_at, r.report_retry_at,"
-    " r.report_retry_label, r.report_retry_step,"
+    "SELECT r.id, r.state, r.deleted_at, r.report_retry_at, r.published_at,"
+    " r.report_retry_expired_at, r.report_retry_label, r.report_retry_step,"
     " EXISTS (SELECT 1 FROM reports"
     " WHERE source = 'release' AND source_ref = r.id) AS saved"
     " FROM releases r WHERE r.report_retry_at <= ?"
     " AND r.report_retry_label IS NOT NULL AND r.report_retry_step IS NOT NULL"
+    " AND (? IS NULL OR (r.published_at > ? AND r.report_retry_expired_at IS NULL))"
     " ORDER BY r.report_retry_at, r.id LIMIT 1"
 )
 
 
+def _due(reader: Reader, now: datetime, *, automatic: bool) -> sqlite3.Row | None:
+    cutoff = to_iso(now - _AUTO_RETRY_WINDOW) if automatic else None
+    return reader.query_one(_DUE_RELEASE_REPORT, (to_iso(now), cutoff, cutoff))
+
+
+def _expired(reader: Reader, now: datetime) -> str | None:
+    row = reader.query_one(
+        "SELECT id FROM releases WHERE report_retry_at IS NOT NULL"
+        " AND report_retry_step IS NOT NULL AND report_retry_label IS NOT NULL"
+        " AND published_at <= ? AND report_retry_expired_at IS NULL"
+        " ORDER BY report_retry_at, id LIMIT 1",
+        (to_iso(now - _AUTO_RETRY_WINDOW),),
+    )
+    return str(row["id"]) if row else None
+
+
 def release_report_due(reader: Reader, *, now: datetime) -> bool:
-    """An indexed hint for the ordinary watchdog tick. An idle tick needs no report write."""
-    return reader.query_one(_DUE_RELEASE_REPORT, (to_iso(now),)) is not None
+    """A read-only hint. An expired marker needs one final, durable transition."""
+    return _due(reader, now, automatic=True) is not None or _expired(reader, now) is not None
 
 
 def retry_due_release_report(
@@ -834,6 +862,7 @@ def retry_due_release_report(
     *,
     target: report_input.ReportInput | None = None,
     stopping: Callable[[], bool] = lambda: False,
+    automatic: bool = False,
 ) -> bool:
     """Process at most one record due now. Recheck after acquiring the write lock
     because another writer may have acted or the clock may have moved back.
@@ -846,15 +875,35 @@ def retry_due_release_report(
     and no backoff is begun. The record stays due for the next start.
     """
     due = None
+    expired = None
+
+    def committed() -> None:
+        if expired is not None:
+            with suppress(Exception):
+                logger.warning(
+                    "reports: the report of release %s could not be written within seven days."
+                    " It is given up, and crewhub cannot write it later yet",
+                    expired,
+                )
+        if pending is not None:
+            pending()
+
     try:
         with (
             report_input.pending(db, target) as pending,
-            write_tx(db, bus, after_commit=pending) as tx,
+            write_tx(db, bus, after_commit=committed) as tx,
         ):
             if stopping():
                 return False
             now = utcnow()
-            due = tx.query_one(_DUE_RELEASE_REPORT, (to_iso(now),))
+            if automatic:
+                expired = _expired(tx, now)
+                if expired is not None:
+                    tx.execute(
+                        "UPDATE releases SET report_retry_expired_at = ? WHERE id = ?",
+                        (to_iso(now), expired),
+                    )
+            due = _due(tx, now, automatic=automatic)
             if due is None:
                 return False
             release_id = str(due["id"])
@@ -868,7 +917,13 @@ def retry_due_release_report(
                     (to_iso(now + timedelta(minutes=5)), release_id),
                 )
             else:
-                written = _write_publication(tx, facts)
+                historical = not automatic and (
+                    due["report_retry_expired_at"] is not None
+                    or due["published_at"] <= to_iso(now - _AUTO_RETRY_WINDOW)
+                )
+                written = _write_publication(
+                    tx, facts, recovered_publication=due["published_at"] if historical else None
+                )
                 if pending is not None:
                     pending.capture(written)
             return True
@@ -891,31 +946,56 @@ def _defer_unchanged_retry(db: Database, due: sqlite3.Row) -> None:
     with write_tx(db, None) as tx:
         tx.execute(
             "UPDATE releases SET report_retry_step = ?, report_retry_at = ?"
-            " WHERE id = ? AND state = 'published' AND deleted_at IS NULL"
+            " WHERE id = ? AND state = ? AND deleted_at IS ?"
             " AND report_retry_at = ? AND report_retry_label = ? AND report_retry_step = ?"
-            " AND NOT EXISTS (SELECT 1 FROM reports WHERE source = 'release'"
-            " AND source_ref = releases.id)",
+            " AND (EXISTS (SELECT 1 FROM reports WHERE source = 'release'"
+            " AND source_ref = releases.id)) = ?",
             (
                 *_next_retry(due["report_retry_step"]),
                 due["id"],
+                due["state"],
+                due["deleted_at"],
                 due["report_retry_at"],
                 due["report_retry_label"],
                 due["report_retry_step"],
+                due["saved"],
             ),
         )
 
 
-def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
-    release_id = facts.release_id
-    label, when, count = facts.label, facts.day, facts.count
+def _own_text(facts: Publication) -> plugin_answers.ReportText:
+    label, count = facts.label, facts.count
     tickets = f"{count} ticket{'' if count == 1 else 's'}"
-    lines = [f"Release {label} was published on {when} (UTC) with {tickets}."]
+    lines = [f"Release {label} was published on {facts.day} (UTC) with {tickets}."]
     if count > FACTS_SHOWN:
         lines.append(f"And {count - FACTS_SHOWN} more.")
-    shown = [f"{key} {title}" for key, title in facts.members]
-    keys_only = [key for key, _ in facts.members]
-    for attempt, bullets in enumerate((shown, keys_only)):
-        body, text = facts_body(lines, bullets)
+    return plugin_answers.ReportText(
+        title=f"Release {label}",
+        summary=f"Release {label} published: {tickets}",
+        lines=tuple(lines),
+        bullets=tuple(f"{key} {title}" for key, title in facts.members),
+        keys_only=tuple(key for key, _ in facts.members),
+    )
+
+
+def _report_text(facts: Publication) -> plugin_answers.ReportText | None:
+    """Core's own words, or the plugin's once it decides (CL-859). None: the plugin has no usable
+    answer, so nothing is written now and the report stays due."""
+    if not plugin_answers.decides(plugin_answers.REPORTS):
+        return _own_text(facts)
+    answer = plugin_answers.ask(plugin_answers.REPORTS, lambda: facts)
+    return answer if isinstance(answer, plugin_answers.ReportText) else None
+
+
+def _write_publication(
+    tx: Tx, facts: Publication, *, recovered_publication: str | None = None
+) -> WrittenReport | None:
+    release_id = facts.release_id
+    said = _report_text(facts)
+    cause: BaseException | None = None
+    for attempt, bullets in enumerate(() if said is None else (said.bullets, said.keys_only)):
+        assert said is not None
+        body, text = facts_body(list(said.lines), list(bullets))
         try:
             with tx.savepoint():
                 try:
@@ -923,12 +1003,13 @@ def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
                         tx,
                         facts.project_slug,
                         actor_id=SYSTEM,
-                        title=f"Release {label}",
-                        summary=f"Release {label} published: {tickets}",
+                        title=said.title,
+                        summary=said.summary,
                         body=body,
                         body_text=text,
                         source="release",
                         source_ref=release_id,
+                        recovered_publication=recovered_publication,
                     )
                 except Exception as exc:
                     raise _ReportWriteError from exc
@@ -943,21 +1024,29 @@ def _write_publication(tx: Tx, facts: Publication) -> WrittenReport | None:
                 and cause.detail.get("reason") == "key_like"
             ):
                 continue
-            # Keep the original display label only until a report exists. This is
-            # internal delivery state and does not change the release revision.
-            step, retry_at = _next_retry(facts.retry_step)
-            tx.execute(
-                "UPDATE releases SET report_retry_label = ?, report_retry_step = ?,"
-                " report_retry_at = ? WHERE id = ?",
-                (facts.label, step, retry_at, release_id),
-            )
-            # The report rolled back cleanly. Keep its contents out of the warning and
-            # keep a failing log handler from aborting publication.
-            with suppress(Exception):
-                logger.warning("reports: no report for release %s", release_id)
-        else:
-            if facts.retry_step is not None:
-                _clear_retry(tx, release_id)
-            return facts, saved, attempt == 1
-        break
+            break
+        if facts.retry_step is not None:
+            _clear_retry(tx, release_id)
+        return facts, saved, attempt == 1
+    # Keep the original display label only until a report exists. This is
+    # internal delivery state and does not change the release revision.
+    step, retry_at = _next_retry(facts.retry_step)
+    tx.execute(
+        "UPDATE releases SET report_retry_label = ?, report_retry_step = ?,"
+        " report_retry_at = ? WHERE id = ?",
+        (facts.label, step, retry_at, release_id),
+    )
+    # The report rolled back cleanly. Keep its contents out of the warning and
+    # keep a failing log handler from aborting publication.
+    with suppress(Exception):
+        why = (
+            "plugin"
+            if said is None
+            else "database"
+            if isinstance(cause, sqlite3.Error)
+            else "validation"
+            if isinstance(cause, (ApiError, ValueError))
+            else "internal"
+        )
+        logger.warning("reports: no report for release %s (%s)", release_id, why)
     return None

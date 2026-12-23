@@ -4,10 +4,7 @@ nothing else. In memory: temp files stand in for the program plugins folder, no 
 import json
 from pathlib import Path
 
-import pytest
-
 from crewhub_loops.plugins import bundled
-from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins, leave_out
 
 
@@ -51,20 +48,21 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
     (program / "intake" / "plugin.py").unlink()
     (program / "intake").rmdir()
     assert [m.id for _, m in discover_plugins(program)] == ["release-report", "watchdog-nudge"]
-    # the same id from another folder (CHL_PLUGINS_DIR), or a manifest that differs: refused
+
+    def left_out_of(folder):
+        return [(p.id, p.reason) for p in leave_out(discover_plugins(folder), ())]
+
+    # the same id from another folder (CHL_PLUGINS_DIR), or a manifest that differs: left out
     other = tmp_path / "other"
     make(other, "release-report")
-    with pytest.raises(PluginError, match="release-report"):
-        discover_plugins(other)
-    # an old package with an unchanged manifest (only its code differs) is refused too
+    assert left_out_of(other) == [("release-report", "reserved_id")]
+    # an old package with an unchanged manifest (only its code differs) is left out too
     (program / "watchdog-nudge" / "plugin.py").write_text("# changed")
-    with pytest.raises(PluginError, match="watchdog-nudge"):
-        discover_plugins(program)
+    assert left_out_of(program) == [("watchdog-nudge", "reserved_id")]
     (program / "watchdog-nudge" / "plugin.py").write_text("")
     assert [m.id for _, m in discover_plugins(program)] == ["release-report", "watchdog-nudge"]
     (program / "watchdog-nudge" / "plugin.json").write_text(manifest_text("watchdog-nudge") + " ")
-    with pytest.raises(PluginError, match="watchdog-nudge"):
-        discover_plugins(program)
+    assert left_out_of(program) == [("watchdog-nudge", "reserved_id")]
 
 
 def test_a_malformed_duplicate_or_symlinked_inventory_trusts_nothing(tmp_path, monkeypatch):

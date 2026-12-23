@@ -10,7 +10,7 @@ automation_layouts | not-by-an-agent | person: arranges the automation page
 automation_runs | old-check | server (no action of its own)
 automation_settings | not-by-an-agent | person: a project's automation settings
 automations | proven | actions
-bundled_removals | not-by-an-agent | migration: its rows are read only so far
+bundled_removals | not-by-an-agent | person: an admin removes or restores a built-in plugin
 claude_account_checks | old-check | identity_and_host
 claude_accounts | proven | accounts
 cli_login_codes | proven | accounts

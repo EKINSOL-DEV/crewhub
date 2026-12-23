@@ -27,6 +27,7 @@ CatalogueReason = Literal[
     "dispatch_closed",  # the installation's dispatch gate is closed: no scheduled run, no nudge
     "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
     "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
+    "plugin_removed",  # an admin removed its built-in plugin (CL-859): nothing is sent or written
     "incompatible",
     "package_unavailable",  # its own package is missing or did not start: no new work
     "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
@@ -60,6 +61,14 @@ class FeatureMeta(Response):
     dependencies: list[FeatureDependency]
 
 
+class FeatureRemovedOut(Response):
+    """CL-859: an admin removed the plugin of this built-in feature, and why, in their words."""
+
+    reason: str
+    removed_by: str
+    removed_at: str
+
+
 class CatalogueEntryOut(Response):
     # the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the
     # value is read from
@@ -88,6 +97,7 @@ class CatalogueEntryOut(Response):
     # a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it
     # was left out and nothing of it runs. `reason` says whether the feature itself still works.
     left_out: LeftOutReason | None = None
+    removed: FeatureRemovedOut | None = None  # the same, for one an admin removed
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:
