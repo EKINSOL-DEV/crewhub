@@ -1,6 +1,6 @@
 # The reviewed skill text (CL-273). scripts/check_skills.py (check.sh) fails while this pin and the served files disagree.
 # Update it only deliberately, in the same PR as the text change, after the text was read again.
 version: 11
-skill_md_sha256: bf4577f4e4f3065896052e1c13b6775e5f66dd285ba95c10b8565d081c63fe39
-served_sha256: 1f3d1705e3e09e71358ea16daae47354e236fdfa7f9d1933bfa2d18304fcc675
+skill_md_sha256: 9e8df0aa9ee44e0c2d58421ccd048e325d0ce260c11d03ca72948f394266c001
+served_sha256: aac704139168574168c01000c88f458e6c86a2df9256ac4a215cf113d3e804fe
 reviewed_by: the author of the change, 23 December 2026, which names are promised and what is promised of a row and a person; the rest as reviewed in version 10

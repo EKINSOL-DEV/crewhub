@@ -46,13 +46,14 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 
 - `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
 - `version`: SemVer: `major.minor.patch`, an optional prerelease (`1.3.0-beta.2`) and optional build metadata (`+build.7`). It is shown on Settings > Plugins, read by the catalogue and by the dependency ranges of other plugins, and is yours to bump.
+- `channel` (optional): how mature the plugin is: `experimental`, `alpha`, `beta`, `stable` or `nightly`. Without it: `stable`.
 - `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
 - Set `sdk` to the integer `2`. A missing one stops the start; a plugin for another SDK is left out (`sdk_version`) before any of its code runs. Section 12 describes registration and the hook API.
 - `requires`: `{"hooks": ">=2.1.0 <3.0.0"}`, a compatible range of the server's hook API; an SDK 2 manifest without it stops the start with `hooks_invalid`. A plugin whose range does not include this server's hook API is left out (`hook_version`): the server starts without it.
 - `commands`: the NAMES of the core commands the plugin may ask for, from the core's closed list of three (`comment.create`, `host_task.ask`, `audit.record`; section 12). `audit.record` may be declared but has no `ctx` method yet and is not promised: only `ctx.comment` and `ctx.host_task` can be called. `ctx.comment` needs `comment.create`; `ctx.host_task` needs `host_task.ask` and the task in `hostTasks`, and `hostTasks` and `host_task.ask` go together.
 - `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
 - Omit `secrets`, `hosts` and `installationWide`. They are not promised, and an editor that uses the schema marks them. The server still accepts an empty list; a list with something in it fails validation with `invalid_manifest`.
-- `hostTasks`: the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (`twg.bitbucket.prs`, `git.gh.commits`, `git.gh.prs`, `git.gh.issues`, `git.gh.rate`, `git.gh.search`; `git.clone` is the core's own and cannot be asked for). A plugin can add nothing to that list.
+- `hostTasks` (the names are promised, the answers are not, see section 7b): the NAMES of the fixed tasks the plugin may ask this computer for (section 7b), each on the core's own closed list (`twg.bitbucket.prs`, `git.gh.commits`, `git.gh.prs`, `git.gh.issues`, `git.gh.rate`, `git.gh.search`; `git.clone` is the core's own and cannot be asked for). A plugin can add nothing to that list.
 
 What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; a missing `sdk`, or one that is not a whole number; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4). The loader also rejects a non-empty `secrets`, `hosts` or `installationWide` (`invalid_manifest`), no `requires.hooks` (`hooks_invalid`), a `commands` name outside the closed list, `hostTasks` without `host_task.ask` or the reverse, and a dependency cycle in `requires.features` (`hooks_invalid`).
 
@@ -84,14 +85,16 @@ A plugin of an installation that no longer fits after an update does not stop th
 | `ctx.comment(ref, actor_id=..., text=...)` | adds one comment (plain text) on a ticket through the core's comment function, as `actor_id`; returns the row, of which only `id` is promised. **`actor_id` must be the person of the request** (`principal.id`): the server will check this, and will then refuse any other value. This is the ONLY way to write a comment. Call it OUTSIDE `with ctx.write()`: it opens its own write, and nesting it answers 409. |
 | `ctx.this_machine()` | THIS computer (CL-768: crewhub runs on one device): a `ThisMachine` with its host `id` and `twg_installed` (what its latest report says; None: not known), or None when crewhub cannot ask it (no computer enrolled yet, or the container road, whose local key only reports folders). There is no label and no other computer. |
 | `EnabledProject.folders_host_id` | Retired in CL-768. Reading this property in a route returns `409 conflict`. Use `ctx.this_machine()` to get the working host. SDK 2 has no `usable_machine`, `usable_machine_from`, `usable_machines` or `machine_label` methods. |
-| `ctx.every(seconds, fn)` | runs `fn()` every `seconds` (a whole number, 60 to 86400), called from `register(ctx)`. `fn` is a plain synchronous function with no argument: it runs in a worker thread, one run at a time, started after every plugin loaded and stopped with the app. At most 4 timers per plugin. |
+| `ctx.every(seconds, fn)` | runs `fn()` every `seconds` (a whole number, 60 to 86400), called from `register(ctx)`. `fn` is a plain synchronous function with no argument: it runs in a worker thread, one run at a time, started after every plugin loaded and stopped with the app. At most 4 timers per plugin. **A timer cannot ask a host task**: `fn` has no caller, and `asked_by` must be the person of a request. Ask on a route. The Git plugin does it in a timer with `ctx.user` and `ctx.enabled_by`, which are not promised, so do not copy that. |
+| `ctx.first_repo(project_id)` | a project's first live repository (`owner`, `name`, `default_branch`), or None. "First" is the release target when there is one, else the one highest in the project's list. |
+| `ctx.enabled_projects(limit)` | the live projects this plugin is on for. Use only `id`: `updated_by` is not promised. |
 | `ctx.now()` | the current time, as the server writes it |
 | `ctx.person` | the dependency for the calling person (above). Promised of that person: `id`, `display_name` and `is_admin`. `is_admin` is about the whole installation: it does not say what the person may do in one project |
 | `ctx.hooks` | collects supported hook implementations during registration (section 12) |
 | `ctx.host_task(name, values, host=None, *, asked_by)` | asks THIS computer for one fixed task (section 7b); leave `host` out (this computer's id still works; any other id is `404 not_found` "No such host"). `asked_by` is the route's own principal (`Depends(ctx.person)`), always a person. Returns the task: `id`, `values`, `state`... Like `ctx.comment` and `ctx.host_task_result`, call it OUTSIDE `with ctx.write()` (each opens its own write; nesting answers 409). |
 | `ctx.host_task_result(task_id)` | one of THIS plugin's tasks as it stands now: `state` (open, claimed, answered), `answer` (the word), and with `ok` its `version` and `result`; None for an unknown id or another plugin's. |
 
-**What you can count on.** The names in `docs/plugin-api/` stay as they are through hook API 2.x. The table above adds a few columns and fields, each called promised there. **Everything else can change or go at any time, without notice**, also when this text describes it or a plugin of crewhub uses it. Not promised: every event, every hook but `on_unload`, and `ctx.enabled_by`, `http`, `id`, `manifest`, `secret`, `timers`, `twg_installed` and `user`.
+**What you can count on.** The names in `docs/plugin-api/` stay as they are through hook API 2.x. The table above adds a few columns and fields, each called promised there, and `docs/plugins.md` section 3 lists what some names give (such as `query` of `ctx.read`). **Everything else can change or go at any time, without notice**, also when this text describes it or a plugin of crewhub uses it. Not promised: every event, every hook but `on_unload`, and `ctx.enabled_by`, `http`, `id`, `manifest`, `secret`, `timers`, `twg_installed` and `user`.
 
 Core tables are never written by SQL: the core's own domain functions are the only writers, and `ctx` offers the ones a plugin may use (`comment`). If you need another, ask the lead: it is a change to the core, not to your plugin.
 
@@ -141,7 +144,7 @@ Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with t
 - **A closed list.** The core knows a few tasks by NAME (`plugins/host_tasks.py`, `CORE_TASKS`). A plugin can ask for six: `twg.bitbucket.prs` (the open pull requests of one Bitbucket repository, reduced on this computer), and the five GitHub reads of the git plugin: `git.gh.commits`, `git.gh.prs`, `git.gh.issues`, `git.gh.rate` and `git.gh.search`. `git.clone` is the core's own and no plugin may ask for it. The command that runs a task is built in the CLI's own code and nowhere else. A plugin declares the names it uses in `plugin.json` (`hostTasks`, with `host_task.ask` in `commands` for SDK 2) and can add NOTHING to the list: no command, no path, no argument, no free text. The values of each task are checked by the core's own rule, exactly these keys and no other: `twg.bitbucket.prs` takes `workspace` and `repo` (`[A-Za-z0-9][A-Za-z0-9._-]{0,61}`); `git.gh.commits` takes `owner`, `repo`, `branch` and `page`; `git.gh.prs` and `git.gh.issues` take `owner` and `repo`; `git.gh.search` takes `owner`, `repo` and `key` (a ticket key); `git.gh.rate` takes no value. EVERY value is a string. Each key has its own strict pattern (an owner, a repo and a branch as GitHub spells them, a ticket key, and `page` is the string `"1"` to `"20"` with no leading zero: `"page": 1` is refused); `git.gh.rate` takes an empty dictionary, `{}`. A value that does not fit is refused with `validation_error`.
 - **Ask:** `ctx.host_task(name, values, asked_by=principal)` with the person who triggered the request; `ctx.this_machine()` says first whether crewhub can ask this computer at all. At most ONE unanswered task per plugin, host and task name (tasks of different names can be open at the same time): a second ask of the same task returns the open one WITH ITS values (they may be another project's, so never show them to someone else; say "busy" and try again). A task nobody answered in 2 minutes is closed as `expired`.
 - **The answer comes LATER.** Keep what you show: store the last good answer (and the word of the last answer, whatever it was) in your own tables per project, show it with its age, and let a failed refresh change the word but never take the list away. Read the answer with `ctx.host_task_result(task_id)` on the next request; the screen polls while a task is open.
-- **The words of an answer:** `ok` (with the result), `no_twg`, `not_signed_in`, `timeout`, `too_big`, `failed`, `unknown_task`, `bad_values`, and the server's own `expired`. Give each a plain sentence for the person and name what to do (which command, on this computer).
+- **The words of an answer:** `ok` (with the result), `no_twg`, `not_signed_in`, `timeout`, `too_big`, `failed`, `unknown_task`, `bad_values`, and the server's own `expired`. Give each a plain sentence for the person and name what to do (which command, on this computer). **What is promised is the name of a task:** a `plugin.json` that names it stays accepted. **What it answers is not.** `twg.bitbucket.prs` uses a program of somebody else, so it may answer that it is not available (`no_twg`, or another word) at any time, also for good. Your plugin must go on without the answer, as Bitbucket does.
 - **`asked_by` is not proof against a hostile plugin: plugins are trusted code.** The result is never in a log, an audit row or an event.
 - **No secret of ours.** twg's login stays on this computer; the plugin declares no secret and no outside host for this, and the settings text must say whose reach it uses ("twg acts with the reach of the person signed in on this computer: everyone who may open this tab sees the repository's pull requests through that login").
 
@@ -169,7 +172,7 @@ Whoever reviews a plugin reads it like a pull request and checks that:
 
 The smallest plugin: a greeting per project, shown as a tab and as a ticket card, with a button that adds a comment. No secret, no outside host. Read the files in this order.
 
-1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`, empty `secrets` and `hosts` (a new plugin leaves these two out).
+1. `plugin.json`: id `hello`, sdk 2 with `requires.hooks` `>=2.1.0 <3.0.0` and `commands` `["comment.create"]` (it adds one comment, which an SDK 2 plugin must declare), one tab and one card both named `greeting`.
 2. `migrations/001_greetings.sql`: one table, `p_hello_greetings(project_id PRIMARY KEY REFERENCES projects(id), text 1..200 characters, updated_at, updated_by REFERENCES principals(id))`.
 3. `plugin.py`: `register(ctx)` defines three routes: `GET /projects/{slug}/greeting` (reads the row with `ctx.read.query_one`, or the default "Hello, world"); `PUT /projects/{slug}/greeting` (calls `ctx.active_project`, then one upsert inside `with ctx.write() as tx:`, `updated_by` from `ctx.person`); `POST /tickets/{ref}/say-hello` (finds the ticket's project with `ctx.ticket(ref)`, then `ctx.comment(ref, actor_id=principal.id, text="Hello from the hello plugin: <greeting>")`). Both `{slug}` and `{ref}` routes get the 409 switch for free.
 4. `i18n/en.json`: the words, with keys such as `tab`, `title`, `greeting.label`, `ticket.say`.
@@ -177,6 +180,8 @@ The smallest plugin: a greeting per project, shown as a tab and as a ticket card
 6. `README.md`: what is in the folder, how it is installed, switched on and removed, its routes and what review checks.
 
 Make a new plugin by copying this shape, not by editing hello.
+
+**Which plugin to copy.** Hello for a plugin, and Bitbucket for a host task that a person asks for. **Git is no example for a plugin of your own:** it uses parts of the server that are not promised (`ctx.user`, `ctx.enabled_by` and imports from crewhub's own code).
 
 **Adding a plugin to this repository also changes four checks, and the PR must carry them:** `docs/route-access.txt` lists every route of every plugin (`cd services/api && uv run python ../../scripts/gen_route_access.py`; `check.sh` fails on a stale file); the registry snapshot `test_the_three_real_plugins_are_declared_as_they_are_today` in `services/api/tests/test_hooks_loading.py` pins the bundled plugins' routes, jobs and capabilities; `test_the_rows_of_a_plugin_survive_its_move_to_sdk_2` in the same file asserts the exact set of SDK 2 plugins and their seeds (`moved`, `seeds`: a new SDK 2 plugin is added there, even one without routes); and the plugin's own test (section 8). The lead decides whether the new plugin belongs in these pins.
 
@@ -200,9 +205,23 @@ def register(ctx: Any) -> None:
 ```
 
 - **Load order.** The loader builds routers and contexts, calls each registration with database access closed, checks routes and validates the registry. It then applies migrations before mounting the routers.
-- **Hooks.** Only `on_unload` runs plugin code today, and it is the only promised hook (`docs/plugin-api/hook-api.json`). Only reviewed built-in entry points can import the hook marker. An ordinary plugin can register guarded routes without it.
+- **Hooks.** Only `on_unload` runs plugin code today, and it is the only promised hook (`docs/plugin-api/hook-api.json`). A plugin in your own installation registers `on_unload` like this. Only a plugin that is added to this repository needs a place in the import check first.
+
+  ```python
+  from typing import Any
+
+  from crewhub_loops.hooks import hookimpl
+
+
+  def register(ctx: Any) -> None:
+      @hookimpl("on_unload")
+      def stop() -> None:
+          ...  # short: there are two seconds for everything together
+
+      ctx.hooks.register(stop)
+  ```
 - **Commands.** `ctx.comment` and `ctx.host_task` are refused unless `plugin.json` declared them (`commands`, and the task in `hostTasks`). The permissions are copied from the manifest before any plugin code runs; changing `ctx.manifest` widens nothing.
 - **Timers.** Use `ctx.every` at intervals of 60 to 86,400 seconds. The registry lists these timers as jobs.
 - **Shutdown.** Keep unload callbacks short. Timers and unload hooks share a two-second shutdown budget. The server stops waiting when it expires. It cannot interrupt synchronous Python code already running.
 - **The boundary.** A plugin is trusted code in the server's process: the loader's checks catch honest mistakes, not hostile code; the review does the rest.
-- **Compatibility.** The promised names only grow within 2.x; one goes only after a deprecation in a full release. See `docs/plugins.md` section 12 for the compatibility check and the switch-off rules.
+- **Compatibility.** The promised names only grow within 2.x. One goes only in a new major version, after a deprecation in a full release. See `docs/plugins.md` section 12 for the compatibility check and the switch-off rules.
