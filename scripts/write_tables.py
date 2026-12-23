@@ -235,6 +235,32 @@ def _writers(scanner: ws.Scanner, causes: set[Step]) -> set[str]:
     return out
 
 
+# Every road that writes the lane of an agent and asks no role: its own rule decides. A family
+# (`identity_and_host`) covers a new road without a word; this list does not. A new road: read
+# what its own rule asks first, then add it here.
+BY_OWN_RULE = {
+    "agent_lanes": {
+        "DELETE /api/agents/{name}",
+        "PATCH /api/agents/{name}",
+        "POST /api/agents/cutover/approve",
+        "POST /api/agents/export",
+        "POST /api/agents/export/diff",
+        "POST /api/desktop/lead",
+        "POST /api/hosts/{host_id}/lead-starts/{request_id}/answer",
+        "POST /api/leads",
+        "POST /api/owner-requests",
+        "POST /api/owner-requests/{request_id}/execute",
+        "POST /api/owner-requests/{request_id}/pane",
+        "PUT /api/agents/{name}/lane",
+        "PUT /api/agents/{name}/lane/account",
+        "PUT /api/agents/{name}/lane/model",
+        "PUT /api/agents/{name}/lane/permission-mode",
+        "PUT /api/agents/{name}/lane/program-dir",
+        "PUT /api/lane-watch/observations",
+    }
+}
+
+
 def check(
     conn: sqlite3.Connection,
     scanner: ws.Scanner,
@@ -245,6 +271,7 @@ def check(
     blind: dict[str, str],
     others: dict[str, str],
     exceptions: dict[str, tuple[str, tuple[str, ...], str]] | None = None,
+    by_own_rule: dict[str, set[str]] | None = None,
 ) -> list[str]:
     from crewhub_loops.auth import permission_catalogue as catalogue
 
@@ -294,6 +321,16 @@ def check(
                 problems.append(f"{table}: nothing is seen to call {write_reach.road(up, ident)}")
             for lost in sorted(reach.lost.get(ident, ())):
                 problems.append(f"{table}: cannot be followed: {ident} in {lost}")
+        if by_own_rule and table in by_own_rule:
+            found = {
+                road for ident in up for road in ends.get(ident, ()) if road in catalogue.EXEMPT
+            }
+            seen, listed = {f"{m} {p}" for m, p in found}, by_own_rule[table]
+            problems += [
+                f"{table}: {x} writes it by its own rule, and is not listed"
+                for x in sorted(seen - listed)
+            ]
+            problems += [f"stale: {table}: {x} by its own rule" for x in sorted(listed - seen)]
         taken = {ident: ends[ident] & opened for ident in up if ends.get(ident, set()) & opened}
         if word == "old-check":
             for ident, found in sorted(taken.items()):
@@ -370,6 +407,7 @@ def bites() -> list[str]:
         others: dict[str, str] | None = None,
         known: dict[str, tuple[str, tuple[str, ...], str]] | None = None,
         unknown: str = "",
+        by_own_rule: set[str] | None = None,
     ) -> list[str]:
         modules = stubs | {"domain/notes": domain, "api/routers/notes": route} | (more or {})
         modules.pop(without, None)
@@ -381,7 +419,10 @@ def bites() -> list[str]:
         if opened:
             ends[opened] = {("PUT", "/api/other")}
             free.add(("PUT", "/api/other"))
-        every = {put, ("PUT", "/api/other")}
+        own = ("POST", "/api/leads")  # a road that asks no role
+        if by_own_rule is not None:
+            ends["api/routers/notes.py::put"].add(own)
+        every = {put, own, ("PUT", "/api/other")}
         found = check(
             conn,
             scanner,
@@ -392,6 +433,7 @@ def bites() -> list[str]:
             blind or {},
             OTHERS | (others or {}),
             known,
+            {"notes": by_own_rule or set()},
         )
         conn.close()
         return found
@@ -773,6 +815,15 @@ def bites() -> list[str]:
         "a route that is not in the list of routes": (
             run(unknown="/api/notes"),
             "PUT /api/notes is not in docs/route-access.txt",
+        ),
+        "a new road by its own rule": (
+            run(by_own_rule=set()),
+            "notes: POST /api/leads writes it by its own rule, and is not listed",
+        ),
+        "a listed road by its own rule": (run(by_own_rule={"POST /api/leads"}), ""),
+        "a listed road that is gone": (
+            run(by_own_rule={"POST /api/leads", "POST /api/x"}),
+            "stale: notes: POST /api/x by its own rule",
         ),
         "an exception that is not needed": (run(blind={"x": "y"}), "stale: x"),
         "a table nobody writes": (

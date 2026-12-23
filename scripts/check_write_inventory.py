@@ -962,6 +962,7 @@ def table_words(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
         tables.BLIND,
         tables.OTHERS | tables.plugin_doors(tables.PLUGINS),
         tables.write_reach.KNOWN,
+        tables.BY_OWN_RULE,
     )
 
 
