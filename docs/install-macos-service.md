@@ -100,7 +100,10 @@ or an indeterminate error stops the rebuild. Do not remove the socket by hand.
 ```
 
 Closing the terminal leaves the service running. A LaunchAgent starts it when
-you log in and restarts a crashed process with a ten-second throttle. A Mac user
+you log in and restarts a crashed process with a ten-second throttle. A server that
+keeps stopping within a minute after its start is tried every 15 minutes from the
+fourth start on, so that it does not fill the log. The log says when the next try
+is; `service start` tries at once. A Mac user
 must have a GUI login session; this is not a pre-login system daemon. `stop`
 unloads it until your next login; use `uninstall` to remove login autostart.
 No logout or machine reboot is needed to install or start it.

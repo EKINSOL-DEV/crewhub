@@ -175,6 +175,39 @@ def migrate_first(env: dict[str, str], *, damaged: bool = False) -> None:
         raise Refused("nothing was started; the reason is above")
 
 
+QUICK_STARTS = "run/service-starts"
+LASTED, PATIENT_AFTER, PATIENCE_S = 60, 3, 900
+
+
+def slow_down(root: Path) -> None:
+    """CL-920: launchd starts a server that ended again after ten seconds. One that fails every time
+    would fill the log. From the fourth start in a row that did not last a minute, wait a quarter of
+    an hour first. `crewhub service start` takes the note away, and that ends a wait. The caller
+    holds no lock here: the installer that repairs this must be able to run."""
+    note = root / QUICK_STARTS
+    try:
+        recent = 0 <= time.time() - note.stat().st_mtime < LASTED
+        quick = int(note.read_text(encoding="ascii")) + 1 if recent else 0
+    except (OSError, ValueError):
+        quick = 0
+    if quick >= PATIENT_AFTER:
+        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + PATIENCE_S))
+        print(
+            "crewhub: the server keeps stopping within a minute after its start; the reason is above."
+            f" The next try is at {at}. To try at once: crewhub service start",
+            file=sys.stderr,
+            flush=True,
+        )
+        until = time.monotonic() + PATIENCE_S
+        while note.exists() and time.monotonic() < until:
+            time.sleep(1)
+        if not note.exists():
+            quick = 0
+    with contextlib.suppress(OSError):  # a full disk has no room for a log either
+        note.parent.mkdir(mode=0o700, exist_ok=True)
+        note.write_text(str(quick), encoding="ascii")
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -229,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
         from source_back import main as go_back
 
         return go_back(root, args.args)
+    if args.command == "serve":
+        slow_down(root)
     with in_use(root):
         return launch(root, args)
 

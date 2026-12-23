@@ -323,6 +323,7 @@ class RuntimeTests(unittest.TestCase):
         plist.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
         self.enterContext(patch.object(sys, "platform", "linux"))  # also when a Mac runs this
+        self.enterContext(patch.object(runtime, "slow_down"))  # CL-920: so many starts would wait
         for name, state in states.items():
             state()
             for command in commands:
@@ -536,6 +537,51 @@ class RuntimeTests(unittest.TestCase):
         ):
             self.call("start")
         execute.assert_not_called()
+
+    def serve_again_and_again(self, times, *, after=0, during=lambda: None):
+        """How long each start of the service waited; `after`: how long the server ran each time."""
+        now, waits, note = [1000.0], [], self.root / runtime.QUICK_STARTS
+
+        def sleep(seconds):
+            now[0] += seconds
+            during()
+
+        with (
+            patch.object(runtime, "launch"),
+            patch.object(runtime.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(runtime.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            for _ in range(times):
+                before = now[0]
+                self.call("serve")
+                waits.append(now[0] - before)
+                ended = note.stat().st_mtime - after
+                os.utime(note, (ended, ended))
+        return waits, said.getvalue()
+
+    def test_a_server_that_keeps_stopping_is_tried_less_often(self):
+        """CL-920. And the installer that repairs it can take its lock during the wait."""
+        folder = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, folder)
+
+        def installer():
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(folder, fcntl.LOCK_UN)
+
+        waits, said = self.serve_again_and_again(6, during=installer)
+        self.assertEqual(waits, [0, 0, 0, 900, 900, 900])
+        self.assertEqual(said.count("\n"), 3)
+        self.assertRegex(said, r"The next try is at \d{4}-\d\d-\d\d \d\d:\d\d\.")
+        self.assertIn("To try at once: crewhub service start", said)
+
+    def test_a_server_that_ran_for_a_minute_comes_back_at_once(self):
+        self.assertEqual(self.serve_again_and_again(6, after=61), ([0] * 6, ""))
+
+    def test_a_start_by_hand_ends_the_wait_and_the_count(self):
+        note = self.root / runtime.QUICK_STARTS
+        waits, _ = self.serve_again_and_again(7, during=lambda: note.unlink(missing_ok=True))
+        self.assertEqual(waits, [0, 0, 0, 1, 0, 0, 1])
 
     def test_restart_after_setup_runs_server_without_another_code(self):
         self.built_web()

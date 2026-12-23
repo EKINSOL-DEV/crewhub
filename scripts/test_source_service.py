@@ -879,6 +879,16 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(runtime.Refused, "being rebuilt"):
             runtime.main(["--root", str(self.root), "service", "restart"])
 
+    def test_start_by_hand_ends_the_wait_of_a_server_that_kept_stopping(self):
+        """CL-920"""
+        note = self.root / service.QUICK_STARTS
+        note.parent.mkdir(exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.install()
+            note.write_text("7")
+            self.s.start()  # it is loaded: the process that waits sees that the note is gone
+        self.assertFalse(note.exists())
+
     def test_no_installer_begins_while_the_service_starts_but_stopping_never_waits(self):
         """CL-926. The installer itself asks for `check-stopped` while it holds the lock."""
         installer = os.open(self.root, os.O_RDONLY)

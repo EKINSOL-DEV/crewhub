@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 
 from source_errors import Refused, refuse_half_update, service_plist
-from source_runtime import environment, migrate_first, read_config
+from source_runtime import QUICK_STARTS, environment, migrate_first, read_config
 
 # launchd kills the server after ExitTimeOut (30 s): longer than that.
 STOP_WAIT_S = 45
@@ -570,6 +570,7 @@ class Service:
         self.check_log_links()
         self.refuse_orphan()
         self.validate_plist()
+        (self.root / QUICK_STARTS).unlink(missing_ok=True)  # it tries now, also during a wait
         if self.loaded() is None:
             # Refuse a foreign server before starting an endlessly retrying agent.
             with socket.socket() as probe:
