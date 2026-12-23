@@ -19,12 +19,21 @@ TOUCHES = re.compile(
     rf"|ALTER{_}TABLE){_}(?:main\.)?[\"'`\[]?$".encode(),
     re.I,
 )
+# CL-965: this ONE statement, in this one file. What it may take is held by test_event_cleanup.py.
+OLD_HINTS = b'f"DELETE FROM events WHERE seq IN ({_OLDEST})"'
 WHY = (
     "An event is removed or changed here. The project roles read in the events who was the lead of"
     " a project and who asked an agent something. Without an old event an agent that was taken out"
     " can get back what it had, and somebody who may not let it in can seem to be one who may."
     " Keep the events, or first change `stood_then`, `ties` and `boundary_list`."
 )
+
+
+def _read(file: str) -> bytes:
+    text = Path(file).read_bytes()
+    if file.endswith("services/api/src/crewhub_loops/domain/event_cleanup.py"):
+        text = text.replace(OLD_HINTS, b"", 1)
+    return text
 
 
 def _touched(text: bytes) -> bool:
@@ -45,7 +54,7 @@ def test_no_event_is_ever_removed_or_changed(place: str, least: int) -> None:
         if name.endswith((".py", ".sql", ".sh"))
     ]
     assert len(files) >= least  # it really looked
-    found = [os.path.relpath(f, ROOT) for f in files if _touched(Path(f).read_bytes())]
+    found = [os.path.relpath(f, ROOT) for f in files if _touched(_read(f))]
     assert not found, f"{WHY} Found in: {', '.join(found)}"
 
 

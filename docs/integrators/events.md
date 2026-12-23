@@ -45,8 +45,9 @@ A line `{"v":1,"type":"heartbeat","seq":N,"ts":"…"}` on the stream is not an e
   event for a change that was rolled back, and a change that emits an event has it once committed. Not every change emits one.
 - `seq` is one global sequence. Within one response or stream, events arrive in increasing `seq`.
 - Replay is exact: asking for `after=N` returns every visible event with `seq > N`, each once, in order.
-  There is no retention today, so `after=0` replays the whole log. Later retention would answer 410
-  `cursor_expired`.
+  One type is not kept: a `lane-watch.updated` is removed seven days after it was sent (CL-965). It only says that
+  there is something new to read, so nothing is missed: `after=0` replays every other event. Later retention of another
+  type would answer 410 `cursor_expired`.
 - **Visibility is per reader.** Chat events (`dm.*`, and any event about a chat delivery) are served only to
   the thread's agent and to human admins; a viewer key (L1, `identity-and-access.md`) sees the `dm.*` events of every
   thread as an admin does, not the chat's delivery events. `agent_action.ambiguous`, `agent_action.expired` and `agent-action.updated` are served only
@@ -239,7 +240,7 @@ in the log. They concern administration (people and agents with rights), not the
 | `agent-right.granted` | yes | yes | A project-admin right is granted. | user (owner), agent (delegated) | `{agentId, rightId, right, projectId}` (`projectId` null for a global right) | Admins only. |
 | `agent-right.revoked` | yes | yes | A right is revoked. | as above | `{agentId, rightId, right, projectId}` | Admins only. |
 | `lane.alert` | yes | yes | The lane watch opened, delivered, resolved or suppressed an alert about a worker lane. | agent (the lane-watch probe, the postman), system | `{id, displaySeq, session, name, kind, category, state, suppressedReason, leadId, ticketKey, ticketBasis}`; ids and closed categories, never screen text | No. Only admins, operators and the alert's `leadId` receive it. |
-| `lane-watch.updated` | yes | yes | The lane state of a watcher host changed; the UI refetches `GET /api/lane-watch/state`. At most one per 5 s per host. | agent (the lane-watch probe) | `{host, changed}` | No. Only admins, operators and agents of role `lead` receive it. |
+| `lane-watch.updated` | yes | yes | The lane state of a watcher host changed; the UI refetches `GET /api/lane-watch/state`. At most one per 5 s per host. Removed after seven days. | agent (the lane-watch probe) | `{host, changed}` | No. Only admins, operators and agents of role `lead` receive it. |
 | `host.reported` | yes | yes | A host reported and its content changed (an unchanged report emits nothing); the UI refetches `GET /api/tools`. | system | `{}` | No. Only admins and operators receive it. |
 | `owner-request.updated` | yes | no | A terminal login of a person asked for something that needs their click, or the request was decided; the UI refetches `GET /api/owner-requests/pending`. | user (the owner) | `{userId, requestId, state}` (`pending`, `approved` or `declined`; ids only, never the card) | No. Only that owner (a person) receives it: no agent, no operator, no other admin. |
 | `onboarding.updated` | yes | yes | The first-start onboarding changed: a step moved, the wizard was dismissed or restarted; the UI refetches `GET /api/onboarding`. | user (admin) | `{step, state}` or `{action: "dismiss" \| "restart" \| "dispatch"}` (the lead step's create: `{step: "lead"}`) | No. Only human admins receive it (the operator flag does not count; no agent does). |

@@ -80,6 +80,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.agent_validation import check_agent_home
+from crewhub_loops.domain.event_cleanup import EventCleanup
 from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.fault_record import recording
 from crewhub_loops.links.service import setup as setup_links
@@ -235,8 +236,10 @@ async def _pane_sweeper(state: AppState) -> None:
     CL-856: on the same beat, whether Intake stands still (one word in memory; the admins hear), and
     whether its last closing is written down beside the database (`intake_mark`: one row).
     CL-963: and the sessions that were ended while the database could not write that, and the room
-    on the disks."""
+    on the disks.
+    CL-965: and one small step of the clean-up of old lane-watch events."""
     standstill = Standstill(state)
+    old_events = EventCleanup(state.db)
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
         try:
@@ -262,6 +265,10 @@ async def _pane_sweeper(state: AppState) -> None:
                 await state.db.workers.run_sync(room.tick)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the look at the room on the disk failed", exc_info=True)
+        try:
+            await state.db.workers.run_sync(old_events.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the clean-up of old lane-watch events failed", exc_info=True)
         roles: held_roles.RoleWatch | None = state.services.get("role_watch")
         if roles is not None:
             await state.db.workers.run_sync(roles.tick)  # CL-853; a fault stays inside
